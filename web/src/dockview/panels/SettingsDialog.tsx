@@ -25,6 +25,7 @@ import { AdvancedSection } from "./settings/AdvancedSection";
 import { FilesSection } from "./settings/FilesSection";
 import { EnginesSection } from "./settings/engines/EnginesSection";
 import { useSettingsSaveBlocked } from "./settings/shared";
+import { SettingsScopeBadge } from "../../components/SettingsScopeBadge";
 import i18n from "../../i18n";
 
 const NAV_GROUPS: {
@@ -59,6 +60,18 @@ const NAV_GROUPS: {
     ],
   },
 ];
+
+/** 每个分区落在全局还是工作区；写在磁盘上的位置不同。 */
+const SECTION_SCOPE: Record<SettingsSection, "global" | "workspace"> = {
+  connection: "global",
+  models: "global",
+  agents: "global",
+  advanced: "global",
+  mcp: "workspace",
+  "custom-tools": "workspace",
+  engines: "workspace",
+  files: "workspace",
+};
 
 function TurnBlockedBanner() {
   const blocked = useSettingsSaveBlocked();
@@ -101,6 +114,7 @@ export function SettingsDialog() {
   );
   const closeSettings = useSettingsStore((s) => s.closeSettings);
   const setSection = useSettingsStore((s) => s.setSection);
+  const sectionScope = SECTION_SCOPE[section];
 
   return (
     <FloatingDialog
@@ -142,8 +156,11 @@ export function SettingsDialog() {
             ))}
           </nav>
 
-          <div className="min-w-0 flex-1 bg-(--_dk-overlay)">
-            <div key={section} className="settings-content-enter h-full">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-(--_dk-overlay)">
+            <div className="flex shrink-0 items-center gap-2 border-b border-(--_dk-line) px-6 py-2">
+              <SettingsScopeBadge scope={sectionScope} />
+            </div>
+            <div key={section} className="settings-content-enter min-h-0 flex-1">
               {showSkeleton ? (
                 <div className="h-full overflow-y-auto px-6 py-5">
                   <SettingsSkeleton />

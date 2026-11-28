@@ -31,6 +31,7 @@ import { writeHubPage } from "./hub";
 import { initDesktopI18n, resolveLocale, t } from "./i18n";
 import {
   assertIpcSurface,
+  allowedSurfaceForChannel,
   exactHttpOrigin,
   isAllowedNavigation,
   isPopoutDockId,
@@ -83,11 +84,14 @@ import {
   COMPONENT_PROGRESS_CHANNEL,
   NATIVE_VIEW_GET_SNAPSHOT_CHANNEL,
   NATIVE_VIEW_SET_OCCLUDED_CHANNEL,
+  PICK_WORKSPACE_FOLDER_CHANNEL,
   REMOTE_DISCONNECTED_CHANNEL,
   REMOTE_PROGRESS_CHANNEL,
   TRAY_STATUS_CHANNEL,
   TURN_NOTIFICATION_CLICK_CHANNEL,
+  WORKSPACE_MOUNTED_CHANNEL,
   type RemoteHistoryItem,
+  type WorkspaceMountedEvent,
 } from "./bridge-contract";
 import {
   ComponentManager,
@@ -1127,6 +1131,7 @@ function attachSidecarWatch(handle: SidecarHandle): void {
             token: authToken,
             parentPid: process.pid,
             workspace,
+            daemon: true,
           });
           await verifySidecarAttached(next);
           sidecar = next;
@@ -1620,6 +1625,8 @@ async function relaunchSidecar(workspacePath: string): Promise<{ ok: true; proje
       token: authToken,
       parentPid: process.pid,
       workspace,
+      // One shared daemon: mounting a folder never kills other workspaces.
+      daemon: true,
     });
     await verifySidecarAttached(next);
     sidecar = next;
@@ -1723,6 +1730,8 @@ async function boot(): Promise<void> {
         token: authToken,
         parentPid: process.pid,
         workspace,
+        // One shared daemon so more workspaces mount without a restart.
+        daemon: true,
         // Window closed during the skeleton: kill the child now, not at READY.
         signal,
       }),
@@ -1829,6 +1838,27 @@ function handleTrusted(
     requireTrustedIpc(event, allowed);
     return listener(event, ...args);
   });
+}
+
+/** Layout key: sanitized `workspaceId`, else the current workspace path. */
+function layoutKey(workspaceId?: unknown): string | null {
+  const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
+  if (!id) return currentWorkspace;
+  // Absolute identity: layout-file hashes it, so cwd must not leak in.
+  const safe = id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+  return path.join(app.getPath("userData"), "workspace-ids", `ws-${safe}`);
+}
+
+async function pickDirectory(
+  event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
+): Promise<string | null> {
+  const parent = targetWindow(event);
+  const opts = { properties: ["openDirectory" as const] };
+  const result = parent
+    ? await dialog.showOpenDialog(parent, opts)
+    : await dialog.showOpenDialog(opts);
+  if (result.canceled || result.filePaths.length === 0) return null;
+  return result.filePaths[0] ?? null;
 }
 
 function registerNativeViewIpc(): void {
@@ -1992,6 +2022,33 @@ function registerAppViewIpc(): void {
   });
 }
 
+/**
+ * Mount `root` on the shared daemon. Existing workspaces keep their live
+ * turns: nothing restarts, the renderer just learns the new workspace id.
+ */
+async function mountWorkspaceOnDaemon(
+  handle: SidecarHandle,
+  root: string,
+): Promise<{ workspaceId: string; displayName?: string }> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (authToken) headers.authorization = `Bearer ${authToken}`;
+  const res = await fetch(new URL("/api/workspaces", handle.readyUrl), {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ root }),
+  });
+  if (!res.ok) throw new Error(`Mounting ${root} failed (HTTP ${res.status})`);
+  const body = (await res.json()) as {
+    workspace_id?: unknown;
+    display_name?: unknown;
+  };
+  const workspaceId = typeof body.workspace_id === "string" ? body.workspace_id : "";
+  if (!workspaceId) throw new Error(`Mounting ${root} returned no workspace id`);
+  const displayName =
+    typeof body.display_name === "string" ? body.display_name : undefined;
+  return { workspaceId, displayName };
+}
+
 function registerIpc(): void {
   registerBrowserIpc();
   registerAppViewIpc();
@@ -2032,25 +2089,28 @@ function registerIpc(): void {
 
   // Dockview snapshots: browser storage in a local workbench is keyed by the
   // sidecar's ephemeral port, so only the host can keep them across launches.
-  // Keyed by `currentWorkspace`; null (hub, remote) means no host storage.
-  onTrusted("litecode:load-layout", "workbench", (event) => {
+  // Keyed by `workspaceId` when given, else `currentWorkspace`; null (hub,
+  // remote) means no host storage.
+  onTrusted("litecode:load-layout", "workbench", (event, workspaceId?: unknown) => {
     event.returnValue =
-      readWorkspaceLayout(app.getPath("userData"), currentWorkspace) ?? undefined;
+      readWorkspaceLayout(app.getPath("userData"), layoutKey(workspaceId)) ?? undefined;
   });
 
-  handleTrusted("litecode:save-layout", "workbench", (_e, payload: unknown) => {
-    writeWorkspaceLayout(app.getPath("userData"), currentWorkspace, payload);
-  });
+  handleTrusted(
+    "litecode:save-layout",
+    "workbench",
+    (_e, payload: unknown, workspaceId?: unknown) => {
+      writeWorkspaceLayout(app.getPath("userData"), layoutKey(workspaceId), payload);
+    },
+  );
 
-  handleTrusted("litecode:pick-folder", "hub", async (event) => {
-    const parent = targetWindow(event);
-    const opts = { properties: ["openDirectory" as const] };
-    const result = parent
-      ? await dialog.showOpenDialog(parent, opts)
-      : await dialog.showOpenDialog(opts);
-    if (result.canceled || result.filePaths.length === 0) return null;
-    return result.filePaths[0] ?? null;
-  });
+  handleTrusted("litecode:pick-folder", "hub", (event) => pickDirectory(event));
+  // Both surfaces: add-workspace starts at the hub, and at the workbench too.
+  handleTrusted(
+    PICK_WORKSPACE_FOLDER_CHANNEL,
+    allowedSurfaceForChannel(PICK_WORKSPACE_FOLDER_CHANNEL),
+    (event) => pickDirectory(event),
+  );
 
   handleTrusted("litecode:list-recents", "hub", (): RecentWorkspace[] => {
     try {
@@ -2197,7 +2257,7 @@ function registerIpc(): void {
     toast.show();
   });
 
-  /** Real process restart: kill sidecar, spawn with --workspace, reload window. */
+  // Daemon alive: mount in place so other workspaces' turns keep running.
   handleTrusted("litecode:open-workspace", "hub", async (_e, workspacePath: string) => {
     if (sessionMode === "remote") {
       throw new Error(t("desktop.error.remoteModeOneWorkspace"));
@@ -2209,6 +2269,19 @@ function registerIpc(): void {
     }
     if (currentWorkspace && normalizeWorkspace(currentWorkspace) === target && sidecar) {
       return { ok: true, focused: false, project: target };
+    }
+    if (sidecar?.isDaemon) {
+      const mounted = await mountWorkspaceOnDaemon(sidecar, target);
+      recordRecent(target);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const mountedEvent: WorkspaceMountedEvent = {
+          workspaceId: mounted.workspaceId,
+          root: target,
+          ...(mounted.displayName ? { displayName: mounted.displayName } : {}),
+        };
+        mainWindow.webContents.send(WORKSPACE_MOUNTED_CHANNEL, mountedEvent);
+      }
+      return { ok: true, mounted: true, project: target };
     }
     return relaunchSidecar(target);
   });

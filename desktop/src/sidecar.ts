@@ -12,6 +12,8 @@ export type SidecarHandle = {
   readyUrl: string;
   token: string;
   workspace: string;
+  /** Launched with `--daemon`: one process, many workspaces. */
+  isDaemon: boolean;
   /** True after stopSidecar — post-ready exit must not auto-restart. */
   intentionalStop: boolean;
   markIntentionalStop(): void;
@@ -135,6 +137,7 @@ export async function startSidecar(opts: {
     readyUrl,
     token: opts.token,
     workspace,
+    isDaemon: opts.daemon === true,
     intentionalStop: false,
     markIntentionalStop() {
       handle.intentionalStop = true;

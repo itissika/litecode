@@ -14,7 +14,17 @@ vi.mock("../popout/popoutChrome", () => ({ bindPopoutWindows: () => () => {} }))
 vi.mock("./activity", () => ({ bindWindowActivity: () => () => {} }));
 vi.mock("./edges", () => ({ recoverDefaultLayout: vi.fn() }));
 vi.mock("./events", () => ({ emitPanelRemoved: vi.fn(), onPanelRemoved: () => () => {} }));
-vi.mock("./host", () => ({ bindDockview: vi.fn(), dockview: () => null }));
+vi.mock("./host", () => {
+  let active = "default";
+  return {
+    bindDockview: vi.fn(),
+    dockview: () => null,
+    activeDockviewWorkspace: () => active,
+    setActiveDockviewWorkspace: (id: string) => {
+      active = id;
+    },
+  };
+});
 vi.mock("./restoreGate", () => ({ setLayoutFromJsonPending: vi.fn() }));
 vi.mock("./keys", () => ({ bindWorkbenchKeys: () => () => {} }));
 vi.mock("./placement", () => ({ noteActiveGroup: vi.fn() }));

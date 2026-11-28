@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  allowedSurfaceForChannel,
   assertIpcSurface,
   classifyIpcSender,
   exactHttpOrigin,
@@ -10,6 +11,7 @@ import {
   workbenchPopoutDockId,
   type IpcTrustContext,
 } from "./ipc-trust";
+import { PICK_WORKSPACE_FOLDER_CHANNEL } from "./bridge-contract";
 
 const hubUrl = "file:///C:/Users/test/AppData/Roaming/Litecode/hub-index.html";
 
@@ -118,6 +120,66 @@ describe("Electron IPC trust classification", () => {
         context("workbench"),
       ).trusted,
       false,
+    );
+  });
+});
+
+describe("folder picker channel surfaces", () => {
+  const channel = PICK_WORKSPACE_FOLDER_CHANNEL;
+
+  it("keeps workbench-only by default and lifts the folder picker", () => {
+    assert.equal(allowedSurfaceForChannel(channel), "both");
+    assert.equal(allowedSurfaceForChannel("litecode:save-layout"), "workbench");
+  });
+
+  it("accepts hub and workbench senders, still rejects fine frames", () => {
+    const hubSender = sender(hubUrl);
+    assert.equal(
+      assertIpcSurface(
+        { sender: hubSender, senderFrame: hubSender.mainFrame },
+        hubSender,
+        context("hub"),
+        allowedSurfaceForChannel(channel),
+      ),
+      "hub",
+    );
+
+    const workbenchSender = sender("https://workbench.example/project");
+    assert.equal(
+      assertIpcSurface(
+        { sender: workbenchSender, senderFrame: workbenchSender.mainFrame },
+        workbenchSender,
+        context("workbench"),
+        allowedSurfaceForChannel(channel),
+      ),
+      "workbench",
+    );
+
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: hubSender, senderFrame: { url: hubUrl } },
+          hubSender,
+          context(),
+          allowedSurfaceForChannel(channel),
+        ),
+      /subframe/,
+    );
+  });
+
+  it("denies the folder picker from the popout document", () => {
+    const popoutSender = sender(
+      "https://workbench.example/popout.html?dock=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: popoutSender, senderFrame: popoutSender.mainFrame },
+          popoutSender,
+          context("workbench"),
+          allowedSurfaceForChannel(channel),
+        ),
+      /popout/,
     );
   });
 });

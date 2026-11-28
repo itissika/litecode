@@ -29,6 +29,9 @@ import type {
   PendingMessage,
 } from "../api/types";
 import type { WorkspaceChangeKind } from "../api/workspace";
+import { useWorkspaceStore, type WorkspacePartial } from "./workspaceStore";
+import { useWorkspaceBadgesStore } from "./workspaceBadges";
+import { markUnread } from "./unreadStore";
 import { useBashStore } from "./bashStore";
 import { useToastStore } from "./toastStore";
 import { useEngineStore } from "./engineStore";
@@ -103,13 +106,42 @@ interface ConnectionStore {
     params?: Record<string, unknown>,
   ) => Promise<T>;
   dispatchEnvelope: (env: WireEnvelope) => void;
+  /** Re-route the socket at another workspace without a disconnect toast. */
+  switchWorkspace: (wsId: string) => void;
   ensureSubscribe: (sid: string) => Promise<void>;
   unsubscribeSession: (sid: string) => void;
 }
 
 let wsClient: AgentWsClient | null = null;
 let unbindTransportNudge: (() => void) | null = null;
+let unbindDesktopMounts: (() => void) | null = null;
 const pendingSubscriptions = new Map<string, Promise<void>>();
+
+/** Sibling pushes carry their origin workspace at the envelope top level. */
+function envelopeWorkspaceId(env: WireEnvelope): string | undefined {
+  const raw = env.workspace_id;
+  return typeof raw === "string" && raw.length > 0 ? raw : undefined;
+}
+
+/** Desktop mounted a folder: refresh the registry then follow it. */
+type MountBridge = {
+  onWorkspaceMounted?: (cb: (root: string) => void) => () => void;
+};
+
+function bindDesktopWorkspaceMounts(): () => void {
+  const bridge = window.litecode as unknown as MountBridge | undefined;
+  const subscribe = bridge?.onWorkspaceMounted;
+  if (typeof subscribe !== "function") return () => {};
+  return subscribe((root: string) => {
+    const store = useWorkspaceStore.getState();
+    void store.refreshWorkspaces().then(() => {
+      const hit = useWorkspaceStore
+        .getState()
+        .workspaces.find((entry) => entry.root === root);
+      if (hit) useWorkspaceStore.getState().switchTo(hit.workspace_id);
+    });
+  });
+}
 
 /** Foreground check for a socket that is still OPEN but no longer receiving.
  *  Background timers are throttled, so focus handles the return itself. */
@@ -195,11 +227,15 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
         wsClient.connect();
         unbindTransportNudge?.();
         unbindTransportNudge = bindTransportNudge();
+        unbindDesktopMounts?.();
+        unbindDesktopMounts = bindDesktopWorkspaceMounts();
       },
 
       destroy: () => {
         unbindTransportNudge?.();
         unbindTransportNudge = null;
+        unbindDesktopMounts?.();
+        unbindDesktopMounts = null;
         // Kill every live terminal before tearing down the socket so no backend
         // PTY is orphaned on app-level exit.
         siblingStores.terminalCloseAll?.();
@@ -281,6 +317,9 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
               hostOs: hello.host_os ?? "",
             });
             session?.onHello(hello);
+            useWorkspaceStore
+              .getState()
+              .applyHello(hello.workspaces, hello.workspace_id);
             if (hello.project) {
               void window.litecode?.notifyWorkspace?.(hello.project);
             }
@@ -307,6 +346,19 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
 
           case "session/list": {
             const payload = params as unknown as SessionList;
+            const ownerWs = envelopeWorkspaceId(env);
+            const activeWs = useWorkspaceStore.getState().activeWorkspaceId;
+            const targetWs = ownerWs ?? activeWs ?? "";
+            if (targetWs) {
+              useWorkspaceBadgesStore
+                .getState()
+                .applySessionList(targetWs, payload.sessions);
+            }
+            // A sibling roster must not reshuffle the open panel.
+            if (ownerWs && activeWs && ownerWs !== activeWs) {
+              noteSessionListSettled();
+              return;
+            }
             session?.onSessionList(payload.sessions, payload.folders ?? []);
             noteSessionListSettled();
             return;
@@ -320,6 +372,19 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
 
           case "session/lifecycle": {
             const lc = params as unknown as SessionLifecycle;
+            const ownerWs = envelopeWorkspaceId(env);
+            const activeWs = useWorkspaceStore.getState().activeWorkspaceId;
+            const targetWs = ownerWs ?? activeWs ?? "";
+            if (targetWs) {
+              useWorkspaceBadgesStore.getState().applyLifecycle(targetWs, lc);
+            }
+            // Background workspace: badge + unread only, never the live panel.
+            if (ownerWs && activeWs && ownerWs !== activeWs) {
+              if (lc.event === "turn_finished") {
+                markUnread(lc.session_id, ownerWs);
+              }
+              return;
+            }
             session?.onSessionLifecycle(lc);
             if (lc.event === "turn_started" && lc.turn?.turn_id) {
               turn?.onTurnStarted({
@@ -460,6 +525,24 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             return;
           }
 
+          case "workspace/mounted": {
+            const entry = params as unknown as WorkspacePartial | undefined;
+            if (entry?.workspace_id) {
+              useWorkspaceStore.getState().applyMounted(entry);
+            }
+            return;
+          }
+
+          case "workspace/unmounted": {
+            const wsId = (params as { workspace_id?: string } | undefined)
+              ?.workspace_id;
+            if (wsId) {
+              useWorkspaceStore.getState().applyUnmounted(wsId);
+              useWorkspaceBadgesStore.getState().forget(wsId);
+            }
+            return;
+          }
+
           case "workspace/changed": {
             const { paths, kind } = params as unknown as WorkspaceChanged;
             const changeKind = kind as WorkspaceChangeKind;
@@ -505,6 +588,14 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             return;
           }
         }
+      },
+
+      switchWorkspace: (wsId) => {
+        if (!wsId) return;
+        // Route only; the workspace store owns the active selection. A
+        // deliberate switch is not a failure, so no error toast and no backoff.
+        pendingSubscriptions.clear();
+        wsClient?.reconnectForWorkspace(wsId);
       },
 
       ensureSubscribe: (sid) => {

@@ -13,7 +13,11 @@ vi.mock("../api/agentWs", () => ({
     send() {}
   },
 }));
-vi.mock("../api/auth", () => ({ getAuthToken: () => "test-token" }));
+vi.mock("../api/auth", () => ({
+  getAuthToken: () => "test-token",
+  getActiveWorkspaceId: () => undefined,
+  setActiveWorkspaceId: () => {},
+}));
 
 import { attachSiblingStores, useConnectionStore } from "./connectionStore";
 import { useEngineStore } from "./engineStore";

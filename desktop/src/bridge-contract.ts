@@ -40,6 +40,10 @@ export const CLOSE_RESPONSE_CHANNEL = "litecode:close-response";
 export const TRAY_STATUS_CHANNEL = "litecode:tray-status";
 /** renderer -> main: quit, through the same guard as the tray menu item. */
 export const APP_QUIT_CHANNEL = "litecode:app-quit";
+/** renderer -> main: native folder picker for adding a workspace. */
+export const PICK_WORKSPACE_FOLDER_CHANNEL = "litecode:pick-workspace-folder";
+/** main -> renderer: a workspace was mounted on the shared daemon. */
+export const WORKSPACE_MOUNTED_CHANNEL = "litecode:workspace-mounted";
 
 export type TrayStatusEvent = { visible: boolean; closeToTray: boolean };
 
@@ -128,6 +132,13 @@ export type RecentWorkspace = {
   lastOpenedAt: number;
 };
 
+/** See WORKSPACE_MOUNTED_CHANNEL. `workspaceId` is the daemon's id. */
+export type WorkspaceMountedEvent = {
+  workspaceId: string;
+  root: string;
+  displayName?: string;
+};
+
 export type RemoteHistoryItem = {
   id: string;
   label: string;
@@ -198,9 +209,14 @@ export type LitecodeDesktopBridge = {
   getAuthToken(): string | undefined;
   getPathForFile(file: File): string;
   getSessionMode(): SessionMode;
-  loadLayout(): string | null;
-  saveLayout(payload: string): void;
+  /** `workspaceId` selects a per-workspace layout; omitted = current. */
+  loadLayout(workspaceId?: string): string | null;
+  saveLayout(payload: string, workspaceId?: string): void;
   pickFolder(): Promise<string | null>;
+  /** Directory picker reachable from hub and workbench alike. */
+  pickWorkspaceFolder(): Promise<string | null>;
+  /** See WORKSPACE_MOUNTED_CHANNEL. */
+  onWorkspaceMounted(handler: (event: WorkspaceMountedEvent) => void): Unsubscribe;
   listRecents(): Promise<RecentWorkspace[]>;
   setRecentPinned(workspacePath: string, pinned: boolean): Promise<RecentWorkspace[]>;
   removeRecent(workspacePath: string): Promise<RecentWorkspace[]>;
@@ -232,7 +248,10 @@ export type LitecodeDesktopBridge = {
   notifyTurnEnd(payload: TurnNotificationPayload): void;
   /** See TURN_NOTIFICATION_CLICK_CHANNEL. */
   onTurnNotificationClick(handler: (event: TurnNotificationClickEvent) => void): Unsubscribe;
-  openWorkspace(workspacePath: string): Promise<{ ok: boolean; focused?: boolean; project: string }>;
+  /** `mounted` = the shared daemon took the folder, no restart happened. */
+  openWorkspace(
+    workspacePath: string,
+  ): Promise<{ ok: boolean; focused?: boolean; mounted?: boolean; project: string }>;
   returnToHub(): Promise<void>;
   getUiTheme(): UiTheme;
   setUiTheme(theme: UiTheme): Promise<void>;

@@ -49,20 +49,41 @@ export function getAuthToken(): string | undefined {
   return undefined;
 }
 
-/** Merge Authorization: Bearer when a token is available. */
-function withAuthHeaders(init?: HeadersInit): Headers {
+/** Selected workspace for `/api/{workspace,apps,settings,media}/*` routing. */
+let activeWorkspaceId: string | undefined;
+
+/** Point HTTP requests at a workspace; `undefined` means "any / single mode". */
+export function setActiveWorkspaceId(id?: string): void {
+  activeWorkspaceId = id && id.length > 0 ? id : undefined;
+}
+
+export function getActiveWorkspaceId(): string | undefined {
+  return activeWorkspaceId;
+}
+
+/** Merge auth + workspace routing headers (caller-supplied headers win). */
+function withAuthHeaders(
+  init?: HeadersInit,
+  opts?: { global?: boolean },
+): Headers {
   const headers = new Headers(init);
   const token = getAuthToken();
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
+  const wsId = activeWorkspaceId;
+  if (wsId && !opts?.global && !headers.has("X-Workspace-Id")) {
+    headers.set("X-Workspace-Id", wsId);
+  }
   return headers;
 }
 
+/** `opts.global` opts out of `X-Workspace-Id` for cross-workspace routes. */
 export async function apiFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
+  opts?: { global?: boolean },
 ): Promise<Response> {
-  const headers = withAuthHeaders(init?.headers);
+  const headers = withAuthHeaders(init?.headers, opts);
   return fetch(input, { ...init, headers });
 }

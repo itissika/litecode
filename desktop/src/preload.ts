@@ -23,6 +23,9 @@ import type {
   CLOSE_RESPONSE_CHANNEL as CloseResponseChannel,
   TRAY_STATUS_CHANNEL as TrayStatusChannel,
   APP_QUIT_CHANNEL as AppQuitChannel,
+  PICK_WORKSPACE_FOLDER_CHANNEL as PickWorkspaceFolderChannel,
+  WORKSPACE_MOUNTED_CHANNEL as WorkspaceMountedChannel,
+  WorkspaceMountedEvent,
   TrayStatusEvent,
   CloseAnswer,
   BrowserBounds,
@@ -63,6 +66,10 @@ const TURN_NOTIFICATION_CLICK_CHANNEL: typeof TurnNotificationClickChannel =
   "litecode:turn-notification-click";
 const TRAY_STATUS_CHANNEL: typeof TrayStatusChannel = "litecode:tray-status";
 const APP_QUIT_CHANNEL: typeof AppQuitChannel = "litecode:app-quit";
+const PICK_WORKSPACE_FOLDER_CHANNEL: typeof PickWorkspaceFolderChannel =
+  "litecode:pick-workspace-folder";
+const WORKSPACE_MOUNTED_CHANNEL: typeof WorkspaceMountedChannel =
+  "litecode:workspace-mounted";
 const SESSIONS_ACTIVE_CHANNEL: typeof SessionsActiveChannel = "litecode:sessions-active";
 const CLOSE_REQUEST_CHANNEL: typeof CloseRequestChannel = "litecode:close-request";
 const CLOSE_RESPONSE_CHANNEL: typeof CloseResponseChannel = "litecode:close-response";
@@ -83,17 +90,32 @@ const bridge = {
     const mode = ipcRenderer.sendSync("litecode:get-session-mode") as string | undefined;
     return mode === "remote" ? "remote" : "local";
   },
-  loadLayout: (): string | null => {
-    const raw = ipcRenderer.sendSync("litecode:load-layout") as
+  loadLayout: (workspaceId?: string): string | null => {
+    const raw = ipcRenderer.sendSync("litecode:load-layout", workspaceId) as
       | string
       | undefined;
     return typeof raw === "string" && raw.length > 0 ? raw : null;
   },
-  saveLayout: (payload: string): void => {
-    void ipcRenderer.invoke("litecode:save-layout", payload);
+  saveLayout: (payload: string, workspaceId?: string): void => {
+    void ipcRenderer.invoke("litecode:save-layout", payload, workspaceId);
   },
   pickFolder: async (): Promise<string | null> => {
     return (await ipcRenderer.invoke("litecode:pick-folder")) as string | null;
+  },
+  pickWorkspaceFolder: async (): Promise<string | null> => {
+    return (await ipcRenderer.invoke(PICK_WORKSPACE_FOLDER_CHANNEL)) as string | null;
+  },
+  onWorkspaceMounted: (
+    handler: (event: WorkspaceMountedEvent) => void,
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: WorkspaceMountedEvent,
+    ) => {
+      handler(payload);
+    };
+    ipcRenderer.on(WORKSPACE_MOUNTED_CHANNEL, listener);
+    return () => ipcRenderer.removeListener(WORKSPACE_MOUNTED_CHANNEL, listener);
   },
   listRecents: async (): Promise<RecentWorkspace[]> => {
     return (await ipcRenderer.invoke("litecode:list-recents")) as RecentWorkspace[];
@@ -203,10 +225,11 @@ const bridge = {
   },
   openWorkspace: async (
     workspacePath: string,
-  ): Promise<{ ok: boolean; focused?: boolean; project: string }> => {
+  ): Promise<{ ok: boolean; focused?: boolean; mounted?: boolean; project: string }> => {
     return (await ipcRenderer.invoke("litecode:open-workspace", workspacePath)) as {
       ok: boolean;
       focused?: boolean;
+      mounted?: boolean;
       project: string;
     };
   },

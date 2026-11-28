@@ -1,4 +1,5 @@
 import type { AgentToolBinding } from "./settings";
+import type { WorkspaceListEntry } from "./workspaces";
 
 // --- ErrorCode (snake_case) ---
 
@@ -198,8 +199,15 @@ export interface WireServerHello {
   models?: ModelInfo[];
   /** OS of the machine that holds the workspace files (`windows`, `linux`, `macos`). */
   host_os?: string;
+  /** Mounted workspace roster; absent on single-workspace servers. */
+  workspaces?: WorkspaceListEntry[];
 }
 
+/** Sibling pushes (`session/list`, `session/lifecycle`) name their origin ws
+ *  at the envelope top level, beside `params`. */
+export interface WorkspaceEnvelopeTag {
+  workspace_id?: string;
+}
 /** Persisted SessionEvent rows. `kind` is the only projection discriminator. */
 type ItemLogKind =
   | "item/user"

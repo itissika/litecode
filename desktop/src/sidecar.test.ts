@@ -16,6 +16,7 @@ function longRunningChild(): SidecarHandle {
     readyUrl: "http://127.0.0.1:0/",
     token: "",
     workspace: "",
+    isDaemon: false,
     intentionalStop: false,
     markIntentionalStop() {
       handle.intentionalStop = true;

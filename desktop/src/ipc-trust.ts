@@ -1,3 +1,4 @@
+import { PICK_WORKSPACE_FOLDER_CHANNEL } from "./bridge-contract";
 import { isAllowedExternalUrl } from "./url-policy";
 
 export type IpcSurface = "hub" | "workbench";
@@ -86,6 +87,20 @@ export function assertIpcSurface(
     );
   }
   return classification.surface;
+}
+
+/**
+ * Channel capability table. Only entries here lift the default
+ * `workbench`-only capability.
+ */
+const CHANNEL_SURFACES: Record<string, AllowedSurface> = {
+  // Adding a workspace starts at the hub, editing at the workbench.
+  [PICK_WORKSPACE_FOLDER_CHANNEL]: "both",
+};
+
+/** Surfaces a channel may be called from; unknown = `workbench` only. */
+export function allowedSurfaceForChannel(channel: string): AllowedSurface {
+  return CHANNEL_SURFACES[channel] ?? "workbench";
 }
 
 export function isAllowedNavigation(

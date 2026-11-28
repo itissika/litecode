@@ -1,14 +1,11 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
-import { DockviewReact } from "dockview-react";
 
-import { panelComponents, tabComponents } from "./config/registry";
-import { keyboardKeymap } from "./config/keymap";
-import { useDockviewConfig } from "./hooks/useDockviewConfig";
+import { ShellRail } from "./shell/ShellRail";
+import { WorkspaceStage } from "./shell/WorkspaceStage";
 import { TitleBar } from "./shell/TitleBar";
 import { StatusBar } from "../components/StatusBar";
-import { WelcomeWatermark } from "./watermark/WelcomeWatermark";
 import { FloatingDialog } from "./components/FloatingDialog";
-import { DOCKVIEW_CLASS, dockviewThemeForApp } from "../theme/dockview/adapter";
+import { dockviewThemeForApp } from "../theme/dockview/adapter";
 import {
   getTheme,
   setTheme,
@@ -21,7 +18,6 @@ import { AboutContent } from "./panels/AboutPanel";
 import { Logo } from "../components/Logo";
 import { foreignDropIntent, previewForeignDrop } from "../lib/externalDrop";
 import { installNativeViewOcclusion } from "../lib/nativeViewOcclusion";
-import { BrowserHeaderAction } from "./shell/BrowserHeaderAction";
 import "../lib/litecodeTerminal";
 
 function readSessionMode(): "local" | "remote" {
@@ -29,7 +25,6 @@ function readSessionMode(): "local" | "remote" {
 }
 
 export function AppShellDockview() {
-  const { onReady, onWillDrop, getTabContextMenuItems } = useDockviewConfig();
   const [dialogVisible, setDialogVisible] = useState(false);
   const [aboutReplay, setAboutReplay] = useState(0);
   const [sessionMode, setSessionMode] = useState<"local" | "remote">(
@@ -101,20 +96,12 @@ export function AppShellDockview() {
             if (intent === "preview") void previewForeignDrop(event.dataTransfer);
           }}
         >
-          <DockviewReact
-            components={panelComponents}
-            tabComponents={tabComponents}
-            watermarkComponent={WelcomeWatermark}
-            onReady={onReady}
-            className={DOCKVIEW_CLASS}
-            theme={dockviewTheme}
-            keyboardNavigation={{ keymap: keyboardKeymap }}
-            onWillDrop={onWillDrop}
-            getTabContextMenuItems={getTabContextMenuItems}
-            rightHeaderActionsComponent={BrowserHeaderAction}
-            getTabGroupChipContextMenuItems={() => ["rename", "colorPicker"]}
-            defaultRenderer="always"
-          />
+          <div className="flex h-full min-h-0 w-full">
+            <ShellRail />
+            <div className="relative flex-1 min-w-0 h-full">
+              <WorkspaceStage theme={dockviewTheme} />
+            </div>
+          </div>
         </div>
 
         <StatusBar sessionMode={sessionMode} />

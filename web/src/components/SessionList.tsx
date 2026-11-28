@@ -82,7 +82,15 @@ function SectionHeader({
   );
 }
 
-export function SessionList() {
+/**
+ * `embedded` 用于工作区行内联渲染：只保留列表本体与状态提示，
+ * 顶部的 New / Bot / 用量入口归工作区文件夹行所有。
+ */
+export function SessionList({
+  embedded = false,
+}: {
+  embedded?: boolean;
+} = {}) {
   const sessions = useSessionStore((s) => s.sessions);
   const folders = useSessionStore((s) => s.folders);
   const bots = useBotStore((s) => s.bots);
@@ -756,66 +764,86 @@ export function SessionList() {
     );
   };
 
+  const listStatus = (
+    <>
+      {error && connState === "connected" && (
+        <button
+          type="button"
+          onClick={() => listSessions()}
+          className={`btn-ghost text-(--_dk-ix-danger-fg)`}
+          title={error}
+        >
+          {i18n.t("common.retry")}
+        </button>
+      )}
+      {(loading || connecting) && (
+        <span
+          className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent"
+          title={
+            connecting
+              ? i18n.t("common.connecting")
+              : i18n.t("session.loadingSessions")
+          }
+        />
+      )}
+    </>
+  );
+
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center justify-between px-3 py-2">
-        <div className="flex items-center gap-1">
-          <button type="button" onClick={newSession} className="btn-ghost btn-sm">
-            {i18n.t("common.new")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setBotDialog({ kind: "create" })}
-            aria-label={i18n.t("bot.new")}
-            title={i18n.t("bot.new")}
-            className="flex h-6 w-6 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
-          >
-            <Robot size={13} />
-          </button>
-        </div>
-        <div className="flex min-w-0 items-center gap-2">
-          {error && connState === "connected" && (
+      {embedded ? (
+        (error && connState === "connected") ||
+        loading ||
+        connecting ? (
+          <div className="flex items-center justify-end gap-2 px-3 pt-1">
+            {listStatus}
+          </div>
+        ) : null
+      ) : (
+        <div className="flex items-center justify-between px-3 py-2">
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => listSessions()}
-              className={`btn-ghost text-(--_dk-ix-danger-fg)`}
-              title={error}
+              onClick={newSession}
+              className="btn-ghost btn-sm"
             >
-              {i18n.t("common.retry")}
+              {i18n.t("common.new")}
             </button>
-          )}
-          {(loading || connecting) && (
-            <span
-              className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent"
-              title={
-                connecting
-                  ? i18n.t("common.connecting")
-                  : i18n.t("session.loadingSessions")
-              }
-            />
-          )}
-          {/* Workspace spend sits at the far right, where a quiet read-out
-              belongs. Same popover shell as the per-session ctx ring, so the two
-              usage surfaces read as one idea. Reads only on open. */}
-          <Popover
-            width="auto"
-            trigger={({ open, toggle: togglePopover }) => (
-              <button
-                type="button"
-                onClick={togglePopover}
-                aria-expanded={open}
-                aria-label={i18n.t("session.workspaceUsage")}
-                title={i18n.t("session.workspaceUsage")}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
-              >
-                <Info size={13} />
-              </button>
-            )}
-          >
-            <WorkspaceUsage />
-          </Popover>
+            <button
+              type="button"
+              onClick={() => setBotDialog({ kind: "create" })}
+              aria-label={i18n.t("bot.new")}
+              title={i18n.t("bot.new")}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
+            >
+              <Robot size={13} />
+            </button>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            {listStatus}
+            {/* Workspace spend sits at the far right, where a quiet read-out
+                belongs. Same popover shell as the per-session ctx ring, so the two
+                usage surfaces read as one idea. Reads only on open. */}
+            <Popover
+              width="auto"
+              trigger={({ open, toggle: togglePopover }) => (
+                <button
+                  type="button"
+                  onClick={togglePopover}
+                  aria-expanded={open}
+                  aria-label={i18n.t("session.workspaceUsage")}
+                  title={i18n.t("session.workspaceUsage")}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
+                >
+                  <Info size={13} />
+                </button>
+              )}
+            >
+              <WorkspaceUsage />
+            </Popover>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="flex-1 overflow-y-auto">
         {botsError && bots.length === 0 && (
