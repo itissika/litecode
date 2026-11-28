@@ -406,6 +406,69 @@ impl Env {
     }
 }
 
+// ── 0. Index residency LRU: cooling evicts, unmount forgets, broker lives ──
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_index_lru_cooling_and_broker_survives_unmount() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("litecode.db");
+    seed_global_db(&db_path);
+
+    let turn_guards = Arc::new(TurnGuardRegistry::new());
+    let engine_manager = Arc::new(EngineManager::new());
+    let mut writer = SettingsWriter::with_registry(db_path.clone(), Arc::clone(&turn_guards));
+    writer.set_engine_manager(Arc::clone(&engine_manager));
+    let daemon = DaemonState::new(
+        engine_manager,
+        Arc::new(writer),
+        Arc::clone(&turn_guards),
+        None,
+        db_path,
+        None,
+        true,
+    );
+    daemon.set_index_lru_max_for_test(1);
+
+    let (root_a, _) = make_workspace(dir.path(), "ws_lru_a");
+    let (root_b, _) = make_workspace(dir.path(), "ws_lru_b");
+    let id_a = daemon
+        .mount_workspace(root_a, None)
+        .expect("mount a")
+        .workspace_id()
+        .to_string();
+    let id_b = daemon
+        .mount_workspace(root_b, None)
+        .expect("mount b")
+        .workspace_id()
+        .to_string();
+    assert_eq!(daemon.mounted_count(), 2);
+    // Both workspaces share one daemon-wide broker.
+    assert!(daemon.engine_manager.embed_broker().is_some());
+
+    daemon.touch_workspace_index(&id_a);
+    assert!(daemon.hot_index_workspaces().contains(&id_a));
+    daemon.touch_workspace_index(&id_b);
+    daemon.cool_lru_workspaces(&id_b);
+
+    let hot = daemon.hot_index_workspaces();
+    assert!(!hot.contains(&id_a), "LRU evicts A, hot = {hot:?}");
+    assert!(hot.contains(&id_b), "B stays hot, hot = {hot:?}");
+
+    let removed = daemon
+        .unmount_workspace(&id_a, false)
+        .await
+        .expect("unmount a");
+    assert!(removed, "A unmounted");
+    let hot = daemon.hot_index_workspaces();
+    assert!(!hot.contains(&id_a), "unmount forgets A, hot = {hot:?}");
+    assert!(
+        daemon.engine_manager.embed_broker().is_some(),
+        "broker survives an unmount"
+    );
+    assert!(daemon.get_mounted(&id_b).is_some(), "B stays mounted");
+    assert_eq!(daemon.mounted_count(), 1);
+}
+
 // ── 1. HTTP routing + isolation ─────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

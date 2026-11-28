@@ -130,6 +130,10 @@ pub struct CodeSearchEngine {
     flusher_handle: Mutex<Option<JoinHandle<()>>>,
     /// Last ping-reported inference device (`cuda-ort` / `cpu-ort` / `hash`).
     embed_device: Mutex<String>,
+    /// Shared embed broker endpoint exported by the daemon (addr, token).
+    embed_endpoint: Mutex<Option<(String, String)>>,
+    /// Daemon LRU touch hook: fired on search / warm / session search.
+    on_activity: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     /// Test-only gate preserving `hold_client_for_test` semantics without
     /// bringing back a coarse IPC mutex.
     #[cfg(test)]
@@ -149,6 +153,8 @@ impl CodeSearchEngine {
             flusher_started: AtomicBool::new(false),
             flusher_handle: Mutex::new(None),
             embed_device: Mutex::new(String::new()),
+            embed_endpoint: Mutex::new(None),
+            on_activity: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             search_test_gate: Mutex::new(()),
         }
@@ -233,6 +239,34 @@ impl CodeSearchEngine {
     pub fn set_workspace(&self, root: PathBuf) {
         if let Ok(mut guard) = self.workspace_root.write() {
             *guard = Some(crate::config::path::canon_abs_lossy(&root));
+        }
+    }
+
+    /// Broker endpoint handed to the next spawned `code-search-worker`.
+    pub fn set_embed_endpoint(&self, addr: String, token: String) {
+        if let Ok(mut guard) = self.embed_endpoint.lock() {
+            *guard = Some((addr, token));
+        }
+    }
+
+    fn embed_endpoint(&self) -> Option<(String, String)> {
+        self.embed_endpoint.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Daemon installs the index-LRU touch hook here (O(1) per call).
+    pub fn set_activity_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.on_activity.lock() {
+            *guard = Some(hook);
+        }
+    }
+
+    fn touch_activity(&self) {
+        let hook = match self.on_activity.lock() {
+            Ok(guard) => guard.as_ref().cloned(),
+            Err(poisoned) => poisoned.into_inner().as_ref().cloned(),
+        };
+        if let Some(hook) = hook {
+            hook();
         }
     }
 
@@ -352,6 +386,7 @@ impl CodeSearchEngine {
             return Err(LitecodeError::ToolExecution(SEARCH_CANCELLED.into()));
         }
 
+        self.touch_activity();
         let Some(client) = self.live_client() else {
             self.notify_worker_failed();
             return Err(LitecodeError::ToolExecution(WORKER_NOT_RUNNING.into()));
@@ -393,6 +428,7 @@ impl CodeSearchEngine {
                 "code_search engine not warmed".into(),
             ));
         };
+        self.touch_activity();
         match client.session_search(query, top_k, session_id) {
             Ok(hits) => Ok(hits),
             Err(e) => {
@@ -454,6 +490,14 @@ impl CodeSearchEngine {
                 Err(e)
             }
         }
+    }
+
+    /// L2 IndexCold via the worker maint lane; worker stays Warm.
+    pub fn cool_index(&self) -> Result<bool> {
+        let Some(client) = self.live_client() else {
+            return Ok(false);
+        };
+        client.cool()
     }
 
     /// Non-blocking, coalesced forward of workspace FS events to the worker.
@@ -581,6 +625,7 @@ fn run_dirty_flusher(
 impl CodeSearchEngine {
     pub fn warmup(&self) -> Result<()> {
         let epoch = self.warmup_epoch.load(Ordering::SeqCst);
+        self.touch_activity();
 
         let root = self
             .workspace_root
@@ -709,11 +754,12 @@ impl CodeSearchEngine {
         epoch: u64,
     ) -> Result<Option<CodeSearchWorkerClient>> {
         let mut force_cpu_ort = false;
+        let embed = self.embed_endpoint();
         loop {
             let client = if force_cpu_ort {
-                CodeSearchWorkerClient::spawn_cpu_ort()?
+                CodeSearchWorkerClient::spawn_cpu_ort(embed.clone())?
             } else {
-                CodeSearchWorkerClient::spawn()?
+                CodeSearchWorkerClient::spawn(embed.clone())?
             };
             self.set_worker_os_pid(client.pid());
             if !self.warmup_still_valid(epoch) {

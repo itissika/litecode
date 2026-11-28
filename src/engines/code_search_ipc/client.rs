@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::protocol::{
-    InitializeParams, JsonRpcRequest, JsonRpcResponse, NotifyFsChangesParams, PingResult,
-    RefreshParams, RefreshResult, RefreshScope, SearchParams, SearchResult, SessionSearchParams,
-    SessionSearchResult, SetSessionDbParams,
+    CoolResult, InitializeParams, JsonRpcRequest, JsonRpcResponse, METHOD_COOL,
+    NotifyFsChangesParams, PingResult, RefreshParams, RefreshResult, RefreshScope, SearchParams,
+    SearchResult, SessionSearchParams, SessionSearchResult, SetSessionDbParams,
 };
 use crate::engines::code_search::SearchHit;
 use crate::engines::code_search_engine::SEARCH_CANCELLED;
@@ -75,7 +75,11 @@ fn fire_exit(alive: &AtomicBool, on_exit: &Mutex<Option<ExitCallback>>) {
     }
 }
 
-fn spawn_exe(exe: &Path, force_cpu_ort: bool) -> Result<CodeSearchWorkerClient> {
+fn spawn_exe(
+    exe: &Path,
+    force_cpu_ort: bool,
+    embed: Option<(String, String)>,
+) -> Result<CodeSearchWorkerClient> {
     let mut cmd = Command::new(exe);
     cmd.arg("code-search-worker")
         .stdin(Stdio::piped())
@@ -83,6 +87,11 @@ fn spawn_exe(exe: &Path, force_cpu_ort: bool) -> Result<CodeSearchWorkerClient> 
         .stderr(Stdio::null());
     if force_cpu_ort {
         cmd.env("LITECODE_ORT_FORCE_CPU", "1");
+    }
+    // Thin worker: the shared broker replaces any local ORT session.
+    if let Some((addr, token)) = embed {
+        cmd.env(crate::engines::embed_service::ENV_EMBED_ADDR, addr);
+        cmd.env(crate::engines::embed_service::ENV_EMBED_TOKEN, token);
     }
     let mut child = cmd.spawn().map_err(|e| {
         LitecodeError::ToolExecution(format!(
@@ -184,13 +193,13 @@ fn spawn_exe(exe: &Path, force_cpu_ort: bool) -> Result<CodeSearchWorkerClient> 
 }
 
 impl CodeSearchWorkerClient {
-    pub fn spawn() -> Result<Self> {
-        spawn_exe(&self_worker_binary()?, false)
+    pub fn spawn(embed: Option<(String, String)>) -> Result<Self> {
+        spawn_exe(&self_worker_binary()?, false, embed)
     }
 
     /// Second-chance spawn: skip CUDA EP so a native abort cannot repeat.
-    pub fn spawn_cpu_ort() -> Result<Self> {
-        spawn_exe(&self_worker_binary()?, true)
+    pub fn spawn_cpu_ort(embed: Option<(String, String)>) -> Result<Self> {
+        spawn_exe(&self_worker_binary()?, true, embed)
     }
 
     pub fn set_on_exit(&self, handler: ExitCallback) {
@@ -398,6 +407,13 @@ impl CodeSearchWorkerClient {
         let result = self.request("refresh", params)?;
         let parsed: RefreshResult = serde_json::from_value(result)?;
         Ok(parsed)
+    }
+
+    /// L2 IndexCold on the maint lane; worker stays Warm, disk untouched.
+    pub fn cool(&self) -> Result<bool> {
+        let result = self.request(METHOD_COOL, serde_json::json!({}))?;
+        let parsed: CoolResult = serde_json::from_value(result)?;
+        Ok(parsed.cooled)
     }
 
     /// Forward workspace FS changes and wait for the worker notify lane to persist `queue.json`.

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -36,6 +37,83 @@ pub struct WorkspaceListEntry {
     pub sort_index: i64,
     pub mounted: bool,
     pub active_turns: bool,
+}
+
+/// Hot-index LRU: `workspace_id -> last touch`, cap from env (default 2).
+struct IndexResidency {
+    cap: std::sync::atomic::AtomicUsize,
+    hot: Mutex<HashMap<String, Instant>>,
+}
+
+impl IndexResidency {
+    fn new() -> Self {
+        Self {
+            cap: std::sync::atomic::AtomicUsize::new(index_lru_max()),
+            hot: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Test hook: residency cap without touching process-global env.
+    fn set_cap(&self, cap: usize) {
+        self.cap.store(cap.max(1), Ordering::Release);
+    }
+
+    fn cap(&self) -> usize {
+        self.cap.load(Ordering::Acquire)
+    }
+
+    fn hot_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+        self.hot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn touch(&self, workspace_id: &str) {
+        self.hot_map()
+            .insert(workspace_id.to_string(), Instant::now());
+    }
+
+    fn forget(&self, workspace_id: &str) {
+        self.hot_map().remove(workspace_id);
+    }
+
+    /// Promote `keep`; return ids over the cap, oldest first, never `keep`.
+    fn overflow(&self, keep: &str) -> Vec<String> {
+        self.touch(keep);
+        let mut hot = self.hot_map();
+        let cap = self.cap();
+        if hot.len() <= cap {
+            return Vec::new();
+        }
+        let mut ordered: Vec<(String, Instant)> =
+            hot.iter().map(|(id, at)| (id.clone(), *at)).collect();
+        ordered.sort_by_key(|(_, at)| *at);
+        let excess = ordered.len() - cap;
+        let mut victims = Vec::new();
+        for (id, _) in ordered {
+            if victims.len() >= excess {
+                break;
+            }
+            if id == keep {
+                continue;
+            }
+            hot.remove(&id);
+            victims.push(id);
+        }
+        victims
+    }
+
+    fn ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.hot_map().keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+}
+
+fn index_lru_max() -> usize {
+    std::env::var("LITECODE_INDEX_LRU_MAX")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or(2)
+        .max(1)
 }
 
 /// One mounted workspace: the instance plus the tasks that exist only while it
@@ -116,6 +194,7 @@ pub struct DaemonState {
     /// Agent the next mounted workspace starts from.
     pub default_agent: String,
     instances: Arc<RwLock<HashMap<String, Arc<MountedWorkspace>>>>,
+    index_residency: Arc<IndexResidency>,
     lifecycle_tx: broadcast::Sender<DaemonWorkspaceEvent>,
 }
 
@@ -140,6 +219,7 @@ impl DaemonState {
             daemon_mode,
             default_agent: "default".to_string(),
             instances: Arc::new(RwLock::new(HashMap::new())),
+            index_residency: Arc::new(IndexResidency::new()),
             lifecycle_tx,
         }
     }
@@ -157,10 +237,32 @@ impl DaemonState {
             daemon_mode: false,
             default_agent: "default".to_string(),
             instances: Arc::new(RwLock::new(HashMap::new())),
+            index_residency: Arc::new(IndexResidency::new()),
             lifecycle_tx: broadcast::channel(256).0,
         };
+        // Same residency wiring as a daemon mount: one hook, one broker.
+        daemon.wire_workspace_engines(&state.workspace_engines, &state.workspace_id);
         daemon.attach(state);
         daemon
+    }
+
+    /// Shared embed broker endpoint + index-LRU touch hook for one workspace.
+    fn wire_workspace_engines(
+        &self,
+        workspace_engines: &Arc<WorkspaceEngines>,
+        workspace_id: &str,
+    ) {
+        // Shared embed broker before reconcile: the worker inherits it at spawn.
+        if let Some(broker) = self.engine_manager.embed_broker() {
+            let (addr, token) = broker.endpoint();
+            workspace_engines.set_embed_endpoint(addr, token);
+        }
+        // LRU touch hook: any index activity promotes this workspace.
+        let daemon = self.clone();
+        let hot_id = workspace_id.to_string();
+        workspace_engines
+            .code_search()
+            .set_activity_hook(Arc::new(move || daemon.touch_workspace_index(&hot_id)));
     }
 
     pub fn get_mounted(&self, workspace_id: &str) -> Option<Arc<MountedWorkspace>> {
@@ -191,6 +293,60 @@ impl DaemonState {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .len()
+    }
+
+    /// Any index activity promotes a workspace and cools whatever fell out.
+    pub fn touch_workspace_index(&self, workspace_id: &str) {
+        let victims = self.index_residency.overflow(workspace_id);
+        if victims.is_empty() {
+            return;
+        }
+        let daemon = self.clone();
+        let run = move || daemon.cool_workspaces(victims);
+        match tokio::runtime::Handle::try_current() {
+            // Never block the query: cooling runs on a blocking task.
+            Ok(handle) => {
+                handle.spawn_blocking(run);
+            }
+            Err(_) => {
+                std::thread::spawn(run);
+            }
+        }
+    }
+
+    /// Deterministic form: cool every hot workspace except `keep`, return ids.
+    pub fn cool_lru_workspaces(&self, keep_workspace_id: &str) -> Vec<String> {
+        let victims = self.index_residency.overflow(keep_workspace_id);
+        self.cool_workspaces(victims.clone());
+        victims
+    }
+
+    /// Currently hot workspace ids (sorted, for deterministic tests).
+    pub fn hot_index_workspaces(&self) -> Vec<String> {
+        self.index_residency.ids()
+    }
+
+    /// Test hook: shrink the hot-index cap without touching global env.
+    pub fn set_index_lru_max_for_test(&self, cap: usize) {
+        self.index_residency.set_cap(cap);
+    }
+
+    /// L2 IndexCold only: workers stay `Warm`, disk artifacts untouched.
+    fn cool_workspaces(&self, victims: Vec<String>) {
+        for workspace_id in victims {
+            let Some(mounted) = self.get_mounted(&workspace_id) else {
+                self.index_residency.forget(&workspace_id);
+                continue;
+            };
+            match mounted.state.workspace_engines.cool_index() {
+                Ok(true) => tracing::info!(workspace_id = %workspace_id, "index cooled (lru)"),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(workspace_id = %workspace_id, error = %error, "index cool failed")
+                }
+            }
+            self.index_residency.forget(&workspace_id);
+        }
     }
 
     fn find_by_root(&self, root: &Path) -> Option<Arc<MountedWorkspace>> {
@@ -276,6 +432,7 @@ impl DaemonState {
 
         let resolved = ConfigManager::resolve(global, workspace_state.clone(), catalog);
         let workspace_engines = Arc::new(WorkspaceEngines::new());
+        self.wire_workspace_engines(&workspace_engines, &workspace_id);
         workspace_engines.reconcile(&resolved);
         workspace_engines.path_index().attach(&root);
         let turn_guard = self.turn_guards.for_workspace(&root);
@@ -354,6 +511,7 @@ impl DaemonState {
         if removed.is_none() {
             return Ok(false);
         }
+        self.index_residency.forget(workspace_id);
         mounted.abort_tasks();
         mounted.state.shutdown().await;
         if !self.turn_guards.remove_workspace(&mounted.state.workspace_root) {

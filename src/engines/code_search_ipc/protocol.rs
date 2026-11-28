@@ -5,6 +5,9 @@ use serde_json::Value;
 
 use crate::engines::code_search::SearchHit;
 
+/// Maintenance method: unload RAM indexes, worker stays Warm.
+pub const METHOD_COOL: &str = "cool";
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
@@ -150,6 +153,11 @@ pub struct RefreshParams {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RefreshResult {
     pub mode: RefreshMode,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CoolResult {
+    pub cooled: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

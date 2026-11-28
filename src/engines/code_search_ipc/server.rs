@@ -290,6 +290,18 @@ impl WorkerState {
         }
     }
 
+    /// L2 IndexCold: maint lane is serial, so refresh cannot overlap.
+    fn cool_index_now(&self) -> bool {
+        if !self.is_warmed() {
+            return false;
+        }
+        let guard = self.runtime.read().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(runtime) => runtime.cool_index_now(),
+            None => false,
+        }
+    }
+
     fn ping(&self) -> PingResult {
         let ready = self.is_warmed();
         let embed_device = if ready {
@@ -382,6 +394,9 @@ enum MaintJob {
     },
     ReconcileDisk {
         id: u64,
+    },
+    Cool {
+        id: Option<u64>,
     },
 }
 
@@ -611,6 +626,14 @@ fn run_maint_lane(
                         let _ = stdout_tx.send(JsonRpcResponse::ok(id, serde_json::json!({})));
                         state.maybe_cool_memory();
                     }
+                    MaintJob::Cool { id } => {
+                        let cooled = state.cool_index_now();
+                        let resp = JsonRpcResponse::ok(
+                            id.unwrap_or(0),
+                            serde_json::json!({ "cooled": cooled }),
+                        );
+                        send_reply(&stdout_tx, id, resp);
+                    }
                 }
             }
         }
@@ -794,6 +817,9 @@ pub fn run_worker_loop() -> Result<()> {
             },
             "warmup" => {
                 maint_queue.push(MaintJob::Warmup { id });
+            }
+            super::protocol::METHOD_COOL => {
+                maint_queue.push(MaintJob::Cool { id });
             }
             "refresh" => match serde_json::from_value::<RefreshParams>(req.params) {
                 Ok(p) => {

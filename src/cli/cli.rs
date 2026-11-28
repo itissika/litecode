@@ -72,6 +72,8 @@ struct Cli {
 enum Commands {
     #[command(hide = true, name = "code-search-worker")]
     CodeSearchWorker,
+    #[command(hide = true, name = "embed-worker")]
+    EmbedWorker,
     #[command(name = "list-sessions")]
     ListSessions,
     #[command(name = "resume")]
@@ -938,6 +940,10 @@ pub fn run() -> anyhow::Result<()> {
 
     if matches!(cli.command, Some(Commands::CodeSearchWorker)) {
         return crate::cli::code_search_worker::run();
+    }
+
+    if matches!(cli.command, Some(Commands::EmbedWorker)) {
+        return crate::cli::embed_worker::run();
     }
 
     if let Some(Commands::AppMcp {

@@ -6,6 +6,7 @@
 
 pub mod code_search;
 pub mod code_search_ipc;
+pub mod embed_service;
 pub mod path_index;
 pub mod progress;
 pub mod session_search;
@@ -346,6 +347,18 @@ impl WorkspaceEngines {
         if let Ok(mut guard) = self.session_reader.write() {
             *guard = Some(reader);
         }
+    }
+
+    /// Shared embed broker endpoint: handed to the worker at spawn.
+    pub fn set_embed_endpoint(&self, addr: String, token: String) {
+        self.code_search.set_embed_endpoint(addr, token);
+    }
+
+    /// L2 IndexCold for this workspace: RAM indexes dropped, disk kept warm.
+    pub fn cool_index(&self) -> anyhow::Result<bool> {
+        self.code_search
+            .cool_index()
+            .map_err(|e| anyhow::anyhow!("code_search cool failed: {e}"))
     }
 
     pub fn session_reader(&self) -> Option<SessionDataReader> {

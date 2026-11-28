@@ -100,6 +100,11 @@ pub fn run(
     let mut settings_writer = SettingsWriter::with_registry(global_db_path, Arc::clone(&turn_guards));
     let engine_manager = Arc::new(EngineManager::new());
     let workspace_engines = Arc::new(WorkspaceEngines::new());
+    // Shared embed broker first: the worker inherits it at spawn time.
+    if let Some(broker) = engine_manager.embed_broker() {
+        let (addr, token) = broker.endpoint();
+        workspace_engines.set_embed_endpoint(addr, token);
+    }
     settings_writer.set_engine_manager(Arc::clone(&engine_manager));
     let settings_writer = Arc::new(settings_writer);
 
