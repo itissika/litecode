@@ -85,11 +85,15 @@ import {
   NATIVE_VIEW_GET_SNAPSHOT_CHANNEL,
   NATIVE_VIEW_SET_OCCLUDED_CHANNEL,
   PICK_WORKSPACE_FOLDER_CHANNEL,
+  LIST_LOCAL_WORKSPACES_CHANNEL,
+  LIST_REMOTE_HISTORY_CHANNEL,
+  RECONNECT_REMOTE_CHANNEL,
   REMOTE_DISCONNECTED_CHANNEL,
   REMOTE_PROGRESS_CHANNEL,
   TRAY_STATUS_CHANNEL,
   TURN_NOTIFICATION_CLICK_CHANNEL,
   WORKSPACE_MOUNTED_CHANNEL,
+  type LocalWorkspaceSummary,
   type RemoteHistoryItem,
   type WorkspaceMountedEvent,
 } from "./bridge-contract";
@@ -443,6 +447,15 @@ async function loadHub(win: BrowserWindow): Promise<void> {
   await win.loadFile(filePath);
 }
 
+/** The workbench surface for `url`: the only one that may hold the daemon token. */
+function localTrustContext(url: string): IpcTrustContext {
+  return {
+    activeSurface: "workbench" as const,
+    hubFileUrl: pathToFileURL(hubPagePath()).toString(),
+    workbenchOrigin: exactHttpOrigin(url),
+  };
+}
+
 /** G5: loadURL may only reach http(s); refuse anything else. */
 async function safeLoadURL(win: BrowserWindow, url: string): Promise<void> {
   if (!isAllowedLoadUrl(url)) {
@@ -453,11 +466,7 @@ async function safeLoadURL(win: BrowserWindow, url: string): Promise<void> {
     throw new Error(`Refusing to load an untrusted workbench URL: ${url}`);
   }
   disposeBrowserHost();
-  trustContext = {
-    activeSurface: "workbench",
-    hubFileUrl: pathToFileURL(hubPagePath()).toString(),
-    workbenchOrigin,
-  };
+  trustContext = localTrustContext(url);
   await win.loadURL(url);
 }
 
@@ -1101,7 +1110,12 @@ function attachSidecarWatch(handle: SidecarHandle): void {
     );
     sidecar = null;
     syncDevUpstream(null);
-    if (sessionMode !== "local" || !currentWorkspace) {
+    // A local daemon exit says nothing about a healthy remote session.
+    if (sessionMode === "remote") {
+      console.error("[litecode] local daemon exited while a remote session is attached");
+      return;
+    }
+    if (!currentWorkspace) {
       emitRemoteDisconnected("Local sidecar crashed.");
       return;
     }
@@ -1506,11 +1520,18 @@ async function cancelRemoteSession(sessionId: string): Promise<void> {
   removeMaterializedKey(pending.keyDirectory);
 }
 
-async function reconnectRemote(targetId: string): Promise<{ ok: true; mode: "remote" }> {
+/** Resolve a saved SSH target, throwing before any teardown of a live one. */
+function requireRemoteTarget(targetId: string): { id: string; lastWorkspace: string } {
   const target = sshTargets?.get(String(targetId));
-  if (!target?.lastWorkspace) {
+  const lastWorkspace = target?.lastWorkspace;
+  if (!target || !lastWorkspace) {
     throw new Error(t("desktop.error.remoteNeverConnected"));
   }
+  return { id: target.id, lastWorkspace };
+}
+
+async function reconnectRemote(targetId: string): Promise<{ ok: true; mode: "remote" }> {
+  const target = requireRemoteTarget(targetId);
   return connectManagedSsh(target.id, target.lastWorkspace);
 }
 
@@ -1561,6 +1582,8 @@ async function loadLocalWorkbench(win: BrowserWindow, readyUrl: string): Promise
     current = "";
   }
   if (sameWorkbenchDocument(current, target)) {
+    // A reload keeps the document; re-arm the surface so the token stays local.
+    trustContext = localTrustContext(target);
     await reloadWorkbench(win);
     return;
   }
@@ -1648,9 +1671,12 @@ async function connectRemote(baseUrl: string, token: string): Promise<{ ok: true
   return sidecarLifecycle.run(async () => {
     cancelSidecarRestart();
     sidecarRecovery.reset();
-    await stopSidecar(sidecar);
-    sidecar = null;
-    syncDevUpstream(null);
+    // A live daemon keeps its turns running while we view a remote.
+    if (!sidecar?.isDaemon) {
+      await stopSidecar(sidecar);
+      sidecar = null;
+      syncDevUpstream(null);
+    }
     sessionMode = "remote";
     authToken = token;
     currentWorkspace = null;
@@ -1661,6 +1687,54 @@ async function connectRemote(baseUrl: string, token: string): Promise<{ ok: true
     }
     return { ok: true, mode: "remote" } as const;
   });
+}
+
+/** Drop the remote attach and keep a surviving local daemon handle. */
+async function detachManagedRemote(): Promise<SidecarHandle | null> {
+  await sidecarLifecycle.run(async () => {
+    cancelSidecarRestart();
+    sidecarRecovery.reset();
+    await stopManagedRemote();
+    sessionMode = "local";
+    currentWorkspace = null;
+    registry?.setWorkspace(null);
+  });
+  return sidecar?.isDaemon ? sidecar : null;
+}
+
+/** Local daemon roster for the rail; empty without a live local daemon. */
+async function listLocalWorkbenchSummaries(): Promise<LocalWorkspaceSummary[]> {
+  const handle = sidecar?.isDaemon ? sidecar : null;
+  if (!handle) return [];
+  const headers: Record<string, string> = handle.token
+    ? { authorization: `Bearer ${handle.token}` }
+    : {};
+  const res = await fetch(new URL("/api/workspaces", handle.readyUrl), { headers });
+  if (!res.ok) {
+    throw new Error(`Listing local workspaces failed (HTTP ${res.status})`);
+  }
+  const body = (await res.json()) as {
+    workspaces?: Array<{
+      workspace_id?: unknown;
+      root?: unknown;
+      display_name?: unknown;
+      mounted?: unknown;
+      active_turns?: unknown;
+    }>;
+  };
+  const rows = Array.isArray(body.workspaces) ? body.workspaces : [];
+  const summaries: LocalWorkspaceSummary[] = [];
+  for (const row of rows) {
+    if (typeof row.workspace_id !== "string" || typeof row.root !== "string") continue;
+    summaries.push({
+      workspaceId: row.workspace_id,
+      root: row.root,
+      displayName: typeof row.display_name === "string" ? row.display_name : "",
+      mounted: row.mounted === true,
+      activeTurns: row.active_turns === true,
+    });
+  }
+  return summaries;
 }
 
 async function connectSavedRemote(targetId: string): Promise<{ ok: true; mode: "remote" }> {
@@ -2031,7 +2105,8 @@ async function mountWorkspaceOnDaemon(
   root: string,
 ): Promise<{ workspaceId: string; displayName?: string }> {
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (authToken) headers.authorization = `Bearer ${authToken}`;
+  const token = handle.token || authToken;
+  if (token) headers.authorization = `Bearer ${token}`;
   const res = await fetch(new URL("/api/workspaces", handle.readyUrl), {
     method: "POST",
     headers,
@@ -2129,8 +2204,17 @@ function registerIpc(): void {
     return recents?.remove(String(workspacePath)) ?? [];
   });
 
-  handleTrusted("litecode:list-remote-history", "hub", (): RemoteHistoryItem[] =>
-    (sshTargets?.listConnected() ?? []).map(remoteHistoryItem),
+  handleTrusted(
+    LIST_REMOTE_HISTORY_CHANNEL,
+    allowedSurfaceForChannel(LIST_REMOTE_HISTORY_CHANNEL),
+    (): RemoteHistoryItem[] => (sshTargets?.listConnected() ?? []).map(remoteHistoryItem),
+  );
+
+  // Rail roster of local daemon workspaces; also readable on a remote origin.
+  handleTrusted(
+    LIST_LOCAL_WORKSPACES_CHANNEL,
+    allowedSurfaceForChannel(LIST_LOCAL_WORKSPACES_CHANNEL),
+    (): Promise<LocalWorkspaceSummary[]> => listLocalWorkbenchSummaries(),
   );
 
   handleTrusted("litecode:start-remote-session", "hub", async (_e, input: StartRemoteInput) => {
@@ -2164,10 +2248,16 @@ function registerIpc(): void {
     await cancelRemoteSession(String(sessionId ?? ""));
   });
 
-  handleTrusted("litecode:reconnect-remote", "hub", async (_e, targetId: string) => {
-    await stopManagedRemote();
-    return reconnectRemote(String(targetId ?? ""));
-  });
+  handleTrusted(
+    RECONNECT_REMOTE_CHANNEL,
+    allowedSurfaceForChannel(RECONNECT_REMOTE_CHANNEL),
+    async (_e, targetId: string) => {
+      // Resolve first: an unknown id must never kill a healthy remote.
+      const target = requireRemoteTarget(String(targetId ?? ""));
+      await stopManagedRemote();
+      return connectManagedSsh(target.id, target.lastWorkspace);
+    },
+  );
 
   handleTrusted("litecode:set-remote-history-pinned", "hub", (_e, id: string, pinned: boolean) => {
     sshTargets?.setPinned(String(id), Boolean(pinned));
@@ -2310,15 +2400,50 @@ function registerIpc(): void {
     },
   );
 
-  /** Leave remote and spawn a local sidecar for the given workspace. */
-  handleTrusted("litecode:return-to-local", "workbench", async (_e, workspacePath: string) => {
-    const target = normalizeWorkspace(String(workspacePath));
-    if (await InstanceRegistry.tryFocusWorkspace(target)) {
+  /** Leave remote for a local workspace; a live daemon is kept, not relaunched. */
+  handleTrusted("litecode:return-to-local", "workbench", async (_e, workspacePath: unknown) => {
+    const requested = typeof workspacePath === "string" ? workspacePath.trim() : "";
+    // Validate before recents or any session mutation; empty means "just reload".
+    const target = requested ? requireWorkspaceDirectory(requested) : "";
+    if (target && (await InstanceRegistry.tryFocusWorkspace(target))) {
       recordRecent(target);
       return { ok: true, focused: true, project: target };
     }
-    authToken = createToken();
-    return relaunchSidecar(target);
+    const daemon = await detachManagedRemote();
+    if (!daemon) {
+      authToken = createToken();
+      if (target) return relaunchSidecar(target);
+      sessionMode = "local";
+      currentWorkspace = null;
+      registry?.setWorkspace(null);
+      if (mainWindow && !mainWindow.isDestroyed()) await loadHub(mainWindow);
+      return { ok: true, project: "" };
+    }
+    // Mount before claiming local mode: a failure must not rewrite state.
+    const mounted = target ? await mountWorkspaceOnDaemon(daemon, target) : null;
+    if (target) {
+      currentWorkspace = target;
+      registry?.setWorkspace(target);
+      recordRecent(target);
+    }
+    sessionMode = "local";
+    // Drop the remote document's surface before the daemon token exists (P1-2).
+    if (trustContext) {
+      trustContext = { ...trustContext, activeSurface: "hub", workbenchOrigin: null };
+    }
+    authToken = daemon.token;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mounted) {
+        const mountedEvent: WorkspaceMountedEvent = {
+          workspaceId: mounted.workspaceId,
+          root: target,
+          ...(mounted.displayName ? { displayName: mounted.displayName } : {}),
+        };
+        mainWindow.webContents.send(WORKSPACE_MOUNTED_CHANNEL, mountedEvent);
+      }
+      await loadLocalWorkbench(mainWindow, daemon.readyUrl);
+    }
+    return { ok: true, mounted: mounted !== null, project: target };
   });
 
   handleTrusted("litecode:return-to-hub", "workbench", async () => {

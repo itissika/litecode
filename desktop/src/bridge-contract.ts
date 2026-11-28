@@ -44,6 +44,12 @@ export const APP_QUIT_CHANNEL = "litecode:app-quit";
 export const PICK_WORKSPACE_FOLDER_CHANNEL = "litecode:pick-workspace-folder";
 /** main -> renderer: a workspace was mounted on the shared daemon. */
 export const WORKSPACE_MOUNTED_CHANNEL = "litecode:workspace-mounted";
+/** renderer -> main: saved SSH hosts for the rail (hub and workbench). */
+export const LIST_REMOTE_HISTORY_CHANNEL = "litecode:list-remote-history";
+/** renderer -> main: reconnect a saved SSH host (hub and workbench). */
+export const RECONNECT_REMOTE_CHANNEL = "litecode:reconnect-remote";
+/** renderer -> main: local daemon roster, also readable while remote. */
+export const LIST_LOCAL_WORKSPACES_CHANNEL = "litecode:list-local-workspaces";
 
 export type TrayStatusEvent = { visible: boolean; closeToTray: boolean };
 
@@ -139,6 +145,24 @@ export type WorkspaceMountedEvent = {
   displayName?: string;
 };
 
+/** One row of the local daemon roster (`GET /api/workspaces`). */
+export type LocalWorkspaceSummary = {
+  workspaceId: string;
+  root: string;
+  displayName: string;
+  mounted: boolean;
+  /** Rust `WorkspaceListEntry.active_turns: bool` — never a count. */
+  activeTurns: boolean;
+};
+
+/** Shared shape for switching the window to a local workspace. */
+export type WorkspaceSwitchResult = {
+  ok: boolean;
+  focused?: boolean;
+  mounted?: boolean;
+  project: string;
+};
+
 export type RemoteHistoryItem = {
   id: string;
   label: string;
@@ -221,6 +245,8 @@ export type LitecodeDesktopBridge = {
   setRecentPinned(workspacePath: string, pinned: boolean): Promise<RecentWorkspace[]>;
   removeRecent(workspacePath: string): Promise<RecentWorkspace[]>;
   listRemoteHistory(): Promise<RemoteHistoryItem[]>;
+  /** Local daemon workspaces; `[]` when no local daemon is running. */
+  listLocalWorkspaces(): Promise<LocalWorkspaceSummary[]>;
   setRemoteHistoryPinned(id: string, pinned: boolean): Promise<void>;
   removeSshTarget(id: string): Promise<void>;
   startRemoteSession(
@@ -249,9 +275,9 @@ export type LitecodeDesktopBridge = {
   /** See TURN_NOTIFICATION_CLICK_CHANNEL. */
   onTurnNotificationClick(handler: (event: TurnNotificationClickEvent) => void): Unsubscribe;
   /** `mounted` = the shared daemon took the folder, no restart happened. */
-  openWorkspace(
-    workspacePath: string,
-  ): Promise<{ ok: boolean; focused?: boolean; mounted?: boolean; project: string }>;
+  openWorkspace(workspacePath: string): Promise<WorkspaceSwitchResult>;
+  /** Leave remote for a local workspace without restarting a live daemon. */
+  returnToLocal(workspacePath: string): Promise<WorkspaceSwitchResult>;
   returnToHub(): Promise<void>;
   getUiTheme(): UiTheme;
   setUiTheme(theme: UiTheme): Promise<void>;

@@ -11,7 +11,12 @@ import {
   workbenchPopoutDockId,
   type IpcTrustContext,
 } from "./ipc-trust";
-import { PICK_WORKSPACE_FOLDER_CHANNEL } from "./bridge-contract";
+import {
+  LIST_LOCAL_WORKSPACES_CHANNEL,
+  LIST_REMOTE_HISTORY_CHANNEL,
+  PICK_WORKSPACE_FOLDER_CHANNEL,
+  RECONNECT_REMOTE_CHANNEL,
+} from "./bridge-contract";
 
 const hubUrl = "file:///C:/Users/test/AppData/Roaming/Litecode/hub-index.html";
 
@@ -178,6 +183,74 @@ describe("folder picker channel surfaces", () => {
           popoutSender,
           context("workbench"),
           allowedSurfaceForChannel(channel),
+        ),
+      /popout/,
+    );
+  });
+});
+
+describe("remote rail channel surfaces", () => {
+  const channels = [
+    LIST_REMOTE_HISTORY_CHANNEL,
+    RECONNECT_REMOTE_CHANNEL,
+    LIST_LOCAL_WORKSPACES_CHANNEL,
+  ];
+
+  it("lifts the rail channels for hub and workbench", () => {
+    for (const channel of channels) {
+      assert.equal(allowedSurfaceForChannel(channel), "both");
+    }
+    assert.equal(allowedSurfaceForChannel("litecode:connect-remote"), "workbench");
+  });
+
+  it("keeps unlisted channels workbench-only", () => {
+    const workbench = sender("https://workbench.example/project");
+    assert.equal(allowedSurfaceForChannel("litecode:list-recents"), "workbench");
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: workbench, senderFrame: workbench.mainFrame },
+          workbench,
+          context("workbench"),
+          "hub",
+        ),
+      /hub surface required/,
+    );
+  });
+
+  it("accepts either surface and still denies popouts", () => {
+    const hubSender = sender(hubUrl);
+    assert.equal(
+      assertIpcSurface(
+        { sender: hubSender, senderFrame: hubSender.mainFrame },
+        hubSender,
+        context("hub"),
+        allowedSurfaceForChannel(LIST_REMOTE_HISTORY_CHANNEL),
+      ),
+      "hub",
+    );
+
+    const workbenchSender = sender("https://workbench.example/project");
+    assert.equal(
+      assertIpcSurface(
+        { sender: workbenchSender, senderFrame: workbenchSender.mainFrame },
+        workbenchSender,
+        context("workbench"),
+        allowedSurfaceForChannel(RECONNECT_REMOTE_CHANNEL),
+      ),
+      "workbench",
+    );
+
+    const popout = sender(
+      "https://workbench.example/popout.html?dock=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: popout, senderFrame: popout.mainFrame },
+          popout,
+          context("workbench"),
+          allowedSurfaceForChannel(LIST_LOCAL_WORKSPACES_CHANNEL),
         ),
       /popout/,
     );

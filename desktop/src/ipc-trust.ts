@@ -1,4 +1,9 @@
-import { PICK_WORKSPACE_FOLDER_CHANNEL } from "./bridge-contract";
+import {
+  LIST_LOCAL_WORKSPACES_CHANNEL,
+  LIST_REMOTE_HISTORY_CHANNEL,
+  PICK_WORKSPACE_FOLDER_CHANNEL,
+  RECONNECT_REMOTE_CHANNEL,
+} from "./bridge-contract";
 import { isAllowedExternalUrl } from "./url-policy";
 
 export type IpcSurface = "hub" | "workbench";
@@ -96,6 +101,11 @@ export function assertIpcSurface(
 const CHANNEL_SURFACES: Record<string, AllowedSurface> = {
   // Adding a workspace starts at the hub, editing at the workbench.
   [PICK_WORKSPACE_FOLDER_CHANNEL]: "both",
+  // The rail lists/connects remotes from either surface.
+  [LIST_REMOTE_HISTORY_CHANNEL]: "both",
+  [RECONNECT_REMOTE_CHANNEL]: "both",
+  // Local roster stays readable while the window follows a remote origin.
+  [LIST_LOCAL_WORKSPACES_CHANNEL]: "both",
 };
 
 /** Surfaces a channel may be called from; unknown = `workbench` only. */
