@@ -1,10 +1,9 @@
-//! Process-level workspace contract: one serve process = one workspace for life.
+﻿//! Process-level workspace contract: one serve process = one workspace for life.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use litecode::client_protocol::observer::NoopObserver;
-use litecode::config::workspace::clear_runtime_paths;
 use litecode::config::{
     TurnGuard, WorkspacePaths, WorkspaceState, init_workspace, load_workspace_state,
 };
@@ -100,7 +99,7 @@ async fn spawn_test_server(state: ServeState, web_dist: PathBuf) -> std::net::So
 }
 
 #[test]
-fn load_workspace_state_sets_runtime_paths_without_chdir() {
+fn load_workspace_state_binds_explicit_paths_without_chdir() {
     let _guard = CONTRACT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let prev = std::env::current_dir().expect("prev cwd");
     let dir = tempfile::tempdir().unwrap();
@@ -115,17 +114,12 @@ fn load_workspace_state_sets_runtime_paths_without_chdir() {
         prev.canonicalize().unwrap(),
         "load_workspace_state must not chdir the process"
     );
-    // RUNTIME_PATHS is explicitly initialized: consumers resolve the workspace
-    // through active_paths() even though the process cwd is elsewhere.
-    let active = litecode::config::workspace::active_paths();
-    assert!(
-        active.plan_dir.starts_with(&state.workspace_root)
-            || state.workspace_root.starts_with(&active.plan_dir),
-        "active_paths must point into the loaded workspace, got {:?} vs root {:?}",
-        active.plan_dir,
-        state.workspace_root
-    );
     assert_eq!(state.workspace_root.canonicalize().unwrap(), root);
+    // Workspace paths are explicit on the returned state, never thread-local.
+    assert_eq!(
+        state.paths.sessions_db.parent().and_then(|p| p.parent()),
+        Some(state.workspace_root.as_path())
+    );
     assert!(
         !state.workspace_id.is_empty(),
         "load_workspace_state must bind a stable workspace_id"
@@ -134,7 +128,6 @@ fn load_workspace_state_sets_runtime_paths_without_chdir() {
         litecode::config::peek_workspace_id(&state.workspace_root).as_deref(),
         Some(state.workspace_id.as_str())
     );
-    litecode::config::workspace::clear_runtime_paths();
     let _ = std::env::set_current_dir(prev);
 }
 
@@ -211,7 +204,6 @@ fn agent_runtime_cwd_uses_resolved_workspace_not_process_cwd() {
     let workspace_engines = WorkspaceEngines::new();
     let ide = IdeBaseHandle::open(&expected, Arc::new(workspace_engines.clone())).expect("ide");
 
-    clear_runtime_paths();
     std::env::set_current_dir(decoy_dir.path()).expect("chdir decoy");
 
     let result = {

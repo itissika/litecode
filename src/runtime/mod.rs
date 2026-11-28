@@ -27,7 +27,6 @@ use tokio::sync::mpsc;
 
 use crate::agent::{AgentDeps, TurnOutcome};
 use crate::apps::AppService;
-use crate::config::workspace::set_runtime_paths;
 use crate::config::{AgentConfig, ConfigManager, ResolvedConfig, WorkspaceState, log_filter};
 use crate::context_pipeline::{Context, build_context};
 use crate::context_pipeline::{ContextPipeline, ProviderPromptBaseline};
@@ -71,8 +70,12 @@ pub struct RuntimeHandle {
     /// Process-level subagent workers (launch / wait / stop).
     pub subagent_hub: Arc<crate::tools::subagent::SubagentHub>,
     global_db_path: PathBuf,
-    settings_revision: Arc<AtomicU64>,
-    loaded_revision: Arc<AtomicU64>,
+    /// Global write-domain cursor (`global_db` commits).
+    global_revision: Arc<AtomicU64>,
+    loaded_global_revision: Arc<AtomicU64>,
+    /// Workspace write-domain cursor (`<ws>/.litecode` commits).
+    workspace_revision: Arc<AtomicU64>,
+    loaded_workspace_revision: Arc<AtomicU64>,
     /// Bot product layer; absent in CLI-only runtimes and tests.
     bots: Arc<OnceLock<Arc<crate::bot::BotService>>>,
     /// Test-only: when set, `build_runtime` uses this provider instead of registry resolution.
@@ -92,7 +95,6 @@ impl RuntimeHandle {
         settings_revision: Arc<AtomicU64>,
         global_db_path: impl Into<PathBuf>,
     ) -> Self {
-        set_runtime_paths(workspace.paths.clone());
         let loaded = settings_revision.load(Ordering::Acquire);
         let desired_primary_agent = agent_name.clone();
         Self {
@@ -108,11 +110,24 @@ impl RuntimeHandle {
             mcp_pool: Arc::new(McpConnectionPool::new()),
             subagent_hub: Arc::new(crate::tools::subagent::SubagentHub::new()),
             global_db_path: global_db_path.into(),
-            settings_revision,
-            loaded_revision: Arc::new(AtomicU64::new(loaded)),
+            // A runtime built without an explicit workspace cursor tracks both
+            // domains through the handle it was given (CLI / embedded callers).
+            workspace_revision: Arc::clone(&settings_revision),
+            global_revision: settings_revision,
+            loaded_global_revision: Arc::new(AtomicU64::new(loaded)),
+            loaded_workspace_revision: Arc::new(AtomicU64::new(loaded)),
             bots: Arc::new(OnceLock::new()),
             test_llm_override: None,
         }
+    }
+
+    /// Bind this runtime to one workspace's write cursor (serve path).
+    /// Both cursors then advance independently. The loaded workspace cursor
+    /// starts at zero so a commit landing before the binding is never skipped.
+    pub fn with_workspace_revision(mut self, handle: Arc<AtomicU64>) -> Self {
+        self.workspace_revision = handle;
+        self.loaded_workspace_revision = Arc::new(AtomicU64::new(0));
+        self
     }
 
     #[doc(hidden)]
@@ -142,53 +157,95 @@ impl RuntimeHandle {
     }
 
     pub fn settings_revision(&self) -> u64 {
-        self.settings_revision.load(Ordering::Acquire)
+        self.global_revision.load(Ordering::Acquire)
     }
 
-    /// Reload named settings slices when the writer generation advanced.
-    /// Engine reconcile runs only when `docs` contains `engines`.
+    /// Apply one commit to both domains, each gated by its own cursor.
     pub fn apply(&mut self, docs: &[crate::config::DocId]) -> Result<()> {
-        let current = self.settings_revision.load(Ordering::Acquire);
-        let loaded = self.loaded_revision.load(Ordering::Acquire);
+        self.apply_global(docs)?;
+        self.apply_workspace(docs)
+    }
+
+    /// Global domain: reload only when the global cursor advanced.
+    /// Engine reconcile is a workspace action and never runs here.
+    pub fn apply_global(&mut self, docs: &[crate::config::DocId]) -> Result<()> {
+        let plan = crate::config::DocId::apply_plan(docs);
+        let log_dirty = docs.contains(&crate::config::DocId::Log);
+        // No global-domain doc in this commit: keep the global cursor dirty for
+        // the next real global sync instead of clearing it blind.
+        if !plan.reload_global && !log_dirty {
+            return Ok(());
+        }
+        let current = self.global_revision.load(Ordering::Acquire);
+        let loaded = self.loaded_global_revision.load(Ordering::Acquire);
         if current <= loaded {
             return Ok(());
         }
-        let plan = crate::config::DocId::apply_plan(docs);
-        if plan.reload_global || plan.reload_workspace {
-            let global = if plan.reload_global {
-                let global = ConfigManager::load_global_from(&self.global_db_path)?;
-                ConfigManager::validate(&global)?;
-                global
-            } else {
-                self.resolved.global().clone()
-            };
-            let workspace = if plan.reload_workspace {
-                crate::config::workspace::workspace_with_disk_readiness(&self.workspace)
-            } else {
-                self.workspace.clone()
-            };
+        if plan.reload_global {
+            let global = ConfigManager::load_global_from(&self.global_db_path)?;
+            ConfigManager::validate(&global)?;
             let catalog = crate::provider_catalog::shared_for_db(&self.global_db_path)?;
-            self.resolved = ConfigManager::resolve(global, workspace.clone(), catalog);
-            self.workspace = workspace;
+            self.resolved = ConfigManager::resolve(global, self.workspace.clone(), catalog);
         }
-        if docs.contains(&crate::config::DocId::Log) {
+        if log_dirty {
             log_filter::reload_from_path(&self.global_db_path);
+        }
+        self.ensure_valid_desired_primary();
+        self.loaded_global_revision.store(current, Ordering::Release);
+        Ok(())
+    }
+
+    /// Workspace domain: reread `<ws>/.litecode` only when this workspace's
+    /// cursor advanced; the committed global settings are reused as-is.
+    pub fn apply_workspace(&mut self, docs: &[crate::config::DocId]) -> Result<()> {
+        let plan = crate::config::DocId::apply_plan(docs);
+        // No workspace-domain doc in this commit: keep the workspace cursor
+        // dirty for the next real workspace sync.
+        if !plan.reload_workspace && !plan.reconcile_engines {
+            return Ok(());
+        }
+        let current = self.workspace_revision.load(Ordering::Acquire);
+        let loaded = self.loaded_workspace_revision.load(Ordering::Acquire);
+        if current <= loaded {
+            return Ok(());
+        }
+        if plan.reload_workspace {
+            let workspace = crate::config::workspace::workspace_with_disk_readiness(&self.workspace);
+            let catalog = crate::provider_catalog::shared_for_db(&self.global_db_path)?;
+            self.resolved = ConfigManager::resolve(
+                self.resolved.global().clone(),
+                workspace.clone(),
+                catalog,
+            );
+            self.workspace = workspace;
         }
         if plan.reconcile_engines {
             self.engine_manager.reconcile(&self.resolved);
             self.workspace_engines.reconcile(&self.resolved);
         }
         self.ensure_valid_desired_primary();
-        self.loaded_revision.store(current, Ordering::Release);
+        self.loaded_workspace_revision.store(current, Ordering::Release);
         Ok(())
     }
 
-    /// Reload every persist slice except engines (used when the caller only knows generation moved).
+    /// Turn-boundary catch-up (S1): reload exactly the domains that went dirty.
+    /// Engines never reconcile here; a turn start is not an engine event.
     pub fn apply_non_engine(&mut self) -> Result<()> {
+        let global_dirty = self.global_revision.load(Ordering::Acquire)
+            > self.loaded_global_revision.load(Ordering::Acquire);
+        let workspace_dirty = self.workspace_revision.load(Ordering::Acquire)
+            > self.loaded_workspace_revision.load(Ordering::Acquire);
+        if !global_dirty && !workspace_dirty {
+            return Ok(());
+        }
         let docs: Vec<crate::config::DocId> = crate::config::DocId::ALL
             .iter()
             .copied()
-            .filter(|d| *d != crate::config::DocId::Engines)
+            .filter(|doc| {
+                (global_dirty && doc.reloads_global())
+                    || (workspace_dirty && doc.reloads_workspace())
+            })
+            .filter(|doc| *doc != crate::config::DocId::Engines)
             .collect();
         self.apply(&docs)
     }
@@ -305,10 +362,12 @@ impl Clone for RuntimeHandle {
             mcp_pool: Arc::clone(&self.mcp_pool),
             subagent_hub: Arc::clone(&self.subagent_hub),
             global_db_path: self.global_db_path.clone(),
-            settings_revision: Arc::clone(&self.settings_revision),
-            // Per-clone: each clone re-reads the global DB on its first apply
-            // so it never serves a stale `resolved` snapshot.
-            loaded_revision: Arc::new(AtomicU64::new(0)),
+            global_revision: Arc::clone(&self.global_revision),
+            workspace_revision: Arc::clone(&self.workspace_revision),
+            // Per-clone: each clone re-reads both domains on its first apply so
+            // it never serves a stale snapshot.
+            loaded_global_revision: Arc::new(AtomicU64::new(0)),
+            loaded_workspace_revision: Arc::new(AtomicU64::new(0)),
             bots: Arc::clone(&self.bots),
             test_llm_override: self.test_llm_override.clone(),
         }
@@ -472,12 +531,10 @@ pub fn spawn_turn(
 
     let cancel = agent_loop.cancel_token();
     let step_max = agent_loop.step_max;
-    let workspace_paths = runtime.workspace.paths.clone();
     let turn_id_for_thread = turn_id.clone();
     let turn_input = input.into();
 
     let handle = std::thread::spawn(move || {
-        set_runtime_paths(workspace_paths);
         // This runtime is per turn and is dropped when the turn ends. Nothing
         // that must outlive the turn may be `tokio::spawn`ed here; background
         // compaction owns its own worker thread (see `exec.rs`).
@@ -613,9 +670,7 @@ impl AgentRuntime {
             turn_llm.provider_id
         );
 
-        // Process-owned workspace from ResolvedConfig. Do not use thread-local
-        // `active_paths()`, which falls back to process cwd on tokio workers
-        // (dev `cargo run` cwd is the source tree, not `--workspace`).
+        // Process-owned workspace from ResolvedConfig (no process-global path state).
         let paths = resolved.paths().clone();
         let cwd = resolved.workspace_root().to_path_buf();
         let context = build_context(&resolved, &cwd, &paths);
@@ -1402,6 +1457,93 @@ fn turn_error_kind(err: &LitecodeError) -> Option<TurnErrorKind> {
 
 #[cfg(test)]
 mod pending_snapshot_tests {}
+
+#[cfg(test)]
+mod domain_cursor_tests {
+    use super::*;
+    use crate::config::DocId;
+    use crate::config::resolved::resolve_without_catalog;
+    use crate::config::schema::{AgentProfile, AgentRole, GlobalSettings};
+
+    fn runtime_with_cursors(
+        root: &std::path::Path,
+        global: Arc<AtomicU64>,
+        workspace: Arc<AtomicU64>,
+    ) -> RuntimeHandle {
+        let mut settings = GlobalSettings::default();
+        settings.agents.insert(
+            "default".into(),
+            AgentProfile {
+                role: AgentRole::Primary,
+                model_ref: "default".into(),
+                ..Default::default()
+            },
+        );
+        let workspace_state = WorkspaceState::new(root);
+        let resolved = resolve_without_catalog(settings, workspace_state.clone());
+        let service = crate::workspace::WorkspaceService::new(root.to_path_buf()).unwrap();
+        let engines = Arc::new(WorkspaceEngines::new());
+        let ide = IdeBaseHandle::new(
+            service,
+            Arc::clone(&engines),
+            Arc::new(crate::terminal::TerminalHub::new()),
+        );
+        RuntimeHandle::new(
+            resolved,
+            "default".into(),
+            workspace_state,
+            Arc::new(EngineManager::new()),
+            engines,
+            ide,
+            global,
+            root.join("global.db"),
+        )
+        .with_workspace_revision(workspace)
+    }
+
+    /// A workspace-only commit must leave the global dirty marker set.
+    #[test]
+    fn workspace_docs_do_not_clear_the_global_cursor() {
+        let root = tempfile::TempDir::new().unwrap();
+        let global = Arc::new(AtomicU64::new(0));
+        let mut runtime =
+            runtime_with_cursors(root.path(), Arc::clone(&global), Arc::new(AtomicU64::new(0)));
+
+        global.fetch_add(1, Ordering::AcqRel);
+        runtime
+            .apply(&[DocId::CustomToolsWorkspace])
+            .expect("a workspace-only commit is not a global apply");
+        assert_eq!(
+            runtime.loaded_global_revision.load(Ordering::Acquire),
+            0,
+            "global stays dirty for the next real global sync"
+        );
+        assert!(
+            runtime.global_revision.load(Ordering::Acquire)
+                > runtime.loaded_global_revision.load(Ordering::Acquire)
+        );
+    }
+
+    /// A global-only commit must leave the workspace dirty marker set, including
+    /// commits that landed between construction and cursor binding.
+    #[test]
+    fn global_docs_do_not_clear_the_workspace_cursor() {
+        let root = tempfile::TempDir::new().unwrap();
+        let workspace = Arc::new(AtomicU64::new(0));
+        let mut runtime =
+            runtime_with_cursors(root.path(), Arc::new(AtomicU64::new(0)), Arc::clone(&workspace));
+
+        workspace.fetch_add(1, Ordering::AcqRel);
+        runtime
+            .apply(&[DocId::Agents])
+            .expect("a global-only commit is not a workspace apply");
+        assert_eq!(
+            runtime.loaded_workspace_revision.load(Ordering::Acquire),
+            0,
+            "the workspace cursor stays dirty until a workspace sync runs"
+        );
+    }
+}
 
 #[cfg(test)]
 mod turn_error_kind_tests {

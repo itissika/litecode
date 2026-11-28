@@ -88,11 +88,13 @@ pub async fn authorize(
         return AuthResult::Proceed { effective_input };
     }
 
+    let workspace_root = permission.workspace_root();
+
     let eval = permission.evaluate_tool(&name, &effective_input, &ctx.cwd);
 
     let mut action = eval.action;
     if action == PermissionAction::Ask
-        && let Some(granted) = check_runtime_grant(agent_name, &name, &eval.rule_id)
+        && let Some(granted) = check_runtime_grant(workspace_root, agent_name, &name, &eval.rule_id)
         && granted == PermissionAction::Allow
     {
         action = PermissionAction::Allow;
@@ -123,7 +125,13 @@ pub async fn authorize(
                 }
                 AskOutcome::Allow { always } => {
                     if always {
-                        grant_runtime(agent_name, &name, &eval.rule_id, PermissionAction::Allow);
+                        grant_runtime(
+                            workspace_root,
+                            agent_name,
+                            &name,
+                            &eval.rule_id,
+                            PermissionAction::Allow,
+                        );
                         tracing::info!(
                             tool = %name,
                             rule_id = %eval.rule_id,

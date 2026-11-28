@@ -10,8 +10,6 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
-
 use crate::tool::Tool;
 use crate::tool::trait_::ToolExecutionContext;
 use crate::tool::write_lock::ResourceKey;
@@ -35,23 +33,6 @@ impl ApplyEditsTool {
     pub fn with_ide(ide: Arc<crate::ide_base::IdeBaseHandle>) -> Self {
         Self {
             engine: EditEngine::new(Some(ide)),
-        }
-    }
-
-    fn test_execution_context(&self) -> ToolExecutionContext {
-        ToolExecutionContext {
-            path_mode: crate::workspace::ToolPathMode::All,
-            workspace_root: self
-                .engine
-                .ide
-                .as_ref()
-                .map(|ide| ide.workspace.sandbox().root().to_path_buf())
-                .unwrap_or_else(crate::config::workspace::workspace_root_lap),
-            call_id: String::new(),
-            cancel: CancellationToken::new(),
-            output_limit: self.max_result_size(),
-            session_id: String::new(),
-            session: None,
         }
     }
 
@@ -212,13 +193,10 @@ impl Tool for ApplyEditsTool {
         keys
     }
 
-    fn call_inner(&self, input: Value) -> ToolCallResult {
-        let execution = self.test_execution_context();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        rt.block_on(self.call_for_execution(input, execution))
+    fn call_inner(&self, _input: Value) -> ToolCallResult {
+        ToolCallResult::error(
+            "apply_edits requires an execution context with an explicit workspace_root",
+        )
     }
 }
 
@@ -226,6 +204,7 @@ impl Tool for ApplyEditsTool {
 mod tests {
     use super::*;
     use crate::tool::Tool;
+    use tokio_util::sync::CancellationToken;
 
     fn tool() -> ApplyEditsTool {
         ApplyEditsTool::new()

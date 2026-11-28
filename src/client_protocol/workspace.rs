@@ -197,10 +197,7 @@ pub async fn handle_jsonrpc(
             };
             let hub = std::sync::Arc::clone(terminal_hub);
             let caller = caller.clone();
-            // Default the terminal's working directory to the workspace root
-            // explicitly. The spawn_blocking thread has no RUNTIME_PATHS, and the
-            // process cwd no longer mirrors the workspace (chdir removed), so the
-            // active_paths() fallback would point at the launch directory.
+            // Default the terminal cwd to the workspace root (no thread-local paths).
             let default_cwd = runtime.workspace_root().to_path_buf();
             let cwd = match params
                 .cwd

@@ -34,7 +34,7 @@ pub use service::{MAX_FILE_SIZE, MAX_PREVIEW_BYTES, WorkspaceError, WorkspaceSer
 pub use tool_path::{
     AGENT_FILE_PATH_HINT, ToolPathError, ToolPathMode, is_resolved_outside_workspace,
     raw_path_outside_workspace, resolve_agent, resolve_human_relative, resolve_lsp_workspace,
-    resolve_tool_path, resolve_tool_path_from,
+    resolve_tool_path_from,
 };
 pub use tree::{GlobListing, TreeEntry, TreeError, list_glob, list_tree, list_tree_reveal};
 pub use watcher::{

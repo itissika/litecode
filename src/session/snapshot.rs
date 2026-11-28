@@ -159,7 +159,7 @@ fn open_or_init_repo(workspace: &Path, snapshots_dir: &Path) -> Result<Repositor
 
     repo.set_workdir(workspace, false)?;
     // OpenCode sets these on shadow-git init (Windows path / CRLF correctness).
-    configure_snapshot_repo(&repo, snapshots_dir, freshly_inited);
+    configure_snapshot_repo(&repo, workspace, snapshots_dir, freshly_inited);
     if freshly_inited {
         seed_from_project_git(workspace, snapshots_dir);
     }
@@ -172,9 +172,14 @@ fn open_or_init_repo(workspace: &Path, snapshots_dir: &Path) -> Result<Repositor
 }
 
 /// Shadow-git knobs aligned with OpenCode `snapshot/index.ts` init.
-fn configure_snapshot_repo(repo: &Repository, snapshots_dir: &Path, freshly_inited: bool) {
+fn configure_snapshot_repo(
+    repo: &Repository,
+    workspace: &Path,
+    snapshots_dir: &Path,
+    freshly_inited: bool,
+) {
     let Ok(mut cfg) = repo.config() else {
-        write_snapshot_info_exclude(repo);
+        write_snapshot_info_exclude(repo, workspace);
         return;
     };
     let _ = cfg.set_bool("core.autocrlf", false);
@@ -189,26 +194,26 @@ fn configure_snapshot_repo(repo: &Repository, snapshots_dir: &Path, freshly_init
         let _ = git_config_set(snapshots_dir, "index.threads", "true");
         let _ = git_config_set(snapshots_dir, "core.untrackedCache", "true");
     }
-    write_snapshot_info_exclude(repo);
+    write_snapshot_info_exclude(repo, workspace);
 }
 
 /// Write `$GIT_DIR/info/exclude` so git/libgit2 can prune heavy trees during add.
-fn write_snapshot_info_exclude(repo: &Repository) {
+fn write_snapshot_info_exclude(repo: &Repository, workspace_root: &Path) {
     let exclude = repo.path().join("info").join("exclude");
     if let Some(parent) = exclude.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let mut body = String::from(SNAPSHOT_EXCLUDE_MARKER);
     body.push('\n');
-    for name in snapshot_exclude_dir_basenames() {
-        body.push_str(name);
+    for name in snapshot_exclude_dir_basenames(workspace_root) {
+        body.push_str(&name);
         body.push_str("/\n");
     }
     let _ = fs::write(exclude, body);
 }
 
 /// True when `rel` should never enter the snapshot index (path-only checks).
-fn snapshot_path_excluded(rel: &str) -> bool {
+fn snapshot_path_excluded(workspace_root: &Path, rel: &str) -> bool {
     let n = normalize_rel(rel);
     if n.is_empty() {
         return true;
@@ -217,8 +222,9 @@ fn snapshot_path_excluded(rel: &str) -> bool {
     if n.ends_with('/') {
         return true;
     }
+    let basenames = snapshot_exclude_dir_basenames(workspace_root);
     for seg in n.split('/') {
-        if snapshot_exclude_dir_basenames().iter().any(|d| d == seg) {
+        if basenames.iter().any(|d| d == seg) {
             return true;
         }
     }
@@ -232,7 +238,7 @@ fn snapshot_path_excluded(rel: &str) -> bool {
 }
 
 fn snapshot_workdir_file_excluded(workdir: &Path, rel: &str) -> bool {
-    if snapshot_path_excluded(rel) {
+    if snapshot_path_excluded(workdir, rel) {
         return true;
     }
     let full = workdir.join(rel);
@@ -593,7 +599,7 @@ fn cli_sync_and_write_tree(workspace: &Path, git_dir: &Path) -> Result<git2::Oid
 
     // Ensure exclude file exists (also written on init; refresh for long-lived repos).
     if let Ok(repo) = Repository::open_bare(git_dir).or_else(|_| Repository::open(git_dir)) {
-        write_snapshot_info_exclude(&repo);
+        write_snapshot_info_exclude(&repo, workspace);
     }
 
     let (diff_code, diff_out, diff_err) = git_run(

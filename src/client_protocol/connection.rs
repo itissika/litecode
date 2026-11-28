@@ -2121,6 +2121,8 @@ struct PendingAsk {
     agent_name: String,
     tool: String,
     rule_id: String,
+    /// Workspace that owns this ask: an `always` here never grants elsewhere.
+    workspace_root: std::path::PathBuf,
     reply_tx: tokio::sync::oneshot::Sender<AskReply>,
 }
 
@@ -2167,6 +2169,7 @@ fn apply_permission_grant(
     };
     if approved && always {
         permission::grant_runtime(
+            &pending.workspace_root,
             &pending.agent_name,
             &tool,
             &pending.rule_id,
@@ -2186,9 +2189,39 @@ fn apply_permission_grant(
 
 /// Cancel / Stop: resolve outstanding Asks as Aborted (WP-186; not user Skip).
 fn abort_all_pending_asks(pending_asks: &mut HashMap<String, PendingAsk>) -> Vec<(String, String)> {
-    pending_asks
-        .drain()
-        .map(|(_, pending)| {
+    abort_pending_asks_matching(pending_asks, |_| true)
+}
+
+/// Scoped stop: only this session's ask aborts; sibling sessions keep theirs.
+fn abort_pending_asks_for_session(
+    pending_asks: &mut HashMap<String, PendingAsk>,
+    session_id: &str,
+) -> Vec<(String, String)> {
+    abort_pending_asks_matching(pending_asks, |sid| sid == session_id)
+}
+
+/// Multi-session scope (one connection projecting several workspaces).
+fn abort_pending_asks_for_sessions(
+    pending_asks: &mut HashMap<String, PendingAsk>,
+    session_ids: &[String],
+) -> Vec<(String, String)> {
+    abort_pending_asks_matching(pending_asks, |sid| {
+        session_ids.iter().any(|target| target == sid)
+    })
+}
+
+fn abort_pending_asks_matching(
+    pending_asks: &mut HashMap<String, PendingAsk>,
+    in_scope: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    let ids: Vec<String> = pending_asks
+        .iter()
+        .filter(|(_, ask)| in_scope(&ask.session_id))
+        .map(|(request_id, _)| request_id.clone())
+        .collect();
+    ids.into_iter()
+        .filter_map(|request_id| pending_asks.remove(&request_id))
+        .map(|pending| {
             let _ = pending
                 .reply_tx
                 .send(AskReply::from_outcome(AskOutcome::Aborted));
@@ -2291,7 +2324,11 @@ pub enum SessionRequest {
     UnsubscribeSession {
         session_id: String,
     },
-    Cancel,
+    /// `Some(session_id)` stops only that session's turn and asks;
+    /// `None` stops every session this connection projects.
+    Cancel {
+        session_id: Option<String>,
+    },
     Quit,
 }
 
@@ -2430,6 +2467,7 @@ pub async fn run_session_loop(
                     );
                     if approved && always {
                         permission::grant_runtime(
+                            session.runtime.workspace_root(),
                             &perm.agent_name,
                             &tool,
                             &perm.rule_id,
@@ -2463,6 +2501,7 @@ pub async fn run_session_loop(
                             agent_name: perm.agent_name,
                             tool: perm.tool,
                             rule_id: perm.rule_id,
+                            workspace_root: session.runtime.workspace_root().to_path_buf(),
                             reply_tx: perm.reply_tx,
                         },
                     );
@@ -2480,16 +2519,32 @@ pub async fn run_session_loop(
                         }
                         break;
                     }
-                    Some(SessionRequest::Cancel) => {
+                    Some(SessionRequest::Cancel { session_id }) => {
+                        let targets: Vec<String> = match &session_id {
+                            Some(sid) if session.projections.contains_key(sid) => vec![sid.clone()],
+                            Some(sid) => {
+                                tracing::warn!(
+                                    session_id = %sid,
+                                    "cancel for a session this connection does not project; ignored"
+                                );
+                                Vec::new()
+                            }
+                            None => session.projections.keys().cloned().collect(),
+                        };
+                        // Scoped stop: only the target's asks + turn. Unscoped
+                        // stop keeps the old whole-connection behaviour.
+                        let aborted = match &session_id {
+                            Some(_) => abort_pending_asks_for_sessions(&mut pending_asks, &targets),
+                            None => abort_all_pending_asks(&mut pending_asks),
+                        };
                         // WP-186: user Stop → Aborted + clear durable pending.
-                        for (sid, tool) in abort_all_pending_asks(&mut pending_asks) {
+                        for (sid, tool) in aborted {
                             session.service.clear_pending_permissions(&sid).await;
                             emit_permission_resolved(
                                 session, &response_tx, &sid, &tool, false, false,
                             );
                         }
-                        let sids: Vec<String> = session.projections.keys().cloned().collect();
-                        for sid in &sids {
+                        for sid in &targets {
                             let _ = session.service.stop_turn_async(sid, crate::types::StopOrigin::User).await;
                         }
                         for msg in session.take_all_outgoing() {
@@ -2640,8 +2695,18 @@ pub async fn run_session_loop(
                             .await;
                         return;
                     }
-                    SessionRequest::Cancel => {
-                        for (rej_sid, tool) in abort_all_pending_asks(&mut pending_asks) {
+                    SessionRequest::Cancel { session_id: target } => {
+                        // Scoped cancel: a cancel that names a sibling session must
+                        // not abort this projection's Ask or stop this turn.
+                        if target.as_deref().is_some_and(|t| t != sid) {
+                            tracing::warn!(
+                                session_id = %sid,
+                                target = ?target,
+                                "deferred cancel names another session; ignored here"
+                            );
+                            continue;
+                        }
+                        for (rej_sid, tool) in abort_pending_asks_for_session(&mut pending_asks, &sid) {
                             session.service.clear_pending_permissions(&rej_sid).await;
                             emit_permission_resolved(
                                 session,
@@ -2698,7 +2763,7 @@ pub async fn run_session_loop(
                     let _ = retain_and_clear_pending(session, &mut pending_asks).await;
                     break;
                 }
-                SessionRequest::Cancel => {
+                SessionRequest::Cancel { .. } => {
                     for (sid, tool) in abort_all_pending_asks(&mut pending_asks) {
                         session.service.clear_pending_permissions(&sid).await;
                         emit_permission_resolved(session, &response_tx, &sid, &tool, false, false);
@@ -2828,8 +2893,8 @@ mod compact_error_tests {
 #[cfg(test)]
 mod pending_ask_tests {
     use super::{
-        GrantApply, PendingAsk, abort_all_pending_asks, apply_permission_grant,
-        retain_pending_on_disconnect,
+        GrantApply, PendingAsk, abort_all_pending_asks, abort_pending_asks_for_session,
+        apply_permission_grant, retain_pending_on_disconnect,
     };
     use crate::permission::{AskOutcome, AskReply};
     use std::collections::HashMap;
@@ -2848,6 +2913,7 @@ mod pending_ask_tests {
                 agent_name: "default".into(),
                 tool: "bash".into(),
                 rule_id: "rule".into(),
+                workspace_root: std::path::PathBuf::from("."),
                 reply_tx,
             },
         );
@@ -2916,6 +2982,19 @@ mod pending_ask_tests {
         assert!(pending.is_empty());
         assert_eq!(rx_a.blocking_recv().unwrap().outcome, AskOutcome::Aborted);
         assert_eq!(rx_b.blocking_recv().unwrap().outcome, AskOutcome::Aborted);
+    }
+
+    #[test]
+    fn cancel_for_one_session_leaves_sibling_ask_pending() {
+        let mut pending = HashMap::new();
+        let rx_s1 = insert_ask(&mut pending, "req-s1", "s1");
+        let mut rx_s2 = insert_ask(&mut pending, "req-s2", "s2");
+        let aborted = abort_pending_asks_for_session(&mut pending, "s1");
+        assert_eq!(aborted, vec![("s1".to_string(), "bash".to_string())]);
+        assert_eq!(rx_s1.blocking_recv().unwrap().outcome, AskOutcome::Aborted);
+        // s2 keeps its card and its waiting oneshot.
+        assert!(pending.contains_key("req-s2"));
+        assert!(rx_s2.try_recv().is_err());
     }
 
     #[test]
@@ -3100,6 +3179,100 @@ mod ask_loop_tests {
             .expect("oneshot open");
         assert_eq!(reply.outcome, AskOutcome::Allow { always: false });
         let _ = turns.finish_turn(&session_id, "turn-1");
+
+        let _ = request_tx.send(SessionRequest::Quit);
+        let _ = tokio::time::timeout(Duration::from_secs(2), loop_handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deferred_scoped_cancel_never_kills_a_sibling_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, sessions) = test_runtime(dir.path());
+        let s1 = sessions.open_session("/proj", "default", None).await.unwrap();
+        let s2 = sessions.open_session("/proj", "default", None).await.unwrap();
+        sessions
+            .begin_turn(
+                &s2,
+                "turn-2".into(),
+                CancellationToken::new(),
+                5,
+                "default",
+                "/proj",
+            )
+            .unwrap();
+        let mut controller = SessionController::with_turn_guard(runtime, None, sessions).unwrap();
+        controller.subscribe(&s1).await;
+        controller.subscribe(&s2).await;
+        // A Cancel for s1 parked in s2's deferred queue used to abort s2.
+        controller
+            .projection_mut(&s2)
+            .expect("s2 projection")
+            .deferred_mut()
+            .push_back(SessionRequest::Cancel {
+                session_id: Some(s1.clone()),
+            });
+
+        let (request_tx, request_rx) = mpsc::unbounded_channel();
+        let (response_tx, _response_rx) = mpsc::unbounded_channel();
+        let (perm_tx, perm_rx) = mpsc::unbounded_channel();
+        let perm_tx_loop = perm_tx.clone();
+        let hub = Arc::new(crate::terminal::TerminalHub::new());
+
+        // Queue the ask before the loop starts so iteration 1 registers it and
+        // then drains the deferred cancel in the same pass.
+        let (reply_tx, mut reply_rx) = oneshot::channel::<AskReply>();
+        perm_tx
+            .send(PendingPermission {
+                session_id: s2.clone(),
+                agent_name: "default".into(),
+                turn_id: "turn-2".into(),
+                request_id: "req-s2".into(),
+                tool: "bash".into(),
+                rule_id: "rule".into(),
+                summary: "run".into(),
+                kind: AskKind::Permission,
+                free_text: false,
+                options: Vec::new(),
+                multi_select: false,
+                questions: Vec::new(),
+                reply_tx,
+            })
+            .unwrap();
+
+        let loop_handle = tokio::spawn(async move {
+            run_session_loop(
+                &mut controller,
+                request_rx,
+                response_tx,
+                perm_tx_loop,
+                perm_rx,
+                hub,
+            )
+            .await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            reply_rx.try_recv().is_err(),
+            "scoped cancel for s1 must not abort s2's ask"
+        );
+
+        request_tx
+            .send(SessionRequest::PermissionGrant {
+                request_id: "req-s2".into(),
+                tool: "bash".into(),
+                approved: true,
+                always: false,
+                free_text: None,
+                selected: Vec::new(),
+                answers: HashMap::new(),
+            })
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(2), &mut reply_rx)
+            .await
+            .expect("s2 ask must survive a sibling's cancel")
+            .expect("oneshot open");
+        assert_eq!(reply.outcome, AskOutcome::Allow { always: false });
 
         let _ = request_tx.send(SessionRequest::Quit);
         let _ = tokio::time::timeout(Duration::from_secs(2), loop_handle).await;
@@ -3557,6 +3730,7 @@ mod ask_loop_tests {
                 agent_name: "default".into(),
                 tool: "write".into(),
                 rule_id: "rule".into(),
+                workspace_root: std::path::PathBuf::from("."),
                 reply_tx,
             },
         );

@@ -9,9 +9,9 @@ w : 398
 h : 391
 ```
 
-- 中心＝工作面（编辑器 + 每 session 独立 tab）；边缘＝导航：左＝Explorer / Search / Git / Knowledge，右＝Sessions，下＝Terminal（含 StatusBar：内存 + 可展开服务器日志）。
+- 中心＝当前工作区工作面（编辑器 + 每 session 独立 tab，单工作区聚合、不混排他区面板）；边缘＝导航：左侧固定不可拖动的 `Workspace List`（文件夹代表工作区，顶部添加工作区，文件夹上挂 New Session/Bot 与计费，样式与点击 icon 收起交互与现有 Edge 一致，行内投影后台 running/ask/unread），其余 sidetab（Explorer / Search / Git / Knowledge 等）统一放右侧，下＝Terminal（含 StatusBar：内存 + 可展开服务器日志）。
 - 一切皆投影：客户端不持第二真相——呈现从真源派生，编辑写回真源。
-- 会话独立于 tab：切换不打断，关闭也不打断。
+- 会话独立于 tab 与前后台工作区：切 tab、切工作区、关主窗缩入托盘均不打断活跃会话；跨工作区 Popout 子窗持续鲜活，切区绝不强制关闭。
 - 人类与 agent 共享基座，入口分立。
 - 布局可停靠、可重组；面板可拖拽 / 弹出 / 最大化，布局自愈不丢面板；位置由人决定并可记忆。
 - 终端与编辑器同级：底部终端同属基座。

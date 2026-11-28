@@ -31,8 +31,8 @@ use crate::tool::trait_::ToolExecutionContext;
 use crate::tools::file_path::coded_error;
 use crate::types::ToolCallResult;
 use crate::workspace::filter::{
-    WorkspaceExcludesFile, activate_workspace_excludes, active_workspace_excludes,
-    read_workspace_excludes, workspace_excludes_path,
+    WorkspaceExcludesFile, activate_workspace_excludes_for,
+    read_workspace_excludes, workspace_excludes_for, workspace_excludes_path,
 };
 
 pub const WORKSPACE_HELP_TOOL: &str = "workspace.help";
@@ -164,7 +164,7 @@ impl WorkspaceRefreshTool {
             match read_workspace_excludes(workspace_root) {
                 Ok(file) => {
                     if reload_excludes_cache {
-                        activate_workspace_excludes(file);
+                        activate_workspace_excludes_for(workspace_root, file);
                     }
                     true
                 }
@@ -366,7 +366,7 @@ impl WorkspaceStatusTool {
 
     fn build_status(&self, runtime: &RuntimeHandle) -> (String, WorkspaceStatusData) {
         let resolved = &runtime.resolved;
-        let excludes = excludes_counts(&active_workspace_excludes());
+        let excludes = excludes_counts(&workspace_excludes_for(runtime.resolved.workspace_root()));
 
         let snapshots = Self::mcp_snapshots(runtime);
         let servers = resolved.mcp_servers();

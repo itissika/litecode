@@ -205,23 +205,14 @@ fn dotnet_tools_dirs() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn absolute_unresolved(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_path_buf();
-    }
-    std::env::current_dir()
-        .map(|cwd| cwd.join(path))
-        .unwrap_or_else(|_| path.to_path_buf())
-}
-
 fn candidate_in_dir(dir: &Path, program: &str) -> Option<PathBuf> {
     let candidate = dir.join(program);
     if candidate.is_file() {
-        // Keep the unresolved (but absolute) path: proxies such as rustup,
-        // mise and volta dispatch on argv[0], so following the symlink would
-        // launch the proxy itself. Availability uses the same path via the
-        // generic `--version` probe.
-        return Some(absolute_unresolved(&candidate));
+        // Keep the unresolved path: proxies such as rustup, mise and volta
+        // dispatch on argv[0], so following the symlink would launch the proxy
+        // itself. Availability uses the same path via the generic `--version`
+        // probe.
+        return Some(candidate);
     }
     #[cfg(windows)]
     if candidate.with_extension("exe").is_file() {

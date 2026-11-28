@@ -22,7 +22,7 @@ LiteCode 把 Tool 和 Context 做到极致。本文件只放：底线、怎么�
 - 提交前 `git status` 复查：调试残留、`.tmp/`、`.litecode/`、日志不带进去。
 - 不进：密钥、真实邮箱、内部地址、大文件、编译产物。
 - 探针、复现脚本、截图放 `.tmp/`，不散在源码目录。
-- 动了 tool 或 ctx（`src/tool/`、`src/tools/`、`src/ptc/`、`sdk/`、`src/config/global_db/prompts/`、`src/reminder/`）的提交，必须带 `Eval: <run 目录>` 指向那次评测；指不到证据，提交不成立。硬要跳用 `--no-verify`，那是故意的，不是默认。
+- 动了 tool 或 ctx（`src/tool/`、`src/tools/`、`src/ptc/`、`sdk/`、`src/config/global_db/prompts/`、`src/reminder/`）且**可能影响模型可见面、循环形式或模型行为**的提交，必须跑评测并带 `Eval: <run 目录>` 指向那次评测；指不到证据，提交不成立。**与模型可见面和循环形式无关的纯系统工程改动**（或用户明确点头豁免），可免跑评测直接提交（钩子拦住时需先确认 `architecture_layers` 通过再带 `--no-verify`）。
 
 ## 日常
 

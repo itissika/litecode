@@ -18,7 +18,6 @@ use litecode::authority::responses::{
     FunctionCallOutput, FunctionCallOutputItemParam, FunctionToolCall, MessageItem, OutputStatus,
 };
 use litecode::config::TurnGuard;
-use litecode::config::workspace::set_runtime_paths;
 use litecode::context_pipeline::{
     BudgetPolicy, CompactPolicy, Context, ContextPipeline, ProviderPromptBaseline,
 };
@@ -244,7 +243,6 @@ fn test_sessions(db_path: &str) -> Arc<SessionManager> {
 
 async fn setup_session(dir: &std::path::Path) -> (String, Arc<SessionManager>) {
     let ws = light_workspace(dir);
-    set_runtime_paths(ws.paths.clone());
     let db_path = ws.paths.sessions_db.to_string_lossy().to_string();
     let sessions = test_sessions(&db_path);
     let sid = sessions

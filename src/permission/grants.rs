@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -265,7 +266,7 @@ pub fn blocking_wait_oneshot_cancellable<T: Send + 'static>(
 
 /// How long an `always` grant stays valid before it must be re-approved.
 const GRANT_TTL: Duration = Duration::from_secs(60 * 60);
-/// Upper bound on per-agent runtime grants to prevent unbounded growth.
+/// Upper bound on per-(workspace, agent) runtime grants to prevent unbounded growth.
 const MAX_GRANTS_PER_AGENT: usize = 100;
 
 #[derive(Debug, Clone)]
@@ -276,16 +277,33 @@ struct RuntimeGrant {
     expires_at: std::time::Instant,
 }
 
-static RUNTIME_GRANTS: std::sync::OnceLock<Mutex<HashMap<String, Vec<RuntimeGrant>>>> =
+/// `(canonical workspace root, agent)`: an `always` answer in one workspace must
+/// never satisfy the same agent name in another.
+type GrantKey = (PathBuf, String);
+
+fn grant_key(workspace_root: &Path, agent: &str) -> GrantKey {
+    (
+        crate::config::path::canon_abs_lossy(workspace_root),
+        agent.to_string(),
+    )
+}
+
+static RUNTIME_GRANTS: std::sync::OnceLock<Mutex<HashMap<GrantKey, Vec<RuntimeGrant>>>> =
     std::sync::OnceLock::new();
 
-fn runtime_grants() -> &'static Mutex<HashMap<String, Vec<RuntimeGrant>>> {
+fn runtime_grants() -> &'static Mutex<HashMap<GrantKey, Vec<RuntimeGrant>>> {
     RUNTIME_GRANTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn grant_runtime(agent: &str, tool_name: &str, rule_id: &str, action: PermissionAction) {
+pub fn grant_runtime(
+    workspace_root: &Path,
+    agent: &str,
+    tool_name: &str,
+    rule_id: &str,
+    action: PermissionAction,
+) {
     if let Ok(mut grants) = runtime_grants().lock() {
-        let agent_grants = grants.entry(agent.to_string()).or_default();
+        let agent_grants = grants.entry(grant_key(workspace_root, agent)).or_default();
         // Enforce an upper bound so `always` grants cannot grow unboundedly.
         if agent_grants.len() >= MAX_GRANTS_PER_AGENT {
             return;
@@ -301,12 +319,13 @@ pub fn grant_runtime(agent: &str, tool_name: &str, rule_id: &str, action: Permis
 
 /// Lookup a stored grant. Callers must only apply this when evaluate returned `Ask`.
 pub fn check_runtime_grant(
+    workspace_root: &Path,
     agent: &str,
     tool_name: &str,
     rule_id: &str,
 ) -> Option<PermissionAction> {
     if let Ok(grants) = runtime_grants().lock()
-        && let Some(agent_grants) = grants.get(agent)
+        && let Some(agent_grants) = grants.get(&grant_key(workspace_root, agent))
     {
         for grant in agent_grants.iter().rev() {
             if grant.expires_at <= std::time::Instant::now() {
@@ -327,10 +346,18 @@ pub fn clear_runtime_grants() {
     }
 }
 
-/// Reset runtime grants for a single agent (integration tests).
-pub fn clear_runtime_grants_for(agent: &str) {
+/// Reset runtime grants for a single agent in one workspace (integration tests).
+pub fn clear_runtime_grants_for(workspace_root: &Path, agent: &str) {
     if let Ok(mut grants) = runtime_grants().lock() {
-        grants.remove(agent);
+        grants.remove(&grant_key(workspace_root, agent));
+    }
+}
+
+/// Drop every agent's grants for one workspace (workspace unload).
+pub fn clear_runtime_grants_for_workspace(workspace_root: &Path) {
+    let key = crate::config::path::canon_abs_lossy(workspace_root);
+    if let Ok(mut grants) = runtime_grants().lock() {
+        grants.retain(|(root, _), _| root != &key);
     }
 }
 
@@ -357,19 +384,60 @@ mod tests {
 
     #[test]
     fn expired_grant_is_skipped() {
-        // Distinct agent so it does not race the cap test in parallel.
+        // Private workspace root so parallel tests cannot share this key.
+        let dir = tempfile::tempdir().unwrap();
         let agent = "expired_agent";
-        clear_runtime_grants_for(agent);
         // A grant that already expired must not satisfy a lookup.
         if let Ok(mut grants) = runtime_grants().lock() {
-            grants.entry(agent.into()).or_default().push(RuntimeGrant {
-                tool: "write".into(),
-                rule_id: "r".into(),
-                action: PermissionAction::Allow,
-                expires_at: std::time::Instant::now() - Duration::from_secs(1),
-            });
+            grants
+                .entry(grant_key(dir.path(), agent))
+                .or_default()
+                .push(RuntimeGrant {
+                    tool: "write".into(),
+                    rule_id: "r".into(),
+                    action: PermissionAction::Allow,
+                    expires_at: std::time::Instant::now() - Duration::from_secs(1),
+                });
         }
-        assert_eq!(check_runtime_grant(agent, "write", "r"), None);
-        clear_runtime_grants_for(agent);
+        assert_eq!(check_runtime_grant(dir.path(), agent, "write", "r"), None);
+        clear_runtime_grants_for(dir.path(), agent);
+    }
+
+    #[test]
+    fn always_grant_does_not_leak_to_another_workspace() {
+        let ws_a = tempfile::tempdir().unwrap();
+        let ws_b = tempfile::tempdir().unwrap();
+        let agent = "ws_scoped_agent";
+        grant_runtime(
+            ws_a.path(),
+            agent,
+            "write",
+            "rule",
+            PermissionAction::Allow,
+        );
+        assert_eq!(
+            check_runtime_grant(ws_a.path(), agent, "write", "rule"),
+            Some(PermissionAction::Allow)
+        );
+        // Same agent name in another workspace must not be silently allowed.
+        assert_eq!(check_runtime_grant(ws_b.path(), agent, "write", "rule"), None);
+        clear_runtime_grants_for_workspace(ws_a.path());
+        clear_runtime_grants_for(ws_b.path(), agent);
+    }
+
+    #[test]
+    fn clear_for_workspace_leaves_other_workspace_grants() {
+        let ws_a = tempfile::tempdir().unwrap();
+        let ws_b = tempfile::tempdir().unwrap();
+        for (ws, agent) in [(ws_a.path(), "agent_a"), (ws_b.path(), "agent_b")] {
+            grant_runtime(ws, agent, "write", "rule", PermissionAction::Allow);
+        }
+        clear_runtime_grants_for_workspace(ws_a.path());
+        assert_eq!(check_runtime_grant(ws_a.path(), "agent_a", "write", "rule"), None);
+        assert_eq!(
+            check_runtime_grant(ws_b.path(), "agent_b", "write", "rule"),
+            Some(PermissionAction::Allow)
+        );
+        clear_runtime_grants_for_workspace(ws_b.path());
     }
 }

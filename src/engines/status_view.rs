@@ -147,7 +147,7 @@ impl WorkspaceEngines {
         });
         let policy_json = serde_json::json!({
             "product_internal_dirs": crate::workspace::filter::PRODUCT_INTERNAL_DIRS,
-            "exclude_globs": crate::workspace::filter::exclude_globs(
+            "exclude_globs": crate::workspace::filter::exclude_globs(workspace_root,
                 crate::workspace::filter::FilterPreset::CodeIndex
             ),
             "max_file_bytes": crate::workspace::filter::MAX_INDEX_FILE_BYTES,

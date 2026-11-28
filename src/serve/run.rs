@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use crate::config::{ResolvedConfig, SettingsWriter, TurnGuard, WorkspaceState};
+use crate::config::{ResolvedConfig, SettingsWriter, TurnGuardRegistry, WorkspaceState};
 use crate::engines::WorkspaceEngines;
 use crate::optional::EngineManager;
 use crate::serve::router;
@@ -78,8 +78,13 @@ pub fn run(
     crate::lsp::sweep_gate::global()
         .start_background(crate::proc_lifetime::sweep_orphan_lsp_processes);
 
-    let turn_guard = Arc::new(TurnGuard::new());
-    let mut settings_writer = SettingsWriter::new(turn_guard.clone());
+    // One guard per workspace root; this serve process owns exactly one workspace.
+    let turn_guards = Arc::new(TurnGuardRegistry::new());
+    let turn_guard = turn_guards.for_workspace(&workspace.workspace_root);
+    let mut settings_writer = SettingsWriter::with_registry(
+        crate::config::global_db::default_db_path(),
+        turn_guards,
+    );
     let engine_manager = Arc::new(EngineManager::new());
     let workspace_engines = Arc::new(WorkspaceEngines::new());
     settings_writer.set_engine_manager(Arc::clone(&engine_manager));

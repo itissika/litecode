@@ -368,8 +368,6 @@ pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::WorkspacePaths;
-    use crate::config::workspace::set_runtime_paths;
     use crate::permission::{AskOutcome, RecordingPermissionSink};
     use crate::session::manager::SessionManager;
     use crate::session::task_state::TaskReminders;
@@ -398,12 +396,7 @@ mod tests {
         tool
     }
 
-    fn install_paths(dir: &std::path::Path) {
-        set_runtime_paths(WorkspacePaths::for_legacy_root(&dir));
-    }
-
     fn setup(dir: &std::path::Path) -> (Arc<SessionManager>, String) {
-        install_paths(dir);
         let db = dir.join(".litecode").join("sessions.db");
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         make_manager(&db.to_string_lossy())

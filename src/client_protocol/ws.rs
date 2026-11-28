@@ -168,6 +168,7 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
     }
 
     let workspace = state.workspace.clone();
+    let workspace_root = workspace.sandbox().root().to_path_buf();
     let workspace_tx = response_tx.clone();
     bg_tasks.push(tokio::spawn(async move {
         let mut broadcast_rx = workspace.subscribe_changes();
@@ -189,7 +190,9 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
                             break;
                         }
                     }
-                    let Some(change) = crate::workspace::filter_change_for_ui(change) else {
+                    let Some(change) =
+                        crate::workspace::filter_change_for_ui(&workspace_root, change)
+                    else {
                         continue;
                     };
                     if workspace_tx

@@ -3,8 +3,6 @@
 use std::time::{Duration, Instant};
 
 use litecode::config::path::canon_abs;
-use litecode::config::resolved::WorkspacePaths;
-use litecode::config::workspace::{clear_runtime_paths, set_runtime_paths};
 use litecode::terminal::{ConnectionId, CreateOptions, TerminalHub};
 
 /// Mirror of `find_git_bash` in src/terminal/shell.rs — used to pick
@@ -71,7 +69,6 @@ fn interactive_echo_round_trip() {
     let mut events = hub.attach_connection(caller.clone());
     let dir = tempfile::tempdir().unwrap();
     let root = canon_abs(dir.path()).unwrap();
-    set_runtime_paths(WorkspacePaths::for_legacy_root(&root));
 
     let id = hub
         .create(
@@ -115,5 +112,4 @@ fn interactive_echo_round_trip() {
 
     hub.resize(&caller, &id, 100, 30).expect("resize");
     hub.close(&caller, &id).expect("close");
-    clear_runtime_paths();
 }

@@ -166,7 +166,7 @@ impl MediaCache {
         if *stored_generation != generation {
             return false;
         }
-        let excludes = ExcludeMatcher::for_preset(FilterPreset::Explorer);
+        let excludes = ExcludeMatcher::for_preset(root, FilterPreset::Explorer);
         let Some(plan) = plan_patch(root, &excludes, &listing.entries, changed) else {
             self.generation.fetch_add(1, Ordering::SeqCst);
             return false;

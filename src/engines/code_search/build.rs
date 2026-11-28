@@ -37,7 +37,7 @@ pub(crate) fn scan_stat_candidates(
         let Some(rel_str) = rel_ctx.rel(entry.path()) else {
             continue;
         };
-        if !is_scannable_rel_path(&rel_str) || !code_index_extension_allowed(&rel_str) {
+        if !is_scannable_rel_path(&rel_str) || !code_index_extension_allowed(&rel_str, workspace_root) {
             continue;
         }
         let meta = std::fs::metadata(entry.path()).ok();

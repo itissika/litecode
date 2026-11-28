@@ -382,7 +382,7 @@ fn explorer_visible(root: &Path, rel: &str) -> bool {
     if rel.is_empty() || has_dotdot(rel) {
         return false;
     }
-    if path_excluded(rel, FilterPreset::Explorer) {
+    if path_excluded(root, rel, FilterPreset::Explorer) {
         return false;
     }
     !path_gitignored(root, rel, FilterPreset::Explorer)
@@ -411,7 +411,7 @@ fn verify_candidate(root: &Path, rel: &str) -> Option<bool> {
     } else {
         return None;
     };
-    if path_excluded(rel, FilterPreset::Explorer) {
+    if path_excluded(root, rel, FilterPreset::Explorer) {
         return None;
     }
     if path_gitignored(root, rel, FilterPreset::Explorer) {

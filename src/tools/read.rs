@@ -73,25 +73,8 @@ impl Tool for ReadTool {
         Box::pin(self.call_for_execution(input, execution))
     }
 
-    fn call_inner(&self, input: Value) -> ToolCallResult {
-        let execution = ToolExecutionContext {
-            path_mode: crate::workspace::ToolPathMode::All,
-            workspace_root: self
-                .ide
-                .as_ref()
-                .map(|ide| ide.workspace.sandbox().root().to_path_buf())
-                .unwrap_or_else(crate::config::workspace::workspace_root_lap),
-            call_id: String::new(),
-            cancel: tokio_util::sync::CancellationToken::new(),
-            output_limit: usize::MAX,
-            session_id: String::new(),
-            session: None,
-        };
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        rt.block_on(self.call_for_execution(input, execution))
+    fn call_inner(&self, _input: Value) -> ToolCallResult {
+        ToolCallResult::error("read requires an execution context with an explicit workspace_root")
     }
 
     fn validate_input(&self, input: &Value) -> std::result::Result<(), String> {
@@ -644,13 +627,29 @@ mod tests {
             .collect()
     }
 
+    fn call_read(root: &std::path::Path, input: serde_json::Value) -> ToolCallResult {
+        let execution = ToolExecutionContext {
+            path_mode: crate::workspace::ToolPathMode::All,
+            workspace_root: root.to_path_buf(),
+            call_id: String::new(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            output_limit: usize::MAX,
+            session_id: String::new(),
+            session: None,
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(ReadTool::default().execute(input, execution))
+    }
+
     #[test]
     fn test_read_with_start_line_and_limit() {
         let dir = tempfile::tempdir().expect("tempdir");
         let file_path = dir.path().join("test.txt");
         std::fs::write(&file_path, "line1\nline2\nline3\nline4\nline5\n").expect("write");
-        let tool = ReadTool::default();
-        let result = tool.call(serde_json::json!({
+        let result = call_read(dir.path(), json!({
             "path": file_path.to_str().expect("path"),
             "start_line": 2,
             "limit": 2
@@ -731,7 +730,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("test.txt");
         std::fs::write(&file_path, "only\n").unwrap();
-        let result = ReadTool::default().call(serde_json::json!({
+        let result = call_read(dir.path(), json!({
             "path": file_path.to_str().unwrap(),
             "start_line": 5
         }));
@@ -749,7 +748,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("empty.txt");
         std::fs::write(&file_path, "").unwrap();
-        let result = ReadTool::default().call(serde_json::json!({
+        let result = call_read(dir.path(), json!({
             "path": file_path.to_str().unwrap(),
             "start_line": 3
         }));
@@ -765,7 +764,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let body: String = (0..2500).map(|i| format!("L{i}\n")).collect();
         std::fs::write(dir.path().join("many.txt"), body).unwrap();
-        let result = ReadTool::default().call(serde_json::json!({
+        let result = call_read(dir.path(), json!({
             "path": dir.path().join("many.txt").to_str().unwrap()
         }));
         let data = result.data.as_ref().unwrap();
@@ -779,7 +778,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("test.txt");
         std::fs::write(&file_path, "line1\nline2\nline3\n").unwrap();
-        let result = ReadTool::default().call(serde_json::json!({
+        let result = call_read(dir.path(), json!({
             "path": file_path.to_str().unwrap(),
             "start_line": 0,
             "limit": 6000
@@ -803,7 +802,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let long = "x".repeat(2000);
         std::fs::write(dir.path().join("wide.txt"), format!("{long}\n")).unwrap();
-        let result = ReadTool::default().call(serde_json::json!({
+        let result = call_read(dir.path(), json!({
             "path": dir.path().join("wide.txt").to_str().unwrap()
         }));
         let line = page_lines(&result)[0].clone();
@@ -905,11 +904,11 @@ mod chain_contract_tests {
         assert!(file.get("file").is_none());
     }
 
-    fn with_excluded_dir<R>(f: impl FnOnce() -> R) -> R {
+    fn with_excluded_dir<R>(root: &std::path::Path, f: impl FnOnce() -> R) -> R {
         let mut file = crate::workspace::filter::WorkspaceExcludesFile::builtin_defaults();
         file.search_exclude.push("hidden_dir".into());
         let mut out = None;
-        crate::workspace::filter::with_excludes_cache_for_test(file, || {
+        crate::workspace::filter::with_workspace_excludes_for_test(root, file, || {
             out = Some(f());
         });
         out.expect("cache test body ran")

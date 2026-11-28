@@ -64,14 +64,10 @@ impl WriteTool {
         crate::tool::outcome::ToolOutcome::ok(data).into_call_result("")
     }
 
-    fn test_execution_context(&self) -> ToolExecutionContext {
+    fn test_execution_context(&self, workspace_root: std::path::PathBuf) -> ToolExecutionContext {
         ToolExecutionContext {
             path_mode: crate::workspace::ToolPathMode::All,
-            workspace_root: self
-                .ide
-                .as_ref()
-                .map(|ide| ide.workspace.sandbox().root().to_path_buf())
-                .unwrap_or_else(crate::config::workspace::workspace_root_lap),
+            workspace_root,
             call_id: String::new(),
             cancel: tokio_util::sync::CancellationToken::new(),
             output_limit: self.max_result_size(),
@@ -105,14 +101,8 @@ impl Tool for WriteTool {
         Box::pin(self.call_for_execution(input, execution))
     }
 
-    fn call_inner(&self, input: Value) -> ToolCallResult {
-        // Unit-test helper only. Production Agent turns enter through execute().
-        let execution = self.test_execution_context();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        rt.block_on(self.call_for_execution(input, execution))
+    fn call_inner(&self, _input: Value) -> ToolCallResult {
+        ToolCallResult::error("write requires an execution context with an explicit workspace_root")
     }
 
     fn validate_input(&self, input: &Value) -> std::result::Result<(), String> {
@@ -251,8 +241,7 @@ pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
     let workspace = tempfile::tempdir().expect("workspace root");
     let outside = tempfile::tempdir().expect("outside root");
     let run = |input: Value| {
-        let mut execution = tool.test_execution_context();
-        execution.workspace_root = workspace.path().to_path_buf();
+        let execution = tool.test_execution_context(workspace.path().to_path_buf());
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

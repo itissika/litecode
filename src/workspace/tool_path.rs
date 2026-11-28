@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::config::path::{canon_abs, canon_abs_lossy, is_under, strip_verbatim};
-use crate::config::workspace::workspace_root_lap;
 use crate::workspace::agent_path::{ClassifyError, PathCandidate, classify_agent_path};
 
 /// Schema / hint text for built-in file tools (`read`, `write`, `edit`, `glob`).
@@ -43,11 +42,6 @@ pub enum ToolPathError {
     UnixStyleOnWindows { raw: String },
     #[error("resolve path: {0}")]
     Io(#[from] std::io::Error),
-}
-
-/// Resolve a built-in tool path into LAP without relying on process CWD.
-pub fn resolve_tool_path(raw: &str, mode: ToolPathMode) -> Result<PathBuf, ToolPathError> {
-    resolve_tool_path_from(&workspace_root_lap(), raw, mode)
 }
 
 /// Resolve a human workspace API path. Human APIs never accept an absolute

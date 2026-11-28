@@ -117,20 +117,8 @@ impl Tool for GrepTool {
         })
     }
 
-    fn call_inner(&self, input: Value) -> ToolCallResult {
-        dispatch(
-            input,
-            ToolExecutionContext {
-                path_mode: crate::workspace::ToolPathMode::All,
-                workspace_root: crate::config::workspace::workspace_root_lap(),
-                call_id: String::new(),
-                cancel: tokio_util::sync::CancellationToken::new(),
-                output_limit: usize::MAX,
-                session_id: String::new(),
-                session: None,
-            },
-            GREP_EXAMINE_CAP,
-        )
+    fn call_inner(&self, _input: Value) -> ToolCallResult {
+        ToolCallResult::error("grep requires an execution context with an explicit workspace_root")
     }
 
     fn validate_input(&self, input: &Value) -> std::result::Result<(), String> {
@@ -1729,7 +1717,7 @@ mod message_contract_tests {
         std::fs::create_dir(dir.path().join("hidden_dir")).unwrap();
         std::fs::write(dir.path().join("hidden_dir/hidden.rs"), "needle\n").unwrap();
         let root = dir.path().to_path_buf();
-        let result = with_excluded_dir(|| {
+        let result = with_excluded_dir(&root, || {
             safe(
                 &GrepTool,
                 &root,
@@ -1751,11 +1739,11 @@ mod message_contract_tests {
         assert_eq!(reason(&result), "binary", "{result:?}");
     }
 
-    fn with_excluded_dir<R>(f: impl FnOnce() -> R) -> R {
+    fn with_excluded_dir<R>(root: &std::path::Path, f: impl FnOnce() -> R) -> R {
         let mut file = crate::workspace::filter::WorkspaceExcludesFile::builtin_defaults();
         file.search_exclude.push("hidden_dir".into());
         let mut out = None;
-        crate::workspace::filter::with_excludes_cache_for_test(file, || {
+        crate::workspace::filter::with_workspace_excludes_for_test(root, file, || {
             out = Some(f());
         });
         out.expect("cache test body ran")

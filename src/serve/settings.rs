@@ -983,10 +983,15 @@ fn revision_body(ack: CommitAck) -> RevisionBody {
 
 fn reload_runtime_after_settings_write(state: &ServeState, ack: &CommitAck, what: &str) {
     let mut runtime = state.runtime.write().expect("runtime lock");
+    let plan = crate::config::DocId::apply_plan(&ack.docs);
     if let Err(e) = runtime.apply(&ack.docs) {
         tracing::warn!(error = %e, "{what}: runtime apply failed");
     }
-    runtime.sync_workspace_tool_readiness();
+    if plan.reload_workspace {
+        // The write was accepted, so no turn is running in this workspace: disk
+        // is the tool-definition truth and this is a safe reload point.
+        runtime.sync_workspace_tool_readiness();
+    }
 }
 
 async fn get_excludes(State(state): State<ServeState>) -> Response {

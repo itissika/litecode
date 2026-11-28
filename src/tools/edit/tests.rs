@@ -9,11 +9,29 @@ fn tool() -> EditTool {
 }
 
 fn call_edit(path: &std::path::Path, old: &str, new: &str) -> crate::types::ToolCallResult {
-    tool().call(serde_json::json!({
-        "path": path.to_str().unwrap(),
-        "old_string": old,
-        "new_string": new
-    }))
+    let root = tempfile::tempdir().unwrap();
+    call_edit_in(root.path(), path, old, new)
+}
+
+fn call_edit_in(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    old: &str,
+    new: &str,
+) -> crate::types::ToolCallResult {
+    let execution = tool().test_execution_context(root.to_path_buf());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(tool().call_for_execution(
+            serde_json::json!({
+                "path": path.to_str().unwrap(),
+                "old_string": old,
+                "new_string": new
+            }),
+            execution,
+        ))
 }
 
 fn write_temp(name: &str, contents: impl AsRef<[u8]>) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -61,8 +79,7 @@ fn an_edit_outside_the_workspace_reports_path_risk() {
 #[test]
 fn an_edit_inside_the_workspace_carries_no_path_risk() {
     let (dir, path) = write_temp("b.rs", "fn main() {}\n");
-    let mut execution = tool().test_execution_context();
-    execution.workspace_root = dir.path().to_path_buf();
+    let execution = tool().test_execution_context(dir.path().to_path_buf());
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -51,6 +51,7 @@ fn ctx_for(dir: &TempDir) -> Context {
 }
 
 fn engine_for(
+    workspace: &std::path::Path,
     agent_id: &str,
     role: AgentRole,
     depth: u32,
@@ -68,7 +69,7 @@ fn engine_for(
     );
     let resolved = resolve(
         global,
-        WorkspaceState::new("/tmp/test"),
+        WorkspaceState::new(workspace),
         common::default_test_catalog(),
     );
     PermissionEngine::resolver(resolved, agent_id, depth)
@@ -90,7 +91,13 @@ fn all_tools(ids: &[&str]) -> HashMap<String, litecode::config::schema::AgentToo
 fn safe_run_matrix_readonly_allow_others_deny_floor_hard_deny() {
     let _grants = grant_lock();
     let dir = TempDir::new().unwrap();
-    let engine = engine_for("default", AgentRole::Primary, 0, safe_tools(&["run"]));
+    let engine = engine_for(
+        dir.path(),
+        "default",
+        AgentRole::Primary,
+        0,
+        safe_tools(&["run"]),
+    );
 
     let ls = engine.evaluate_tool("run", &serde_json::json!({"command": "ls"}), dir.path());
     assert_eq!(ls.action, PermissionAction::Allow);
@@ -118,9 +125,16 @@ fn floor_sensitive_write_blocks_even_under_all_and_always_grant() {
     let _grants = grant_lock();
     clear_runtime_grants();
     let dir = TempDir::new().unwrap();
-    let engine = engine_for("default", AgentRole::Primary, 0, all_tools(&["write"]));
+    let engine = engine_for(
+        dir.path(),
+        "default",
+        AgentRole::Primary,
+        0,
+        all_tools(&["write"]),
+    );
 
     grant_runtime(
+        dir.path(),
         "default",
         "write",
         "floor_sensitive_write",
@@ -140,7 +154,13 @@ fn floor_sensitive_write_blocks_even_under_all_and_always_grant() {
 #[test]
 fn safe_glob_outside_workspace_denies_via_path_arg() {
     let dir = TempDir::new().unwrap();
-    let engine = engine_for("default", AgentRole::Primary, 0, safe_tools(&["glob"]));
+    let engine = engine_for(
+        dir.path(),
+        "default",
+        AgentRole::Primary,
+        0,
+        safe_tools(&["glob"]),
+    );
     let eval = engine.evaluate_tool(
         "glob",
         &serde_json::json!({"pattern": "*.rs", "path": "/etc"}),
@@ -159,7 +179,13 @@ fn floor_blocks_sensitive_commands_under_unrestricted_all_preset() {
     // All preset → Unrestricted path mode (presets.rs ALL→Unrestricted). The floor
     // (G4) must still hard-deny sensitive commands unconditionally — a user
     // configurable preset must never weaken it.
-    let engine = engine_for("default", AgentRole::Primary, 0, all_tools(&["run"]));
+    let engine = engine_for(
+        dir.path(),
+        "default",
+        AgentRole::Primary,
+        0,
+        all_tools(&["run"]),
+    );
     assert_eq!(engine.path_mode("run"), BindingPathMode::Unrestricted);
 
     let eval = engine.evaluate_tool(
@@ -172,6 +198,7 @@ fn floor_blocks_sensitive_commands_under_unrestricted_all_preset() {
 
     // Preset switch: even an explicit runtime grant cannot lift the floor.
     grant_runtime(
+        dir.path(),
         "default",
         "run",
         "floor_preset_switch",
@@ -186,7 +213,13 @@ fn floor_blocks_sensitive_commands_under_unrestricted_all_preset() {
     assert_eq!(eval2.rule_id, "floor_dangerous_command");
 
     // Sensitive system write under All preset is also unconditionally denied.
-    let engine_w = engine_for("default", AgentRole::Primary, 0, all_tools(&["write"]));
+    let engine_w = engine_for(
+        dir.path(),
+        "default",
+        AgentRole::Primary,
+        0,
+        all_tools(&["write"]),
+    );
     assert_eq!(engine_w.path_mode("write"), BindingPathMode::Unrestricted);
     let eval_w = engine_w.evaluate_tool(
         "write",
@@ -202,21 +235,33 @@ fn floor_blocks_sensitive_commands_under_unrestricted_all_preset() {
 fn grant_is_rule_and_agent_scoped() {
     let _grants = grant_lock();
     clear_runtime_grants();
-    grant_runtime("a", "write", DEFAULT_RULE_ID, PermissionAction::Allow);
-    assert!(litecode::permission::check_runtime_grant("a", "write", DEFAULT_RULE_ID).is_some());
-    assert!(litecode::permission::check_runtime_grant("b", "write", DEFAULT_RULE_ID).is_none());
-    assert!(litecode::permission::check_runtime_grant("a", "write", "other").is_none());
-    clear_runtime_grants_for("a");
-    assert!(litecode::permission::check_runtime_grant("a", "write", DEFAULT_RULE_ID).is_none());
+    let dir = TempDir::new().unwrap();
+    let (ws, other) = (dir.path(), dir.path().join("other"));
+    grant_runtime(ws, "a", "write", DEFAULT_RULE_ID, PermissionAction::Allow);
+    assert!(litecode::permission::check_runtime_grant(ws, "a", "write", DEFAULT_RULE_ID).is_some());
+    assert!(litecode::permission::check_runtime_grant(ws, "b", "write", DEFAULT_RULE_ID).is_none());
+    assert!(litecode::permission::check_runtime_grant(ws, "a", "write", "other").is_none());
+    // Same agent + rule in a different workspace must not see the grant.
+    assert!(
+        litecode::permission::check_runtime_grant(&other, "a", "write", DEFAULT_RULE_ID).is_none()
+    );
+    clear_runtime_grants_for(ws, "a");
+    assert!(litecode::permission::check_runtime_grant(ws, "a", "write", DEFAULT_RULE_ID).is_none());
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn authorize_ask_denied_by_sink() {
     let _grants = grant_lock();
-    clear_runtime_grants_for("ask_deny");
     let dir = TempDir::new().unwrap();
+    clear_runtime_grants_for(dir.path(), "ask_deny");
     let ctx = ctx_for(&dir);
-    let engine = engine_for("ask_deny", AgentRole::Primary, 0, safe_tools(&["write"]));
+    let engine = engine_for(
+        dir.path(),
+        "ask_deny",
+        AgentRole::Primary,
+        0,
+        safe_tools(&["write"]),
+    );
     let sink = recording_sink((false, false));
     let inv = tool_call(
         "write",
@@ -239,10 +284,16 @@ async fn authorize_ask_denied_by_sink() {
 #[tokio::test(flavor = "current_thread")]
 async fn authorize_ask_always_grants_same_rule_only() {
     let _grants = grant_lock();
-    clear_runtime_grants_for("ask_always");
     let dir = TempDir::new().unwrap();
+    clear_runtime_grants_for(dir.path(), "ask_always");
     let ctx = ctx_for(&dir);
-    let engine = engine_for("ask_always", AgentRole::Primary, 0, safe_tools(&["write"]));
+    let engine = engine_for(
+        dir.path(),
+        "ask_always",
+        AgentRole::Primary,
+        0,
+        safe_tools(&["write"]),
+    );
     let sink = recording_sink((true, true));
     let inv = tool_call(
         "write",
@@ -260,7 +311,13 @@ async fn authorize_ask_always_grants_same_rule_only() {
     .await;
     assert!(matches!(result, AuthResult::Proceed { .. }));
     assert!(
-        litecode::permission::check_runtime_grant("ask_always", "write", DEFAULT_RULE_ID).is_some()
+        litecode::permission::check_runtime_grant(
+            dir.path(),
+            "ask_always",
+            "write",
+            DEFAULT_RULE_ID
+        )
+        .is_some()
     );
 
     let sink2 = recording_sink((false, false));
@@ -276,17 +333,24 @@ async fn authorize_ask_always_grants_same_rule_only() {
     .await;
     assert!(matches!(result2, AuthResult::Proceed { .. }));
     assert!(sink2.calls.lock().unwrap().is_empty());
-    clear_runtime_grants_for("ask_always");
+    clear_runtime_grants_for(dir.path(), "ask_always");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn authorize_floor_deny_ignores_always_grant() {
     let _grants = grant_lock();
-    clear_runtime_grants_for("floor_agent");
     let dir = TempDir::new().unwrap();
+    clear_runtime_grants_for(dir.path(), "floor_agent");
     let ctx = ctx_for(&dir);
-    let engine = engine_for("floor_agent", AgentRole::Primary, 0, all_tools(&["write"]));
+    let engine = engine_for(
+        dir.path(),
+        "floor_agent",
+        AgentRole::Primary,
+        0,
+        all_tools(&["write"]),
+    );
     grant_runtime(
+        dir.path(),
         "floor_agent",
         "write",
         "floor_sensitive_write",
@@ -309,16 +373,22 @@ async fn authorize_floor_deny_ignores_always_grant() {
     .await;
     assert!(matches!(result, AuthResult::Denied(_)));
     assert!(sink.calls.lock().unwrap().is_empty());
-    clear_runtime_grants_for("floor_agent");
+    clear_runtime_grants_for(dir.path(), "floor_agent");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn authorize_subagent_ask_denied_without_sink() {
     let _grants = grant_lock();
-    clear_runtime_grants_for("reviewer");
     let dir = TempDir::new().unwrap();
+    clear_runtime_grants_for(dir.path(), "reviewer");
     let ctx = ctx_for(&dir);
-    let engine = engine_for("reviewer", AgentRole::Subagent, 1, safe_tools(&["write"]));
+    let engine = engine_for(
+        dir.path(),
+        "reviewer",
+        AgentRole::Subagent,
+        1,
+        safe_tools(&["write"]),
+    );
     let sink = recording_sink((true, true));
     let inv = tool_call(
         "write",
@@ -341,10 +411,16 @@ async fn authorize_subagent_ask_denied_without_sink() {
 #[tokio::test(flavor = "current_thread")]
 async fn authorize_ask_aborted_is_not_deny() {
     let _grants = grant_lock();
-    clear_runtime_grants_for("ask_abort");
     let dir = TempDir::new().unwrap();
+    clear_runtime_grants_for(dir.path(), "ask_abort");
     let ctx = ctx_for(&dir);
-    let engine = engine_for("ask_abort", AgentRole::Primary, 0, safe_tools(&["write"]));
+    let engine = engine_for(
+        dir.path(),
+        "ask_abort",
+        AgentRole::Primary,
+        0,
+        safe_tools(&["write"]),
+    );
     let sink = litecode::permission::RecordingPermissionSink::new(
         litecode::permission::AskOutcome::Aborted,
     );
@@ -371,9 +447,10 @@ async fn authorize_ask_aborted_is_not_deny() {
 #[tokio::test(flavor = "current_thread")]
 async fn authorize_invalid_json_arguments_denied() {
     let _grants = grant_lock();
-    clear_runtime_grants_for("auth_bad_json");
     let dir = TempDir::new().unwrap();
+    clear_runtime_grants_for(dir.path(), "auth_bad_json");
     let engine = engine_for(
+        dir.path(),
         "auth_bad_json",
         AgentRole::Primary,
         0,

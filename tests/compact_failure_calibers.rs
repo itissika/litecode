@@ -8,7 +8,6 @@ mod common;
 
 use std::sync::Arc;
 
-use litecode::config::workspace::set_runtime_paths;
 use litecode::config::{TurnGuard, WorkspaceState};
 use litecode::context_pipeline::{
     BudgetPolicy, CompactPolicy, ContextPipeline, ProviderPromptBaseline,
@@ -50,7 +49,6 @@ async fn setup_workspace_and_session(
     agent: &str,
 ) -> (String, Arc<SessionManager>) {
     let ws = light_workspace(dir);
-    set_runtime_paths(ws.paths.clone());
     let db_path = ws.paths.sessions_db.to_string_lossy().to_string();
     let sessions = Arc::new(SessionManager::new_for_test(
         Arc::new(TurnGuard::new()),

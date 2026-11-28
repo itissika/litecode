@@ -11,7 +11,7 @@
 //! message are preserved on the JS error.
 
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command as StdCommand, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -116,17 +116,10 @@ impl Tool for CustomTool {
         })
     }
 
-    fn call_inner(&self, input: Value) -> ToolCallResult {
-        let execution = ToolExecutionContext {
-            path_mode: crate::workspace::ToolPathMode::All,
-            workspace_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            call_id: String::new(),
-            cancel: CancellationToken::new(),
-            output_limit: self.max_result_size(),
-            session_id: String::new(),
-            session: None,
-        };
-        run_sync_with_lifecycle(&self.config, &input, &execution)
+    fn call_inner(&self, _input: Value) -> ToolCallResult {
+        ToolCallResult::error(
+            "custom tools require an execution context with an explicit workspace_root",
+        )
     }
 
     fn timeout(&self) -> Option<std::time::Duration> {

@@ -11,7 +11,7 @@ use super::preset::FilterPreset;
 
 /// Whether `rel` is ignored by git ignore files under `preset`'s git layers.
 pub fn path_gitignored(workspace_root: &Path, rel: &str, preset: FilterPreset) -> bool {
-    let layers = preset.layers();
+    let layers = preset.layers(workspace_root);
     if !layers.git_ignore {
         return false;
     }

@@ -13,7 +13,7 @@ use crate::ide_base::IdeBaseHandle;
 use crate::optional::EngineManager;
 use crate::runtime::RuntimeHandle;
 use crate::session::{SessionManager, SessionService, WorkspaceWriteLease};
-use crate::terminal::{TerminalHub, install_hub};
+use crate::terminal::TerminalHub;
 use crate::workspace::{WorkspaceService, WorkspaceWatcher};
 
 #[derive(Clone)]
@@ -117,13 +117,13 @@ impl ServeState {
             .unwrap_or_else(|| project.join(".litecode").join("apps-global"));
         let apps = AppService::new(project.clone(), app_global_data);
         let terminal_hub = Arc::new(TerminalHub::new());
-        install_hub(Arc::clone(&terminal_hub));
         let ide = IdeBaseHandle::new(
             Arc::clone(&workspace),
             Arc::clone(&workspace_engines),
             Arc::clone(&terminal_hub),
         );
-        let settings_revision = settings_writer.revision_handle();
+        let global_revision = settings_writer.global_revision_handle();
+        let workspace_revision = settings_writer.workspace_revision_handle(&project);
         let runtime = RuntimeHandle::new(
             resolved,
             agent_name,
@@ -131,13 +131,14 @@ impl ServeState {
             Arc::clone(&engine_manager),
             Arc::clone(&workspace_engines),
             Arc::clone(&ide),
-            settings_revision,
+            global_revision,
             settings_writer.db_path().to_path_buf(),
-        );
+        )
+        .with_workspace_revision(workspace_revision);
         runtime.set_apps(Arc::clone(&apps));
         let subagent_hub = Arc::clone(&runtime.subagent_hub);
         let runtime = Arc::new(RwLock::new(runtime));
-        settings_writer.set_runtime(Arc::clone(&runtime));
+        settings_writer.register_runtime(&project, Arc::downgrade(&runtime));
         let sessions = Arc::new(SessionManager::from_data(turn_guard.clone(), session_data));
         let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
         // Bot identities are a workspace-local product layer above the session

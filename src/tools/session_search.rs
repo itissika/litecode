@@ -207,18 +207,9 @@ impl Tool for SessionSearchTool {
         })
     }
 
-    fn call_inner(&self, input: Value) -> ToolCallResult {
-        self.search_from_input(
-            input,
-            &ToolExecutionContext {
-                path_mode: crate::workspace::ToolPathMode::All,
-                workspace_root: crate::config::workspace::workspace_root_lap(),
-                call_id: String::new(),
-                cancel: tokio_util::sync::CancellationToken::new(),
-                output_limit: self.max_result_size(),
-                session_id: String::new(),
-                session: None,
-            },
+    fn call_inner(&self, _input: Value) -> ToolCallResult {
+        ToolCallResult::error(
+            "session_search requires an execution context with an explicit workspace_root",
         )
     }
 

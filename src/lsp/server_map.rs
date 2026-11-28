@@ -117,7 +117,7 @@ pub fn detect_needed_server_commands(root: &Path) -> Vec<String> {
         exts.insert("py".to_string());
     }
 
-    collect_extensions_shallow(root, 4, &mut exts);
+    collect_extensions_shallow(root, root, 4, &mut exts);
 
     let mut commands = HashSet::new();
     for ext in exts {
@@ -128,7 +128,12 @@ pub fn detect_needed_server_commands(root: &Path) -> Vec<String> {
     commands.into_iter().collect()
 }
 
-fn collect_extensions_shallow(dir: &Path, depth: usize, exts: &mut HashSet<String>) {
+fn collect_extensions_shallow(
+    workspace_root: &Path,
+    dir: &Path,
+    depth: usize,
+    exts: &mut HashSet<String>,
+) {
     if depth == 0 {
         return;
     }
@@ -144,10 +149,10 @@ fn collect_extensions_shallow(dir: &Path, depth: usize, exts: &mut HashSet<Strin
             continue;
         }
         if path.is_dir() {
-            if crate::workspace::filter::is_discovery_or_product_dir_name(&name) {
+            if crate::workspace::filter::is_discovery_or_product_dir_name(workspace_root, &name) {
                 continue;
             }
-            collect_extensions_shallow(&path, depth - 1, exts);
+            collect_extensions_shallow(workspace_root, &path, depth - 1, exts);
         } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             exts.insert(ext.to_lowercase());
         }
