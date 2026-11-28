@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import type { EngineStatus } from "../api/settings";
 import {
-  getEngines,
+  getEnginesDetail,
   type EnginesDetail,
   type LspInstanceStatusView,
 } from "../api/workspace";
@@ -13,6 +13,8 @@ const WARMUP_MAX_DELAY_MS = 8000;
 const WARMUP_MAX_ATTEMPTS = 8;
 let warmupAttempts = 0;
 let catalogPollTimer: ReturnType<typeof setTimeout> | null = null;
+/** Workspace whose poll armed the current timer (null = unscoped harness). */
+let pollWorkspaceId: string | null = null;
 let catalogFetchErrorToasted = false;
 
 /** Exponential backoff delay (ms) for the `attempt`-th catalog poll (1-based). */
@@ -33,6 +35,7 @@ export function resetCatalogPollState(): void {
   warmupAttempts = 0;
   catalogFetchErrorToasted = false;
   detailPolling = false;
+  pollWorkspaceId = null;
   clearCatalogPollTimer();
 }
 
@@ -42,7 +45,7 @@ function markCatalogSettled(): void {
   clearCatalogPollTimer();
 }
 
-/** When Engines page polls /engines/detail, cheap GET /engines must not also poll. */
+/** When the Engines page polls /engines/detail, the cheap poll must not also run. */
 let detailPolling = false;
 
 export function setEngineDetailPolling(on: boolean): void {
@@ -73,7 +76,8 @@ function scheduleCatalogPoll(error?: unknown): void {
   const delay = catalogPollDelayMs(warmupAttempts);
   catalogPollTimer = setTimeout(() => {
     catalogPollTimer = null;
-    void useEngineStore.getState().ensureLoaded();
+    // The poll must land in the bucket that armed it, not the active one.
+    void useEngineStore.getState().ensureLoaded(pollWorkspaceId ?? undefined);
   }, delay);
 }
 
@@ -94,51 +98,92 @@ function enginesFromDetail(
   };
 }
 
-interface EngineStore {
+/** One workspace's engine view. The shared model lives on `getDaemonEngines()`. */
+export interface EngineBucket {
   engineStatuses: Record<string, EngineStatus>;
   lspServers: LspInstanceStatusView[];
-  ensureLoaded: () => Promise<void>;
-  applyFromDetail: (detail: EnginesDetail) => void;
 }
 
-export const useEngineStore = create<EngineStore>((set) => ({
-  engineStatuses: {},
-  lspServers: [],
+const EMPTY_BUCKET: EngineBucket = { engineStatuses: {}, lspServers: [] };
 
-  ensureLoaded: async () => {
-    try {
-      const snap = await getEngines();
-      const engineStatuses = snap.engines ?? {};
-      set({
-        engineStatuses,
-        lspServers: snap.lsp_servers ?? [],
-      });
-      const warming = Object.values(engineStatuses).some(
-        (engine) => engine?.state === "warming",
-      );
-      if (warming) {
-        scheduleCatalogPoll();
-      } else {
-        markCatalogSettled();
-      }
-    } catch (err) {
-      scheduleCatalogPoll(err);
+interface EngineStore extends EngineBucket {
+  /** Per-workspace engine state: A's warming LSP never shows under B. */
+  byWorkspace: Record<string, EngineBucket>;
+  /** Active workspace moved: expose its bucket through the top-level fields. */
+  syncActiveWorkspace: (wsId: string | null) => void;
+  ensureLoaded: (wsId?: string) => Promise<void>;
+  applyFromDetail: (detail: EnginesDetail, wsId?: string) => void;
+}
+
+/** Workspace whose engine state the top-level fields hold. */
+let activeWorkspaceId: string | null = null;
+
+function bucketKey(wsId?: string | null): string | null {
+  return wsId && wsId.length > 0 ? wsId : null;
+}
+
+function scopeKey(wsId?: string | null): string | null {
+  return bucketKey(wsId) ?? activeWorkspaceId;
+}
+
+export const useEngineStore = create<EngineStore>((set, get) => {
+  function writeScope(key: string | null, next: EngineBucket): void {
+    if (!key) {
+      set(next);
+      return;
     }
-  },
+    const mirror = key === activeWorkspaceId;
+    set((state) => ({
+      byWorkspace: { ...state.byWorkspace, [key]: next },
+      ...(mirror ? next : {}),
+    }));
+  }
 
-  applyFromDetail: (detail) => {
-    const engineStatuses = enginesFromDetail(detail);
-    set({
-      engineStatuses,
-      lspServers: detail.lsp.servers ?? [],
-    });
-    const warming = Object.values(engineStatuses).some(
+  /** Warming rows keep the cheap poll alive for the workspace that owns them. */
+  function trackWarmup(bucket: EngineBucket): void {
+    const warming = Object.values(bucket.engineStatuses).some(
       (engine) => engine?.state === "warming",
     );
-    if (warming) {
-      scheduleCatalogPoll();
-    } else {
-      markCatalogSettled();
-    }
-  },
-}));
+    if (warming) scheduleCatalogPoll();
+    else markCatalogSettled();
+  }
+
+  return {
+    engineStatuses: {},
+    lspServers: [],
+    byWorkspace: {},
+
+    syncActiveWorkspace: (wsId) => {
+      activeWorkspaceId = bucketKey(wsId);
+      const bucket = activeWorkspaceId
+        ? (get().byWorkspace[activeWorkspaceId] ?? EMPTY_BUCKET)
+        : EMPTY_BUCKET;
+      set({
+        engineStatuses: bucket.engineStatuses,
+        lspServers: bucket.lspServers,
+      });
+    },
+
+    ensureLoaded: async (wsId) => {
+      const key = scopeKey(wsId);
+      if (key) pollWorkspaceId = key;
+      try {
+        // `/api/workspace/engines` is gone: detail is the one workspace view.
+        const detail = await getEnginesDetail(key ?? undefined);
+        get().applyFromDetail(detail, key ?? undefined);
+      } catch (err) {
+        scheduleCatalogPoll(err);
+      }
+    },
+
+    applyFromDetail: (detail, wsId) => {
+      const key = scopeKey(wsId);
+      const bucket: EngineBucket = {
+        engineStatuses: enginesFromDetail(detail),
+        lspServers: detail.lsp.servers ?? [],
+      };
+      writeScope(key, bucket);
+      trackWarmup(bucket);
+    },
+  };
+});

@@ -10,10 +10,11 @@ import { bindTabDrag } from "../drag/bindTabDrag";
 import { releaseOrphanRenderOverlays } from "../popout/orphanOverlay";
 import { bindPopoutWindows } from "../popout/popoutChrome";
 import { bindWindowActivity } from "./activity";
+import { clearPendingOpens } from "./commands";
 import { recoverDefaultLayout } from "./edges";
 import { emitPanelRemoved, onPanelRemoved } from "./events";
 import { bindDockview, activeDockviewWorkspace } from "./host";
-import { setLayoutFromJsonPending } from "./restoreGate";
+import { clearLayoutRestoreGate, setLayoutFromJsonPending } from "./restoreGate";
 import { bindWorkbenchKeys } from "./keys";
 import { noteActiveGroup } from "./placement";
 import { bindWindowRegistry, onDidRegisterWindow, registeredDocuments } from "./windows";
@@ -34,8 +35,6 @@ const LAYOUT_STORAGE_KEY = "litecode-dockview-layout-v2";
 export const LAYOUT_SCHEMA_VERSION = 4;
 
 const POPOUT_RESTORE_MS = 5000;
-
-export const DEFAULT_WORKSPACE_ID = "default";
 
 /** Everything one workspace owns. Stopping it never touches a sibling. */
 interface WorkspaceLifecycleController {
@@ -76,7 +75,7 @@ function startWindowShell(api: DockviewApi, workspaceId: string): () => void {
 }
 
 /** Desktop host keeps one layout per workspace; the browser keys storage. */
-export function layoutStore(workspaceId: string = DEFAULT_WORKSPACE_ID): LayoutStore {
+export function layoutStore(workspaceId: string): LayoutStore {
   const host = window.litecode;
   if (
     typeof host?.loadLayout === "function" &&
@@ -90,10 +89,7 @@ export function layoutStore(workspaceId: string = DEFAULT_WORKSPACE_ID): LayoutS
       save: (payload) => save.call(host, payload, workspaceId),
     };
   }
-  const key =
-    workspaceId === DEFAULT_WORKSPACE_ID
-      ? LAYOUT_STORAGE_KEY
-      : `${LAYOUT_STORAGE_KEY}:${workspaceId}`;
+  const key = `${LAYOUT_STORAGE_KEY}:${workspaceId}`;
   return {
     load: () => localStorage.getItem(key),
     save: (payload) => {
@@ -108,12 +104,6 @@ function cancelScheduledSettle(controller: WorkspaceLifecycleController): void {
   controller.settleRaf = undefined;
 }
 
-/** The restore gate is shared, so only the active workspace may open or close it. */
-function setGate(workspaceId: string, pending: boolean): void {
-  if (activeDockviewWorkspace() !== workspaceId) return;
-  setLayoutFromJsonPending(pending);
-}
-
 /**
  * Edges/fromJSON can leave center groups at 0x0 until the next paint.
  * Defer centreChat until after that frame, and keep the restore gate closed
@@ -123,22 +113,25 @@ function scheduleLayoutSettled(controller: WorkspaceLifecycleController): void {
   cancelScheduledSettle(controller);
   controller.settleRaf = requestAnimationFrame(() => {
     controller.settleRaf = undefined;
-    // A background workspace settles silently; only the active one drives chrome.
+    // A background workspace still releases its own gate; only the active one
+    // drives the (page-global) centre chat decision.
+    setLayoutFromJsonPending(false, controller.workspaceId);
     if (activeDockviewWorkspace() !== controller.workspaceId) return;
-    setLayoutFromJsonPending(false);
-    noteLayoutSettled();
+    noteLayoutSettled(controller.workspaceId);
   });
 }
 
 function finishChromeAndSettle(controller: WorkspaceLifecycleController): void {
-  setGate(controller.workspaceId, true);
+  setLayoutFromJsonPending(true, controller.workspaceId);
   recoverDefaultLayout(controller.api);
   scheduleLayoutSettled(controller);
 }
 
 /** Stop one workspace. Other workspaces keep their slots and their popouts. */
-export function stopWorkbench(workspaceId: string = DEFAULT_WORKSPACE_ID): void {
+export function stopWorkbench(workspaceId: string): void {
   const controller = controllers.get(workspaceId);
+  // Drop deferred opens first: the gate release below would replay them.
+  clearPendingOpens(workspaceId);
   if (!controller) return;
   controllers.delete(workspaceId);
   cancelScheduledSettle(controller);
@@ -154,7 +147,7 @@ export function stopWorkbench(workspaceId: string = DEFAULT_WORKSPACE_ID): void 
   controller.stopListeners = undefined;
   controller.stopLayoutRepair?.();
   controller.stopLayoutRepair = undefined;
-  setGate(workspaceId, false);
+  clearLayoutRestoreGate(workspaceId);
   controller.suppressSave = false;
   bindDockview(null, workspaceId);
 }
@@ -163,10 +156,7 @@ export function stopWorkbench(workspaceId: string = DEFAULT_WORKSPACE_ID): void 
  * Own layout restore, popout reopening, and layout saves for one workspace.
  * Safe to call once per Dockview instance.
  */
-export function startWorkbench(
-  api: DockviewApi,
-  workspaceId: string = DEFAULT_WORKSPACE_ID,
-): void {
+export function startWorkbench(api: DockviewApi, workspaceId: string): void {
   bindDockview(api, workspaceId);
   const existing = controllers.get(workspaceId);
   if (existing?.api === api) return;
@@ -180,22 +170,33 @@ export function startWorkbench(
   controllers.set(workspaceId, controller);
   controller.stopShell = startWindowShell(api, workspaceId);
   controller.stopLayoutRepair = onPanelRemoved((event) => {
+    if (event.workspaceId && event.workspaceId !== workspaceId) return;
     if (event.component !== "agent") return;
     queueMicrotask(() => recoverDefaultLayout(controller.api));
   });
 
   const removeSub = api.onDidRemovePanel((panel) => {
-    emitPanelRemoved({ id: panel.id, component: panel.api.component });
+    emitPanelRemoved({
+      id: panel.id,
+      component: panel.api.component,
+      workspaceId,
+    });
   });
   const activeSubs: { dispose(): void }[] = [];
   if (typeof api.onDidActiveGroupChange === "function") {
     activeSubs.push(
       api.onDidActiveGroupChange((group) => {
-        noteActiveGroup(group as unknown as Parameters<typeof noteActiveGroup>[0]);
+        noteActiveGroup(
+          group as unknown as Parameters<typeof noteActiveGroup>[0],
+          workspaceId,
+        );
       }),
     );
   }
-  noteActiveGroup(api.activeGroup as unknown as Parameters<typeof noteActiveGroup>[0]);
+  noteActiveGroup(
+    api.activeGroup as unknown as Parameters<typeof noteActiveGroup>[0],
+    workspaceId,
+  );
 
   const store = layoutStore(workspaceId);
   const saved = store.load();
@@ -213,7 +214,7 @@ export function startWorkbench(
         stagePopoutBounds(prepared.bounds);
         const restoredGroups = (data as { popoutGroups?: unknown }).popoutGroups;
         let waiting = Array.isArray(restoredGroups) ? restoredGroups.length : 0;
-        setGate(workspaceId, true);
+        setLayoutFromJsonPending(true, workspaceId);
         controller.suppressSave = true;
         const popoutWatch: { dispose(): void }[] = [];
         const releasePopouts = () => {
@@ -223,7 +224,7 @@ export function startWorkbench(
           for (const sub of popoutWatch.splice(0)) sub.dispose();
           stagePopoutBounds(new Map());
           controller.suppressSave = false;
-          setGate(workspaceId, false);
+          setLayoutFromJsonPending(false, workspaceId);
         };
         controller.releaseRestore = releasePopouts;
         const markSettled = () => {

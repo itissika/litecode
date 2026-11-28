@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  appendLogLineForTest,
   formatMemoryLabel,
   formatMemoryTitle,
   formatRssMb,
@@ -57,20 +56,5 @@ describe("memory breakdown labels", () => {
     );
     expect(title).toContain("Core (serve)");
     expect(title).toContain("Embed (code_search worker)");
-  });
-});
-
-describe("log ring buffer", () => {
-  it("caps at 500 lines", () => {
-    const lines = Array.from({ length: 520 }, (_, i) => ({
-      ts_ms: i,
-      level: "INFO",
-      target: "t",
-      message: `line ${i}`,
-    }));
-    const capped = appendLogLineForTest([], lines);
-    expect(capped).toHaveLength(500);
-    expect(capped[0]?.message).toBe("line 20");
-    expect(capped[499]?.message).toBe("line 519");
   });
 });

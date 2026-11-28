@@ -7,32 +7,20 @@ import {
   useEngineStore,
 } from "./engineStore";
 import { useToastStore } from "./toastStore";
-import type { EnginesDetail, EnginesSnapshot } from "../api/workspace";
+import type { EnginesDetail } from "../api/workspace";
 import type { EngineWarmupState } from "../api/settings";
 
 vi.mock("../api/workspace", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/workspace")>();
   return {
     ...actual,
-    getEngines: vi.fn(),
     getEnginesDetail: vi.fn(),
   };
 });
 
-import { getEngines, getEnginesDetail } from "../api/workspace";
+import { getEnginesDetail } from "../api/workspace";
 
-const mockedGetEngines = vi.mocked(getEngines);
 const mockedGetEnginesDetail = vi.mocked(getEnginesDetail);
-
-function enginesSnap(state: EngineWarmupState): EnginesSnapshot {
-  return {
-    engines: {
-      lsp: { desired: true, state },
-      code_search: { desired: false, state: "stopped" },
-    },
-    lsp_servers: [],
-  };
-}
 
 function enginesDetail(state: EngineWarmupState): EnginesDetail {
   return {
@@ -41,11 +29,7 @@ function enginesDetail(state: EngineWarmupState): EnginesDetail {
       state: "stopped",
       usable: "stopped",
       error: null,
-      model: {
-        model_found: false,
-        tokenizer_found: false,
-        ready: false,
-      },
+      model_ready: false,
       total: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
       code: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
       session: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
@@ -78,9 +62,10 @@ beforeEach(() => {
   useEngineStore.setState({
     engineStatuses: {},
     lspServers: [],
+    byWorkspace: {},
   });
+  useEngineStore.getState().syncActiveWorkspace(null);
   useToastStore.setState({ toasts: [] });
-  mockedGetEngines.mockReset();
   mockedGetEnginesDetail.mockReset();
 });
 
@@ -98,41 +83,40 @@ describe("catalogPollDelayMs (FE-03 backoff sequence)", () => {
   });
 });
 
-describe("ensureLoaded uses cheap GET /engines", () => {
+describe("ensureLoaded polls the workspace detail route", () => {
   it("keeps polling with backoff while an engine warms, then settles", async () => {
     vi.useFakeTimers();
-    mockedGetEngines
-      .mockResolvedValueOnce(enginesSnap("warming"))
-      .mockResolvedValueOnce(enginesSnap("warming"))
-      .mockResolvedValueOnce(enginesSnap("warm"));
+    mockedGetEnginesDetail
+      .mockResolvedValueOnce(enginesDetail("warming"))
+      .mockResolvedValueOnce(enginesDetail("warming"))
+      .mockResolvedValueOnce(enginesDetail("warm"));
 
-    void useEngineStore.getState().ensureLoaded();
+    void useEngineStore.getState().ensureLoaded("ws-a");
     await vi.advanceTimersByTimeAsync(500);
     await vi.advanceTimersByTimeAsync(1000);
 
-    expect(mockedGetEngines).toHaveBeenCalledTimes(3);
-    expect(mockedGetEnginesDetail).not.toHaveBeenCalled();
-    expect(useEngineStore.getState().engineStatuses.lsp.state).toBe("warm");
+    expect(mockedGetEnginesDetail).toHaveBeenCalledTimes(3);
+    expect(mockedGetEnginesDetail).toHaveBeenCalledWith("ws-a");
+    expect(useEngineStore.getState().byWorkspace["ws-a"].engineStatuses.lsp.state).toBe("warm");
   });
 
   it("keeps polling quietly after the cap while an engine stays warming — no error toast", async () => {
     vi.useFakeTimers();
-    mockedGetEngines.mockResolvedValue(enginesSnap("warming"));
+    mockedGetEnginesDetail.mockResolvedValue(enginesDetail("warming"));
 
-    void useEngineStore.getState().ensureLoaded();
+    void useEngineStore.getState().ensureLoaded("ws-a");
     const delays = [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000];
     for (const delay of delays) {
       await vi.advanceTimersByTimeAsync(delay);
     }
 
-    expect(mockedGetEngines).toHaveBeenCalledTimes(9);
+    expect(mockedGetEnginesDetail).toHaveBeenCalledTimes(9);
     expect(useToastStore.getState().toasts).toHaveLength(0);
-    expect(mockedGetEnginesDetail).not.toHaveBeenCalled();
   });
 
-  it("toasts a sustained catalog fetch error once, then retries without repeating the toast", async () => {
+  it("toasts a sustained fetch error once, then retries without repeating the toast", async () => {
     vi.useFakeTimers();
-    mockedGetEngines.mockRejectedValue(new Error("catalog fetch failed"));
+    mockedGetEnginesDetail.mockRejectedValue(new Error("catalog fetch failed"));
     const shown: string[] = [];
     let toastCount = 0;
     const unsub = useToastStore.subscribe((s) => {
@@ -142,7 +126,7 @@ describe("ensureLoaded uses cheap GET /engines", () => {
       toastCount = s.toasts.length;
     });
 
-    void useEngineStore.getState().ensureLoaded();
+    void useEngineStore.getState().ensureLoaded("ws-a");
     const delays = [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000];
     for (const delay of delays) {
       await vi.advanceTimersByTimeAsync(delay);
@@ -152,19 +136,36 @@ describe("ensureLoaded uses cheap GET /engines", () => {
     unsub();
   });
 
-  it("applies detail without calling GET /engines/detail itself", () => {
-    useEngineStore.getState().applyFromDetail(enginesDetail("warm"));
+  it("applies detail without fetching it itself", () => {
+    useEngineStore.getState().applyFromDetail(enginesDetail("warm"), "ws-a");
     expect(mockedGetEnginesDetail).not.toHaveBeenCalled();
-    expect(useEngineStore.getState().engineStatuses.lsp.state).toBe("warm");
+    expect(useEngineStore.getState().byWorkspace["ws-a"].engineStatuses.lsp.state).toBe("warm");
   });
 
-  it("does not cheap-poll while the Engines page is detail-polling", async () => {
+  it("does not poll while the Engines page is detail-polling", async () => {
     vi.useFakeTimers();
     setEngineDetailPolling(true);
-    mockedGetEngines.mockResolvedValue(enginesSnap("warming"));
-    void useEngineStore.getState().ensureLoaded();
+    mockedGetEnginesDetail.mockResolvedValue(enginesDetail("warming"));
+    void useEngineStore.getState().ensureLoaded("ws-a");
     await vi.advanceTimersByTimeAsync(8000);
-    expect(mockedGetEngines).toHaveBeenCalledTimes(1);
+    expect(mockedGetEnginesDetail).toHaveBeenCalledTimes(1);
     setEngineDetailPolling(false);
+  });
+});
+
+describe("engineStore workspace bucketing", () => {
+  it("keeps a warming engine in its own bucket and mirrors only the active one", async () => {
+    mockedGetEnginesDetail.mockResolvedValue(enginesDetail("warming"));
+
+    await useEngineStore.getState().ensureLoaded("ws-a");
+    expect(useEngineStore.getState().byWorkspace["ws-a"].engineStatuses.lsp.state).toBe("warming");
+    expect(useEngineStore.getState().engineStatuses.lsp).toBeUndefined();
+
+    useEngineStore.getState().syncActiveWorkspace("ws-a");
+    expect(useEngineStore.getState().engineStatuses.lsp.state).toBe("warming");
+
+    useEngineStore.getState().syncActiveWorkspace("ws-b");
+    expect(useEngineStore.getState().engineStatuses).toEqual({});
+    expect(useEngineStore.getState().byWorkspace["ws-a"].engineStatuses.lsp.state).toBe("warming");
   });
 });

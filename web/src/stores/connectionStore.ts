@@ -8,7 +8,6 @@ import type {
   WorkspaceChanged,
   SettingsChanged,
   ServerStats,
-  LogLine,
   AgentsChanged,
   SessionSnapshot,
   ModelInfo,
@@ -108,8 +107,6 @@ interface ConnectionStore {
   dispatchEnvelope: (env: WireEnvelope) => void;
   /** Re-route the socket at another workspace without a disconnect toast. */
   switchWorkspace: (wsId: string) => void;
-  /** Drop the socket when the last workspace unmounted (no 400 retry loop). */
-  pauseWorkspace: () => void;
   ensureSubscribe: (sid: string) => Promise<void>;
   unsubscribeSession: (sid: string) => void;
 }
@@ -229,21 +226,15 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
         const client = wsClient;
         void (async () => {
           let booted: string | null = null;
-          let httpRoster = true;
           try {
-            // P0-4/5: the first socket must carry ?workspace_id=.
+            // P0-4/5: the first socket must carry ?workspace_id=. The daemon
+            // always keeps a default workspace mounted, so bootstrap never
+            // leaves the socket unrouted.
             booted = await useWorkspaceStore.getState().bootstrap();
           } catch {
-            // Mock/legacy transport without /api/workspaces: connect as before.
-            httpRoster = false;
+            // Mock/legacy transport without /api/workspaces: connect unrouted.
           }
           if (wsClient !== client) return;
-          if (!booted && httpRoster) {
-            // 0 mounted workspaces: park the socket, the empty state owns the
-            // window. Any first mount routes through switchWorkspace.
-            client.pause();
-            return;
-          }
           if (booted) client.setWorkspaceId?.(booted);
           client.connect();
         })();
@@ -375,20 +366,24 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
               useWorkspaceBadgesStore
                 .getState()
                 .applySessionList(targetWs, payload.sessions);
+              // Rows are bucketed by workspace: a sibling roster can never
+              // overwrite the open workspace's list.
+              session?.onWorkspaceSessionList(
+                targetWs,
+                payload.sessions,
+                payload.folders ?? [],
+              );
             }
-            // A sibling roster must not reshuffle the open panel.
-            if (ownerWs && activeWs && ownerWs !== activeWs) {
-              noteSessionListSettled();
-              return;
-            }
-            session?.onSessionList(payload.sessions, payload.folders ?? []);
             noteSessionListSettled();
             return;
           }
 
           case "bot/changed": {
             const payload = params as unknown as BotChanged;
-            siblingStores.bot?.getState().applyBotEvent(payload);
+            // A sibling workspace's bot event belongs in its own directory.
+            siblingStores.bot
+              ?.getState()
+              .applyBotEvent(payload, envelopeWorkspaceId(env) ?? undefined);
             return;
           }
 
@@ -397,25 +392,16 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             const ownerWs = envelopeWorkspaceId(env);
             const activeWs = useWorkspaceStore.getState().activeWorkspaceId;
             const targetWs = ownerWs ?? activeWs ?? "";
-            if (targetWs) {
-              useWorkspaceBadgesStore.getState().applyLifecycle(targetWs, lc);
-            }
-            // Background workspace: badge + unread only, never the live panel.
+            if (!targetWs) return;
+            useWorkspaceBadgesStore.getState().applyLifecycle(targetWs, lc);
+            // The rows stay in their own bucket; only the routed workspace may
+            // touch the open panel, its turn slice and the unread dot.
             if (ownerWs && activeWs && ownerWs !== activeWs) {
               if (lc.event === "turn_finished") {
                 markUnread(lc.session_id, ownerWs);
               }
-              return;
             }
-            session?.onSessionLifecycle(lc);
-            if (lc.event === "turn_started" && lc.turn?.turn_id) {
-              turn?.onTurnStarted({
-                session_id: lc.session_id,
-                turn_id: lc.turn.turn_id,
-                input: "",
-                step_max: lc.turn.step_max,
-              });
-            }
+            session?.onWorkspaceSessionLifecycle(targetWs, lc);
             return;
           }
 
@@ -568,18 +554,23 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
           case "workspace/changed": {
             const { paths, kind } = params as unknown as WorkspaceChanged;
             const changeKind = kind as WorkspaceChangeKind;
+            const ownerWs = envelopeWorkspaceId(env);
             useWorkspaceChangeStore.getState().record(paths, changeKind);
             void editor?.handleWorkspaceChange(paths, changeKind);
-            void tree?.handleWorkspaceChange(paths, changeKind);
+            void tree?.handleWorkspaceChange(paths, changeKind, ownerWs);
             settings?.handleWorkspaceChange?.(paths, changeKind);
-            git?.scheduleRefresh?.(paths);
+            git?.scheduleRefresh?.(paths, undefined, ownerWs);
             return;
           }
 
           case "knowledge/changed": {
+            const activeWs = useWorkspaceStore.getState().activeWorkspaceId;
             useKnowledgeStore
               .getState()
-              .onKnowledgeChanged(params as unknown as KnowledgeChanged);
+              .onKnowledgeChanged(
+                params as unknown as KnowledgeChanged,
+                envelopeWorkspaceId(env) ?? activeWs ?? undefined,
+              );
             return;
           }
 
@@ -588,7 +579,11 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             const history =
               (params as { history?: boolean } | undefined)?.history !== false;
             if (history) useWorkspaceChangeStore.getState().recordHead();
-            git?.scheduleRefresh?.(undefined, { history });
+            git?.scheduleRefresh?.(
+              undefined,
+              { history },
+              envelopeWorkspaceId(env),
+            );
             return;
           }
 
@@ -604,11 +599,6 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             telemetry?.onServerStats(params as unknown as ServerStats);
             return;
           }
-
-          case "log/line": {
-            telemetry?.onLogLine(params as unknown as LogLine);
-            return;
-          }
         }
       },
 
@@ -618,11 +608,6 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
         // deliberate switch is not a failure, so no error toast and no backoff.
         pendingSubscriptions.clear();
         wsClient?.reconnectForWorkspace(wsId);
-      },
-
-      pauseWorkspace: () => {
-        pendingSubscriptions.clear();
-        wsClient?.pause();
       },
 
       ensureSubscribe: (sid) => {

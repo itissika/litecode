@@ -85,20 +85,6 @@ function intentControl(desired: boolean): {
   return { icon: "play", action: "start", label: i18n.t("settings.engines.startEngine") };
 }
 
-function modelDisplay(model: RetrievalEngineDetail["model"]): {
-  name: string;
-  path: string;
-} {
-  const path = (model.model_dir || model.model_path || "").replace(/\\/g, "/");
-  const parts = path.split("/").filter(Boolean);
-  let name = parts[parts.length - 1] || "model";
-  if (name.endsWith(".onnx") || name === "artifacts") {
-    name = parts[parts.length - 2] || name;
-    if (name === "artifacts") name = parts[parts.length - 3] || name;
-  }
-  return { name, path: path || i18n.t("settings.engines.unknownPath") };
-}
-
 function formatRelative(iso?: string | null): string | null {
   if (!iso) return null;
   const then = Date.parse(iso);
@@ -167,7 +153,7 @@ function RetrievalSection({
     await restartRetrievalAfterEmbedInstall();
     onChanged();
   });
-  const offerEmbedDownload = embed.available && !detail.model.ready;
+  const offerEmbedDownload = embed.available && !detail.model_ready;
 
   const desired = engines.retrieval.desired;
   // While the card owns the "model missing" story, don't stack a red tag, red
@@ -185,13 +171,12 @@ function RetrievalSection({
   const bar = retrievalBar(detail);
   const detailTip = retrievalTip(detail);
   const width = bar.indeterminate ? undefined : `${bar.pct ?? 0}%`;
-  const model = modelDisplay(detail.model);
   const relative = formatRelative(index.created_at);
   const refreshDisabled =
     busy ||
     bar.tone === "busy" ||
     detail.usable === "warming" ||
-    (detail.usable === "unavailable" && !detail.model.ready);
+    (detail.usable === "unavailable" && !detail.model_ready);
   const skipTip = (() => {
     const dirs = detail.policy.product_internal_dirs ?? [];
     const globs = detail.policy.exclude_globs ?? [];
@@ -252,27 +237,16 @@ function RetrievalSection({
           <EmbedModelDownloadCard state={embed.state} onStart={() => void embed.start()} />
         ) : null}
 
-        {offerEmbedDownload ? null : (
+        {offerEmbedDownload || detail.model_ready ? null : (
           <div className="flex min-w-0 items-center gap-2 text-xs text-(--_dk-text-secondary)">
-            {detail.model.ready ? (
-              <CheckCircle
-                size={14}
-                weight="fill"
-                className="shrink-0 text-(--_dk-emerald-500)"
-                aria-hidden
-              />
-            ) : (
-              <XCircle
-                size={14}
-                weight="fill"
-                className="shrink-0 text-(--_dk-red-500)"
-                aria-hidden
-              />
-            )}
-            <span className="min-w-0 break-all font-mono text-dk-xs">
-              {detail.model.ready
-                ? model.name
-                : t("settings.engines.notFound", { name: model.name, path: model.path })}
+            <XCircle
+              size={14}
+              weight="fill"
+              className="shrink-0 text-(--_dk-red-500)"
+              aria-hidden
+            />
+            <span className="min-w-0 break-all text-dk-xs">
+              {t("engines.modelMissing")}
             </span>
           </div>
         )}

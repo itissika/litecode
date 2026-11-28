@@ -1,5 +1,6 @@
 import { dockIdFromPopoutUrl } from "../config/popoutUrl";
 import { dockIdFromLocation } from "../popout/location";
+import { activeDockviewWorkspace } from "./host";
 import type { GroupLike } from "./readGroup";
 
 /**
@@ -10,12 +11,16 @@ import type { GroupLike } from "./readGroup";
  * A handle may exist on the other side before this record does. Callers that
  * need the OS window fail closed; they do not wait.
  */
-interface WorkbenchWindow {
+export interface WorkbenchWindow {
   dockId: string | null;
   window: Window;
   groupId: string | null;
   group: GroupLike | null;
+  /** Owning workspace; null for the shared main window every workspace paints in. */
+  workspaceId: string | null;
 }
+
+type WindowSeed = Omit<WorkbenchWindow, "workspaceId">;
 
 interface PopoutRef {
   id: string;
@@ -32,6 +37,8 @@ interface PopoutApi {
 /** One workspace's binding. Stopping it never touches a sibling workspace. */
 interface WorkspaceRegistry {
   workspaceId: string;
+  /** This workspace's main window; a popout never stands in for it. */
+  mainWindow: Window;
   readPopouts: (() => PopoutRef[]) | null;
   pending: Map<string, { stop: () => void }>;
   owned: Set<string>;
@@ -48,8 +55,6 @@ const owners = new Map<string, string>();
 const registerListeners = new Set<(entry: WorkbenchWindow) => void>();
 const unregisterListeners = new Set<(entry: WorkbenchWindow) => void>();
 const countListeners = new Set<(workspaceId: string, count: number) => void>();
-
-let mainWindow: Window = window;
 
 function keyOf(dockId: string | null): string {
   return dockId ?? MAIN_KEY;
@@ -88,9 +93,13 @@ export function reconcilePopouts(): void {
   }
 }
 
-function admit(entry: WorkbenchWindow, owner: string): void {
-  const key = keyOf(entry.dockId);
+function admit(seed: WindowSeed, owner: string): void {
+  const key = keyOf(seed.dockId);
   if (windows.has(key)) return;
+  const entry: WorkbenchWindow = {
+    ...seed,
+    workspaceId: owner === MAIN_OWNER ? null : owner,
+  };
   windows.set(key, entry);
   owners.set(key, owner);
   registries.get(owner)?.owned.add(key);
@@ -206,8 +215,18 @@ export function getWindows(): readonly WorkbenchWindow[] {
   return [...windows.values()];
 }
 
-/** The window that owns `node`, or the main window when it cannot be resolved. */
-export function getWindow(node: Node | Event | null | undefined): Window {
+/** The main window of one workspace; `window` when none is bound. */
+function mainWindowOf(workspaceId?: string | null): Window {
+  const id = workspaceId ?? activeDockviewWorkspace();
+  const registry = id ? registries.get(id) : undefined;
+  return registry?.mainWindow ?? window;
+}
+
+/** The window that owns `node`, or the owning workspace's main window. */
+export function getWindow(
+  node: Node | Event | null | undefined,
+  workspaceId?: string | null,
+): Window {
   if (node && typeof node === "object" && "ownerDocument" in node) {
     const view = (node as Node).ownerDocument?.defaultView;
     if (view) return view;
@@ -216,7 +235,16 @@ export function getWindow(node: Node | Event | null | undefined): Window {
     const view = (node as Event & { view?: Window | null }).view;
     if (view) return view;
   }
-  return mainWindow;
+  return mainWindowOf(workspaceId);
+}
+
+/** Workspace that registered `dockId`; null for the shared main window. */
+export function ownerOfDockId(
+  dockId: string | null | undefined,
+): string | null {
+  if (!dockId) return null;
+  const owner = owners.get(keyOf(dockId));
+  return owner && owner !== MAIN_OWNER ? owner : null;
 }
 
 export function registeredDocuments(): Document[] {
@@ -329,14 +357,14 @@ function removePopout(popout: PopoutRef, registry: WorkspaceRegistry): void {
  */
 export function bindWindowRegistry(
   api: PopoutApi,
-  workspaceId: string = "default",
+  workspaceId: string,
   main: Window = window,
 ): () => void {
   registries.get(workspaceId)?.stop();
-  mainWindow = main;
   admit({ dockId: null, window: main, groupId: null, group: null }, MAIN_OWNER);
   const registry: WorkspaceRegistry = {
     workspaceId,
+    mainWindow: main,
     readPopouts:
       typeof api.getPopouts === "function" ? () => api.getPopouts?.() ?? [] : null,
     pending: new Map(),
@@ -374,5 +402,4 @@ export function resetWindowsForTests(): void {
   registries.clear();
   windows.clear();
   owners.clear();
-  mainWindow = window;
 }

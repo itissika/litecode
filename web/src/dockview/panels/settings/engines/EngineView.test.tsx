@@ -28,12 +28,7 @@ function detailFixture(patch?: Partial<EnginesDetail["lsp"]>): EnginesDetail {
       state: "stopped",
       usable: "stopped",
       error: null,
-      model: {
-        model_dir: "/models",
-        model_found: false,
-        tokenizer_found: false,
-        ready: false,
-      },
+      model_ready: false,
       total: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
       code: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
       session: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
@@ -295,7 +290,7 @@ describe("EngineView embed model (slim installer)", () => {
       state: "failed",
       usable: "unavailable",
       error: MISSING,
-      model: { model_found: false, tokenizer_found: false, ready: false },
+      model_ready: false,
     };
     return detail;
   }
@@ -308,12 +303,7 @@ describe("EngineView embed model (slim installer)", () => {
       state: "warm",
       usable: "ready",
       error: null,
-      model: {
-        model_dir: "/bundles/models/ibm-granite/granite-embedding-97m-multilingual-r2",
-        model_found: true,
-        tokenizer_found: true,
-        ready: true,
-      },
+      model_ready: true,
     };
     return detail;
   }
@@ -352,7 +342,7 @@ describe("EngineView embed model (slim installer)", () => {
     expect(retrieval.getByText("needs model")).toBeTruthy();
     expect(retrieval.queryByText("unavailable")).toBeNull();
     expect(retrieval.queryByText(MISSING)).toBeNull();
-    expect(retrieval.queryByText(/not found:/)).toBeNull();
+    expect(retrieval.queryByText("Model missing")).toBeNull();
 
     rerender(<EngineView detail={ready()} onChanged={() => {}} />);
     const after = within(section());
@@ -360,7 +350,7 @@ describe("EngineView embed model (slim installer)", () => {
     expect(after.queryByRole("group", { name: "Embedding model download" })).toBeNull();
     expect(after.queryByText("needs model")).toBeNull();
     expect(after.queryByText(MISSING)).toBeNull();
-    expect(after.queryByText(/not found:/)).toBeNull();
+    expect(after.queryByText("Model missing")).toBeNull();
     expect(section().querySelector(".text-\\(--_dk-red-500\\)")).toBeNull();
   });
 
@@ -370,7 +360,7 @@ describe("EngineView embed model (slim installer)", () => {
     expect(retrieval.queryByRole("group", { name: "Embedding model download" })).toBeNull();
     expect(retrieval.getByText("unavailable")).toBeTruthy();
     expect(retrieval.getByText(MISSING)).toBeTruthy();
-    expect(retrieval.getByText(/not found:/)).toBeTruthy();
+    expect(retrieval.getByText("Model missing")).toBeTruthy();
   });
 
   it("after a successful download restarts the failed engine and refetches detail", async () => {

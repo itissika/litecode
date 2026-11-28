@@ -14,11 +14,11 @@ import { createContext, useContext, type ReactNode } from "react";
  */
 const PanelVisibleContext = createContext(true);
 
-/** Tier 1 workspaces are `display: none`; this flag comes from the stage. */
+/** Tier 1 workspaces are `visibility: hidden`; this flag comes from the stage. */
 const WorkspaceVisibleContext = createContext(true);
 
-/** The dock that owns this subtree; never the live active workspace. */
-const DockWorkspaceIdContext = createContext("default");
+/** The dock that owns this subtree; null outside a workspace stage. */
+const DockWorkspaceIdContext = createContext<string | null>(null);
 
 export function PanelVisibilityProvider({
   active,
@@ -36,11 +36,11 @@ export function PanelVisibilityProvider({
 
 export function WorkspaceVisibilityProvider({
   visible,
-  workspaceId = "default",
+  workspaceId,
   children,
 }: {
   visible: boolean;
-  workspaceId?: string;
+  workspaceId: string;
   children: ReactNode;
 }) {
   return (
@@ -56,9 +56,12 @@ export function useWorkspaceVisible(): boolean {
   return useContext(WorkspaceVisibleContext);
 }
 
-/** Owning workspace of the current dock, stable across workspace switches. */
+/**
+ * Owning workspace of the current dock, stable across workspace switches.
+ * Empty only outside a workspace subtree (toasts, unit harnesses).
+ */
 export function useDockWorkspaceId(): string {
-  return useContext(DockWorkspaceIdContext);
+  return useContext(DockWorkspaceIdContext) ?? "";
 }
 
 /** A panel only runs streaming/polling when it and its workspace are visible. */

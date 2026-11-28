@@ -1,36 +1,71 @@
 import type { DockviewApi } from "dockview-react";
 
 /**
- * Live Dockview instances, one per workspace.
- * `dockview()` always returns the active workspace, so features stay unaware.
+ * Live Dockview instances, one per workspace. `dockview()` follows the active
+ * workspace only; callers that own a specific instance pass it explicitly.
  */
 
 const instances = new Map<string, DockviewApi>();
-let activeWorkspaceId = "default";
+/**
+ * An instance bound with no workspace at all (unit harnesses before any
+ * workspace is active). Never a workspace id: the active id stays null.
+ */
+let unscopedApi: DockviewApi | null = null;
+let activeWorkspaceId: string | null = null;
 const attached = new Set<() => void>();
+
+/** The workspace that owns `api`, or null when it is unbound/unscoped. */
+export function workspaceIdOfApi(
+  api: DockviewApi | null | undefined,
+): string | null {
+  if (!api) return null;
+  for (const [workspaceId, bound] of instances) {
+    if (bound === api) return workspaceId;
+  }
+  return null;
+}
+
+function targetOf(
+  api: DockviewApi | null,
+  workspaceId?: string | null,
+): string | null {
+  return workspaceId ?? workspaceIdOfApi(api) ?? activeWorkspaceId;
+}
 
 /** Bind or unbind one workspace slot; other workspaces are never touched. */
 export function bindDockview(
   api: DockviewApi | null,
-  workspaceId: string = activeWorkspaceId,
+  workspaceId?: string | null,
 ): void {
-  if (api) instances.set(workspaceId, api);
-  else instances.delete(workspaceId);
-  if (!api) return;
+  const target = targetOf(api, workspaceId);
+  if (!api) {
+    if (target) instances.delete(target);
+    else unscopedApi = null;
+    return;
+  }
+  if (!target) {
+    unscopedApi = api;
+    return;
+  }
+  instances.set(target, api);
+  if (unscopedApi === api) unscopedApi = null;
   for (const listener of attached) listener();
 }
 
-/** Legacy `dockview()` calls then follow the switched workspace. */
+/** Review calls on `dockview()` follow the switched workspace. */
 export function setActiveDockviewWorkspace(workspaceId: string): void {
   activeWorkspaceId = workspaceId;
 }
 
-export function activeDockviewWorkspace(): string {
+/** No workspace is active until the stage switches one; never a ghost id. */
+export function activeDockviewWorkspace(): string | null {
   return activeWorkspaceId;
 }
 
 export function dockview(): DockviewApi | null {
-  return instances.get(activeWorkspaceId) ?? null;
+  const active = activeWorkspaceId;
+  if (active !== null) return instances.get(active) ?? null;
+  return unscopedApi;
 }
 
 export function dockviewOf(workspaceId: string): DockviewApi | null {

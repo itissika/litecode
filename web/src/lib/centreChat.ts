@@ -1,4 +1,4 @@
-import { bindDockview } from "../dockview/workbench/host";
+import { activeDockviewWorkspace, bindDockview } from "../dockview/workbench/host";
 import { mainCenterHasPanel } from "../dockview/workbench/queries";
 import { useSessionStore } from "../stores/sessionStore";
 import {
@@ -50,8 +50,11 @@ function ensureCentreChat(): void {
   });
 }
 
-/** The dockview layout finished restoring (or was built from scratch). */
-export function noteLayoutSettled(): void {
+/** The active workspace's dockview layout finished restoring (or was built
+ *  from scratch). A background workspace's settle never decides the centre. */
+export function noteLayoutSettled(workspaceId?: string): void {
+  const active = activeDockviewWorkspace();
+  if (workspaceId && active !== null && active !== workspaceId) return;
   ready = true;
   ensureCentreChat();
 }

@@ -49,12 +49,18 @@ async function parseJson<T>(res: Response): Promise<T> {
   return body.data;
 }
 
-export async function fetchTree(path = "", depth = 1): Promise<TreeEntry[]> {
+export async function fetchTree(
+  path = "",
+  depth = 1,
+  workspaceId?: string,
+): Promise<TreeEntry[]> {
   const params = new URLSearchParams();
   if (path) params.set("path", path);
   params.set("depth", String(depth));
 
-  const res = await apiFetch(`/api/workspace/tree?${params}`);
+  const res = await apiFetch(`/api/workspace/tree?${params}`, undefined, {
+    workspaceId,
+  });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -66,11 +72,14 @@ export async function fetchTree(path = "", depth = 1): Promise<TreeEntry[]> {
 /** One-shot ancestor listing so a file becomes visible without N expand calls. */
 export async function fetchTreeReveal(
   path: string,
+  workspaceId?: string,
 ): Promise<Record<string, TreeEntry[]>> {
   const params = new URLSearchParams();
   params.set("path", path);
   params.set("reveal", "1");
-  const res = await apiFetch(`/api/workspace/tree?${params}`);
+  const res = await apiFetch(`/api/workspace/tree?${params}`, undefined, {
+    workspaceId,
+  });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -84,10 +93,15 @@ export interface GlobListing {
   truncated: boolean;
 }
 
-export async function fetchGlob(pattern: string): Promise<GlobListing> {
+export async function fetchGlob(
+  pattern: string,
+  workspaceId?: string,
+): Promise<GlobListing> {
   const params = new URLSearchParams();
   params.set("pattern", pattern);
-  const res = await apiFetch(`/api/workspace/glob?${params}`);
+  const res = await apiFetch(`/api/workspace/glob?${params}`, undefined, {
+    workspaceId,
+  });
   return parseJson<GlobListing>(res);
 }
 
@@ -107,9 +121,14 @@ export async function fetchMentionPaths(
   return data.entries;
 }
 
-export async function readFile(path: string): Promise<string> {
+export async function readFile(
+  path: string,
+  workspaceId?: string,
+): Promise<string> {
   const params = new URLSearchParams({ path });
-  const res = await apiFetch(`/api/workspace/file?${params}`);
+  const res = await apiFetch(`/api/workspace/file?${params}`, undefined, {
+    workspaceId,
+  });
   if (!res.ok) throw await errorFromResponse(res);
   const data = await parseJson<{ path: string; content: string }>(res);
   return data.content;
@@ -355,8 +374,12 @@ export interface LspServerProbe {
   official_url?: string | null;
 }
 
-export async function probeLspServers(): Promise<LspServerProbe[]> {
-  const res = await apiFetch("/api/workspace/lsp/probe");
+export async function probeLspServers(
+  workspaceId?: string,
+): Promise<LspServerProbe[]> {
+  const res = await apiFetch("/api/workspace/lsp/probe", undefined, {
+    workspaceId,
+  });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -414,13 +437,15 @@ export type RefreshAcceptedMode =
   | "rebuild"
   | "incremental";
 
-export async function refreshRetrieval(): Promise<{
+export async function refreshRetrieval(workspaceId?: string): Promise<{
   desired: boolean;
   mode: RefreshAcceptedMode;
 }> {
-  const res = await apiFetch("/api/workspace/retrieval/refresh", {
-    method: "POST",
-  });
+  const res = await apiFetch(
+    "/api/workspace/retrieval/refresh",
+    { method: "POST" },
+    { workspaceId },
+  );
   return parseJson<{ desired: boolean; mode: RefreshAcceptedMode }>(res);
 }
 
@@ -435,12 +460,19 @@ export interface InstallTask {
   } | null;
 }
 
-export async function installServer(serverId: string): Promise<InstallTask> {
-  const res = await apiFetch("/api/workspace/lsp/install", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ server_id: serverId }),
-  });
+export async function installServer(
+  serverId: string,
+  workspaceId?: string,
+): Promise<InstallTask> {
+  const res = await apiFetch(
+    "/api/workspace/lsp/install",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server_id: serverId }),
+    },
+    { workspaceId },
+  );
   return parseJson<InstallTask>(res);
 }
 
@@ -456,15 +488,8 @@ export interface RetrievalEngineDetail {
   state?: EngineWarmupState | null;
   error?: string | null;
   usable: "stopped" | "unavailable" | "warming" | "ready";
-  model: {
-    model_dir?: string;
-    model_path?: string;
-    tokenizer_path?: string;
-    /** Absent when the probe failed and the backend only sends `{ ready: false }`. */
-    model_found?: boolean;
-    tokenizer_found?: boolean;
-    ready: boolean;
-  };
+  /** Install-wide embedding model — owned by `GET /api/daemon/engines`. */
+  model_ready: boolean;
   /** WP-132 merged progress (failed > needs_rebuild > refreshing > ready). */
   total: RetrievalCorpusStatus;
   code: RetrievalCorpusStatus;
@@ -648,18 +673,33 @@ export interface RetrievalSearchResult {
   session_page?: SessionSearchPage | null;
 }
 
-export async function getEngines(): Promise<EnginesSnapshot> {
-  const res = await apiFetch("/api/workspace/engines");
-  return parseJson<EnginesSnapshot>(res);
+export interface EmbeddingModelStatus {
+  model_dir: string;
+  model_path: string;
+  tokenizer_path: string;
+  model_found: boolean;
+  tokenizer_found: boolean;
+  ready: boolean;
 }
 
-export interface EnginesSnapshot {
-  engines: Record<string, EngineStatus>;
-  lsp_servers: LspInstanceStatusView[];
+/** `GET /api/daemon/engines`: install-wide assets, not a workspace view. */
+export interface DaemonEngines {
+  /** `null` when the model directory cannot be resolved at all. */
+  embedding_model: EmbeddingModelStatus | null;
+  embed_worker: { alive: boolean; pid?: number | null };
+  /** Keyed by tool id: `webfetch`, `websearch`. */
+  shared_engines: Record<string, EngineStatus>;
 }
 
-export async function getEnginesDetail(): Promise<EnginesDetail> {
-  const res = await apiFetch("/api/workspace/engines/detail");
+export async function getDaemonEngines(): Promise<DaemonEngines> {
+  const res = await apiFetch("/api/daemon/engines", undefined, { global: true });
+  return parseJson<DaemonEngines>(res);
+}
+
+export async function getEnginesDetail(workspaceId?: string): Promise<EnginesDetail> {
+  const res = await apiFetch("/api/workspace/engines/detail", undefined, {
+    workspaceId,
+  });
   return parseJson<EnginesDetail>(res);
 }
 
@@ -693,13 +733,17 @@ export interface GitLog {
   commits: GitCommitInfo[];
 }
 
-async function gitJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await apiFetch(path, init);
+async function gitJson<T>(
+  path: string,
+  init?: RequestInit,
+  workspaceId?: string,
+): Promise<T> {
+  const res = await apiFetch(path, init, { workspaceId });
   return parseJson<T>(res);
 }
 
-export async function gitStatus(): Promise<GitStatus> {
-  return gitJson<GitStatus>("/api/workspace/git/status");
+export async function gitStatus(workspaceId?: string): Promise<GitStatus> {
+  return gitJson<GitStatus>("/api/workspace/git/status", undefined, workspaceId);
 }
 
 export type GitShowRev = "index" | "HEAD";
@@ -709,53 +753,90 @@ export interface GitBlob {
 }
 
 /** Text at the index or at HEAD. `null` when the path is missing or binary. */
-export async function gitShow(path: string, rev: GitShowRev): Promise<string | null> {
+export async function gitShow(
+  path: string,
+  rev: GitShowRev,
+  workspaceId?: string,
+): Promise<string | null> {
   const params = new URLSearchParams({ path, rev });
-  const blob = await gitJson<GitBlob>(`/api/workspace/git/show?${params}`);
+  const blob = await gitJson<GitBlob>(
+    `/api/workspace/git/show?${params}`,
+    undefined,
+    workspaceId,
+  );
   return blob.content;
 }
 
-export async function gitLog(limit = 50): Promise<GitLog> {
+export async function gitLog(limit = 50, workspaceId?: string): Promise<GitLog> {
   const params = new URLSearchParams({ limit: String(limit) });
-  return gitJson<GitLog>(`/api/workspace/git/log?${params}`);
+  return gitJson<GitLog>(
+    `/api/workspace/git/log?${params}`,
+    undefined,
+    workspaceId,
+  );
 }
 
-export async function gitStage(paths: string[]): Promise<void> {
-  await gitJson("/api/workspace/git/stage", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paths }),
-  });
+export async function gitStage(paths: string[], workspaceId?: string): Promise<void> {
+  await gitJson(
+    "/api/workspace/git/stage",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths }),
+    },
+    workspaceId,
+  );
 }
 
-export async function gitUnstage(paths: string[]): Promise<void> {
-  await gitJson("/api/workspace/git/unstage", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paths }),
-  });
+export async function gitUnstage(
+  paths: string[],
+  workspaceId?: string,
+): Promise<void> {
+  await gitJson(
+    "/api/workspace/git/unstage",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths }),
+    },
+    workspaceId,
+  );
 }
 
-export async function gitRestore(paths: string[]): Promise<void> {
-  await gitJson("/api/workspace/git/restore", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paths }),
-  });
+export async function gitRestore(
+  paths: string[],
+  workspaceId?: string,
+): Promise<void> {
+  await gitJson(
+    "/api/workspace/git/restore",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths }),
+    },
+    workspaceId,
+  );
 }
 
-export async function gitCommit(message: string): Promise<void> {
-  await gitJson("/api/workspace/git/commit", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
-  });
+export async function gitCommit(
+  message: string,
+  workspaceId?: string,
+): Promise<void> {
+  await gitJson(
+    "/api/workspace/git/commit",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    },
+    workspaceId,
+  );
 }
 
-export async function gitPull(): Promise<void> {
-  await gitJson("/api/workspace/git/pull", { method: "POST" });
+export async function gitPull(workspaceId?: string): Promise<void> {
+  await gitJson("/api/workspace/git/pull", { method: "POST" }, workspaceId);
 }
 
-export async function gitPush(): Promise<void> {
-  await gitJson("/api/workspace/git/push", { method: "POST" });
+export async function gitPush(workspaceId?: string): Promise<void> {
+  await gitJson("/api/workspace/git/push", { method: "POST" }, workspaceId);
 }

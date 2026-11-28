@@ -8,8 +8,12 @@ export interface WorkspaceListEntry {
   display_name: string;
   last_opened_at: number;
   pinned: boolean;
+  /** Registry order; the first mounted row is the workspace a switch lands on. */
   sort_index: number;
   mounted: boolean;
+  /** Permanent default workspace: the daemon keeps it mounted and the UI
+   *  refuses to unmount it. */
+  is_default?: boolean;
   active_turns: number;
 }
 

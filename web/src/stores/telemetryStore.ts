@@ -1,9 +1,7 @@
 import { create } from "zustand";
 
-import { useConnectionStore, attachSiblingStores } from "./connectionStore";
-import type { ConnectionState, LogLine, ServerStats } from "../api/types";
-
-const MAX_LOG_LINES = 500;
+import { attachSiblingStores } from "./connectionStore";
+import type { ConnectionState, ServerStats } from "../api/types";
 
 export function formatRssMb(rssKb: number): string {
   const mb = rssKb / 1024;
@@ -48,9 +46,10 @@ export function formatMemoryLabel(memory: MemoryBreakdown): string {
   return parts.join(" · ");
 }
 
+/** Aggregate daemon-tree RSS: daemon + every mounted workspace's engines. */
 export function formatMemoryTitle(memory: MemoryBreakdown): string {
   if (memory.totalKb == null) {
-    return "Server resident memory";
+    return "Total resident memory (daemon & all workspaces)";
   }
   const core = memory.coreKb ?? 0;
   const embed = memory.embedKb ?? 0;
@@ -63,42 +62,9 @@ export function formatMemoryTitle(memory: MemoryBreakdown): string {
   ].join("\n");
 }
 
-function appendLogLine(lines: LogLine[], line: LogLine): LogLine[] {
-  const next = [...lines, line];
-  if (next.length <= MAX_LOG_LINES) {
-    return next;
-  }
-  return next.slice(next.length - MAX_LOG_LINES);
-}
-
-/** @internal test helper */
-export function appendLogLineForTest(
-  lines: LogLine[],
-  batch: LogLine[],
-): LogLine[] {
-  return batch.reduce(appendLogLine, lines);
-}
-
-function sendSubscribe(subscribe: boolean): void {
-  try {
-    const conn = useConnectionStore.getState();
-    if (conn.state !== "connected") return;
-    conn
-      .sendRpc(subscribe ? "subscribe_logs" : "unsubscribe_logs")
-      .catch(() => {});
-  } catch {
-    // WS not ready yet; expand will retry on next connect if needed
-  }
-}
-
 interface TelemetryStore {
   memory: MemoryBreakdown;
-  logsExpanded: boolean;
-  logLines: LogLine[];
   onServerStats: (stats: ServerStats) => void;
-  onLogLine: (line: LogLine) => void;
-  setExpanded: (open: boolean) => void;
-  clearLogs: () => void;
   reset: () => void;
   onConnectionChange: (connection: ConnectionState) => void;
 }
@@ -110,49 +76,20 @@ const emptyMemory: MemoryBreakdown = {
   lspKb: null,
 };
 
-export const useTelemetryStore = create<TelemetryStore>((set, get) => ({
+export const useTelemetryStore = create<TelemetryStore>((set) => ({
   memory: emptyMemory,
-  logsExpanded: false,
-  logLines: [],
 
   onServerStats: (stats) => {
     set({ memory: memoryFromStats(stats) });
   },
 
-  onLogLine: (line) => {
-    set((s) => ({ logLines: appendLogLine(s.logLines, line) }));
-  },
-
-  setExpanded: (open) => {
-    const wasExpanded = get().logsExpanded;
-    if (open === wasExpanded) return;
-
-    if (open) {
-      set({ logsExpanded: true });
-      sendSubscribe(true);
-      return;
-    }
-
-    sendSubscribe(false);
-    set({ logsExpanded: false, logLines: [] });
-  },
-
-  clearLogs: () => set({ logLines: [] }),
-
   reset: () => {
-    if (get().logsExpanded) {
-      sendSubscribe(false);
-    }
-    set({ memory: emptyMemory, logsExpanded: false, logLines: [] });
+    set({ memory: emptyMemory });
   },
 
   onConnectionChange: (connection) => {
     if (connection === "disconnected") {
-      get().reset();
-      return;
-    }
-    if (connection === "connected" && get().logsExpanded) {
-      sendSubscribe(true);
+      set({ memory: emptyMemory });
     }
   },
 }));

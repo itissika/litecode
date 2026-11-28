@@ -49,7 +49,7 @@ export function getAuthToken(): string | undefined {
   return undefined;
 }
 
-/** Selected workspace for `/api/{workspace,apps,settings,media}/*` routing. */
+/** Ambient workspace for `/api/{workspace,apps,settings,media}/*` routing. */
 let activeWorkspaceId: string | undefined;
 
 /** Point HTTP requests at a workspace; `undefined` means "any / single mode". */
@@ -61,28 +61,41 @@ export function getActiveWorkspaceId(): string | undefined {
   return activeWorkspaceId;
 }
 
+export interface ApiFetchOptions {
+  /** Opt out of `X-Workspace-Id` for daemon-global routes. */
+  global?: boolean;
+  /** Explicit route; wins over the ambient workspace. */
+  workspaceId?: string;
+}
+
 /** Merge auth + workspace routing headers (caller-supplied headers win). */
-function withAuthHeaders(
-  init?: HeadersInit,
-  opts?: { global?: boolean },
-): Headers {
+function withAuthHeaders(init?: HeadersInit, opts?: ApiFetchOptions): Headers {
   const headers = new Headers(init);
   const token = getAuthToken();
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
+  if (opts?.global) return headers;
+  const explicit = opts?.workspaceId;
+  if (explicit) {
+    headers.set("X-Workspace-Id", explicit);
+    return headers;
+  }
   const wsId = activeWorkspaceId;
-  if (wsId && !opts?.global && !headers.has("X-Workspace-Id")) {
+  if (wsId && !headers.has("X-Workspace-Id")) {
     headers.set("X-Workspace-Id", wsId);
   }
   return headers;
 }
 
-/** `opts.global` opts out of `X-Workspace-Id` for cross-workspace routes. */
+/**
+ * `opts.global` opts out of `X-Workspace-Id`; `opts.workspaceId` routes one
+ * call at an explicit workspace (a background panel never trusts the ambient id).
+ */
 export async function apiFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
-  opts?: { global?: boolean },
+  opts?: ApiFetchOptions,
 ): Promise<Response> {
   const headers = withAuthHeaders(init?.headers, opts);
   return fetch(input, { ...init, headers });

@@ -1,6 +1,8 @@
 export interface PanelRemoved {
   id: string;
   component: string | undefined;
+  /** Workspace whose dock lost the panel; absent only for unscoped harnesses. */
+  workspaceId?: string;
 }
 
 const listeners = new Set<(event: PanelRemoved) => void>();

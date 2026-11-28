@@ -415,13 +415,6 @@ export interface ServerStats {
   ts_ms: number;
 }
 
-export interface LogLine {
-  ts_ms: number;
-  level: string;
-  target: string;
-  message: string;
-}
-
 /** WP-095: initiator of a cancelled turn (stop_and_send internal stop = parent). */
 type CancelledBy = "user" | "parent" | null;
 

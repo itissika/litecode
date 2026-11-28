@@ -11,7 +11,6 @@ vi.mock("../../../../api/workspace", async (importOriginal) => {
   return {
     ...actual,
     getEnginesDetail: vi.fn(),
-    getEngines: vi.fn(),
   };
 });
 
@@ -19,10 +18,9 @@ vi.mock("./EngineView", () => ({
   EngineView: () => <div>engine-view</div>,
 }));
 
-import { getEngines, getEnginesDetail } from "../../../../api/workspace";
+import { getEnginesDetail } from "../../../../api/workspace";
 
 const mockedDetail = vi.mocked(getEnginesDetail);
-const mockedCheap = vi.mocked(getEngines);
 
 function warmingDetail(): EnginesDetail {
   return {
@@ -31,11 +29,7 @@ function warmingDetail(): EnginesDetail {
       state: "warming",
       usable: "warming",
       error: null,
-      model: {
-        model_found: false,
-        tokenizer_found: false,
-        ready: false,
-      },
+      model_ready: false,
       total: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
       code: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
       session: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
@@ -66,7 +60,6 @@ function warmingDetail(): EnginesDetail {
 describe("EnginesSection", () => {
   beforeEach(() => {
     mockedDetail.mockReset().mockResolvedValue(warmingDetail());
-    mockedCheap.mockReset().mockResolvedValue({ engines: {}, lsp_servers: [] });
   });
 
   afterEach(() => {

@@ -96,16 +96,27 @@ function subscribe(sessionId: string): void {
  * yet, so the panel params carry an explicit `sessionKind: "root"` provenance —
  * `AgentPanel` uses it to render the writable shell immediately instead of
  * fail-closing to a blank read-only transcript. Provenance is only attached to a
- * NEWLY added panel; an already-open panel is activated without upgrading it. */
-export function openSessionPanel(sessionId: string, revealSeq?: number): void {
+ * NEWLY added panel; an already-open panel is activated without upgrading it.
+ *
+ * `workspaceId` pins the dock that hosts the session; omitted means the active
+ * one. A background workspace's panel never lands in the active dock. */
+export function openSessionPanel(
+  sessionId: string,
+  revealSeq?: number,
+  workspaceId?: string,
+): void {
   if (revealSeq != null) requestSeqReveal(sessionId, revealSeq);
-  openPanel({
-    id: `agent-${sessionId}`,
-    component: "agent",
-    title: fallbackSessionTitle(sessionId, true),
-    tabComponent: "agent",
-    params: { sessionId, sessionKind: "root" },
-  });
+  openPanel(
+    {
+      id: `agent-${sessionId}`,
+      component: "agent",
+      title: fallbackSessionTitle(sessionId, true),
+      tabComponent: "agent",
+      params: { sessionId, sessionKind: "root" },
+    },
+    undefined,
+    workspaceId,
+  );
   subscribe(sessionId);
 }
 

@@ -2,8 +2,11 @@ import type { DockviewApi, DockviewGroupPanel } from "dockview-react";
 
 import { dockIdFromPopoutUrl, popoutPageUrl } from "../config/popoutUrl";
 import { lastUserDockId } from "./activity";
-import { dockview } from "./host";
-import { isLayoutRestoring } from "./restoreGate";
+import { activeDockviewWorkspace, dockview, dockviewOf, workspaceIdOfApi } from "./host";
+import {
+  isLayoutRestoring,
+  onLayoutRestoreSettled,
+} from "./restoreGate";
 import { getWindows } from "./windows";
 import { kindForComponent } from "./kinds";
 import { groupRole, isUsableCenter } from "./model";
@@ -36,6 +39,47 @@ interface PanelApiLike {
 interface PanelLike {
   api: unknown;
 }
+
+/**
+ * Opens that arrived before a workspace could host them: a cold dock binds on
+ * the next React commit and its restore gate closes a frame later, so dropping
+ * the click there loses it with no feedback. Bounded and deduped by panel id.
+ */
+const MAX_PENDING_OPENS = 16;
+const pendingOpens = new Map<string, OpenPanelRequest[]>();
+
+function queueOpen(workspaceId: string, request: OpenPanelRequest): void {
+  const queue = (pendingOpens.get(workspaceId) ?? []).filter(
+    (item) => item.id !== request.id,
+  );
+  queue.push(request);
+  if (queue.length > MAX_PENDING_OPENS) {
+    queue.splice(0, queue.length - MAX_PENDING_OPENS);
+  }
+  pendingOpens.set(workspaceId, queue);
+}
+
+/** Replay queued opens once the workspace's dock exists and its gate settled. */
+export function flushPendingOpens(workspaceId: string): void {
+  const queue = pendingOpens.get(workspaceId);
+  if (!queue) return;
+  const live = dockviewOf(workspaceId);
+  if (!live || isLayoutRestoring(workspaceId)) return;
+  pendingOpens.delete(workspaceId);
+  for (const request of queue) openPanel(request, live, workspaceId);
+}
+
+/** Stop/evict: a queued open must never fire into a torn-down dock. */
+export function clearPendingOpens(workspaceId: string): void {
+  pendingOpens.delete(workspaceId);
+}
+
+/** Test hook: module queue is not part of the store. */
+export function pendingOpenCount(workspaceId: string): number {
+  return pendingOpens.get(workspaceId)?.length ?? 0;
+}
+
+onLayoutRestoreSettled(flushPendingOpens);
 
 function panelApi(panel: PanelLike): PanelApiLike {
   return panel.api as PanelApiLike;
@@ -162,11 +206,20 @@ function moveToPlace(live: ReturnApi, panel: PanelLike, place: PanelPlace): void
  * focused rather than copied back. A panel sitting on an anchor is moved
  * onto the main center first. A missing panel is added to the window the
  * user last used: a popout window hosts it as a new tab, otherwise it goes
- * to the main center.
+ * to the main center. `workspaceId` pins the owning dock explicitly; an open
+ * never falls back to another workspace's instance.
  */
-export function openPanel(request: OpenPanelRequest, api?: DockviewApi | null): void {
-  const live = api ?? dockview();
-  if (!live) return;
+export function openPanel(
+  request: OpenPanelRequest,
+  api?: DockviewApi | null,
+  workspaceId?: string,
+): void {
+  const live = api ?? (workspaceId ? dockviewOf(workspaceId) : dockview());
+  if (!live) {
+    // Cold workspace: its dock binds on a later commit, so keep the request.
+    if (workspaceId) queueOpen(workspaceId, request);
+    return;
+  }
   const spec = kindForComponent(request.component);
   const tabComponent = request.tabComponent ?? spec?.tabComponent;
   const existing = live.getPanel(request.id);
@@ -192,13 +245,21 @@ export function openPanel(request: OpenPanelRequest, api?: DockviewApi | null): 
     return;
   }
   // Edges recover via addPanel directly; business opens go through here and
-  // must not race fromJSON (a panel added mid-restore is wiped).
-  if (isLayoutRestoring()) return;
+  // must not race fromJSON (a panel added mid-restore is wiped). The gate is
+  // per workspace: a sibling restoring never blocks this open.
+  const targetWorkspaceId =
+    workspaceId ?? workspaceIdOfApi(live) ?? activeDockviewWorkspace();
+  if (isLayoutRestoring(targetWorkspaceId)) {
+    // A restore wipes panels added mid-fromJSON: defer instead of dropping.
+    if (workspaceId) queueOpen(workspaceId, request);
+    return;
+  }
   const place = placementFor(
     request.component,
     live,
     request.preferredGroupId,
     lastUserDockId(),
+    targetWorkspaceId ?? undefined,
   );
   if (!place || !tabComponent) return;
   live.addPanel({

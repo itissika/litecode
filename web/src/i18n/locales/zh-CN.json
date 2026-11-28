@@ -345,7 +345,6 @@
       "daysAgo": "{{days}} 天前",
       "noSkipPaths": "无跳过路径",
       "needsModel": "需要模型",
-      "notFound": "未找到：{{name}}（{{path}}）",
       "internalDirs": "内部目录：{{dirs}}",
       "exclude": "排除：{{globs}}",
       "installing": "正在安装…",
@@ -369,7 +368,6 @@
       "guide": "指南",
       "runningInstances": "运行中的实例",
       "indexing": "（索引中）",
-      "unknownPath": "（未知）",
       "installedStarting": "已安装 — 正在启动检索…",
       "embedNeeded": "语义检索需要从 Litecode GitHub Release 一次性下载模型（经 sha256 校验）。",
       "embedAria": "嵌入模型下载",
@@ -473,7 +471,6 @@
     "deny": "拒绝",
     "kill": "终止",
     "remote": "远程",
-    "logs": "日志",
     "unsupported": "不支持",
     "none": "无。",
     "lost": "已丢失",
@@ -506,8 +503,6 @@
   },
   "chrome": {
     "remoteServeHint": "已连接到远程 litecode serve（无本地 sidecar）",
-    "serverLogs": "服务器日志",
-    "waitingLogs": "等待日志事件…",
     "about": "关于",
     "latestRelease": "最新发布",
     "closeRunning": {

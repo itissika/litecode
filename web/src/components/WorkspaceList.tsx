@@ -25,7 +25,6 @@ import { useToastStore } from "../stores/toastStore";
 import { useUnreadStore } from "../stores/unreadStore";
 import {
   useWorkspaceBadgesStore,
-  type SessionListRow,
 } from "../stores/workspaceBadges";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { BotDialog, type BotDialogMode } from "./BotDialog";
@@ -70,7 +69,7 @@ function waitForSocket(
 }
 
 /** Point the routed socket and the active dock at `wsId` before any RPC. */
-async function routeToWorkspace(wsId: string): Promise<void> {
+export async function routeToWorkspace(wsId: string): Promise<void> {
   const store = useWorkspaceStore.getState();
   const row = store.workspaces.find((item) => item.workspace_id === wsId);
   // A cold registry row has no live instance: mount it instead of routing a
@@ -107,11 +106,6 @@ export async function addWorkspaceViaPicker(): Promise<void> {
   const root = picked?.trim();
   if (!root) return;
   await useWorkspaceStore.getState().addWorkspace(root);
-}
-
-async function openBackgroundSession(wsId: string, sessionId: string): Promise<void> {
-  await routeToWorkspace(wsId);
-  openSessionPanel(sessionId);
 }
 
 function countUnread(
@@ -181,37 +175,6 @@ function IconAction({
     >
       {children}
     </button>
-  );
-}
-
-function BackgroundSessions({
-  wsId,
-  sessions,
-}: {
-  wsId: string;
-  sessions: SessionListRow[];
-}) {
-  if (sessions.length === 0) {
-    return (
-      <p className="px-3 py-2 text-[10px] text-(--_dk-text-disabled)">No sessions</p>
-    );
-  }
-  return (
-    <div className="max-h-[45vh] overflow-y-auto">
-      {sessions.slice(0, 50).map((row) => (
-        <button
-          key={row.id}
-          type="button"
-          title={row.preview}
-          onClick={() => void openBackgroundSession(wsId, row.id)}
-          className="flex w-full items-center gap-2 px-3 py-1 text-left text-[11px] text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary)"
-        >
-          <span className="min-w-0 flex-1 truncate">
-            {row.title || row.preview || row.id.slice(0, 8)}
-          </span>
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -357,6 +320,8 @@ export function WorkspaceList() {
     const isActive = ws.workspace_id === activeId;
     const remoteActive = sessionMode === "remote" && isActive;
     const open = openIds[ws.workspace_id] ?? isActive;
+    // The permanent default workspace cannot be unmounted (daemon rejects it).
+    const removable = ws.is_default !== true;
     const badge = byWorkspace[ws.workspace_id];
     const running = badge?.running.length ?? 0;
     const asking = badge?.asking.length ?? 0;
@@ -420,28 +385,25 @@ export function WorkspaceList() {
             >
               <WorkspaceUsage workspaceId={ws.workspace_id} />
             </Popover>
-            <IconAction
-              label={busy ? "Unmount blocked: workspace has active turns" : "Unmount workspace"}
-              disabled={busy}
-              danger
-              onClick={() => void removeWorkspace(ws)}
-            >
-              <Power size={12} />
-            </IconAction>
+            {removable && (
+              <IconAction
+                label={
+                  busy
+                    ? "Unmount blocked: workspace has active turns"
+                    : "Unmount workspace"
+                }
+                disabled={busy}
+                danger
+                onClick={() => void removeWorkspace(ws)}
+              >
+                <Power size={12} />
+              </IconAction>
+            )}
           </div>
         </ListRow>
         {open && (
-          <div className="border-b border-(--_dk-line) pb-1">
-            {isActive ? (
-              <div className="h-[min(45vh,420px)] overflow-hidden">
-                <SessionList embedded />
-              </div>
-            ) : (
-              <BackgroundSessions
-                wsId={ws.workspace_id}
-                sessions={badge?.sessions ?? []}
-              />
-            )}
+          <div className="h-[min(45vh,420px)] overflow-hidden border-b border-(--_dk-line)">
+            <SessionList embedded workspaceId={ws.workspace_id} />
           </div>
         )}
       </div>
@@ -469,30 +431,7 @@ export function WorkspaceList() {
         </p>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
-        {workspaces.length === 0 ? (
-          <div className="px-3 py-2" data-testid="rail-empty-hint">
-            <p className="text-[11px] text-(--_dk-text-secondary)">
-              {loading ? "Loading workspaces…" : "No workspaces yet"}
-            </p>
-            {!loading && (
-              <>
-                <p className="mt-1 text-[10px] leading-snug text-(--_dk-text-disabled)">
-                  点击 + 添加工作区目录 / Click + to add a folder
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void addWorkspace()}
-                  className="mt-2 flex w-full items-center justify-center gap-1 rounded-md border border-(--_dk-line) px-2 py-1 text-[11px] text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary)"
-                >
-                  <Plus size={12} weight="bold" />
-                  Add workspace
-                </button>
-              </>
-            )}
-          </div>
-        ) : (
-          workspaces.map(renderWorkspace)
-        )}
+        {workspaces.map(renderWorkspace)}
         {railError && (
           <p className="px-2 py-1 text-[10px] text-(--_dk-ix-danger-fg)" title={railError}>
             {railError}

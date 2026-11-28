@@ -214,6 +214,10 @@ interface KnowledgeStore {
   visibility: KnowledgeVisibility;
   loading: boolean;
   error: string | null;
+  /** Workspace whose corpus this snapshot belongs to (null = not routed yet). */
+  workspaceId: string | null;
+  /** Active workspace moved: drop the previous corpus and reload from disk. */
+  syncActiveWorkspace: (wsId: string | null) => void;
   /** First read of the backend snapshot. Later calls share or reuse it. */
   load: () => Promise<void>;
   /**
@@ -227,7 +231,7 @@ interface KnowledgeStore {
    */
   refreshFromDisk: () => Promise<void>;
   /** `knowledge/changed` push: debounced refetch when the version is new. */
-  onKnowledgeChanged: (params: KnowledgeChanged) => void;
+  onKnowledgeChanged: (params: KnowledgeChanged, wsId?: string) => void;
   /** WS (re)connected: pushes may have been missed, so refetch unconditionally. */
   onReconnect: () => void;
   /**
@@ -560,8 +564,68 @@ function applyView(set: SetState, get: GetState, view: KnowledgeView): boolean {
   return true;
 }
 
+/** Every workspace owns its own `knowledge/` dir: nothing cached survives a switch. */
+let scopeGeneration = 0;
+
+/** Workspace the loaded snapshot belongs to (module scope: no store cycle). */
+let activeWorkspaceId: string | null = null;
+
+/** Reader position kept per workspace: corpus contents never cross a switch. */
+type KnowledgeUiState = Pick<
+  KnowledgeStore,
+  | "expanded"
+  | "expandedFolders"
+  | "graphExpanded"
+  | "focusedId"
+  | "focusNonce"
+  | "history"
+  | "historyIndex"
+  | "flashId"
+  | "flashNonce"
+  | "structureNonce"
+  | "root"
+  | "visibility"
+>;
+
+const uiByWorkspace = new Map<string, KnowledgeUiState>();
+
+function saveUiState(state: KnowledgeStore): void {
+  if (!activeWorkspaceId) return;
+  uiByWorkspace.set(activeWorkspaceId, {
+    expanded: state.expanded,
+    expandedFolders: state.expandedFolders,
+    graphExpanded: state.graphExpanded,
+    focusedId: state.focusedId,
+    focusNonce: state.focusNonce,
+    history: state.history,
+    historyIndex: state.historyIndex,
+    flashId: state.flashId,
+    flashNonce: state.flashNonce,
+    structureNonce: state.structureNonce,
+    root: state.root,
+    visibility: state.visibility,
+  });
+}
+
+function resetKnowledgeScope(): void {
+  scopeGeneration += 1;
+  hydrated = false;
+  loadInflight = null;
+  refreshInflight = null;
+  refreshAgain = false;
+  if (changeTimer) {
+    clearTimeout(changeTimer);
+    changeTimer = null;
+  }
+  pendingWrites.clear();
+  wakeChangeWaiters();
+}
+
 async function pullSnapshot(set: SetState, get: GetState): Promise<void> {
+  const generation = scopeGeneration;
   const wire = await fetchKnowledgeSnapshot();
+  // The workspace moved while this read was in flight: its corpus is not ours.
+  if (generation !== scopeGeneration) return;
   applyView(set, get, knowledgeViewFromWire(overlayPendingWrites(wire)));
 }
 
@@ -673,6 +737,40 @@ export const useKnowledgeStore = create<KnowledgeStore>((set, get) => ({
   flashNonce: 0,
   loading: false,
   error: null,
+  workspaceId: null,
+  syncActiveWorkspace: (wsId) => {
+    const key = wsId && wsId.length > 0 ? wsId : null;
+    if (activeWorkspaceId === key) return;
+    saveUiState(get());
+    activeWorkspaceId = key;
+    resetKnowledgeScope();
+    // Corpus contents never cross a switch; the reader's own expansion, focus
+    // and history come back from this workspace's saved position.
+    const saved = key ? uiByWorkspace.get(key) : undefined;
+    set({
+      ...empty,
+      ready: false,
+      version: 0,
+      epoch: "",
+      expanded: saved?.expanded ?? new Set<string>(),
+      expandedFolders: saved?.expandedFolders ?? new Set<string>(),
+      graphExpanded: saved?.graphExpanded ?? new Set<string>(),
+      root: saved?.root ?? KNOWLEDGE_PRIVATE_ROOT,
+      visibility: saved?.visibility ?? "private",
+      unknown: [],
+      structureNonce: saved?.structureNonce ?? get().structureNonce + 1,
+      focusedId: saved?.focusedId ?? null,
+      focusNonce: saved?.focusNonce ?? 0,
+      history: saved?.history ?? [],
+      historyIndex: saved?.historyIndex ?? -1,
+      flashId: saved?.flashId ?? null,
+      flashNonce: saved?.flashNonce ?? 0,
+      loading: false,
+      error: null,
+      workspaceId: key,
+    });
+    if (key) void get().load();
+  },
   load: () => {
     if (hydrated) return refreshInflight ?? Promise.resolve();
     if (loadInflight) return loadInflight;
@@ -693,7 +791,10 @@ export const useKnowledgeStore = create<KnowledgeStore>((set, get) => ({
     if (!hydrated) return get().load();
     return refresh(set, get);
   },
-  onKnowledgeChanged: (params) => {
+  onKnowledgeChanged: (params, wsId) => {
+    // A push for another workspace must not refresh (or debounce) this corpus.
+    const key = wsId && wsId.length > 0 ? wsId : null;
+    if (key && key !== activeWorkspaceId) return;
     wakeChangeWaiters();
     if (!hydrated) return;
     const state = get();

@@ -46,7 +46,7 @@ function detail(
       state: "warm" as never,
       usable,
       error: null,
-      model: { model_found: true, tokenizer_found: true, ready: true, model_dir: "/m/x" },
+      model_ready: true,
       total,
       code,
       session,

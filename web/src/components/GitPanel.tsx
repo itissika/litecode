@@ -1,7 +1,9 @@
 import {
   type MouseEvent,
   type ReactNode,
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -29,9 +31,11 @@ import { Popover } from "./ui/Popover";
 import { useConfirmDialog } from "./ui/useConfirmDialog";
 import { useEditorStore } from "../stores/editorStore";
 import {
+  EMPTY_GIT_BUCKET,
   actionTargetPaths,
   gitRowId,
   useGitStore,
+  type GitBucket,
   type GitSection,
 } from "../stores/gitStore";
 import {
@@ -51,8 +55,32 @@ import { FolderIcon, getFileIcon } from "../utils/fileIcon";
 import { gitStatusColor, gitStatusLabel } from "../lib/gitStatus";
 import { useVerticalSplit } from "../lib/useVerticalSplit";
 
+import { useDockWorkspaceId } from "../lib/panelVisibility";
+
 const SPLIT_KEY = "litecode-git-split";
 const SPLIT_DEFAULT = 0.55;
+
+/**
+ * The dock's own workspace. Every read and every RPC of this panel targets it:
+ * a Source Control panel on a background workspace must never show or commit
+ * the foreground repository.
+ */
+const GitScope = createContext<string | undefined>(undefined);
+
+function useGitScope(): string | undefined {
+  return useContext(GitScope);
+}
+
+/** Bucket when the dock has a workspace, the top-level mirror otherwise. */
+function useScopedGit<T>(
+  pick: (bucket: GitBucket) => T,
+  pickTop: (state: ReturnType<typeof useGitStore.getState>) => T,
+): T {
+  const wsId = useGitScope();
+  return useGitStore((state) =>
+    wsId ? pick(state.byWorkspace?.[wsId] ?? EMPTY_GIT_BUCKET) : pickTop(state),
+  );
+}
 
 function IconBtn({
   title,
@@ -90,6 +118,7 @@ function FileActions({
   const stagePaths = useGitStore((s) => s.stagePaths);
   const unstagePaths = useGitStore((s) => s.unstagePaths);
   const restorePaths = useGitStore((s) => s.restorePaths);
+  const wsId = useGitScope();
   const { confirm, dialog } = useConfirmDialog();
 
   const confirmDiscard = async (): Promise<boolean> => {
@@ -114,7 +143,7 @@ function FileActions({
           disabled={mutating || paths.length === 0}
           onClick={(e) => {
             e.stopPropagation();
-            void stagePaths(paths);
+            void stagePaths(paths, wsId);
           }}
         >
           <Plus size={12} />
@@ -125,7 +154,7 @@ function FileActions({
           disabled={mutating || paths.length === 0}
           onClick={(e) => {
             e.stopPropagation();
-            void unstagePaths(paths);
+            void unstagePaths(paths, wsId);
           }}
         >
           <Minus size={12} />
@@ -137,7 +166,7 @@ function FileActions({
         onClick={async (e) => {
           e.stopPropagation();
           if (!(await confirmDiscard())) return;
-          void restorePaths(paths);
+          void restorePaths(paths, wsId);
         }}
       >
         <ArrowCounterClockwise size={12} />
@@ -205,7 +234,10 @@ function DirRow({
   toggleCollapsed: (path: string) => void;
   visible: string[];
 }) {
-  const mutating = useGitStore((s) => s.mutating);
+  const mutating = useScopedGit(
+    (bucket) => bucket.mutating,
+    (state) => state.mutating,
+  );
   const open = !collapsed.has(node.path);
   const files = descendantFiles(node);
   const paths = files.map((f) => f.path);
@@ -251,10 +283,20 @@ function FileRow({
   visible: string[];
 }) {
   const id = gitRowId(section, file.path);
-  const selected = useGitStore((s) => s.selected.has(id));
-  const allSelected = useGitStore((s) => s.selected);
+  const wsId = useGitScope();
+  const selected = useScopedGit(
+    (bucket) => bucket.selected.has(id),
+    (state) => state.selected.has(id),
+  );
+  const allSelected = useScopedGit(
+    (bucket) => bucket.selected,
+    (state) => state.selected,
+  );
   const select = useGitStore((s) => s.select);
-  const mutating = useGitStore((s) => s.mutating);
+  const mutating = useScopedGit(
+    (bucket) => bucket.mutating,
+    (state) => state.mutating,
+  );
   const openFile = useEditorStore((s) => s.openFile);
   const Icon = getFileIcon(fileNameFromPath(file.path));
   const targets = actionTargetPaths(allSelected, section, file.path);
@@ -265,6 +307,7 @@ function FileRow({
       additive: e.ctrlKey || e.metaKey,
       range: e.shiftKey,
       visible,
+      workspaceId: wsId,
     });
     if (e.ctrlKey || e.metaKey || e.shiftKey) return;
     void openFile(file.path);
@@ -314,7 +357,10 @@ function ChangeGroup({
   collapsed: Set<string>;
   toggleCollapsed: (path: string) => void;
 }) {
-  const mutating = useGitStore((s) => s.mutating);
+  const mutating = useScopedGit(
+    (bucket) => bucket.mutating,
+    (state) => state.mutating,
+  );
   const tree = useMemo(() => buildGitTree(files), [files]);
   const visible = useMemo(
     () => visibleFileIds(tree, section, collapsed, gitRowId),
@@ -510,20 +556,76 @@ function CommitsPane({
 }
 
 export function GitPanel() {
-  const status = useGitStore((s) => s.status);
-  const commits = useGitStore((s) => s.commits);
-  const message = useGitStore((s) => s.message);
-  const loading = useGitStore((s) => s.loading);
-  const mutating = useGitStore((s) => s.mutating);
-  const error = useGitStore((s) => s.error);
-  const setMessage = useGitStore((s) => s.setMessage);
+  const workspaceId = useDockWorkspaceId();
+  const wsId = workspaceId === "" ? undefined : workspaceId;
+  const status = useScopedGit(
+    (bucket) => bucket.status,
+    (state) => state.status,
+  );
+  const commits = useScopedGit(
+    (bucket) => bucket.commits,
+    (state) => state.commits,
+  );
+  const message = useScopedGit(
+    (bucket) => bucket.message,
+    (state) => state.message,
+  );
+  const loading = useScopedGit(
+    (bucket) => bucket.loading,
+    (state) => state.loading,
+  );
+  const mutating = useScopedGit(
+    (bucket) => bucket.mutating,
+    (state) => state.mutating,
+  );
+  const error = useScopedGit(
+    (bucket) => bucket.error,
+    (state) => state.error,
+  );
   const refresh = useGitStore((s) => s.refresh);
+
+  useEffect(() => {
+    // Scoped: a background panel refreshes its own worktree, never the front one.
+    void refresh({ silent: false }, wsId);
+  }, [refresh, wsId]);
+
+  return (
+    <GitScope.Provider value={wsId}>
+      <GitPanelView
+        status={status}
+        commits={commits}
+        message={message}
+        loading={loading}
+        mutating={mutating}
+        error={error}
+      />
+    </GitScope.Provider>
+  );
+}
+
+/** Pure view: the values above already belong to this dock's workspace. */
+function GitPanelView({
+  status,
+  commits,
+  message,
+  loading,
+  mutating,
+  error,
+}: {
+  status: GitBucket["status"];
+  commits: GitCommitInfo[];
+  message: string;
+  loading: boolean;
+  mutating: boolean;
+  error: string | null;
+}) {
+  const wsId = useGitScope();
+  const setMessage = useGitStore((s) => s.setMessage);
   const stagePaths = useGitStore((s) => s.stagePaths);
   const unstagePaths = useGitStore((s) => s.unstagePaths);
   const commit = useGitStore((s) => s.commit);
   const pull = useGitStore((s) => s.pull);
   const push = useGitStore((s) => s.push);
-
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const { split, paneRef, onSplitterDown } = useVerticalSplit(
     SPLIT_KEY,
@@ -538,10 +640,6 @@ export function GitPanel() {
       return next;
     });
   }, []);
-
-  useEffect(() => {
-    void refresh({ silent: false });
-  }, [refresh]);
 
   const busy = mutating;
   const hasChanges = status.staged.length > 0 || status.changes.length > 0;
@@ -566,10 +664,10 @@ export function GitPanel() {
           {status.branch ?? "HEAD"}
           {upstream}
         </span>
-        <IconBtn title="Pull" disabled={busy} onClick={() => void pull()}>
+        <IconBtn title="Pull" disabled={busy} onClick={() => void pull(wsId)}>
           <ArrowDown size={14} />
         </IconBtn>
-        <IconBtn title="Push" disabled={busy} onClick={() => void push()}>
+        <IconBtn title="Push" disabled={busy} onClick={() => void push(wsId)}>
           <ArrowUp size={14} />
         </IconBtn>
       </div>
@@ -585,14 +683,14 @@ export function GitPanel() {
           <div className="border-b border-(--_dk-line) p-2">
             <textarea
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => setMessage(e.target.value, wsId)}
               placeholder="Message (Ctrl+Enter to commit)"
               rows={3}
               className="w-full resize-none rounded border border-(--_dk-line-visible) bg-(--_dk-surface-header) px-2 py-1 text-(--_dk-text-secondary) outline-none"
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                   e.preventDefault();
-                  void commit();
+                  void commit(wsId);
                 }
               }}
             />
@@ -600,7 +698,7 @@ export function GitPanel() {
               <button
                 type="button"
                 disabled={busy || !message.trim() || status.staged.length === 0}
-                onClick={() => void commit()}
+                onClick={() => void commit(wsId)}
                 className="rounded bg-(--_dk-ix-bg-selected) px-2 py-0.5 text-(--_dk-text-secondary) disabled:opacity-40"
               >
                 Commit
@@ -622,7 +720,7 @@ export function GitPanel() {
                     label="Staged Changes"
                     headerActionTitle="Unstage All Changes"
                     onHeaderAction={() =>
-                      void unstagePaths(status.staged.map((f) => f.path))
+                      void unstagePaths(status.staged.map((f) => f.path), wsId)
                     }
                     collapsed={collapsed}
                     toggleCollapsed={toggleCollapsed}
@@ -635,7 +733,7 @@ export function GitPanel() {
                     label="Changes"
                     headerActionTitle="Stage All Changes"
                     onHeaderAction={() =>
-                      void stagePaths(status.changes.map((f) => f.path))
+                      void stagePaths(status.changes.map((f) => f.path), wsId)
                     }
                     collapsed={collapsed}
                     toggleCollapsed={toggleCollapsed}

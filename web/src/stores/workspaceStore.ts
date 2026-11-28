@@ -3,7 +3,6 @@ import { create } from "zustand";
 import { setActiveWorkspaceId } from "../api/auth";
 import type { WorkspaceListEntry } from "../api/workspaces";
 import {
-  listWorkspaceSessions,
   listWorkspaces,
   mountWorkspace,
   reorderWorkspaces,
@@ -12,11 +11,8 @@ import {
 import { useConnectionStore } from "./connectionStore";
 import { useTerminalSessionStore } from "./terminalSessionStore";
 import { useWorkbenchTierStore } from "./workbenchTierStore";
-import { useWorkspaceBadgesStore } from "./workspaceBadges";
 
 const ACTIVE_KEY = "litecode-active-workspace-v1";
-/** Pre-hello placeholder dock; never a real workspace id. */
-const FALLBACK_WS = "default";
 
 /** Registry push payloads may be partial; fill the rest from defaults. */
 export type WorkspacePartial = Partial<WorkspaceListEntry> & {
@@ -31,8 +27,8 @@ interface WorkspaceStore {
   /** HTTP roster settled at least once (not the pre-hello loading state). */
   booted: boolean;
   /** HTTP-first boot: roster before the first socket connect (P0-4/5). */
-  bootstrap: () => Promise<string | null>;
-  /** Pull sibling mounted workspaces' session rosters (P1-3). */
+  bootstrap: () => Promise<string>;
+  /** Pull sibling mounted workspaces' session rosters into their buckets (P1-3). */
   hydrateBackgroundSessions: () => Promise<void>;
   applyHello: (
     workspaces?: WorkspaceListEntry[],
@@ -43,6 +39,8 @@ interface WorkspaceStore {
   refreshWorkspaces: () => Promise<void>;
   switchTo: (id: string) => void;
   addWorkspace: (root: string) => Promise<void>;
+  /** Mount a cold workspace without making it the active one (Settings P5-3). */
+  mountOnly: (root: string) => Promise<string | null>;
   removeWorkspace: (id: string, remove?: boolean) => Promise<void>;
   reorder: (ids: string[]) => Promise<void>;
 }
@@ -78,6 +76,7 @@ function normalize(entry: WorkspacePartial): WorkspaceListEntry {
     pinned: entry.pinned ?? false,
     sort_index: entry.sort_index ?? 0,
     mounted: entry.mounted ?? true,
+    is_default: entry.is_default ?? false,
     active_turns: entry.active_turns ?? 0,
   };
 }
@@ -86,7 +85,15 @@ function firstMounted(list: WorkspaceListEntry[]): string | null {
   return list.find((entry) => entry.mounted)?.workspace_id ?? null;
 }
 
-/** P1-10: a registered but unmounted row must never become active. */
+/** The permanent default workspace is the daemon's own fallback. */
+function defaultMounted(list: WorkspaceListEntry[]): string | null {
+  return (
+    list.find((entry) => entry.is_default === true && entry.mounted)
+      ?.workspace_id ?? null
+  );
+}
+
+/** A registered but unmounted row must never become active. */
 function mountedOrNull(
   list: WorkspaceListEntry[],
   id: string | null | undefined,
@@ -97,10 +104,16 @@ function mountedOrNull(
     : null;
 }
 
-/** P0-1: a real workspace makes the pre-hello placeholder dock garbage. */
-function releaseFallbackWorkspace(activeId: string | null): void {
-  if (!activeId || activeId === FALLBACK_WS) return;
-  useWorkbenchTierStore.getState().forget(FALLBACK_WS);
+/** Persisted → default → first mounted: always a live workspace. */
+function pickActive(
+  list: WorkspaceListEntry[],
+  preferred: string | null | undefined,
+): string | null {
+  return (
+    mountedOrNull(list, preferred) ??
+    defaultMounted(list) ??
+    firstMounted(list)
+  );
 }
 
 /** P1-1: never orphan a backend PTY when its workspace goes away. */
@@ -123,34 +136,65 @@ function closeWorkspacePtys(wsId: string): void {
 }
 
 /**
- * Active-workspace singletons are heavy and workspace-scoped: drop them before
- * the new workspace hydrates. Imported lazily — they import this graph back.
+ * Hand a workspace switch to the bucketed stores: each one exposes its own
+ * bucket through the top-level fields, so nothing from the previous workspace
+ * survives on screen. Loaded once at boot (dynamic: they import this graph
+ * back), then every switch is synchronous — an await here would let one frame
+ * render the previous workspace's rows.
  */
-async function resetActiveStores(): Promise<void> {
-  const [session, message, turn, tree, git, knowledge, telemetry, engine] =
-    await Promise.all([
+interface ScopedStores {
+  session: typeof import("./sessionStore").useSessionStore;
+  tree: typeof import("./treeStore").useTreeStore;
+  git: typeof import("./gitStore").useGitStore;
+  engine: typeof import("./engineStore").useEngineStore;
+  knowledge: typeof import("./knowledgeStore").useKnowledgeStore;
+  bot: typeof import("./botStore").useBotStore;
+}
+
+let scopedStores: ScopedStores | null = null;
+let scopedStoresLoading: Promise<ScopedStores> | null = null;
+
+function loadScopedStores(): Promise<ScopedStores> {
+  if (scopedStores) return Promise.resolve(scopedStores);
+  if (!scopedStoresLoading) {
+    scopedStoresLoading = Promise.all([
       import("./sessionStore"),
-      import("./messageStore"),
-      import("./turnStore"),
       import("./treeStore"),
       import("./gitStore"),
-      import("./knowledgeStore"),
-      import("./telemetryStore"),
       import("./engineStore"),
-    ]);
-  const sessionStore = session.useSessionStore.getState();
-  for (const row of sessionStore.sessions ?? []) {
-    message.useMessageStore.getState().reset(row.id);
-    turn.useTurnStore.getState().resetTurn(row.id);
+      import("./knowledgeStore"),
+      import("./botStore"),
+    ]).then(([session, tree, git, engine, knowledge, bot]) => {
+      scopedStores = {
+        session: session.useSessionStore,
+        tree: tree.useTreeStore,
+        git: git.useGitStore,
+        engine: engine.useEngineStore,
+        knowledge: knowledge.useKnowledgeStore,
+        bot: bot.useBotStore,
+      };
+      scopedStoresLoading = null;
+      return scopedStores;
+    });
   }
-  turn.useTurnStore.getState().resetCompactionRevisions();
-  tree.useTreeStore.getState().collapseAll();
-  git.useGitStore.getState().clearSelection();
-  knowledge.useKnowledgeStore.getState().clearCanvasFocus();
-  telemetry.useTelemetryStore.getState().clearLogs();
-  // A switch keeps no stale roster; hello on the new socket re-hydrates (P1-3).
-  sessionStore.onSessionList([], []);
-  void engine.useEngineStore.getState().ensureLoaded();
+  return scopedStoresLoading;
+}
+
+function syncActiveWorkspaceStores(wsId: string): void {
+  if (!scopedStores) {
+    void loadScopedStores().then((stores) => applyActiveWorkspace(stores, wsId));
+    return;
+  }
+  applyActiveWorkspace(scopedStores, wsId);
+}
+
+function applyActiveWorkspace(stores: ScopedStores, wsId: string): void {
+  stores.session.getState().syncActiveWorkspace(wsId);
+  stores.tree.getState().syncActiveWorkspace(wsId);
+  stores.git.getState().syncActiveWorkspace(wsId);
+  stores.engine.getState().syncActiveWorkspace(wsId);
+  stores.knowledge.getState().syncActiveWorkspace(wsId);
+  stores.bot.getState().syncActiveWorkspace(wsId);
 }
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
@@ -163,10 +207,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   applyHello: (workspaces, activeId) => {
     const list = workspaces ?? [];
     if (list.length === 0) {
-      // An empty roster means the persisted id is stale (P1-6).
-      persist(null);
-      setActiveWorkspaceId(undefined);
-      set({ workspaces: [], activeWorkspaceId: null, loading: false, booted: true });
+      // The daemon always mounts a default workspace: an empty roster is a
+      // broken payload, so keep the last known one instead of going blank.
+      console.error("[workspace] server/hello carried an empty roster");
       return;
     }
     const previous = get().activeWorkspaceId;
@@ -174,18 +217,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     const next =
       mountedOrNull(list, activeId) ??
       mountedOrNull(list, previous) ??
+      defaultMounted(list) ??
       firstMounted(list);
     if (!next) {
-      // P1-10: nothing is mounted, so there is no dock to point at.
-      persist(null);
-      setActiveWorkspaceId(undefined);
-      set({
-        workspaces: list,
-        activeWorkspaceId: null,
-        loading: false,
-        error: null,
-        booted: true,
-      });
+      // Every registered row is cold: the daemon's default workspace is not
+      // mounted yet, so keep the roster and wait for `workspace/mounted`.
+      set({ workspaces: list, loading: false });
       return;
     }
 
@@ -198,9 +235,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       error: null,
       booted: true,
     });
-    releaseFallbackWorkspace(next);
     useWorkbenchTierStore.getState().touch(next);
-    if (previous && previous !== next) void resetActiveStores();
+    if (previous !== next) syncActiveWorkspaceStores(next);
     void get().hydrateBackgroundSessions();
   },
 
@@ -228,13 +264,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     closeWorkspacePtys(workspaceId);
     useWorkbenchTierStore.getState().forget(workspaceId);
     if (wasActive) {
-      const next = firstMounted(get().workspaces);
-      set({ activeWorkspaceId: null });
-      persist(null);
-      setActiveWorkspaceId(undefined);
+      // The daemon keeps its default workspace mounted, so a live replacement
+      // always exists; `refreshWorkspaces` falls back to it when this is stale.
+      const next = defaultMounted(get().workspaces) ?? firstMounted(get().workspaces);
       if (next) get().switchTo(next);
-      // 1 -> 0: no workspace left to route at, so no socket at all.
-      else useConnectionStore.getState().pauseWorkspace();
     }
     void get().refreshWorkspaces();
   },
@@ -242,25 +275,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   bootstrap: async () => {
     const list = await listWorkspaces();
     const persisted = get().activeWorkspaceId ?? readPersisted();
-    // P1-10: only a mounted row may become the active workspace.
-    const next = mountedOrNull(list, persisted) ?? firstMounted(list);
+    const next = pickActive(list, persisted);
     if (!next) {
-      // 0 mounts (empty --daemon): drop the stale id, no ghost workspace.
-      persist(null);
-      setActiveWorkspaceId(undefined);
-      useWorkbenchTierStore.getState().forget(FALLBACK_WS);
-      set({
-        workspaces: list,
-        activeWorkspaceId: null,
-        loading: false,
-        error: null,
-        booted: true,
-      });
-      return null;
+      // No mounted workspace at all: the backend guarantee is broken.
+      throw new Error("daemon reported no mounted workspace");
     }
     persist(next);
+    // Ambient HTTP routing first: the bucketed stores' own loads (knowledge)
+    // must already point at the new workspace when they start.
     setActiveWorkspaceId(next);
-    useWorkbenchTierStore.getState().forget(FALLBACK_WS);
+    // Then hand the switch to the bucketed stores, before `booted` lets any
+    // panel mount: a tree/roster load must never land in the unrouted scope.
+    await loadScopedStores();
+    syncActiveWorkspaceStores(next);
     useWorkbenchTierStore.getState().touch(next);
     set({
       workspaces: list,
@@ -279,13 +306,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       (entry) => entry.mounted && entry.workspace_id !== activeWorkspaceId,
     );
     if (siblings.length === 0) return;
+    const stores = await loadScopedStores();
+    const session = stores.session.getState();
     await Promise.all(
       siblings.map(async (entry) => {
         try {
-          const roster = await listWorkspaceSessions(entry.workspace_id);
-          useWorkspaceBadgesStore
-            .getState()
-            .applySessionList(entry.workspace_id, roster.sessions);
+          // HTTP roster → its own bucket, never the active roster.
+          await session.listSessionsFor(entry.workspace_id);
         } catch {
           // Best-effort sibling roster; lifecycle badges still work.
         }
@@ -297,10 +324,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ loading: true });
     try {
       const list = await listWorkspaces();
+      if (list.length === 0) {
+        console.error("[workspace] registry returned an empty roster");
+        set({ loading: false });
+        return;
+      }
       const previous = get().activeWorkspaceId;
-      const keep = mountedOrNull(list, previous) ?? firstMounted(list);
+      const keep = pickActive(list, previous);
+      if (!keep) {
+        set({ workspaces: list, loading: false });
+        return;
+      }
       persist(keep);
-      setActiveWorkspaceId(keep ?? undefined);
+      setActiveWorkspaceId(keep);
       set({
         workspaces: list,
         activeWorkspaceId: keep,
@@ -308,16 +344,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         error: null,
         booted: true,
       });
-      if (keep) useWorkbenchTierStore.getState().touch(keep);
-      // Any active change must also route the socket: 0 → 1 mount and the
-      // A → B fallback after unmounting the active workspace.
-      if (keep && keep !== previous) {
+      useWorkbenchTierStore.getState().touch(keep);
+      if (keep !== previous) {
+        // The socket follows the active workspace; the bucketed stores follow
+        // with it or keep their own rows untouched.
         useConnectionStore.getState().switchWorkspace(keep);
-        // A different workspace's stores must not leak into the new one.
-        void resetActiveStores();
+        syncActiveWorkspaceStores(keep);
       }
-      // 1 → 0: drop the socket instead of retrying a routeless handshake.
-      if (!keep && previous) useConnectionStore.getState().pauseWorkspace();
     } catch (error) {
       set({ loading: false, error: messageOf(error) });
     }
@@ -332,10 +365,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     setActiveWorkspaceId(id);
     useWorkbenchTierStore.getState().touch(id);
     set({ activeWorkspaceId: id });
-    // Re-route first: the old socket is already gone, so a roster pull here
-    // would only reject. hello on the new socket re-hydrates (P1-3).
+    // Expose the target's bucket first, then re-route the socket: a consumer
+    // must never read the previous workspace's rows for one frame.
+    syncActiveWorkspaceStores(id);
     useConnectionStore.getState().switchWorkspace(id);
-    void resetActiveStores();
   },
 
   addWorkspace: async (root) => {
@@ -349,6 +382,23 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       set({ loading: false, error: null });
     } catch (error) {
       set({ loading: false, error: messageOf(error) });
+    }
+  },
+
+  mountOnly: async (root) => {
+    const target = root.trim();
+    if (!target) return null;
+    set({ loading: true });
+    try {
+      const mounted = await mountWorkspace(target);
+      // Refresh the roster (so the row turns `mounted`) without switching the
+      // active workspace or touching any Dockview instance.
+      await get().refreshWorkspaces();
+      set({ loading: false, error: null });
+      return mounted.workspace_id ?? null;
+    } catch (error) {
+      set({ loading: false, error: messageOf(error) });
+      return null;
     }
   },
 

@@ -345,7 +345,6 @@
       "daysAgo": "{{days}}d ago",
       "noSkipPaths": "No skip paths",
       "needsModel": "needs model",
-      "notFound": "not found: {{name}} under {{path}}",
       "internalDirs": "Internal dirs: {{dirs}}",
       "exclude": "Exclude: {{globs}}",
       "installing": "Installing…",
@@ -369,7 +368,6 @@
       "guide": "Guide",
       "runningInstances": "Running instances",
       "indexing": "(indexing)",
-      "unknownPath": "(unknown)",
       "installedStarting": "Installed — starting retrieval…",
       "embedNeeded": "Semantic retrieval needs a one-time download from the Litecode GitHub release (sha256-verified).",
       "embedAria": "Embedding model download",
@@ -473,7 +471,6 @@
     "deny": "Deny",
     "kill": "Kill",
     "remote": "Remote",
-    "logs": "Logs",
     "unsupported": "Unsupported",
     "none": "None.",
     "lost": "lost",
@@ -506,8 +503,6 @@
   },
   "chrome": {
     "remoteServeHint": "Connected to a remote litecode serve (no local sidecar)",
-    "serverLogs": "Server logs",
-    "waitingLogs": "Waiting for log events…",
     "about": "About",
     "latestRelease": "Latest release",
     "closeRunning": {

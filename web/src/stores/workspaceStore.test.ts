@@ -4,7 +4,7 @@ import type { WireEnvelope } from "../api/agentWs";
 import type { SessionInfo } from "../api/types";
 import type { WorkspaceListEntry } from "../api/workspaces";
 import { getActiveWorkspaceId } from "../api/auth";
-// Warm the lazy reset graph so `resetActiveStores()` settles inside the test.
+// Warm the lazy per-workspace store graph so switches settle inside the test.
 import "./engineStore";
 import "./gitStore";
 import "./knowledgeStore";
@@ -143,7 +143,7 @@ describe("workspaceStore bootstrap", () => {
     expect(useWorkbenchTierStore.getState().getTier("w2")).toBe(0);
   });
 
-  it("returns null cleanly when nothing is mounted (0-workspace daemon)", async () => {
+  it("refuses a roster with nothing mounted (no 0-mount fallback)", async () => {
     window.localStorage.setItem(ACTIVE_KEY, "stale-ws");
     stubApi({
       "/api/workspaces": {
@@ -152,14 +152,26 @@ describe("workspaceStore bootstrap", () => {
       },
     });
 
+    await expect(ws().bootstrap()).rejects.toThrow("no mounted workspace");
+
+    expect(ws().activeWorkspaceId).toBeNull();
+    expect(ws().booted).toBe(false);
+    expect(ws().workspaces).toEqual([]);
+  });
+
+  it("exposes is_default on the roster for the unified rail", async () => {
+    window.localStorage.setItem(ACTIVE_KEY, "w2");
+    stubApi({
+      "/api/workspaces": {
+        ok: true,
+        workspaces: [entry("w2"), entry("w1", { is_default: true })],
+      },
+    });
+
     const id = await ws().bootstrap();
 
-    expect(id).toBeNull();
-    expect(ws().activeWorkspaceId).toBeNull();
-    expect(ws().booted).toBe(true);
-    expect(ws().workspaces.map((row) => row.workspace_id)).toEqual(["w1"]);
-    expect(window.localStorage.getItem(ACTIVE_KEY)).toBeNull();
-    expect(getActiveWorkspaceId()).toBeUndefined();
+    expect(id).toBe("w2");
+    expect(ws().workspaces.find((row) => row.workspace_id === "w1")?.is_default).toBe(true);
   });
 
   it("hydrates sibling session rosters for background workspaces (P1-3)", async () => {
@@ -168,6 +180,8 @@ describe("workspaceStore bootstrap", () => {
       activeWorkspaceId: "w1",
       booted: true,
     });
+    // Production keeps the bucketed stores in step with the active workspace.
+    useSessionStore.getState().syncActiveWorkspace("w1");
     stubApi({
       "/api/workspaces/w2/sessions": roster("w2", [session("s2")]),
       "/api/workspaces/w1/sessions": roster("w1", [session("s1")]),
@@ -184,15 +198,12 @@ describe("workspaceStore bootstrap", () => {
 describe("workspaceStore refreshWorkspaces socket routing", () => {
   const originals = {
     switchWorkspace: useConnectionStore.getState().switchWorkspace,
-    pauseWorkspace: useConnectionStore.getState().pauseWorkspace,
   };
   const switchSpy = vi.fn();
-  const pauseSpy = vi.fn();
 
   beforeEach(() => {
     switchSpy.mockClear();
-    pauseSpy.mockClear();
-    useConnectionStore.setState({ switchWorkspace: switchSpy, pauseWorkspace: pauseSpy });
+    useConnectionStore.setState({ switchWorkspace: switchSpy });
   });
 
   afterEach(() => {
@@ -218,10 +229,9 @@ describe("workspaceStore refreshWorkspaces socket routing", () => {
 
     expect(ws().activeWorkspaceId).toBe("w2");
     expect(switchSpy).toHaveBeenCalledWith("w2");
-    expect(pauseSpy).not.toHaveBeenCalled();
   });
 
-  it("parks the socket when the last mount goes away (1 -> 0)", async () => {
+  it("keeps the socket routed when every roster row goes cold (1 -> 0)", async () => {
     useWorkspaceStore.setState({
       workspaces: [entry("w1")],
       activeWorkspaceId: "w1",
@@ -233,13 +243,12 @@ describe("workspaceStore refreshWorkspaces socket routing", () => {
 
     await ws().refreshWorkspaces();
 
-    expect(ws().activeWorkspaceId).toBeNull();
-    expect(pauseSpy).toHaveBeenCalledTimes(1);
+    expect(ws().activeWorkspaceId).toBe("w1");
     expect(switchSpy).not.toHaveBeenCalled();
   });
 });
 
-describe("workspaceStore cold rows and 0-mount boot", () => {
+describe("workspaceStore cold rows", () => {
   it("ignores a switch to a registered but unmounted workspace (P1-2)", () => {
     ws().applyHello([entry("w1"), entry("w2", { mounted: false })], "w1");
 
@@ -250,20 +259,17 @@ describe("workspaceStore cold rows and 0-mount boot", () => {
     expect(getActiveWorkspaceId()).toBe("w1");
   });
 
-  it("forgets the pre-hello placeholder dock on a 0-mount bootstrap (P2-2)", async () => {
-    useWorkbenchTierStore.getState().touch("default");
-    expect(useWorkbenchTierStore.getState().liveIds).toContain("default");
+  it("isolates the pre-hello tier store from the real roster (P2-2)", async () => {
     stubApi({
-      "/api/workspaces": { ok: true, workspaces: [entry("w1", { mounted: false })] },
+      "/api/workspaces": { ok: true, workspaces: [entry("w1")] },
     });
 
     const id = await ws().bootstrap();
 
     const tiers = useWorkbenchTierStore.getState();
-    expect(id).toBeNull();
-    expect(tiers.activeId).toBeNull();
-    expect(tiers.liveIds).not.toContain("default");
-    expect(tiers.tiers.default).toBeUndefined();
+    expect(id).toBe("w1");
+    expect(tiers.activeId).toBe("w1");
+    expect(tiers.liveIds).toEqual(["w1"]);
   });
 });
 
@@ -284,10 +290,7 @@ describe("workspaceStore applyHello", () => {
     expect(getActiveWorkspaceId()).toBe("w2");
   });
 
-  it("forgets the pre-hello placeholder dock (P0-1)", () => {
-    useWorkbenchTierStore.getState().touch("default");
-    expect(useWorkbenchTierStore.getState().liveIds).toContain("default");
-
+  it("mounts the hello workspace as the only live tier (P0-1)", () => {
     ws().applyHello([entry("w1")], "w1");
 
     const tiers = useWorkbenchTierStore.getState();
@@ -296,16 +299,17 @@ describe("workspaceStore applyHello", () => {
     expect(tiers.liveIds).toEqual(["w1"]);
   });
 
-  it("clears a stale persisted id on an empty roster (P1-6)", () => {
+  it("keeps the last roster when hello carries an empty payload (invariant)", () => {
     window.localStorage.setItem(ACTIVE_KEY, "stale-ws");
     useWorkspaceStore.setState({ activeWorkspaceId: "stale-ws" });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
     ws().applyHello([], null);
 
-    expect(ws().activeWorkspaceId).toBeNull();
-    expect(ws().workspaces).toEqual([]);
-    expect(window.localStorage.getItem(ACTIVE_KEY)).toBeNull();
-    expect(getActiveWorkspaceId()).toBeUndefined();
+    expect(logged).toHaveBeenCalled();
+    expect(ws().activeWorkspaceId).toBe("stale-ws");
+    expect(window.localStorage.getItem(ACTIVE_KEY)).toBe("stale-ws");
+    logged.mockRestore();
   });
 });
 

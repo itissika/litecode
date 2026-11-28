@@ -29,7 +29,7 @@ function fakePopoutWindow(): Window {
 }
 
 /** Register one popout group whose window carries the dock id. */
-function registerPopout(win: Window, pop: GroupLike): void {
+function registerPopout(win: Window, pop: GroupLike, workspaceId = "ws-a"): void {
   let add: (popout: { id: string; window: Window; group: GroupLike }) => void = () => {};
   bindWindowRegistry({
     onDidAddPopoutGroup(cb: (popout: { id: string; window: Window; group: GroupLike }) => void) {
@@ -39,7 +39,7 @@ function registerPopout(win: Window, pop: GroupLike): void {
     onDidRemovePopoutGroup() {
       return { dispose() {} };
     },
-  } as never);
+  } as never, workspaceId);
   pop.api.location = { type: "popout", popoutUrl: `/popout.html?dock=${DOCK}` };
   add({ id: "group-1", window: win, group: pop });
 }
@@ -193,6 +193,16 @@ describe("placementFor", () => {
     expect(placementFor("editor", api as never, undefined, DOCK)?.position).toEqual({
       referenceGroup: "pop",
     });
+  });
+
+  it("refuses another workspace's popout as a host", () => {
+    const pop = group("pop", "popout", { components: ["editor"] });
+    const api = { groups: [pop], activeGroup: pop, addGroup: vi.fn(() => ({ id: "main" })) };
+    const win = fakePopoutWindow();
+    registerPopout(win, pop, "ws-b");
+    expect(
+      placementFor("editor", api as never, undefined, DOCK, "ws-a")?.position,
+    ).toEqual({ referenceGroup: "main" });
   });
 
   it("falls back to the main center for a dock id it does not know", () => {

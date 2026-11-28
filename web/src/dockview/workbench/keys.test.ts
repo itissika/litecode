@@ -57,7 +57,7 @@ describe("bindWorkbenchKeys", () => {
     const previous = useEditorStore.getState().save;
     useEditorStore.setState({ save });
     const events = popoutEvents();
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     const stop = bindWorkbenchKeys();
     const child = eventWindow();
     const item = {
@@ -84,7 +84,7 @@ describe("bindWorkbenchKeys", () => {
     const save = vi.fn(async () => {});
     const previous = useEditorStore.getState().save;
     useEditorStore.setState({ save });
-    bindWindowRegistry(popoutEvents().api);
+    bindWindowRegistry(popoutEvents().api, "ws-a");
     const stop = bindWorkbenchKeys();
     const widget = document.createElement("div");
     widget.addEventListener("keydown", (event) => event.stopPropagation());
