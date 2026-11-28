@@ -7,6 +7,7 @@ import {
   classifyIpcSender,
   exactHttpOrigin,
   isAllowedNavigation,
+  OPEN_WORKSPACE_CHANNEL,
   resolveWindowOpen,
   workbenchPopoutDockId,
   type IpcTrustContext,
@@ -183,6 +184,40 @@ describe("folder picker channel surfaces", () => {
           popoutSender,
           context("workbench"),
           allowedSurfaceForChannel(channel),
+        ),
+      /popout/,
+    );
+  });
+});
+
+describe("open workspace channel surfaces", () => {
+  it("lifts menu-bar open-workspace for the aggregated workbench", () => {
+    assert.equal(OPEN_WORKSPACE_CHANNEL, "litecode:open-workspace");
+    assert.equal(allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL), "both");
+  });
+
+  it("mounts from the workbench and still rejects a popout sender", () => {
+    const workbench = sender("https://workbench.example/project");
+    assert.equal(
+      assertIpcSurface(
+        { sender: workbench, senderFrame: workbench.mainFrame },
+        workbench,
+        context("workbench"),
+        allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL),
+      ),
+      "workbench",
+    );
+
+    const popout = sender(
+      "https://workbench.example/popout.html?dock=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: popout, senderFrame: popout.mainFrame },
+          popout,
+          context("workbench"),
+          allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL),
         ),
       /popout/,
     );

@@ -21,6 +21,7 @@ import {
   type RemoteRailTarget,
 } from "../stores/remoteRailStore";
 import { useSessionStore } from "../stores/sessionStore";
+import { useToastStore } from "../stores/toastStore";
 import { useUnreadStore } from "../stores/unreadStore";
 import {
   useWorkspaceBadgesStore,
@@ -46,14 +47,21 @@ function titleOf(ws: WorkspaceListEntry): string {
   return ws.display_name || baseName(ws.root) || ws.workspace_id;
 }
 
-/** A switch re-handshakes the socket; the next RPC needs it connected again. */
-function waitForSocket(limit: number = SOCKET_WAIT_MS): Promise<void> {
-  if (useConnectionStore.getState().state === "connected") return Promise.resolve();
+/** A switch re-handshakes the socket; the next RPC needs it routed again. */
+function waitForSocket(
+  wsId?: string,
+  limit: number = SOCKET_WAIT_MS,
+): Promise<void> {
+  const ready = () => {
+    const conn = useConnectionStore.getState();
+    if (conn.state !== "connected") return false;
+    return !wsId || conn.workspaceId === wsId;
+  };
+  if (ready()) return Promise.resolve();
   return new Promise((resolve) => {
     const started = Date.now();
     const timer = setInterval(() => {
-      const ready = useConnectionStore.getState().state === "connected";
-      if (ready || Date.now() - started > limit) {
+      if (ready() || Date.now() - started > limit) {
         clearInterval(timer);
         resolve();
       }
@@ -64,10 +72,41 @@ function waitForSocket(limit: number = SOCKET_WAIT_MS): Promise<void> {
 /** Point the routed socket and the active dock at `wsId` before any RPC. */
 async function routeToWorkspace(wsId: string): Promise<void> {
   const store = useWorkspaceStore.getState();
-  if (store.activeWorkspaceId === wsId) return;
-  store.switchTo(wsId);
-  setActiveDockviewWorkspace(wsId);
-  await waitForSocket();
+  const row = store.workspaces.find((item) => item.workspace_id === wsId);
+  // A cold registry row has no live instance: mount it instead of routing a
+  // socket at it, which the server would reject with a 404 handshake (P1-2).
+  if (row && !row.mounted) {
+    await store.addWorkspace(row.root);
+    const mounted = useWorkspaceStore
+      .getState()
+      .workspaces.find(
+        (item) => item.workspace_id === wsId && item.mounted,
+      );
+    if (!mounted) {
+      const error = useWorkspaceStore.getState().error;
+      useToastStore
+        .getState()
+        .showToast(error || `Cannot open workspace: ${titleOf(row)}`, "error");
+      return;
+    }
+    setActiveDockviewWorkspace(wsId);
+  } else if (store.activeWorkspaceId !== wsId) {
+    store.switchTo(wsId);
+    setActiveDockviewWorkspace(wsId);
+  }
+  // P1-9: an equal id does not prove a routed socket; always wait.
+  await waitForSocket(wsId);
+}
+
+/** Folder picker → mount. Shared by the rail and the stage empty state. */
+export async function addWorkspaceViaPicker(): Promise<void> {
+  const bridge = window.litecode;
+  const picked = bridge?.pickWorkspaceFolder
+    ? await bridge.pickWorkspaceFolder()
+    : window.prompt("Workspace folder path");
+  const root = picked?.trim();
+  if (!root) return;
+  await useWorkspaceStore.getState().addWorkspace(root);
 }
 
 async function openBackgroundSession(wsId: string, sessionId: string): Promise<void> {
@@ -200,15 +239,7 @@ export function WorkspaceList() {
     void useRemoteRailStore.getState().refresh();
   }, []);
 
-  const addWorkspace = async () => {
-    const bridge = window.litecode;
-    const picked = bridge?.pickWorkspaceFolder
-      ? await bridge.pickWorkspaceFolder()
-      : window.prompt("Workspace folder path");
-    const root = picked?.trim();
-    if (!root) return;
-    await useWorkspaceStore.getState().addWorkspace(root);
-  };
+  const addWorkspace = () => addWorkspaceViaPicker();
 
   const newSession = async (wsId: string) => {
     await routeToWorkspace(wsId);
@@ -439,9 +470,26 @@ export function WorkspaceList() {
       )}
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
         {workspaces.length === 0 ? (
-          <p className="px-3 py-2 text-[10px] text-(--_dk-text-disabled)">
-            {loading ? "Loading workspaces…" : "No workspaces yet"}
-          </p>
+          <div className="px-3 py-2" data-testid="rail-empty-hint">
+            <p className="text-[11px] text-(--_dk-text-secondary)">
+              {loading ? "Loading workspaces…" : "No workspaces yet"}
+            </p>
+            {!loading && (
+              <>
+                <p className="mt-1 text-[10px] leading-snug text-(--_dk-text-disabled)">
+                  点击 + 添加工作区目录 / Click + to add a folder
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void addWorkspace()}
+                  className="mt-2 flex w-full items-center justify-center gap-1 rounded-md border border-(--_dk-line) px-2 py-1 text-[11px] text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary)"
+                >
+                  <Plus size={12} weight="bold" />
+                  Add workspace
+                </button>
+              </>
+            )}
+          </div>
         ) : (
           workspaces.map(renderWorkspace)
         )}

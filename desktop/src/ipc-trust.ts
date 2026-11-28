@@ -6,6 +6,9 @@ import {
 } from "./bridge-contract";
 import { isAllowedExternalUrl } from "./url-policy";
 
+/** Menu-bar "Open Workspace": table and handler share one literal. */
+export const OPEN_WORKSPACE_CHANNEL = "litecode:open-workspace";
+
 export type IpcSurface = "hub" | "workbench";
 export type AllowedSurface = IpcSurface | "both";
 
@@ -106,6 +109,8 @@ const CHANNEL_SURFACES: Record<string, AllowedSurface> = {
   [RECONNECT_REMOTE_CHANNEL]: "both",
   // Local roster stays readable while the window follows a remote origin.
   [LIST_LOCAL_WORKSPACES_CHANNEL]: "both",
+  // Opening a folder mounts into the live daemon from either surface.
+  [OPEN_WORKSPACE_CHANNEL]: "both",
 };
 
 /** Surfaces a channel may be called from; unknown = `workbench` only. */

@@ -22,6 +22,10 @@ pub fn router() -> Router<DaemonState> {
         .route("/api/workspaces/order", patch(reorder_workspaces))
         .route("/api/workspaces/usage", get(workspace_usage_all))
         .route("/api/workspaces/{workspace_id}", delete(unmount_workspace))
+        .route(
+            "/api/workspaces/{workspace_id}/sessions",
+            get(workspace_sessions),
+        )
         .route("/api/workspaces/{workspace_id}/usage", get(workspace_usage_one))
 }
 
@@ -136,6 +140,50 @@ async fn unmount_workspace(
             fail(StatusCode::CONFLICT, "turn_in_progress", error)
         }
         Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, "unmount_failed", error),
+    }
+}
+
+/// Roster of a workspace the client is not routed to (rail badges).
+async fn workspace_sessions(
+    State(daemon): State<DaemonState>,
+    UrlPath(workspace_id): UrlPath<String>,
+) -> Response {
+    let Some(mounted) = daemon.get_mounted(&workspace_id) else {
+        if registered_root(&daemon, &workspace_id).is_none() {
+            return fail(
+                StatusCode::NOT_FOUND,
+                "unknown_workspace",
+                format!("workspace {workspace_id} is neither mounted nor registered"),
+            );
+        }
+        // Cold row: never mount behind the user's back.
+        return Json(json!({
+            "ok": true,
+            "workspace_id": workspace_id,
+            "mounted": false,
+            "sessions": [],
+            "folders": [],
+        }))
+        .into_response();
+    };
+    let resolved = mounted.state.runtime.read().unwrap().resolved.clone();
+    // Same builder as the WS `session/list` reply: identical row shape.
+    match crate::client_protocol::controller::build_session_list(&mounted.state.service, &resolved)
+        .await
+    {
+        Ok(list) => Json(json!({
+            "ok": true,
+            "workspace_id": workspace_id,
+            "mounted": true,
+            "sessions": list.sessions,
+            "folders": list.folders,
+        }))
+        .into_response(),
+        Err(error) => fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_list_failed",
+            format!("{error:#}"),
+        ),
     }
 }
 

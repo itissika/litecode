@@ -77,7 +77,7 @@ function clipOutput(text: string): string {
 export async function startSidecar(opts: {
   token: string;
   parentPid: number;
-  /** One sidecar = one workspace; a daemon may serve none yet. */
+  /** One sidecar = one workspace; a daemon may start with none. */
   workspace?: string;
   timeoutMs?: number;
   /**
@@ -96,6 +96,7 @@ export async function startSidecar(opts: {
   const productRoot = sidecarRoot();
   const bin = litecodeBinary(productRoot);
   const args: string[] = [];
+  // No workspace in daemon mode: never pass --workspace.
   if (workspace) args.push("--workspace", workspace);
   args.push(
     "serve",

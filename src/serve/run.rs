@@ -162,6 +162,103 @@ pub fn run(
     rt.block_on(router::listen(state, addr, web_dist, shutdown_watch))
 }
 
+/// `--daemon` boot: zero mounts, then the registry, then `--workspace`.
+///
+/// Unlike [`run`] no implicit (cwd) workspace is adopted: `initial_workspace`
+/// is `Some` only when the user passed `--workspace` explicitly. Previously
+/// registered roots are re-mounted best-effort so a restart restores the rail.
+pub fn run_daemon(
+    agent_name: String,
+    initial_workspace: Option<std::path::PathBuf>,
+    session_id: Option<String>,
+    options: ServeOptions,
+) -> anyhow::Result<()> {
+    let addr: SocketAddr = options
+        .bind
+        .parse()
+        .map_err(|e| anyhow::anyhow!("invalid bind {}: {e}", options.bind))?;
+
+    let auth_token = resolve_auth_token();
+    validate_serve_bind(
+        addr,
+        options.loopback_only,
+        options.require_auth,
+        auth_token.is_some(),
+    )?;
+
+    let web_dist = web_dist::resolve_web_dist()?;
+    tracing::info!("web dist: {}", web_dist.display());
+
+    // Same arm order as `run`: no engine or workspace may exist yet.
+    crate::lsp::sweep_gate::global()
+        .start_background(crate::proc_lifetime::sweep_orphan_lsp_processes);
+
+    let turn_guards = Arc::new(TurnGuardRegistry::new());
+    let global_db_path = resolve_global_db_path(options.state_dir.as_deref())?;
+    let mut settings_writer =
+        SettingsWriter::with_registry(global_db_path.clone(), Arc::clone(&turn_guards));
+    let engine_manager = Arc::new(EngineManager::new());
+    settings_writer.set_engine_manager(Arc::clone(&engine_manager));
+    let settings_writer = Arc::new(settings_writer);
+
+    // Zero instances: every mount below is explicit, never guessed.
+    let mut daemon = crate::serve::DaemonState::new(
+        engine_manager,
+        settings_writer,
+        turn_guards,
+        auth_token,
+        global_db_path.clone(),
+        None,
+        true,
+    );
+    daemon.default_agent = agent_name;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let shutdown_watch = crate::serve::shutdown::ShutdownWatch {
+        parent_pid: options.parent_pid,
+        stdin_eof: options.shutdown_on_stdin_eof,
+    };
+
+    rt.block_on(async move {
+        // Restore the last session's workspaces, one row at a time.
+        let rows = crate::config::global_db::load_workspace_registry(&global_db_path)
+            .unwrap_or_default();
+        let mut restored = 0usize;
+        for row in rows {
+            let root = std::path::PathBuf::from(&row.root);
+            if !root.is_dir() {
+                tracing::warn!(root = %root.display(), "registered workspace is gone");
+                continue;
+            }
+            // A locked or moved folder is skipped, never fatal.
+            match daemon.mount_workspace(root.clone(), None) {
+                Ok(_) => restored += 1,
+                Err(error) => {
+                    tracing::warn!(root = %root.display(), error = %format!("{error:#}"), "workspace restore failed")
+                }
+            }
+        }
+
+        // An explicit `--workspace` is the user's choice, not a guess.
+        if let Some(root) = initial_workspace {
+            let mounted = daemon.mount_workspace(root.clone(), session_id).map_err(|error| {
+                anyhow::anyhow!("--workspace {}: {error:#}", root.display())
+            })?;
+            daemon.default_workspace_id = Some(mounted.state.workspace_id.clone());
+        }
+
+        tracing::info!(
+            instances = daemon.mounted_count(),
+            restored,
+            "--daemon: multi-workspace base ready"
+        );
+        // `listen_daemon` starts upkeep for every mount, empty is fine.
+        router::listen_daemon(daemon, addr, web_dist, shutdown_watch).await
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

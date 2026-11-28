@@ -84,6 +84,8 @@ export class AgentWsClient {
   private lineBuffer = "";
   /** Workspace routed by `?workspace_id=`; unset = server default. */
   private workspaceId?: string;
+  /** Parked by `pause()`: no route, so nothing may reconnect implicitly. */
+  private paused = false;
 
   /** In-flight JSON-RPC 2.0 promises keyed by request id. */
   private pendingRpc = new Map<
@@ -102,6 +104,7 @@ export class AgentWsClient {
 
   connect(): void {
     if (this.stopped) return;
+    this.paused = false;
     this.intentionalClose = false;
     this.handshakeComplete = false;
     this.socketOpened = false;
@@ -215,7 +218,8 @@ export class AgentWsClient {
   ensureLive(force = false): void {
     if (this.stopped) return;
     if (this.intentionalClose) {
-      if (force) this.connect();
+      // A parked client only revives through an explicit route.
+      if (force && !this.paused) this.connect();
       return;
     }
 
@@ -265,6 +269,27 @@ export class AgentWsClient {
     this.generation += 1;
     this.rejectAllPendingRpc("WebSocket closed");
     ws?.close();
+    this.setConnectionState("disconnected");
+  }
+
+  /**
+   * 0 mounts: drop the socket, keep the client. `connect()` revives it.
+   */
+  pause(): void {
+    this.paused = true;
+    this.intentionalClose = true;
+    this.clearReconnectTimer();
+    this.clearHandshakeTimer();
+    this.clearStaleRecheck();
+    this.activeProbeIds.clear();
+    const ws = this.ws;
+    this.ws = null;
+    this.generation += 1;
+    this.rejectAllPendingRpc("WebSocket closed");
+    ws?.close();
+    // No route left: a retry here would only 400 on missing_workspace_id.
+    this.workspaceId = undefined;
+    this.hadHello = false;
     this.setConnectionState("disconnected");
   }
 

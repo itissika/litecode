@@ -35,6 +35,7 @@ import {
   exactHttpOrigin,
   isAllowedNavigation,
   isPopoutDockId,
+  OPEN_WORKSPACE_CHANNEL,
   resolveWindowOpen,
   workbenchPopoutDockId,
   type AllowedSurface,
@@ -724,7 +725,7 @@ async function createWindow(content: BootContent): Promise<BrowserWindow> {
   return win;
 }
 
-/** Resolve a CLI/env workspace. Absence deliberately starts the local hub. */
+/** Resolve a CLI/env workspace. Absence still boots the daemon roster. */
 function resolveBootWorkspace(): string | null {
   const fromEnv =
     process.env.LITECODE_WORKSPACE?.trim() ||
@@ -966,6 +967,7 @@ function healthUrlFromBase(baseUrl: string): string {
 async function waitForWorkspaceHealth(
   healthUrl: string,
   expectedRoot?: string,
+  allowNoWorkspace = false,
 ): Promise<HealthPayload> {
   const deadline = Date.now() + 15_000;
   let lastError = "Runtime did not become WorkspaceVerified.";
@@ -976,16 +978,16 @@ async function waitForWorkspaceHealth(
         lastError = `Health check returned HTTP ${response.status}.`;
       } else {
         const body = (await response.json()) as HealthPayload;
+        const reportedRoot = body.workspace_root;
         if (!body.ok) {
           lastError = "Health reported ok=false.";
-        } else if (!body.workspace_id || !body.workspace_root) {
+        } else if (!reportedRoot) {
+          // An empty daemon legitimately reports no workspace yet.
+          if (allowNoWorkspace) return body;
           lastError =
             "Health missing workspace_id/workspace_root (not WorkspaceVerified).";
-        } else if (
-          expectedRoot &&
-          !healthRootsMatch(body.workspace_root, expectedRoot)
-        ) {
-          lastError = `Workspace root mismatch: expected ${expectedRoot}, got ${body.workspace_root}.`;
+        } else if (expectedRoot && !healthRootsMatch(reportedRoot, expectedRoot)) {
+          lastError = `Workspace root mismatch: expected ${expectedRoot}, got ${reportedRoot}.`;
         } else {
           return body;
         }
@@ -998,8 +1000,16 @@ async function waitForWorkspaceHealth(
   throw new Error(`Runtime did not become ready: ${lastError}`);
 }
 
-async function waitForRemoteHealth(port: number, expectedRoot?: string): Promise<HealthPayload> {
-  return waitForWorkspaceHealth(`http://127.0.0.1:${port}/health`, expectedRoot);
+async function waitForRemoteHealth(
+  port: number,
+  expectedRoot?: string,
+  allowNoWorkspace = false,
+): Promise<HealthPayload> {
+  return waitForWorkspaceHealth(
+    `http://127.0.0.1:${port}/health`,
+    expectedRoot,
+    allowNoWorkspace,
+  );
 }
 
 async function verifySidecarAttached(handle: SidecarHandle): Promise<HealthPayload> {
@@ -1007,7 +1017,9 @@ async function verifySidecarAttached(handle: SidecarHandle): Promise<HealthPaylo
   if (!port) {
     throw new Error("Sidecar READY URL is missing a port.");
   }
-  return waitForRemoteHealth(Number(port), handle.workspace);
+  // An empty daemon has no mount yet, so /health may report no workspace.
+  const emptyDaemon = handle.isDaemon && !handle.workspace;
+  return waitForRemoteHealth(Number(port), handle.workspace, emptyDaemon);
 }
 
 function cancelTunnelReconnect(): void {
@@ -1665,6 +1677,30 @@ async function relaunchSidecar(workspacePath: string): Promise<{ ok: true; proje
   });
 }
 
+/**
+ * Start the shared daemon for an existing window and load the aggregated
+ * workbench. `null` boots an empty roster — never the legacy hub shell.
+ */
+async function bootLocalDaemon(win: BrowserWindow, workspace: string | null): Promise<void> {
+  await sidecarLifecycle.run(async () => {
+    cancelSidecarRestart();
+    sidecarRecovery.reset();
+    const next = await startSidecar({
+      token: authToken,
+      parentPid: process.pid,
+      workspace: workspace ?? undefined,
+      daemon: true,
+    });
+    await verifySidecarAttached(next);
+    sidecar = next;
+    attachSidecarWatch(next);
+    sessionMode = "local";
+    currentWorkspace = workspace;
+    registry?.setWorkspace(workspace);
+    await loadLocalWorkbench(win, next.readyUrl);
+  });
+}
+
 async function connectRemote(baseUrl: string, token: string): Promise<{ ok: true; mode: "remote" }> {
   const url = handshakeUrl(baseUrl, token);
   await waitForWorkspaceHealth(healthUrlFromBase(baseUrl));
@@ -1787,15 +1823,7 @@ async function boot(): Promise<void> {
   sessionMode = "local";
   authToken = createToken();
   const workspace = resolveBootWorkspace();
-  if (!workspace) {
-    const hubWindow = await createWindow({ kind: "hub" });
-    mainWindow = hubWindow;
-    hubWindow.on("closed", () => {
-      if (mainWindow === hubWindow) mainWindow = null;
-    });
-    await startRegistry(hubWindow, null);
-    return;
-  }
+  // No workspace always boots the shared daemon: one aggregated window, no hub.
   // Skeleton window in parallel with the sidecar; READY + attach check +
   // /health only gate the workbench loadURL into the same window.
   await runBootSequence<BrowserWindow, SidecarHandle>({
@@ -1803,7 +1831,8 @@ async function boot(): Promise<void> {
       startSidecar({
         token: authToken,
         parentPid: process.pid,
-        workspace,
+        // Absent = the daemon starts with an empty roster.
+        workspace: workspace ?? undefined,
         // One shared daemon so more workspaces mount without a restart.
         daemon: true,
         // Window closed during the skeleton: kill the child now, not at READY.
@@ -1816,7 +1845,8 @@ async function boot(): Promise<void> {
     prepare: async (handle) => {
       await verifySidecarAttached(handle);
       attachSidecarWatch(handle);
-      currentWorkspace = workspace;
+      if (workspace) currentWorkspace = workspace;
+      // Publishes the daemon port so the Vite dev proxy has a live upstream.
       return localWorkbenchUrl(handle.readyUrl);
     },
     loadWorkbench: (win, url) => safeLoadURL(win, url),
@@ -1829,7 +1859,9 @@ async function boot(): Promise<void> {
     },
     closeSkeleton: closeFailedBootSkeleton,
     // Boot-time recents write only after the workbench loaded.
-    recordRecent: () => recordRecent(workspace),
+    recordRecent: () => {
+      if (workspace) recordRecent(workspace);
+    },
     onAbort: (cleanup) => {
       bootAbortCleanup = cleanup;
     },
@@ -2348,33 +2380,37 @@ function registerIpc(): void {
   });
 
   // Daemon alive: mount in place so other workspaces' turns keep running.
-  handleTrusted("litecode:open-workspace", "hub", async (_e, workspacePath: string) => {
-    if (sessionMode === "remote") {
-      throw new Error(t("desktop.error.remoteModeOneWorkspace"));
-    }
-    const target = normalizeWorkspace(String(workspacePath));
-    if (await InstanceRegistry.tryFocusWorkspace(target)) {
-      recordRecent(target);
-      return { ok: true, focused: true, project: target };
-    }
-    if (currentWorkspace && normalizeWorkspace(currentWorkspace) === target && sidecar) {
-      return { ok: true, focused: false, project: target };
-    }
-    if (sidecar?.isDaemon) {
-      const mounted = await mountWorkspaceOnDaemon(sidecar, target);
-      recordRecent(target);
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        const mountedEvent: WorkspaceMountedEvent = {
-          workspaceId: mounted.workspaceId,
-          root: target,
-          ...(mounted.displayName ? { displayName: mounted.displayName } : {}),
-        };
-        mainWindow.webContents.send(WORKSPACE_MOUNTED_CHANNEL, mountedEvent);
+  handleTrusted(
+    OPEN_WORKSPACE_CHANNEL,
+    allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL),
+    async (_e, workspacePath: string) => {
+      if (sessionMode === "remote") {
+        throw new Error(t("desktop.error.remoteModeOneWorkspace"));
       }
-      return { ok: true, mounted: true, project: target };
-    }
-    return relaunchSidecar(target);
-  });
+      const target = normalizeWorkspace(String(workspacePath));
+      if (await InstanceRegistry.tryFocusWorkspace(target)) {
+        recordRecent(target);
+        return { ok: true, focused: true, project: target };
+      }
+      if (currentWorkspace && normalizeWorkspace(currentWorkspace) === target && sidecar) {
+        return { ok: true, focused: false, project: target };
+      }
+      if (sidecar?.isDaemon) {
+        const mounted = await mountWorkspaceOnDaemon(sidecar, target);
+        recordRecent(target);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          const mountedEvent: WorkspaceMountedEvent = {
+            workspaceId: mounted.workspaceId,
+            root: target,
+            ...(mounted.displayName ? { displayName: mounted.displayName } : {}),
+          };
+          mainWindow.webContents.send(WORKSPACE_MOUNTED_CHANNEL, mountedEvent);
+        }
+        return { ok: true, mounted: true, project: target };
+      }
+      return relaunchSidecar(target);
+    },
+  );
 
   handleTrusted(
     "litecode:connect-remote",
@@ -2416,7 +2452,10 @@ function registerIpc(): void {
       sessionMode = "local";
       currentWorkspace = null;
       registry?.setWorkspace(null);
-      if (mainWindow && !mainWindow.isDestroyed()) await loadHub(mainWindow);
+      // No surviving daemon: boot one and load the rail, never the hub.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        await bootLocalDaemon(mainWindow, null);
+      }
       return { ok: true, project: "" };
     }
     // Mount before claiming local mode: a failure must not rewrite state.
@@ -2461,13 +2500,19 @@ function registerIpc(): void {
       authToken = createToken();
       currentWorkspace = null;
       registry?.setWorkspace(null);
-      // The sidecar (and every session in it) is gone: the hub window has no
-      // running work left to warn about.
+      // This path killed the daemon: no mounted work is left to warn about.
       sessionsActive = false;
       closeConfirmed = false;
     });
     if (mainWindow && mainWindow.isDestroyed() === false) {
-      await loadHub(mainWindow);
+      const win = mainWindow;
+      // Never paint the legacy hub: restart the shared daemon in place.
+      try {
+        await bootLocalDaemon(win, null);
+      } catch (error) {
+        console.error("[litecode] daemon restart after return-to-hub failed", error);
+        await loadHub(win);
+      }
     }
   });
 

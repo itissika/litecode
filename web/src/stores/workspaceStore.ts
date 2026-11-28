@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { setActiveWorkspaceId } from "../api/auth";
 import type { WorkspaceListEntry } from "../api/workspaces";
 import {
+  listWorkspaceSessions,
   listWorkspaces,
   mountWorkspace,
   reorderWorkspaces,
@@ -11,6 +12,7 @@ import {
 import { useConnectionStore } from "./connectionStore";
 import { useTerminalSessionStore } from "./terminalSessionStore";
 import { useWorkbenchTierStore } from "./workbenchTierStore";
+import { useWorkspaceBadgesStore } from "./workspaceBadges";
 
 const ACTIVE_KEY = "litecode-active-workspace-v1";
 /** Pre-hello placeholder dock; never a real workspace id. */
@@ -26,6 +28,12 @@ interface WorkspaceStore {
   activeWorkspaceId: string | null;
   loading: boolean;
   error: string | null;
+  /** HTTP roster settled at least once (not the pre-hello loading state). */
+  booted: boolean;
+  /** HTTP-first boot: roster before the first socket connect (P0-4/5). */
+  bootstrap: () => Promise<string | null>;
+  /** Pull sibling mounted workspaces' session rosters (P1-3). */
+  hydrateBackgroundSessions: () => Promise<void>;
   applyHello: (
     workspaces?: WorkspaceListEntry[],
     activeId?: string | null,
@@ -76,6 +84,17 @@ function normalize(entry: WorkspacePartial): WorkspaceListEntry {
 
 function firstMounted(list: WorkspaceListEntry[]): string | null {
   return list.find((entry) => entry.mounted)?.workspace_id ?? null;
+}
+
+/** P1-10: a registered but unmounted row must never become active. */
+function mountedOrNull(
+  list: WorkspaceListEntry[],
+  id: string | null | undefined,
+): string | null {
+  if (!id) return null;
+  return list.some((entry) => entry.workspace_id === id && entry.mounted)
+    ? id
+    : null;
 }
 
 /** P0-1: a real workspace makes the pre-hello placeholder dock garbage. */
@@ -139,6 +158,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   activeWorkspaceId: readPersisted(),
   loading: false,
   error: null,
+  booted: false,
 
   applyHello: (workspaces, activeId) => {
     const list = workspaces ?? [];
@@ -146,15 +166,28 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       // An empty roster means the persisted id is stale (P1-6).
       persist(null);
       setActiveWorkspaceId(undefined);
-      set({ workspaces: [], activeWorkspaceId: null, loading: false });
+      set({ workspaces: [], activeWorkspaceId: null, loading: false, booted: true });
       return;
     }
     const previous = get().activeWorkspaceId;
-    const known = (id: string | null | undefined) =>
-      !!id &&
-      list.some((entry) => entry.workspace_id === id && entry.mounted);
     // The socket is already routed at hello.workspace_id: trust it first.
-    const next = [activeId, previous].find(known) ?? firstMounted(list) ?? list[0].workspace_id;
+    const next =
+      mountedOrNull(list, activeId) ??
+      mountedOrNull(list, previous) ??
+      firstMounted(list);
+    if (!next) {
+      // P1-10: nothing is mounted, so there is no dock to point at.
+      persist(null);
+      setActiveWorkspaceId(undefined);
+      set({
+        workspaces: list,
+        activeWorkspaceId: null,
+        loading: false,
+        error: null,
+        booted: true,
+      });
+      return;
+    }
 
     persist(next);
     setActiveWorkspaceId(next);
@@ -163,10 +196,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       activeWorkspaceId: next,
       loading: false,
       error: null,
+      booted: true,
     });
     releaseFallbackWorkspace(next);
     useWorkbenchTierStore.getState().touch(next);
     if (previous && previous !== next) void resetActiveStores();
+    void get().hydrateBackgroundSessions();
   },
 
   applyMounted: (entry) => {
@@ -178,6 +213,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ workspaces: [...rest, normalized] });
     if (!get().activeWorkspaceId) get().switchTo(normalized.workspace_id);
     void get().refreshWorkspaces();
+    void get().hydrateBackgroundSessions();
   },
 
   applyUnmounted: (workspaceId) => {
@@ -197,26 +233,91 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       persist(null);
       setActiveWorkspaceId(undefined);
       if (next) get().switchTo(next);
+      // 1 -> 0: no workspace left to route at, so no socket at all.
+      else useConnectionStore.getState().pauseWorkspace();
     }
     void get().refreshWorkspaces();
+  },
+
+  bootstrap: async () => {
+    const list = await listWorkspaces();
+    const persisted = get().activeWorkspaceId ?? readPersisted();
+    // P1-10: only a mounted row may become the active workspace.
+    const next = mountedOrNull(list, persisted) ?? firstMounted(list);
+    if (!next) {
+      // 0 mounts (empty --daemon): drop the stale id, no ghost workspace.
+      persist(null);
+      setActiveWorkspaceId(undefined);
+      useWorkbenchTierStore.getState().forget(FALLBACK_WS);
+      set({
+        workspaces: list,
+        activeWorkspaceId: null,
+        loading: false,
+        error: null,
+        booted: true,
+      });
+      return null;
+    }
+    persist(next);
+    setActiveWorkspaceId(next);
+    useWorkbenchTierStore.getState().forget(FALLBACK_WS);
+    useWorkbenchTierStore.getState().touch(next);
+    set({
+      workspaces: list,
+      activeWorkspaceId: next,
+      loading: false,
+      error: null,
+      booted: true,
+    });
+    void get().hydrateBackgroundSessions();
+    return next;
+  },
+
+  hydrateBackgroundSessions: async () => {
+    const { workspaces, activeWorkspaceId } = get();
+    const siblings = workspaces.filter(
+      (entry) => entry.mounted && entry.workspace_id !== activeWorkspaceId,
+    );
+    if (siblings.length === 0) return;
+    await Promise.all(
+      siblings.map(async (entry) => {
+        try {
+          const roster = await listWorkspaceSessions(entry.workspace_id);
+          useWorkspaceBadgesStore
+            .getState()
+            .applySessionList(entry.workspace_id, roster.sessions);
+        } catch {
+          // Best-effort sibling roster; lifecycle badges still work.
+        }
+      }),
+    );
   },
 
   refreshWorkspaces: async () => {
     set({ loading: true });
     try {
       const list = await listWorkspaces();
-      const active = get().activeWorkspaceId;
-      const keep =
-        active &&
-        list.some(
-          (entry) => entry.workspace_id === active && entry.mounted,
-        )
-          ? active
-          : (firstMounted(list) ?? null);
+      const previous = get().activeWorkspaceId;
+      const keep = mountedOrNull(list, previous) ?? firstMounted(list);
       persist(keep);
       setActiveWorkspaceId(keep ?? undefined);
-      set({ workspaces: list, activeWorkspaceId: keep, loading: false, error: null });
+      set({
+        workspaces: list,
+        activeWorkspaceId: keep,
+        loading: false,
+        error: null,
+        booted: true,
+      });
       if (keep) useWorkbenchTierStore.getState().touch(keep);
+      // Any active change must also route the socket: 0 → 1 mount and the
+      // A → B fallback after unmounting the active workspace.
+      if (keep && keep !== previous) {
+        useConnectionStore.getState().switchWorkspace(keep);
+        // A different workspace's stores must not leak into the new one.
+        void resetActiveStores();
+      }
+      // 1 → 0: drop the socket instead of retrying a routeless handshake.
+      if (!keep && previous) useConnectionStore.getState().pauseWorkspace();
     } catch (error) {
       set({ loading: false, error: messageOf(error) });
     }
@@ -224,6 +325,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   switchTo: (id) => {
     if (!id || get().activeWorkspaceId === id) return;
+    // Only a live instance can be routed: a cold row must be mounted first.
+    const target = get().workspaces.find((row) => row.workspace_id === id);
+    if (!target?.mounted) return;
     persist(id);
     setActiveWorkspaceId(id);
     useWorkbenchTierStore.getState().touch(id);

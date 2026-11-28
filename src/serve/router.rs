@@ -130,6 +130,8 @@ async fn health(State(daemon): State<DaemonState>) -> Response {
         "workspace_id": preferred.0,
         "workspace_root": preferred.1,
         "workspaces": mounted,
+        // Registry rows (mounted or cold): 0 mounted stays healthy.
+        "registered_count": entries.len(),
     }))
     .into_response()
 }

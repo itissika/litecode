@@ -1,6 +1,9 @@
 import { useEffect, useMemo } from "react";
 import { DockviewReact } from "dockview-react";
+import { FolderSimple, Plus } from "@phosphor-icons/react";
 import type { DockviewTheme } from "dockview";
+
+import { addWorkspaceViaPicker } from "../../components/WorkspaceList";
 
 import { panelComponents, tabComponents } from "../config/registry";
 import { keyboardKeymap } from "../config/keymap";
@@ -60,14 +63,55 @@ function WorkspaceDockviewHost({ workspaceId, visible, tier, theme }: HostProps)
   );
 }
 
+/** Zero mounted workspaces: one CTA, never a fake workspace dock. */
+function EmptyWorkspaceStage() {
+  const loading = useWorkspaceStore((s) => s.loading);
+  const error = useWorkspaceStore((s) => s.error);
+  return (
+    <div
+      className="flex h-full w-full items-center justify-center p-6"
+      data-testid="workspace-empty-state"
+    >
+      <div className="w-[min(420px,100%)] rounded-xl border border-(--_dk-line) bg-(--_dk-overlay) px-6 py-8 text-center">
+        <FolderSimple
+          size={28}
+          weight="duotone"
+          className="mx-auto text-(--_dk-text-muted)"
+        />
+        <h2 className="mt-3 text-[13px] font-semibold text-(--_dk-text-primary)">
+          尚未添加工作区 / No Workspace Open
+        </h2>
+        <p className="mt-1 text-[11px] text-(--_dk-text-secondary)">
+          添加一个本地目录即可开始 / Add a folder to start a session.
+        </p>
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void addWorkspaceViaPicker()}
+          className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-(--_dk-accent-hover) px-3 py-1.5 text-[12px] font-medium text-(--_dk-text-primary) transition-colors hover:bg-(--_dk-ix-bg-hover) disabled:opacity-60"
+        >
+          <Plus size={13} weight="bold" />
+          添加工作区 / Add Workspace
+        </button>
+        {error && (
+          <p className="mt-2 text-[10px] text-(--_dk-ix-danger-fg)">{error}</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The stage owns one keep-alive dock per live workspace: tier 0 paints, tier 1
  * stays mounted but hidden, tier 2 is not rendered at all.
  */
 export function WorkspaceStage({ theme }: { theme: DockviewTheme }) {
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const booted = useWorkspaceStore((s) => s.booted);
   const liveIds = useWorkbenchTierStore((s) => s.liveIds);
   const tiers = useWorkbenchTierStore((s) => s.tiers);
+  // No active mount (0-mount or cold rows only): never a ghost "default" dock.
+  const emptyRoster = booted && activeWorkspaceId === null;
   const effectiveActiveId = activeWorkspaceId || FALLBACK_WORKSPACE_ID;
   const realActiveId =
     activeWorkspaceId && activeWorkspaceId !== FALLBACK_WORKSPACE_ID
@@ -83,17 +127,21 @@ export function WorkspaceStage({ theme }: { theme: DockviewTheme }) {
   );
 
   useEffect(() => {
+    if (emptyRoster) return;
     setActiveDockviewWorkspace(effectiveActiveId);
     useWorkbenchTierStore.getState().touch(effectiveActiveId);
-  }, [effectiveActiveId]);
+  }, [effectiveActiveId, emptyRoster]);
 
   const mountedIds = useMemo(() => {
+    if (emptyRoster) return [];
     const live = realActiveId
       ? liveIds.filter((id) => id !== FALLBACK_WORKSPACE_ID)
       : liveIds;
     if (live.includes(effectiveActiveId)) return live;
     return [effectiveActiveId, ...live];
-  }, [liveIds, effectiveActiveId, realActiveId]);
+  }, [liveIds, effectiveActiveId, realActiveId, emptyRoster]);
+
+  if (emptyRoster) return <EmptyWorkspaceStage />;
 
   return (
     <div className="relative h-full w-full overflow-hidden">

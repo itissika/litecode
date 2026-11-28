@@ -108,6 +108,8 @@ interface ConnectionStore {
   dispatchEnvelope: (env: WireEnvelope) => void;
   /** Re-route the socket at another workspace without a disconnect toast. */
   switchWorkspace: (wsId: string) => void;
+  /** Drop the socket when the last workspace unmounted (no 400 retry loop). */
+  pauseWorkspace: () => void;
   ensureSubscribe: (sid: string) => Promise<void>;
   unsubscribeSession: (sid: string) => void;
 }
@@ -224,7 +226,27 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
         });
 
         set({ state: "connecting" });
-        wsClient.connect();
+        const client = wsClient;
+        void (async () => {
+          let booted: string | null = null;
+          let httpRoster = true;
+          try {
+            // P0-4/5: the first socket must carry ?workspace_id=.
+            booted = await useWorkspaceStore.getState().bootstrap();
+          } catch {
+            // Mock/legacy transport without /api/workspaces: connect as before.
+            httpRoster = false;
+          }
+          if (wsClient !== client) return;
+          if (!booted && httpRoster) {
+            // 0 mounted workspaces: park the socket, the empty state owns the
+            // window. Any first mount routes through switchWorkspace.
+            client.pause();
+            return;
+          }
+          if (booted) client.setWorkspaceId?.(booted);
+          client.connect();
+        })();
         unbindTransportNudge?.();
         unbindTransportNudge = bindTransportNudge();
         unbindDesktopMounts?.();
@@ -596,6 +618,11 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
         // deliberate switch is not a failure, so no error toast and no backoff.
         pendingSubscriptions.clear();
         wsClient?.reconnectForWorkspace(wsId);
+      },
+
+      pauseWorkspace: () => {
+        pendingSubscriptions.clear();
+        wsClient?.pause();
       },
 
       ensureSubscribe: (sid) => {

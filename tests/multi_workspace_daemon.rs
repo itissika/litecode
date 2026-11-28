@@ -926,3 +926,151 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
     assert_eq!(b_file.status, 200, "B still serves: {:?}", b_file.body);
     assert_eq!(env.daemon.mounted_count(), 3, "A remounted, B and D remain");
 }
+
+// ── 5. 0-mount daemon boot + background session roster ──────────────────────
+
+/// A `--daemon` base with zero mounts over an existing global DB.
+async fn zero_mount_daemon(
+    db_path: &Path,
+    web_dist: &Path,
+) -> (DaemonState, Api, std::net::SocketAddr) {
+    let turn_guards = Arc::new(TurnGuardRegistry::new());
+    let engine_manager = Arc::new(EngineManager::new());
+    let mut writer = SettingsWriter::with_registry(db_path.to_path_buf(), Arc::clone(&turn_guards));
+    writer.set_engine_manager(Arc::clone(&engine_manager));
+    let daemon = DaemonState::new(
+        engine_manager,
+        Arc::new(writer),
+        turn_guards,
+        None,
+        db_path.to_path_buf(),
+        None,
+        true,
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = router::daemon_router(daemon.clone(), web_dist.to_path_buf());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let api = Api::new(addr);
+    let mut ready = false;
+    for _ in 0..200 {
+        if api.get("/health").await.status == 200 {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(ready, "daemon never became ready");
+    (daemon, api, addr)
+}
+
+/// 0 mounts is a healthy daemon; the rail gets its roster over HTTP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_zero_mount_boot_and_background_sessions_endpoint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("litecode.db");
+    seed_global_db(&db_path);
+    let web_dist = dir.path().join("web-dist");
+    std::fs::create_dir_all(&web_dist).expect("web dist");
+    std::fs::write(web_dist.join("index.html"), "<!DOCTYPE html><html></html>")
+        .expect("index.html");
+    let (root_a, id_a) = make_workspace(dir.path(), "ws_zero");
+
+    // 1. Cold boot: empty mount set, still ready.
+    let (daemon, api, addr) = zero_mount_daemon(&db_path, &web_dist).await;
+    let health = api.get("/health").await;
+    assert_eq!(health.status, 200, "{:?}", health.body);
+    assert_eq!(health.body["ok"], json!(true));
+    assert_eq!(health.body["daemon"], json!(true));
+    assert_eq!(health.body["workspaces"], json!([]));
+    assert_eq!(health.body["registered_count"], json!(0), "{:?}", health.body);
+
+    let roster = api.get("/api/workspaces").await;
+    assert_eq!(roster.status, 200, "{:?}", roster.body);
+    assert_eq!(roster.body["ok"], json!(true));
+    assert_eq!(roster.body["workspaces"], json!([]));
+
+    // 2. Mount A, then read its roster without routing a socket there.
+    let mounted = api
+        .post(
+            "/api/workspaces",
+            json!({ "root": root_a.to_string_lossy() }),
+        )
+        .await;
+    assert_eq!(mounted.status, 200, "{:?}", mounted.body);
+    assert_eq!(mounted.id(), id_a);
+
+    let sessions = api.get(&format!("/api/workspaces/{id_a}/sessions")).await;
+    assert_eq!(sessions.status, 200, "{:?}", sessions.body);
+    assert_eq!(sessions.body["ok"], json!(true));
+    assert_eq!(sessions.body["mounted"], json!(true));
+    assert_eq!(sessions.body["workspace_id"], json!(id_a));
+    assert!(
+        sessions.body["sessions"].is_array(),
+        "a mounted workspace must answer a session array: {:?}",
+        sessions.body
+    );
+    assert!(sessions.body["folders"].is_array(), "{:?}", sessions.body);
+
+    let unknown = api.get("/api/workspaces/nope/sessions").await;
+    assert_eq!(unknown.status, 404, "{:?}", unknown.body);
+    assert_eq!(unknown.error(), "unknown_workspace");
+
+    // 3. The socket route and its handshake agree with the mount set.
+    let mut ws = ws_connect(addr, &id_a).await;
+    let hello = until_method(&mut ws, "server/hello").await;
+    assert_eq!(hello["params"]["workspace_id"], json!(id_a), "{hello}");
+    assert_eq!(
+        hello["params"]["workspaces"].as_array().map(Vec::len),
+        Some(1),
+        "hello must carry the one mounted workspace: {hello}"
+    );
+    drop(ws);
+
+    // 4. Unmount keeps the registry row; a fresh base restores it.
+    let unmounted = api.delete(&format!("/api/workspaces/{id_a}")).await;
+    assert_eq!(unmounted.status, 200, "{:?}", unmounted.body);
+    assert!(daemon.get_mounted(&id_a).is_none(), "A is unmounted");
+    let cold = api.get(&format!("/api/workspaces/{id_a}/sessions")).await;
+    assert_eq!(cold.status, 200, "{:?}", cold.body);
+    assert_eq!(cold.body["mounted"], json!(false));
+    assert_eq!(cold.body["sessions"], json!([]));
+
+    drop(daemon);
+    let rows = litecode::config::global_db::load_workspace_registry(&db_path).expect("registry");
+    assert_eq!(rows.len(), 1, "unmount keeps the row: {rows:?}");
+    assert_eq!(rows[0].workspace_id, id_a);
+    assert!(PathBuf::from(&rows[0].root).is_dir(), "root survives: {rows:?}");
+
+    // The second base starts empty, then replays the registry like run_daemon.
+    let (daemon2, api2, _addr2) = zero_mount_daemon(&db_path, &web_dist).await;
+    let before = api2.get("/health").await;
+    assert_eq!(before.body["workspaces"], json!([]), "{:?}", before.body);
+    assert_eq!(before.body["registered_count"], json!(1), "{:?}", before.body);
+    for row in &rows {
+        let root = PathBuf::from(&row.root);
+        if root.is_dir() {
+            daemon2
+                .mount_workspace(root, None)
+                .unwrap_or_else(|error| panic!("auto-remount {}: {error:#}", row.root));
+        }
+    }
+    assert!(daemon2.get_mounted(&id_a).is_some(), "A restored at boot");
+
+    let after = api2.get("/health").await;
+    assert_eq!(after.body["daemon"], json!(true));
+    assert_eq!(after.body["registered_count"], json!(1));
+    let live = after.body["workspaces"].as_array().expect("workspaces");
+    assert_eq!(live.len(), 1, "{after:?}");
+    assert_eq!(live[0]["workspace_id"], json!(id_a));
+    let restored_sessions = api2.get(&format!("/api/workspaces/{id_a}/sessions")).await;
+    assert_eq!(restored_sessions.status, 200, "{:?}", restored_sessions.body);
+    assert_eq!(restored_sessions.body["mounted"], json!(true));
+    assert!(restored_sessions.body["sessions"].is_array());
+
+    let _ = api2.delete(&format!("/api/workspaces/{id_a}")).await;
+}

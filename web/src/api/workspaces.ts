@@ -1,4 +1,5 @@
 import { apiFetch } from "./auth";
+import type { SessionInfo } from "./types";
 
 /** One row of the daemon workspace registry (`GET /api/workspaces`). */
 export interface WorkspaceListEntry {
@@ -43,6 +44,13 @@ export interface AllWorkspacesUsageReport {
   errors: Array<{ workspace_id: string; error: string }>;
 }
 
+/** Per-workspace session roster the daemon answers over HTTP (P1-3). */
+export interface WorkspaceSessionsRoster {
+  workspace_id: string;
+  mounted: boolean;
+  sessions: SessionInfo[];
+}
+
 export interface MountedWorkspace {
   workspace_id: string;
   root?: string;
@@ -80,6 +88,23 @@ export async function listWorkspaces(): Promise<WorkspaceListEntry[]> {
   const res = await apiFetch("/api/workspaces", undefined, GLOBAL);
   const body = await readJson<{ workspaces?: WorkspaceListEntry[] }>(res);
   return body.workspaces ?? [];
+}
+
+/** Roster of one mounted workspace; caller need not be routed at it. */
+export async function listWorkspaceSessions(
+  workspaceId: string,
+): Promise<WorkspaceSessionsRoster> {
+  const res = await apiFetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/sessions`,
+    undefined,
+    GLOBAL,
+  );
+  const body = await readJson<Partial<WorkspaceSessionsRoster>>(res);
+  return {
+    workspace_id: body.workspace_id ?? workspaceId,
+    mounted: body.mounted ?? true,
+    sessions: body.sessions ?? [],
+  };
 }
 
 export async function mountWorkspace(
