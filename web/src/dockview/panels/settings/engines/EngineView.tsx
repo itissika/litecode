@@ -30,10 +30,10 @@ import {
 } from "../../../../api/workspace";
 import type { WorkspaceEnginesDoc } from "../../../../api/settings";
 import { useSettingsStore } from "../../../../stores/settingsStore";
-import { EmbedModelDownloadCard, useEmbedModelDownload } from "./EmbedModelDownload";
-import { restartRetrievalAfterEmbedInstall } from "./embedInstall";
-import { retrievalBar, retrievalTip } from "./retrievalBar";
 import { useToastStore } from "../../../../stores/toastStore";
+import { useSettingsSaveBlocked } from "../shared";
+import { readScopeEngines, useScopeData } from "../scope";
+import { retrievalBar, retrievalTip } from "./retrievalBar";
 import {
   SETTINGS_PERSIST_ERROR_CHANNEL,
   shouldHydrateDraftFromStore,
@@ -47,8 +47,9 @@ const DEFAULT_ENGINES: WorkspaceEnginesDoc = {
   retrieval: { desired: false },
 };
 
-function snapshotEngines(): WorkspaceEnginesDoc {
-  return useSettingsStore.getState().engines ?? DEFAULT_ENGINES;
+/** Persisted intent of one workspace (`engines.json`), never another's. */
+function snapshotEngines(workspaceId: string): WorkspaceEnginesDoc {
+  return readScopeEngines(workspaceId) ?? DEFAULT_ENGINES;
 }
 
 /* ------------------------------------------------------------------ */
@@ -125,17 +126,22 @@ function IconSquareButton({
 }
 
 function RetrievalSection({
+  workspaceId,
   detail,
   onChanged,
   onRefreshRequested,
 }: {
+  workspaceId: string;
   detail: RetrievalEngineDetail;
   onChanged: () => void;
   onRefreshRequested?: () => void;
 }) {
   const { t } = useTranslation();
-  const engines = useSettingsStore((s) => s.engines) ?? DEFAULT_ENGINES;
+  const engines = useScopeData({ scope: "workspace", workspaceId }).engines ??
+    DEFAULT_ENGINES;
   const saveEngines = useSettingsStore((s) => s.saveEngines);
+  // Per-workspace gate: Workspace B stays usable while Workspace A runs.
+  const saveBlocked = useSettingsSaveBlocked(workspaceId);
   const [busy, setBusy] = useState(false);
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -147,24 +153,17 @@ function RetrievalSection({
     }
   };
 
-  // Slim installer: fetch the embed model on demand, then (re)start retrieval.
-  // request_refresh reconciles a Failed engine, so it picks the model up.
-  const embed = useEmbedModelDownload(async () => {
-    await restartRetrievalAfterEmbedInstall();
-    onChanged();
-  });
-  const offerEmbedDownload = embed.available && !detail.model_ready;
+  /** Both the refresh and rebuild affordances go through the backend's decision. */
+  const refreshIndex = () => {
+    onRefreshRequested?.();
+    void run(() => refreshRetrieval(workspaceId));
+  };
 
   const desired = engines.retrieval.desired;
-  // While the card owns the "model missing" story, don't stack a red tag, red
-  // error line and red "not found" row on top of it.
-  const tag = offerEmbedDownload && desired && detail.usable === "unavailable"
-    ? {
-        label: embed.state.phase === "running" ? t("settings.engines.downloading") : t("settings.engines.needsModel"),
-        tone: "warn" as const,
-      }
-    : engineTag(detail.usable);
-  const shownError = offerEmbedDownload ? null : detail.error;
+  const tag =
+    desired && detail.usable === "unavailable" && !detail.model_ready
+      ? { label: t("settings.engines.needsModel"), tone: "warn" as const }
+      : engineTag(detail.usable);
   const control = intentControl(desired);
   const index = detail.index;
   // WP-136: bar is derived only from backend retrieval.{total,code,session}.
@@ -172,6 +171,7 @@ function RetrievalSection({
   const detailTip = retrievalTip(detail);
   const width = bar.indeterminate ? undefined : `${bar.pct ?? 0}%`;
   const relative = formatRelative(index.created_at);
+  const rebuildNeeded = index.needs_rebuild;
   const refreshDisabled =
     busy ||
     bar.tone === "busy" ||
@@ -188,15 +188,14 @@ function RetrievalSection({
 
   const onEngineClick = () => {
     const nextDesired = control.action === "start";
-    // First start on a slim install: the model is the first thing it needs.
-    if (nextDesired && offerEmbedDownload && embed.state.phase !== "running") {
-      void embed.start();
-    }
     void run(() =>
-      saveEngines({
-        ...snapshotEngines(),
-        retrieval: { desired: nextDesired },
-      }),
+      saveEngines(
+        {
+          ...snapshotEngines(workspaceId),
+          retrieval: { desired: nextDesired },
+        },
+        workspaceId,
+      ),
     );
   };
 
@@ -216,7 +215,7 @@ function RetrievalSection({
         </div>
         <IconSquareButton
           label={control.label}
-          disabled={busy}
+          disabled={busy || saveBlocked}
           onClick={onEngineClick}
         >
           <ControlIcon size={14} weight="fill" />
@@ -224,20 +223,16 @@ function RetrievalSection({
       </div>
 
       <div className="space-y-3 pl-4">
-        {shownError && (
+        {detail.error && (
           <p
             className="truncate text-dk-xs text-(--_dk-red-500)"
-            title={shownError}
+            title={detail.error}
           >
-            {shownError}
+            {detail.error}
           </p>
         )}
 
-        {offerEmbedDownload ? (
-          <EmbedModelDownloadCard state={embed.state} onStart={() => void embed.start()} />
-        ) : null}
-
-        {offerEmbedDownload || detail.model_ready ? null : (
+        {detail.model_ready ? null : (
           <div className="flex min-w-0 items-center gap-2 text-xs text-(--_dk-text-secondary)">
             <XCircle
               size={14}
@@ -246,7 +241,7 @@ function RetrievalSection({
               aria-hidden
             />
             <span className="min-w-0 break-all text-dk-xs">
-              {t("engines.modelMissing")}
+              {t("settings.engines.modelMissingGlobal")}
             </span>
           </div>
         )}
@@ -267,15 +262,22 @@ function RetrievalSection({
                 style={width === undefined ? undefined : { width }}
               />
             </div>
+            {rebuildNeeded ? (
+              <button
+                type="button"
+                className="btn btn-xs"
+                disabled={refreshDisabled}
+                title={t("settings.engines.rebuildIndexHint")}
+                onClick={refreshIndex}
+              >
+                {t("settings.engines.rebuildIndex")}
+              </button>
+            ) : null}
             <IconSquareButton
               label={t("settings.engines.refreshIndex")}
               size="xs"
               disabled={refreshDisabled}
-              onClick={() => {
-                // Only tightens polling; bar colour follows the backend.
-                onRefreshRequested?.();
-                void run(refreshRetrieval);
-              }}
+              onClick={refreshIndex}
             >
               <ArrowsClockwise
                 size={14}
@@ -296,6 +298,13 @@ function RetrievalSection({
               {t("settings.engines.updated", { relative })}
             </p>
           )}
+          <p className="text-dk-xs text-(--_dk-text-disabled)">
+            {t("settings.engines.indexCounts", {
+              files: index.indexed_files,
+              code: detail.code.chunks_done,
+              session: detail.session.chunks_done,
+            })}
+          </p>
         </div>
       </div>
     </section>
@@ -487,15 +496,19 @@ function LspServerCard({
 }
 
 function LspSection({
+  workspaceId,
   detail,
   refresh,
 }: {
+  workspaceId: string;
   detail: EnginesDetail["lsp"];
   refresh: () => void;
 }) {
   const { t } = useTranslation();
-  const engines = useSettingsStore((s) => s.engines) ?? DEFAULT_ENGINES;
+  const engines = useScopeData({ scope: "workspace", workspaceId }).engines ??
+    DEFAULT_ENGINES;
   const saveEngines = useSettingsStore((s) => s.saveEngines);
+  const saveBlocked = useSettingsSaveBlocked(workspaceId);
   const { persistStatus, setPersistStatus } = useDocPersist("engines");
   const [probes, setProbes] = useState<LspServerProbe[]>(detail.probes);
   const [selected, setSelected] = useState<Set<string>>(
@@ -527,9 +540,9 @@ function LspSection({
   const selectedIds = useMemo(() => [...selected].sort(), [selected]);
 
   const load = useCallback(async () => {
-    const next = await probeLspServers();
+    const next = await probeLspServers(workspaceId);
     if (mountedRef.current) setProbes(next);
-  }, []);
+  }, [workspaceId]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -547,14 +560,17 @@ function LspSection({
     serialize: (ids) => ({ ok: ids }),
     commit: async (ids) => {
       try {
-        const current = snapshotEngines();
-        await saveEngines({
-          ...current,
-          lsp: {
-            servers: ids,
-            desired: ids.length === 0 ? false : current.lsp.desired,
+        const current = snapshotEngines(workspaceId);
+        await saveEngines(
+          {
+            ...current,
+            lsp: {
+              servers: ids,
+              desired: ids.length === 0 ? false : current.lsp.desired,
+            },
           },
-        });
+          workspaceId,
+        );
         refresh();
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
@@ -571,13 +587,13 @@ function LspSection({
         throw e;
       }
     },
-    revert: () => setSelected(new Set(snapshotEngines().lsp.servers)),
+    revert: () => setSelected(new Set(snapshotEngines(workspaceId).lsp.servers)),
   });
 
   const install = async (id: string) => {
     if (!mountedRef.current) return;
     try {
-      const task = await installServer(id);
+      const task = await installServer(id, workspaceId);
       if (!mountedRef.current) return;
       setInstalling((current) => ({
         ...current,
@@ -638,23 +654,29 @@ function LspSection({
   const control = intentControl(desired);
   const ControlIcon = control.icon === "play" ? Play : Stop;
   const controlDisabled =
-    busy || (control.action === "start" && !hasRunnableServer);
+    busy || saveBlocked || (control.action === "start" && !hasRunnableServer);
   const onEngineClick = () => {
-    const current = snapshotEngines();
+    const current = snapshotEngines(workspaceId);
     if (control.action === "start") {
       if (current.lsp.servers.length === 0) return;
       void run(() =>
-        saveEngines({
-          ...current,
-          lsp: { ...current.lsp, desired: true },
-        }),
+        saveEngines(
+          {
+            ...current,
+            lsp: { ...current.lsp, desired: true },
+          },
+          workspaceId,
+        ),
       );
     } else {
       void run(() =>
-        saveEngines({
-          ...current,
-          lsp: { ...current.lsp, desired: false },
-        }),
+        saveEngines(
+          {
+            ...current,
+            lsp: { ...current.lsp, desired: false },
+          },
+          workspaceId,
+        ),
       );
     }
   };
@@ -733,10 +755,13 @@ function LspSection({
 /* ------------------------------------------------------------------ */
 
 export function EngineView({
+  workspaceId,
   detail,
   onChanged,
   onRefreshRequested,
 }: {
+  /** Workspace whose `engines.json` and index this view reads. */
+  workspaceId: string;
   detail: EnginesDetail;
   onChanged: () => void;
   /** WP-136: refresh/rebuild clicked → caller polls at 1s for a few cycles. */
@@ -745,11 +770,16 @@ export function EngineView({
   return (
     <div className="space-y-6">
       <RetrievalSection
+        workspaceId={workspaceId}
         detail={detail.retrieval}
         onChanged={onChanged}
         onRefreshRequested={onRefreshRequested}
       />
-      <LspSection detail={detail.lsp} refresh={onChanged} />
+      <LspSection
+        workspaceId={workspaceId}
+        detail={detail.lsp}
+        refresh={onChanged}
+      />
     </div>
   );
 }

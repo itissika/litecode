@@ -1,12 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash } from "@phosphor-icons/react";
 
-import {
-  type CustomSuiteDefinition,
-  type CustomToolDefinition,
-  type ToolScope,
-} from "../../../api/settings";
+import type { CustomSuiteDefinition, CustomToolDefinition } from "../../../api/settings";
 import { FoldCard } from "../../../components/FoldCard";
 import { Dropdown, dropdownItemClass } from "../../../components/ui/Dropdown";
 import { useSettingsStore } from "../../../stores/settingsStore";
@@ -21,9 +17,11 @@ import {
 import {
   FieldLabel,
   SettingsPageShell,
+  SettingsSectionBlock,
   TextArea,
   useSettingsSaveBlocked,
 } from "./shared";
+import { readScopeCustomTools, scopeId, useScopeData, type ScopeProps } from "./scope";
 
 const EMPTY_CUSTOM_JSON = `{
   "name": "echo_py",
@@ -79,20 +77,25 @@ function parseSuiteJson(text: string): CustomSuiteDefinition {
   };
 }
 
-const SCOPES: readonly ToolScope[] = ["global", "workspace"];
-
 type SuitePayload = { id: string; def: CustomSuiteDefinition };
 
 type Selection =
-  | { kind: "tool"; scope: ToolScope; id: string }
-  | { kind: "new-tool"; scope: ToolScope }
-  | { kind: "suite"; scope: ToolScope; id: string }
-  | { kind: "new-suite"; scope: ToolScope };
+  | { kind: "tool"; id: string }
+  | { kind: "new-tool" }
+  | { kind: "suite"; id: string }
+  | { kind: "new-suite" };
 
-export function CustomToolsSection() {
+/**
+ * Custom tools + suites of one layer. The page is the scope: the global page
+ * edits the daemon document, a workspace page edits that workspace's
+ * `.litecode/custom_tools.json`.
+ */
+export function CustomToolsSection(props: ScopeProps & { embedded?: boolean }) {
   const { t } = useTranslation();
-  const customTools = useSettingsStore((s) => s.customTools);
-  const saveBlocked = useSettingsSaveBlocked();
+  const workspaceId = scopeId(props);
+  const data = useScopeData(props);
+  const customTools = data.customTools;
+  const saveBlocked = useSettingsSaveBlocked(workspaceId);
   const { persistStatus, setPersistStatus } = useDocPersist("customTools");
   const saveCustomTool = useSettingsStore((s) => s.saveCustomTool);
   const removeCustomTool = useSettingsStore((s) => s.removeCustomTool);
@@ -106,88 +109,71 @@ export function CustomToolsSection() {
   const [suiteDraft, setSuiteDraft] = useState(EMPTY_SUITE_JSON);
   const [suiteError, setSuiteError] = useState<string | null>(null);
 
-  const globalTools = customTools?.global ?? [];
-  const workspaceTools = customTools?.workspace ?? [];
-  const suites = customTools?.suites ?? { global: {}, workspace: {} };
+  const tools = customTools?.tools ?? [];
+  const suites = data.suites;
   const diagnostics = customTools?.diagnostics ?? [];
   const codeRejections = customTools?.code_rejections ?? [];
 
-  const editingTool = selection?.kind === "tool" ? selection : null;
-  const editingToolScope = editingTool?.scope ?? null;
-  const editingToolId = editingTool?.id ?? null;
-  const newToolScope = selection?.kind === "new-tool" ? selection.scope : null;
-  const editingSuite = selection?.kind === "suite" ? selection : null;
-  const editingSuiteScope = editingSuite?.scope ?? null;
-  const editingSuiteId = editingSuite?.id ?? null;
-  const newSuiteScope = selection?.kind === "new-suite" ? selection.scope : null;
+  const editingToolId = selection?.kind === "tool" ? selection.id : null;
+  const isNewTool = selection?.kind === "new-tool";
+  const editingSuiteId = selection?.kind === "suite" ? selection.id : null;
+  const isNewSuite = selection?.kind === "new-suite";
   const actionsDisabled = saveBlocked || isPersistBusy(persistStatus);
 
   useEffect(() => {
-    if (!editingToolScope || !editingToolId) return;
+    if (!editingToolId) return;
     if (!shouldHydrateDraftFromStore(persistStatus)) return;
-    const list =
-      editingToolScope === "workspace" ? workspaceTools : globalTools;
-    const found = list.find((tool) => tool.name === editingToolId);
+    const found = tools.find((tool) => tool.name === editingToolId);
     if (!found) return;
     setToolDraft(prettyTool(found));
     setToolError(null);
-  }, [
-    editingToolScope,
-    editingToolId,
-    globalTools,
-    workspaceTools,
-    persistStatus,
-  ]);
+  }, [editingToolId, tools, persistStatus]);
 
   useSettingsPersist(toolDraft, {
-    enabled: editingTool !== null,
+    enabled: editingToolId !== null,
     debounceMs: 400,
     setStatus: setPersistStatus,
     serialize: (text) => parseCustomToolJson(text, editingToolId),
     commit: (payload) => {
-      if (!editingTool) return Promise.resolve();
-      return saveCustomTool(payload.name, payload, editingTool.scope);
+      if (!editingToolId) return Promise.resolve();
+      return saveCustomTool(payload.name, payload, workspaceId);
     },
     revert: () => {
-      if (!editingToolScope || !editingToolId) return;
-      const layered = useSettingsStore.getState().customTools;
-      const list =
-        editingToolScope === "workspace" ? layered?.workspace : layered?.global;
-      const found = list?.find((tool) => tool.name === editingToolId);
+      if (!editingToolId) return;
+      const list = readScopeCustomTools(workspaceId)?.tools ?? [];
+      const found = list.find((tool) => tool.name === editingToolId);
       if (found) setToolDraft(prettyTool(found));
     },
   });
 
   useEffect(() => {
-    if (!editingSuiteScope || !editingSuiteId) return;
+    if (!editingSuiteId) return;
     if (!shouldHydrateDraftFromStore(persistStatus)) return;
-    const suite = suites[editingSuiteScope]?.[editingSuiteId];
+    const suite = suites[editingSuiteId];
     if (!suite) return;
     setSuiteDraft(prettySuite(suite));
-  }, [editingSuiteScope, editingSuiteId, suites, persistStatus]);
+  }, [editingSuiteId, suites, persistStatus]);
 
   useSettingsPersist<string, SuitePayload>(suiteDraft, {
-    enabled: editingSuite !== null,
+    enabled: editingSuiteId !== null,
     debounceMs: 400,
     setStatus: setPersistStatus,
     serialize: (text) => {
-      if (!editingSuite) return { skip: "invalid" };
+      if (!editingSuiteId) return { skip: "invalid" };
       try {
-        return { ok: { id: editingSuite.id, def: parseSuiteJson(text) } };
+        return { ok: { id: editingSuiteId, def: parseSuiteJson(text) } };
       } catch {
         return { skip: "invalid" };
       }
     },
     commit: (payload) => {
-      if (!editingSuite) return Promise.resolve();
-      return saveCustomSuite(payload.id, payload.def, editingSuite.scope);
+      if (!editingSuiteId) return Promise.resolve();
+      return saveCustomSuite(payload.id, payload.def, workspaceId);
     },
     revert: () => {
-      if (!editingSuite) return;
-      const layered = useSettingsStore.getState().customTools;
-      const suite =
-        layered?.suites?.[editingSuite.scope]?.[editingSuite.id];
-      if (suite) setSuiteDraft(prettySuite(suite));
+      if (!editingSuiteId) return;
+      const list = readScopeCustomTools(workspaceId).suites[editingSuiteId];
+      if (list) setSuiteDraft(prettySuite(list));
     },
   });
 
@@ -195,21 +181,20 @@ export function CustomToolsSection() {
     void flushRegisteredSettings().then(() => setSelection(null));
   };
 
-  const openTool = (scope: ToolScope, id: string) => {
+  const openTool = (id: string) => {
     void flushRegisteredSettings().then(() => {
-      const layered = useSettingsStore.getState().customTools;
-      const list = scope === "workspace" ? layered?.workspace : layered?.global;
-      const found = list?.find((tool) => tool.name === id);
+      const list = readScopeCustomTools(workspaceId)?.tools ?? [];
+      const found = list.find((tool) => tool.name === id);
       if (!found) return;
-      setSelection({ kind: "tool", scope, id });
+      setSelection({ kind: "tool", id });
       setToolDraft(prettyTool(found));
       setToolError(null);
     });
   };
 
-  const startNewTool = (scope: ToolScope) => {
+  const startNewTool = () => {
     void flushRegisteredSettings().then(() => {
-      setSelection({ kind: "new-tool", scope });
+      setSelection({ kind: "new-tool" });
       setToolDraft(EMPTY_CUSTOM_JSON);
       setToolError(null);
     });
@@ -217,7 +202,6 @@ export function CustomToolsSection() {
 
   const onCreate = () => {
     if (selection?.kind !== "new-tool") return;
-    const scope = selection.scope;
     setToolError(null);
     const parsed = parseCustomToolJson(toolDraft);
     if ("skip" in parsed) {
@@ -226,8 +210,8 @@ export function CustomToolsSection() {
     }
     void (async () => {
       try {
-        await saveCustomTool(parsed.ok.name, parsed.ok, scope);
-        setSelection({ kind: "tool", scope, id: parsed.ok.name });
+        await saveCustomTool(parsed.ok.name, parsed.ok, workspaceId);
+        setSelection({ kind: "tool", id: parsed.ok.name });
         setPersistStatus("saved");
       } catch {
         // toast already shown
@@ -235,17 +219,13 @@ export function CustomToolsSection() {
     })();
   };
 
-  const deleteTool = (scope: ToolScope, id: string) => {
+  const deleteTool = (id: string) => {
     if (actionsDisabled) return;
     void (async () => {
       try {
-        await removeCustomTool(id, scope);
+        await removeCustomTool(id, workspaceId);
         setSelection((current) =>
-          current?.kind === "tool" &&
-          current.scope === scope &&
-          current.id === id
-            ? null
-            : current,
+          current?.kind === "tool" && current.id === id ? null : current,
         );
       } catch {
         // toast already shown
@@ -253,20 +233,19 @@ export function CustomToolsSection() {
     })();
   };
 
-  const openSuite = (scope: ToolScope, id: string) => {
+  const openSuite = (id: string) => {
     void flushRegisteredSettings().then(() => {
-      const layered = useSettingsStore.getState().customTools;
-      const suite = layered?.suites?.[scope]?.[id];
-      setSelection({ kind: "suite", scope, id });
+      const suite = readScopeCustomTools(workspaceId).suites[id];
+      setSelection({ kind: "suite", id });
       setSuiteDraftId(id);
       setSuiteDraft(suite ? prettySuite(suite) : EMPTY_SUITE_JSON);
       setSuiteError(null);
     });
   };
 
-  const startNewSuite = (scope: ToolScope) => {
+  const startNewSuite = () => {
     void flushRegisteredSettings().then(() => {
-      setSelection({ kind: "new-suite", scope });
+      setSelection({ kind: "new-suite" });
       setSuiteDraftId("");
       setSuiteDraft(EMPTY_SUITE_JSON);
       setSuiteError(null);
@@ -275,7 +254,6 @@ export function CustomToolsSection() {
 
   const onSaveSuite = () => {
     if (selection?.kind !== "suite" && selection?.kind !== "new-suite") return;
-    const scope = selection.scope;
     setSuiteError(null);
     const id = suiteDraftId.trim();
     if (!/^[a-z][a-z0-9_]*$/.test(id)) {
@@ -295,8 +273,8 @@ export function CustomToolsSection() {
     }
     void (async () => {
       try {
-        await saveCustomSuite(id, parsed, scope);
-        setSelection({ kind: "suite", scope, id });
+        await saveCustomSuite(id, parsed, workspaceId);
+        setSelection({ kind: "suite", id });
         setSuiteDraftId(id);
       } catch (error) {
         setSuiteError(
@@ -308,17 +286,13 @@ export function CustomToolsSection() {
     })();
   };
 
-  const deleteSuite = (scope: ToolScope, id: string) => {
+  const deleteSuite = (id: string) => {
     if (actionsDisabled) return;
     void (async () => {
       try {
-        await removeCustomSuite(id, scope);
+        await removeCustomSuite(id, workspaceId);
         setSelection((current) =>
-          current?.kind === "suite" &&
-          current.scope === scope &&
-          current.id === id
-            ? null
-            : current,
+          current?.kind === "suite" && current.id === id ? null : current,
         );
       } catch {
         // toast already shown
@@ -341,38 +315,15 @@ export function CustomToolsSection() {
     return parts.join(" · ");
   };
 
-  const toolEditor = (isNew: boolean) => (
+  const textEditor = (
+    value: string,
+    onChange: (next: string) => void,
+    rows: number,
+    error: string | null,
+    isNew: boolean,
+  ) => (
     <div className="settings-card space-y-3 p-4">
-      <TextArea
-        rows={16}
-        value={toolDraft}
-        disabled={saveBlocked}
-        onChange={(event) => setToolDraft(event.target.value)}
-        className="font-mono text-xs"
-        spellCheck={false}
-        aria-label={t("settings.mcp.definitionJson")}
-      />
-      {toolError ? (
-        <p className="text-sm text-(--_dk-red-500)">{toolError}</p>
-      ) : null}
-      {isNew ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className="btn-ghost"
-            disabled={saveBlocked}
-            onClick={() => setSelection(null)}
-          >
-            {t("common.cancel")}
-          </button>
-        </div>
-      ) : null}
-    </div>
-  );
-
-  const suiteEditor = (isNew: boolean) => (
-    <div className="settings-card space-y-3 p-4">
-      {isNew ? (
+      {isNew && selection?.kind === "new-suite" ? (
         <input
           className="settings-input max-w-56 font-mono text-xs"
           value={suiteDraftId}
@@ -383,17 +334,15 @@ export function CustomToolsSection() {
         />
       ) : null}
       <TextArea
-        rows={10}
-        value={suiteDraft}
+        rows={rows}
+        value={value}
         disabled={saveBlocked}
-        onChange={(event) => setSuiteDraft(event.target.value)}
+        onChange={(event) => onChange(event.target.value)}
         className="font-mono text-xs"
         spellCheck={false}
         aria-label={t("settings.mcp.definitionJson")}
       />
-      {suiteError ? (
-        <p className="text-sm text-(--_dk-red-500)">{suiteError}</p>
-      ) : null}
+      {error ? <p className="text-sm text-(--_dk-red-500)">{error}</p> : null}
       {isNew ? (
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -409,283 +358,269 @@ export function CustomToolsSection() {
     </div>
   );
 
-  const codeRejectionsView =
-    codeRejections.length > 0 ? (
-      <div className="settings-card space-y-1 p-4">
-        <FieldLabel>{t("settings.customTools.codeWarnings")}</FieldLabel>
-        {codeRejections.map((rejection, index) => (
-          <p
-            key={`code:${rejection.name}:${index}`}
-            className="text-xs text-(--_dk-amber-500)"
-          >
-            <span className="font-mono">{rejection.name}</span>:{" "}
-            {rejection.reason}
-          </p>
-        ))}
-      </div>
-    ) : null;
-
-  const diagnosticsView =
-    diagnostics.length > 0 ? (
-      <div className="settings-card space-y-1 p-4">
-        <FieldLabel>{t("settings.customTools.definitionErrors")}</FieldLabel>
-        {diagnostics.map((diagnostic, index) => (
-          <p
-            key={`${diagnostic.source}:${diagnostic.tool ?? diagnostic.suite ?? ""}:${diagnostic.field}:${index}`}
-            className="text-xs text-(--_dk-red-500)"
-          >
-            {diagnostic.message}
-            <span className="text-(--_dk-text-muted)">
-              {" "}
-              {t("common.fix", { fix: diagnostic.fix })}
-            </span>
-          </p>
-        ))}
-      </div>
-    ) : null;
-
-  const addMenu = (
-    <Dropdown
-      variant="menu"
-      align="right"
-      panelClassName="min-w-[190px] rounded-md py-1"
-      trigger={({ open, toggle }) => (
-        <button
-          type="button"
-          className="btn btn-icon"
-          disabled={actionsDisabled}
-          aria-label={t("common.new")}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          title={t("common.new")}
-          onClick={toggle}
-        >
-          <Plus size={16} />
-        </button>
-      )}
-    >
-      <button
-        type="button"
-        className={dropdownItemClass}
-        onClick={() => startNewTool("global")}
-      >
-        {t("settings.customTools.newGlobalTool")}
-      </button>
-      <button
-        type="button"
-        className={dropdownItemClass}
-        onClick={() => startNewTool("workspace")}
-      >
-        {t("settings.customTools.newWorkspaceTool")}
-      </button>
-      <div className="my-1 border-t border-(--_dk-line)" />
-      <button
-        type="button"
-        className={dropdownItemClass}
-        onClick={() => startNewSuite("global")}
-      >
-        {t("settings.customTools.newGlobalSuite")}
-      </button>
-      <button
-        type="button"
-        className={dropdownItemClass}
-        onClick={() => startNewSuite("workspace")}
-      >
-        {t("settings.customTools.newWorkspaceSuite")}
-      </button>
-    </Dropdown>
+  const sortedSuites = Object.entries(suites).sort(([a], [b]) =>
+    a.localeCompare(b),
   );
+  const sortedTools = [...tools].sort((a, b) => a.name.localeCompare(b.name));
 
-  return (
-    <SettingsPageShell
-      title={t("settings.customTools.title")}
-      actions={
-        <>
-          {selection?.kind === "new-tool" ? (
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              disabled={actionsDisabled}
-              onClick={onCreate}
+  const content = (
+    <div className="space-y-3">
+      {codeRejections.length > 0 ? (
+        <div className="settings-card space-y-1 p-4">
+          <FieldLabel>{t("settings.customTools.codeWarnings")}</FieldLabel>
+          {codeRejections.map((rejection, index) => (
+            <p
+              key={`code:${rejection.name}:${index}`}
+              className="text-xs text-(--_dk-amber-500)"
             >
-              {t("common.create")}
-            </button>
-          ) : null}
-          {selection?.kind === "new-suite" ? (
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              disabled={actionsDisabled}
-              onClick={onSaveSuite}
+              <span className="font-mono">{rejection.name}</span>:{" "}
+              {rejection.reason}
+            </p>
+          ))}
+        </div>
+      ) : null}
+
+      {diagnostics.length > 0 ? (
+        <div className="settings-card space-y-1 p-4">
+          <FieldLabel>{t("settings.customTools.definitionErrors")}</FieldLabel>
+          {diagnostics.map((diagnostic, index) => (
+            <p
+              key={`${diagnostic.source}:${diagnostic.tool ?? diagnostic.suite ?? ""}:${diagnostic.field}:${index}`}
+              className="text-xs text-(--_dk-red-500)"
             >
-              {t("settings.customTools.saveSuite")}
-            </button>
-          ) : null}
-          {addMenu}
-        </>
-      }
-    >
-      <div className="space-y-3">
-        {codeRejectionsView}
-        {diagnosticsView}
-        {SCOPES.map((scope) => {
-          const scopeTools = [
-            ...(scope === "workspace" ? workspaceTools : globalTools),
-          ].sort((a, b) => a.name.localeCompare(b.name));
-          const scopeSuites = Object.entries(suites[scope]).sort(([a], [b]) =>
-            a.localeCompare(b),
-          );
-          const newToolHere = newToolScope === scope;
-          const newSuiteHere = newSuiteScope === scope;
+              {diagnostic.message}
+              <span className="text-(--_dk-text-muted)">
+                {" "}
+                {t("common.fix", { fix: diagnostic.fix })}
+              </span>
+            </p>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="space-y-2">
+        {sortedSuites.length === 0 &&
+        sortedTools.length === 0 &&
+        !isNewTool &&
+        !isNewSuite ? (
+          <p className="px-2 py-1 text-xs text-(--_dk-text-muted)">
+            {t("common.none")}
+          </p>
+        ) : null}
+
+        {sortedSuites.map(([id, suite]) => {
+          const isOpen = editingSuiteId === id;
           return (
-            <FoldCard
-              key={scope}
-              defaultOpen
-              label={
-                <span className="settings-section-title">
-                  {scope === "global"
-                    ? t("common.global")
-                    : t("common.workspace")}
-                </span>
-              }
-              className="settings-foldcard"
+            <FoldSection
+              key={`suite:${id}`}
+              id={id}
+              summary={suiteSummary(id, suite)}
+              open={isOpen}
+              onOpen={() => openSuite(id)}
+              onClose={closeEditor}
+              onDelete={() => deleteSuite(id)}
+              deleteDisabled={actionsDisabled}
             >
-              <div className="space-y-2">
-                {scopeSuites.length === 0 &&
-                scopeTools.length === 0 &&
-                !newToolHere &&
-                !newSuiteHere ? (
-                  <p className="px-2 py-1 text-xs text-(--_dk-text-muted)">
-                    {t("common.none")}
-                  </p>
-                ) : null}
-                {scopeSuites.map(([id, suite]) => {
-                  const isOpen =
-                    editingSuite?.scope === scope && editingSuite.id === id;
-                  return (
-                    <FoldCard
-                      key={`suite:${id}`}
-                      open={isOpen}
-                      onToggle={(open) => {
-                        if (open) openSuite(scope, id);
-                        else if (isOpen) closeEditor();
-                      }}
-                      label={
-                        <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                          <span className="truncate font-mono text-sm text-(--_dk-text-secondary)">
-                            {id}
-                          </span>
-                          <span className="flex items-center gap-2">
-                            <span className="truncate text-xs text-(--_dk-text-muted)">
-                              {suiteSummary(id, suite)}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn-danger btn-icon"
-                              disabled={actionsDisabled}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                deleteSuite(scope, id);
-                              }}
-                              onKeyDown={(event) => event.stopPropagation()}
-                              aria-label={t("common.deleteNamed", { id })}
-                              title={t("common.deleteNamed", { id })}
-                            >
-                              <Trash size={16} />
-                            </button>
-                          </span>
-                        </span>
-                      }
-                      className="settings-foldcard"
-                    >
-                      {isOpen ? suiteEditor(false) : null}
-                    </FoldCard>
-                  );
-                })}
-                {scopeTools.map((tool) => {
-                  const isOpen =
-                    editingTool?.scope === scope && editingTool.id === tool.name;
-                  return (
-                    <FoldCard
-                      key={`tool:${tool.name}`}
-                      open={isOpen}
-                      onToggle={(open) => {
-                        if (open) openTool(scope, tool.name);
-                        else if (isOpen) closeEditor();
-                      }}
-                      label={
-                        <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                          <span className="truncate font-mono text-sm text-(--_dk-text-secondary)">
-                            {tool.name}
-                          </span>
-                          <span className="flex items-center gap-2">
-                            <span className="truncate text-xs text-(--_dk-text-muted)">
-                              {toolSummary(tool)}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn-danger btn-icon"
-                              disabled={actionsDisabled}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                deleteTool(scope, tool.name);
-                              }}
-                              onKeyDown={(event) => event.stopPropagation()}
-                              aria-label={t("common.deleteNamed", {
-                                id: tool.name,
-                              })}
-                              title={t("common.deleteNamed", {
-                                id: tool.name,
-                              })}
-                            >
-                              <Trash size={16} />
-                            </button>
-                          </span>
-                        </span>
-                      }
-                      className="settings-foldcard"
-                    >
-                      {isOpen ? toolEditor(false) : null}
-                    </FoldCard>
-                  );
-                })}
-                {newSuiteHere ? (
-                  <FoldCard
-                    open
-                    onToggle={(open) => {
-                      if (!open) setSelection(null);
-                    }}
-                    label={
-                      <span className="font-mono text-sm text-(--_dk-text-secondary)">
-                        {t("settings.customTools.newSuite")}
-                      </span>
-                    }
-                    className="settings-foldcard"
-                  >
-                    {suiteEditor(true)}
-                  </FoldCard>
-                ) : null}
-                {newToolHere ? (
-                  <FoldCard
-                    open
-                    onToggle={(open) => {
-                      if (!open) setSelection(null);
-                    }}
-                    label={
-                      <span className="font-mono text-sm text-(--_dk-text-secondary)">
-                        {t("settings.customTools.newTool")}
-                      </span>
-                    }
-                    className="settings-foldcard"
-                  >
-                    {toolEditor(true)}
-                  </FoldCard>
-                ) : null}
-              </div>
-            </FoldCard>
+              {isOpen
+                ? textEditor(suiteDraft, setSuiteDraft, 10, suiteError, false)
+                : null}
+            </FoldSection>
           );
         })}
+
+        {sortedTools.map((tool) => {
+          const isOpen = editingToolId === tool.name;
+          return (
+            <FoldSection
+              key={`tool:${tool.name}`}
+              id={tool.name}
+              summary={toolSummary(tool)}
+              open={isOpen}
+              onOpen={() => openTool(tool.name)}
+              onClose={closeEditor}
+              onDelete={() => deleteTool(tool.name)}
+              deleteDisabled={actionsDisabled}
+            >
+              {isOpen
+                ? textEditor(toolDraft, setToolDraft, 16, toolError, false)
+                : null}
+            </FoldSection>
+          );
+        })}
+
+        {isNewSuite ? (
+          <FoldSection
+            id={t("settings.customTools.newSuite")}
+            summary={null}
+            open
+            onOpen={() => undefined}
+            onClose={() => setSelection(null)}
+            onDelete={() => setSelection(null)}
+            deleteDisabled={actionsDisabled}
+            hideDelete
+          >
+            {textEditor(suiteDraft, setSuiteDraft, 10, suiteError, true)}
+          </FoldSection>
+        ) : null}
+
+        {isNewTool ? (
+          <FoldSection
+            id={t("settings.customTools.newTool")}
+            summary={null}
+            open
+            onOpen={() => undefined}
+            onClose={() => setSelection(null)}
+            onDelete={() => setSelection(null)}
+            deleteDisabled={actionsDisabled}
+            hideDelete
+          >
+            {textEditor(toolDraft, setToolDraft, 16, toolError, true)}
+          </FoldSection>
+        ) : null}
       </div>
+    </div>
+  );
+
+  const actions = (
+    <>
+      {isNewTool ? (
+        <button
+          type="button"
+          className="btn-primary btn-sm"
+          disabled={actionsDisabled}
+          onClick={onCreate}
+        >
+          {t("common.create")}
+        </button>
+      ) : null}
+      {isNewSuite ? (
+        <button
+          type="button"
+          className="btn-primary btn-sm"
+          disabled={actionsDisabled}
+          onClick={onSaveSuite}
+        >
+          {t("settings.customTools.saveSuite")}
+        </button>
+      ) : null}
+      <Dropdown
+        variant="menu"
+        align="right"
+        panelClassName="min-w-[170px] rounded-md py-1"
+        trigger={({ open, toggle }) => (
+          <button
+            type="button"
+            className="btn btn-icon"
+            disabled={actionsDisabled}
+            aria-label={t("common.new")}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            title={t("common.new")}
+            onClick={toggle}
+          >
+            <Plus size={16} />
+          </button>
+        )}
+      >
+        <button
+          type="button"
+          className={dropdownItemClass}
+          onClick={startNewTool}
+        >
+          {t("settings.customTools.newTool")}
+        </button>
+        <button
+          type="button"
+          className={dropdownItemClass}
+          onClick={startNewSuite}
+        >
+          {t("settings.customTools.newSuite")}
+        </button>
+      </Dropdown>
+    </>
+  );
+
+  if (props.embedded) {
+    return (
+      <SettingsSectionBlock
+        title={t("settings.customTools.title")}
+        docs={["customTools"]}
+        actions={actions}
+      >
+        {content}
+      </SettingsSectionBlock>
+    );
+  }
+  return (
+    <SettingsPageShell title={t("settings.customTools.title")} actions={actions}>
+      {content}
     </SettingsPageShell>
+  );
+}
+
+/** One row of the list: name, muted summary, delete, and the draft body. */
+function FoldSection({
+  id,
+  summary,
+  open,
+  onOpen,
+  onClose,
+  onDelete,
+  deleteDisabled,
+  hideDelete = false,
+  children,
+}: {
+  id: string;
+  summary: string | null;
+  open: boolean;
+  onOpen: () => void;
+  onClose: () => void;
+  onDelete: () => void;
+  deleteDisabled: boolean;
+  hideDelete?: boolean;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <FoldCard
+      open={open}
+      onToggle={(next) => {
+        if (next) onOpen();
+        else if (open) onClose();
+      }}
+      label={
+        <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+          <span className="truncate font-mono text-sm text-(--_dk-text-secondary)">
+            {id}
+          </span>
+          <span className="flex items-center gap-2">
+            {summary ? (
+              <span className="truncate text-xs text-(--_dk-text-muted)">
+                {summary}
+              </span>
+            ) : null}
+            {hideDelete ? null : (
+              <button
+                type="button"
+                className="btn-danger btn-icon"
+                disabled={deleteDisabled}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDelete();
+                }}
+                onKeyDown={(event) => event.stopPropagation()}
+                aria-label={t("common.deleteNamed", { id })}
+                title={t("common.deleteNamed", { id })}
+              >
+                <Trash size={16} />
+              </button>
+            )}
+          </span>
+        </span>
+      }
+      className="settings-foldcard"
+    >
+      {children}
+    </FoldCard>
   );
 }

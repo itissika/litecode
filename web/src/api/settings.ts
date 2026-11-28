@@ -4,7 +4,8 @@ export type AgentRole = "primary" | "subagent";
 export type ToolPreset = "ALL" | "SAFE";
 export type AvailableKind = "core" | "engine" | "custom" | "mcp";
 export type ToolOrigin = "builtin" | "global" | "workspace";
-export type ToolScope = "global" | "workspace";
+/** Owning layer of a projected card: install-wide core, global or one workspace. */
+export type ToolOriginScope = "core" | "global" | "workspace";
 
 export type EngineWarmupState =
   | "idle"
@@ -170,9 +171,14 @@ export interface AvailableTool {
   /**
    * Backend says this card is system-tuned: it always stays bound as the spec
    * dictates. The UI must render it read-only (no toggle, no preset click).
-   * Optional so older fixtures read as "user-configurable".
    */
   locked?: boolean;
+  /** Owning layer of the card: `core`, `global` or one workspace. */
+  origin_scope?: ToolOriginScope;
+  /** Set only for `origin_scope === "workspace"` rows. */
+  workspace_id?: string;
+  /** Folder basename of the owning workspace; the origin label. */
+  workspace_name?: string;
 }
 
 export type AvailableStatus = "ready" | "warming" | "disabled" | "failed" | "down";
@@ -233,13 +239,10 @@ export interface ToolRejection {
   reason: string;
 }
 
-export interface CustomToolsView {
-  global: CustomToolDefinition[];
-  workspace: CustomToolDefinition[];
-  suites: {
-    global: Record<string, CustomSuiteDefinition>;
-    workspace: Record<string, CustomSuiteDefinition>;
-  };
+/** One scope's custom-tool document. The scope is the URL, never a query flag. */
+export interface CustomToolsDoc {
+  tools: CustomToolDefinition[];
+  suites: Record<string, CustomSuiteDefinition>;
   diagnostics: CustomToolDiagnostic[];
   code_rejections: ToolRejection[];
 }
@@ -363,8 +366,13 @@ async function parseJson<T>(res: Response): Promise<T> {
   return rest as unknown as T;
 }
 
+/**
+ * Settings are two URL dimensions and nothing else: install-wide lives at
+ * `/api/settings/*`, one workspace at `/api/workspaces/{id}/settings/*`.
+ * No request here carries a scope query flag or an ambient `X-Workspace-Id`.
+ */
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await apiFetch(url, init);
+  const res = await apiFetch(url, init, { global: true });
   if (!res.ok) {
     try {
       await parseJson<T>(res);
@@ -379,6 +387,25 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return parseJson<T>(res);
 }
+
+function jsonInit(method: string, body: unknown): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+/** `undefined` = install-wide; any id = that workspace's `.litecode` layer. */
+function settingsBase(workspaceId?: string): string {
+  return workspaceId
+    ? `/api/workspaces/${encodeURIComponent(workspaceId)}/settings`
+    : "/api/settings";
+}
+
+// ---------------------------------------------------------------------------
+// Install-wide reads and writes
+// ---------------------------------------------------------------------------
 
 export async function getSettingsSummary(): Promise<SettingsSummary> {
   return requestJson<SettingsSummary>("/api/settings");
@@ -396,11 +423,7 @@ export async function putProviderKey(
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
     `/api/settings/providers/${encodeURIComponent(providerId)}/key`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_key: apiKey }),
-    },
+    jsonInit("PUT", { api_key: apiKey }),
   );
 }
 
@@ -425,11 +448,10 @@ export async function putModelEnabled(
   modelRef: string,
   enabled: boolean,
 ): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>("/api/settings/models/enabled", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: modelRef, enabled }),
-  });
+  return requestJson<RevisionResponse>(
+    "/api/settings/models/enabled",
+    jsonInit("PUT", { ref: modelRef, enabled }),
+  );
 }
 
 export async function getWebSearch(): Promise<WebSearchView> {
@@ -439,11 +461,27 @@ export async function getWebSearch(): Promise<WebSearchView> {
 export async function putWebSearch(body: {
   api_key?: string;
 }): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>("/api/settings/websearch", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return requestJson<RevisionResponse>(
+    "/api/settings/websearch",
+    jsonInit("PUT", body),
+  );
+}
+
+export async function getLogSettings(): Promise<LogSettings> {
+  return requestJson<LogSettings>("/api/settings/log");
+}
+
+export async function putLogSettings(
+  level: string | null,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>("/api/settings/log", jsonInit("PUT", { level }));
+}
+
+export async function getAgents(): Promise<AgentListItem[]> {
+  const data = await requestJson<{ agents: AgentListItem[] }>(
+    "/api/settings/agents",
+  );
+  return data.agents ?? [];
 }
 
 export async function getAgent(id: string): Promise<AgentProfile> {
@@ -458,14 +496,16 @@ export async function putAgent(
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
     `/api/settings/agents/${encodeURIComponent(id)}`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(profile),
-    },
+    jsonInit("PUT", profile),
   );
 }
 
+/**
+ * The aggregated capability catalog: `core` + `global` once, plus one
+ * `workspace` block per mounted workspace. Each card carries `origin_scope`
+ * (and `workspace_id` / `workspace_name` for workspace rows) so the Agents grid
+ * can label origins without guessing.
+ */
 export async function getAvailableTools(): Promise<AvailableTool[]> {
   const data = await requestJson<{ tools: AvailableTool[] }>(
     "/api/settings/available-tools",
@@ -473,214 +513,274 @@ export async function getAvailableTools(): Promise<AvailableTool[]> {
   return data.tools ?? [];
 }
 
-function scopeQuery(scope: ToolScope = "global"): string {
-  return scope === "workspace" ? "?scope=workspace" : "?scope=global";
-}
-
-export interface LayeredList<T> {
-  global: T[];
-  workspace: T[];
-}
-
-export async function getCustomTools(): Promise<CustomToolsView> {
+/** Install-wide custom-tool document (`tools`, `suites`, diagnostics). */
+export async function getGlobalCustomTools(): Promise<CustomToolsDoc> {
   const data = await requestJson<{
-    global?: CustomToolDefinition[];
-    workspace?: CustomToolDefinition[];
-    custom_tools?: CustomToolDefinition[];
-    suites?: {
-      global?: Record<string, CustomSuiteDefinition>;
-      workspace?: Record<string, CustomSuiteDefinition>;
-    };
+    tools?: CustomToolDefinition[];
+    suites?: Record<string, CustomSuiteDefinition>;
     diagnostics?: CustomToolDiagnostic[];
     code_rejections?: ToolRejection[];
   }>("/api/settings/custom-tools");
   return {
-    global: data.global ?? data.custom_tools ?? [],
-    workspace: data.workspace ?? [],
-    suites: {
-      global: data.suites?.global ?? {},
-      workspace: data.suites?.workspace ?? {},
-    },
+    tools: data.tools ?? [],
+    suites: data.suites ?? {},
     diagnostics: data.diagnostics ?? [],
     code_rejections: data.code_rejections ?? [],
   };
 }
 
-export async function putCustomTool(
+export async function putGlobalCustomTool(
   id: string,
   def: CustomToolDefinition,
-  scope: ToolScope = "global",
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
-    `/api/settings/custom-tools/${encodeURIComponent(id)}${scopeQuery(scope)}`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(def),
-    },
+    `/api/settings/custom-tools/${encodeURIComponent(id)}`,
+    jsonInit("PUT", def),
   );
 }
 
-export async function deleteCustomTool(
+export async function deleteGlobalCustomTool(
   id: string,
-  scope: ToolScope = "global",
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
-    `/api/settings/custom-tools/${encodeURIComponent(id)}${scopeQuery(scope)}`,
+    `/api/settings/custom-tools/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   );
 }
 
-export async function putCustomSuite(
+export async function putGlobalCustomSuite(
   id: string,
   def: CustomSuiteDefinition,
-  scope: ToolScope = "global",
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
-    `/api/settings/custom-suites/${encodeURIComponent(id)}${scopeQuery(scope)}`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(def),
-    },
+    `/api/settings/custom-suites/${encodeURIComponent(id)}`,
+    jsonInit("PUT", def),
   );
 }
 
-export async function deleteCustomSuite(
+export async function deleteGlobalCustomSuite(
   id: string,
-  scope: ToolScope = "global",
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
-    `/api/settings/custom-suites/${encodeURIComponent(id)}${scopeQuery(scope)}`,
+    `/api/settings/custom-suites/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   );
 }
 
-export interface McpRuntimeSnapshot {
-  status?: McpRunState;
-  tools?: McpToolInfo[];
-  error?: string | null;
+/** Install-wide MCP definitions; the process lives in the default mount's pool. */
+export async function getGlobalMcpServers(): Promise<McpServerItem[]> {
+  const data = await requestJson<{ servers?: McpServerItem[] }>(
+    "/api/settings/mcp-servers",
+  );
+  return data.servers ?? [];
 }
 
-export async function getMcpServers(): Promise<LayeredList<McpServerItem>> {
+export async function putGlobalMcpServer(
+  id: string,
+  def: McpServerDefinition,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `/api/settings/mcp-servers/${encodeURIComponent(id)}`,
+    jsonInit("PUT", def),
+  );
+}
+
+export async function deleteGlobalMcpServer(
+  id: string,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `/api/settings/mcp-servers/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function startGlobalMcpServer(
+  id: string,
+): Promise<McpProbeResult> {
+  return requestJson<McpProbeResult>(
+    `/api/settings/mcp-servers/${encodeURIComponent(id)}/start`,
+    { method: "POST" },
+  );
+}
+
+export async function restartGlobalMcpServer(
+  id: string,
+): Promise<McpProbeResult> {
+  return requestJson<McpProbeResult>(
+    `/api/settings/mcp-servers/${encodeURIComponent(id)}/restart`,
+    { method: "POST" },
+  );
+}
+
+export async function stopGlobalMcpServer(id: string): Promise<McpProbeResult> {
+  return requestJson<McpProbeResult>(
+    `/api/settings/mcp-servers/${encodeURIComponent(id)}/stop`,
+    { method: "POST" },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Workspace-scoped reads and writes (`.litecode/*` of one workspace)
+// ---------------------------------------------------------------------------
+
+export async function getWorkspaceEngines(
+  workspaceId: string,
+): Promise<WorkspaceEnginesDoc> {
+  return requestJson<WorkspaceEnginesDoc>(
+    `${settingsBase(workspaceId)}/engines`,
+  );
+}
+
+export async function putWorkspaceEngines(
+  workspaceId: string,
+  body: WorkspaceEnginesDoc,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `${settingsBase(workspaceId)}/engines`,
+    jsonInit("PUT", body),
+  );
+}
+
+export async function getWorkspaceExcludes(
+  workspaceId: string,
+): Promise<WorkspaceExcludes> {
+  return requestJson<WorkspaceExcludes>(
+    `${settingsBase(workspaceId)}/excludes`,
+  );
+}
+
+export async function putWorkspaceExcludes(
+  workspaceId: string,
+  body: WorkspaceExcludesLists,
+): Promise<WorkspaceExcludes> {
+  return requestJson<WorkspaceExcludes>(
+    `${settingsBase(workspaceId)}/excludes`,
+    jsonInit("PUT", body),
+  );
+}
+
+export async function getWorkspaceCustomTools(
+  workspaceId: string,
+): Promise<CustomToolsDoc> {
   const data = await requestJson<{
-    global?: Array<McpServerDefinition & { id: string; origin?: ToolOrigin }>;
-    workspace?: Array<
-      McpServerDefinition & { id: string; origin?: ToolOrigin }
-    >;
-    runtime?: {
-      global?: Record<string, McpRuntimeSnapshot>;
-      workspace?: Record<string, McpRuntimeSnapshot>;
-    };
-  }>("/api/settings/mcp-servers");
-  const runtime = data.runtime ?? { global: {}, workspace: {} };
+    tools?: CustomToolDefinition[];
+    suites?: Record<string, CustomSuiteDefinition>;
+    diagnostics?: CustomToolDiagnostic[];
+    code_rejections?: ToolRejection[];
+  }>(`${settingsBase(workspaceId)}/custom-tools`);
   return {
-    global: attachMcpRuntime(data.global ?? [], runtime.global ?? {}),
-    workspace: attachMcpRuntime(data.workspace ?? [], runtime.workspace ?? {}),
+    tools: data.tools ?? [],
+    suites: data.suites ?? {},
+    diagnostics: data.diagnostics ?? [],
+    code_rejections: data.code_rejections ?? [],
   };
 }
 
-function attachMcpRuntime(
-  defs: Array<McpServerDefinition & { id: string; origin?: ToolOrigin }>,
-  runtime: Record<string, McpRuntimeSnapshot>,
-): McpServerItem[] {
-  return defs.map((def) => ({ ...def, ...(runtime[def.id] ?? {}) }));
-}
-
-export async function putMcpServer(
+export async function putWorkspaceCustomTool(
+  workspaceId: string,
   id: string,
-  def: McpServerDefinition,
-  scope: ToolScope = "global",
+  def: CustomToolDefinition,
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
-    `/api/settings/mcp-servers/${encodeURIComponent(id)}${scopeQuery(scope)}`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(def),
-    },
+    `${settingsBase(workspaceId)}/custom-tools/${encodeURIComponent(id)}`,
+    jsonInit("PUT", def),
   );
 }
 
-export async function deleteMcpServer(
+export async function deleteWorkspaceCustomTool(
+  workspaceId: string,
   id: string,
-  scope: ToolScope = "global",
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
-    `/api/settings/mcp-servers/${encodeURIComponent(id)}${scopeQuery(scope)}`,
+    `${settingsBase(workspaceId)}/custom-tools/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   );
 }
 
-export async function startMcpServer(
+export async function putWorkspaceCustomSuite(
+  workspaceId: string,
   id: string,
-  scope: ToolScope = "global",
-): Promise<McpProbeResult> {
-  return requestJson<McpProbeResult>(
-    `/api/settings/mcp-servers/${encodeURIComponent(id)}/start${scopeQuery(scope)}`,
-    { method: "POST" },
-  );
-}
-
-export async function restartMcpServer(
-  id: string,
-  scope: ToolScope = "global",
-): Promise<McpProbeResult> {
-  return requestJson<McpProbeResult>(
-    `/api/settings/mcp-servers/${encodeURIComponent(id)}/restart${scopeQuery(scope)}`,
-    { method: "POST" },
-  );
-}
-
-export async function stopMcpServer(
-  id: string,
-  scope: ToolScope = "global",
-): Promise<McpProbeResult> {
-  return requestJson<McpProbeResult>(
-    `/api/settings/mcp-servers/${encodeURIComponent(id)}/stop${scopeQuery(scope)}`,
-    { method: "POST" },
-  );
-}
-
-export async function getLog(): Promise<LogSettings> {
-  return requestJson<LogSettings>("/api/settings/log");
-}
-
-export async function putLog(level: string | null): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>("/api/settings/log", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ level }),
-  });
-}
-
-export async function getExcludes(): Promise<WorkspaceExcludes> {
-  return requestJson<WorkspaceExcludes>("/api/settings/excludes");
-}
-
-export async function putExcludes(
-  body: WorkspaceExcludesLists,
-): Promise<WorkspaceExcludes> {
-  return requestJson<WorkspaceExcludes>("/api/settings/excludes", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
-
-export async function getEnginesDoc(): Promise<WorkspaceEnginesDoc> {
-  return requestJson<WorkspaceEnginesDoc>("/api/settings/engines");
-}
-
-export async function putEnginesDoc(
-  file: WorkspaceEnginesDoc,
+  def: CustomSuiteDefinition,
 ): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>("/api/settings/engines", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(file),
-  });
+  return requestJson<RevisionResponse>(
+    `${settingsBase(workspaceId)}/custom-suites/${encodeURIComponent(id)}`,
+    jsonInit("PUT", def),
+  );
 }
+
+export async function deleteWorkspaceCustomSuite(
+  workspaceId: string,
+  id: string,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `${settingsBase(workspaceId)}/custom-suites/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function getWorkspaceMcpServers(
+  workspaceId: string,
+): Promise<McpServerItem[]> {
+  const data = await requestJson<{ servers?: McpServerItem[] }>(
+    `${settingsBase(workspaceId)}/mcp-servers`,
+  );
+  return data.servers ?? [];
+}
+
+export async function putWorkspaceMcpServer(
+  workspaceId: string,
+  id: string,
+  def: McpServerDefinition,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `${settingsBase(workspaceId)}/mcp-servers/${encodeURIComponent(id)}`,
+    jsonInit("PUT", def),
+  );
+}
+
+export async function deleteWorkspaceMcpServer(
+  workspaceId: string,
+  id: string,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `${settingsBase(workspaceId)}/mcp-servers/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function startWorkspaceMcpServer(
+  workspaceId: string,
+  id: string,
+): Promise<McpProbeResult> {
+  return requestJson<McpProbeResult>(
+    `${settingsBase(workspaceId)}/mcp-servers/${encodeURIComponent(id)}/start`,
+    { method: "POST" },
+  );
+}
+
+export async function restartWorkspaceMcpServer(
+  workspaceId: string,
+  id: string,
+): Promise<McpProbeResult> {
+  return requestJson<McpProbeResult>(
+    `${settingsBase(workspaceId)}/mcp-servers/${encodeURIComponent(id)}/restart`,
+    { method: "POST" },
+  );
+}
+
+export async function stopWorkspaceMcpServer(
+  workspaceId: string,
+  id: string,
+): Promise<McpProbeResult> {
+  return requestJson<McpProbeResult>(
+    `${settingsBase(workspaceId)}/mcp-servers/${encodeURIComponent(id)}/stop`,
+    { method: "POST" },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shared projections
+// ---------------------------------------------------------------------------
 
 /** True when the backend card declares an ALL/SAFE dial. */
 export function isConfigurableTool(tool: {
@@ -720,13 +820,6 @@ export function applyToolEnabled(
   return { ...tools, [toolId]: { ...current, enabled } };
 }
 
-export async function listAgents(): Promise<AgentListItem[]> {
-  const data = await requestJson<{ agents: AgentListItem[] }>(
-    "/api/settings/agents",
-  );
-  return data.agents;
-}
-
 const AGENT_IDS_STORAGE_KEY = "litecode:settingsAgentIds";
 
 export function storeAgentIds(ids: string[]): void {
@@ -738,7 +831,7 @@ export function storeAgentIds(ids: string[]): void {
 
 /** Load configurable agent ids from the settings API. */
 export async function loadSettingsAgentIds(): Promise<string[]> {
-  const agents = await listAgents();
+  const agents = await getAgents();
   const ids = agents
     .filter((a) => a.role === "primary" || a.role === "subagent")
     .map((a) => a.id);

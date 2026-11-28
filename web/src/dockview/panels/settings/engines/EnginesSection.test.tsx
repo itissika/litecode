@@ -1,5 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render } from "@testing-library/react";import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EnginesDetail } from "../../../../api/workspace";
 import { EnginesSection } from "./EnginesSection";
@@ -69,10 +68,12 @@ describe("EnginesSection", () => {
 
   it("hits /engines/detail only once within a warming poll interval", async () => {
     vi.useFakeTimers();
-    render(<EnginesSection />);
+    render(<EnginesSection workspaceId="ws-a" />);
     await Promise.resolve();
     await Promise.resolve();
     expect(mockedDetail).toHaveBeenCalledTimes(1);
+    // The detail request names its workspace: no cross-workspace reads.
+    expect(mockedDetail).toHaveBeenCalledWith("ws-a");
     await vi.advanceTimersByTimeAsync(999);
     expect(mockedDetail).toHaveBeenCalledTimes(1);
   });
@@ -83,7 +84,7 @@ describe("EnginesSection", () => {
     idle.retrieval.index = { ...idle.retrieval.index, exists: false };
     idle.lsp = { ...idle.lsp, state: "stopped", usable: "stopped" };
     mockedDetail.mockReset().mockResolvedValue(idle);
-    const { unmount } = render(<EnginesSection />);
+    const { unmount } = render(<EnginesSection workspaceId="ws-a" />);
     await act(async () => undefined);
     expect(mockedDetail).toHaveBeenCalledTimes(1);
 

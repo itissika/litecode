@@ -14,7 +14,8 @@ import type { EnginesDetail } from "../../../../api/workspace";
 import type { WorkspaceEnginesDoc } from "../../../../api/settings";
 import * as workspace from "../../../../api/workspace";
 import { useSettingsStore } from "../../../../stores/settingsStore";
-import { stubDesktopBridge } from "../../../../test/desktopBridge";
+
+const WS = "ws-a";
 
 const installServer = vi.spyOn(workspace, "installServer");
 const getInstallStatus = vi.spyOn(workspace, "getInstallStatus");
@@ -70,17 +71,34 @@ const availableProbe = {
   status: "available" as const,
 };
 
+function bucket(patch: Record<string, unknown> = {}) {
+  return {
+    engines: {
+      version: 1,
+      lsp: { desired: false, servers: [] as string[] },
+      retrieval: { desired: false },
+    },
+    excludes: null,
+    customTools: null,
+    customSuites: null,
+    mcpDefs: [],
+    mcpRuntime: {},
+    docClock: {},
+    loading: false,
+    error: null,
+    ...patch,
+  };
+}
+
 beforeEach(() => {
   saveEngines.mockReset().mockImplementation(async (file) => {
-    useSettingsStore.setState({ engines: file });
+    useSettingsStore.setState({
+      byWorkspace: { [WS]: bucket({ engines: file }) },
+    });
   });
   useSettingsStore.setState({
     persistByDoc: {},
-    engines: {
-      version: 1,
-      lsp: { desired: false, servers: [] },
-      retrieval: { desired: false },
-    },
+    byWorkspace: { [WS]: bucket() },
     saveEngines,
   });
   probeLspServers.mockReset().mockResolvedValue([]);
@@ -94,7 +112,7 @@ afterEach(() => {
 describe("EngineView LSP install poll", () => {
   it("renders retrieval policy tip without crashing on current API shape", () => {
     probeLspServers.mockResolvedValue([]);
-    render(<EngineView detail={detailFixture()} onChanged={() => {}} />);
+    render(<EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />);
     expect(screen.getByText("Semantic retrieval")).toBeTruthy();
     expect(screen.getByLabelText("No skip paths")).toBeTruthy();
     expect(screen.queryByText("cuda")).toBeNull();
@@ -105,11 +123,12 @@ describe("EngineView LSP install poll", () => {
     const detail = detailFixture();
     detail.retrieval.embed_device = "cpu-ort";
     const { rerender } = render(
-      <EngineView detail={detail} onChanged={() => {}} />,
+      <EngineView workspaceId={WS} detail={detail} onChanged={() => {}} />,
     );
     expect(screen.queryByText("cuda")).toBeNull();
     rerender(
       <EngineView
+        workspaceId={WS}
         detail={{
           ...detail,
           retrieval: { ...detail.retrieval, embed_device: "cuda-ort" },
@@ -144,7 +163,7 @@ describe("EngineView LSP install poll", () => {
     ]);
 
     const { unmount } = render(
-      <EngineView detail={detailFixture()} onChanged={() => {}} />,
+      <EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />,
     );
 
     await user.click(await screen.findByRole("button", { name: /install/i }));
@@ -159,6 +178,15 @@ describe("EngineView LSP install poll", () => {
     await new Promise((resolve) => setTimeout(resolve, 900));
     expect(getInstallStatus.mock.calls.length).toBe(callsBeforeUnmount);
   });
+
+  it("probes language servers for its own workspace only", async () => {
+    probeLspServers.mockResolvedValue([availableProbe]);
+    render(<EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />);
+    await waitFor(() => {
+      expect(probeLspServers).toHaveBeenCalledWith(WS);
+    });
+    expect(installServer).not.toHaveBeenCalled();
+  });
 });
 
 describe("EngineView LSP persist vs stale detail", () => {
@@ -168,7 +196,7 @@ describe("EngineView LSP persist vs stale detail", () => {
       probes: [availableProbe],
       configured_servers: [],
     });
-    render(<EngineView detail={detail} onChanged={() => {}} />);
+    render(<EngineView workspaceId={WS} detail={detail} onChanged={() => {}} />);
 
     fireEvent.click(
       await screen.findByRole("button", {
@@ -181,6 +209,7 @@ describe("EngineView LSP persist vs stale detail", () => {
         expect.objectContaining({
           lsp: expect.objectContaining({ servers: ["typescript"] }),
         }),
+        WS,
       );
     });
 
@@ -206,7 +235,7 @@ describe("EngineView LSP persist vs stale detail", () => {
     });
 
     const { rerender } = render(
-      <EngineView detail={empty} onChanged={() => {}} />,
+      <EngineView workspaceId={WS} detail={empty} onChanged={() => {}} />,
     );
 
     fireEvent.click(
@@ -218,9 +247,9 @@ describe("EngineView LSP persist vs stale detail", () => {
       expect(saveEngines).toHaveBeenCalledTimes(1);
     });
 
-    rerender(<EngineView detail={enabled} onChanged={() => {}} />);
-    rerender(<EngineView detail={empty} onChanged={() => {}} />);
-    rerender(<EngineView detail={enabled} onChanged={() => {}} />);
+    rerender(<EngineView workspaceId={WS} detail={enabled} onChanged={() => {}} />);
+    rerender(<EngineView workspaceId={WS} detail={empty} onChanged={() => {}} />);
+    rerender(<EngineView workspaceId={WS} detail={enabled} onChanged={() => {}} />);
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(saveEngines).toHaveBeenCalledTimes(1);
@@ -232,14 +261,19 @@ describe("EngineView LSP persist vs stale detail", () => {
   it("shows stop while warming if desired is on, and play/stop writes engines not usable", async () => {
     probeLspServers.mockResolvedValue([availableProbe]);
     useSettingsStore.setState({
-      engines: {
-        version: 1,
-        lsp: { desired: true, servers: ["typescript"] },
-        retrieval: { desired: false },
+      byWorkspace: {
+        [WS]: bucket({
+          engines: {
+            version: 1,
+            lsp: { desired: true, servers: ["typescript"] },
+            retrieval: { desired: false },
+          },
+        }),
       },
     });
     render(
       <EngineView
+        workspaceId={WS}
         detail={detailFixture({
           probes: [availableProbe],
           configured_servers: ["typescript"],
@@ -263,6 +297,7 @@ describe("EngineView LSP persist vs stale detail", () => {
         expect.objectContaining({
           lsp: { desired: false, servers: ["typescript"] },
         }),
+        WS,
       );
     });
     fireEvent.click(
@@ -274,12 +309,13 @@ describe("EngineView LSP persist vs stale detail", () => {
         expect.objectContaining({
           lsp: { desired: true, servers: ["typescript"] },
         }),
+        WS,
       );
     });
   });
 });
 
-describe("EngineView embed model (slim installer)", () => {
+describe("EngineView embed model (moved to the global page)", () => {
   const MISSING = "embed model not installed: download it in Settings → Engines";
 
   function missingModel(): EnginesDetail {
@@ -295,96 +331,31 @@ describe("EngineView embed model (slim installer)", () => {
     return detail;
   }
 
-  function ready(): EnginesDetail {
-    const detail = detailFixture();
-    detail.retrieval = {
-      ...detail.retrieval,
-      desired: true,
-      state: "warm",
-      usable: "ready",
-      error: null,
-      model_ready: true,
-    };
-    return detail;
-  }
-
-  beforeEach(() => {
+  it("never offers the download here: it points at Global › Engines", () => {
+    // The workspace page owns index + LSP only; retrieval still has to be
+    // wanted for the missing-model hint to render.
     useSettingsStore.setState({
-      engines: { version: 1, lsp: { desired: false, servers: [] }, retrieval: { desired: true } },
+      byWorkspace: {
+        [WS]: bucket({
+          engines: {
+            version: 1,
+            lsp: { desired: false, servers: [] },
+            retrieval: { desired: true },
+          },
+        }),
+      },
     });
-  });
-
-  afterEach(() => {
-    delete window.litecode;
-  });
-
-  function section(): HTMLElement {
-    return screen.getByText("Semantic retrieval").closest("section") as HTMLElement;
-  }
-
-  it("lets the download card own the missing-model state, then goes fully green", () => {
-    window.litecode = stubDesktopBridge({
-      getSessionMode: () => "local",
-      ensureComponent: vi.fn(),
-      getComponentStatus: vi.fn(async () => ({
-        id: "embed-model" as const,
-        installed: false,
-        path: null,
-        downloading: false,
-        error: null,
-        status: "idle" as const,
-      })),
-      onComponentProgress: () => () => undefined,
-    });
-    const { rerender } = render(<EngineView detail={missingModel()} onChanged={() => {}} />);
-    const retrieval = within(section());
-    expect(retrieval.getByRole("group", { name: "Embedding model download" })).toBeTruthy();
-    expect(retrieval.getByText("needs model")).toBeTruthy();
-    expect(retrieval.queryByText("unavailable")).toBeNull();
-    expect(retrieval.queryByText(MISSING)).toBeNull();
-    expect(retrieval.queryByText("Model missing")).toBeNull();
-
-    rerender(<EngineView detail={ready()} onChanged={() => {}} />);
-    const after = within(section());
-    expect(after.getByText("ready")).toBeTruthy();
-    expect(after.queryByRole("group", { name: "Embedding model download" })).toBeNull();
-    expect(after.queryByText("needs model")).toBeNull();
-    expect(after.queryByText(MISSING)).toBeNull();
-    expect(after.queryByText("Model missing")).toBeNull();
-    expect(section().querySelector(".text-\\(--_dk-red-500\\)")).toBeNull();
-  });
-
-  it("keeps the plain error + not-found line where no download is offered (browser / remote)", () => {
-    render(<EngineView detail={missingModel()} onChanged={() => {}} />);
-    const retrieval = within(section());
-    expect(retrieval.queryByRole("group", { name: "Embedding model download" })).toBeNull();
-    expect(retrieval.getByText("unavailable")).toBeTruthy();
-    expect(retrieval.getByText(MISSING)).toBeTruthy();
-    expect(retrieval.getByText("Model missing")).toBeTruthy();
-  });
-
-  it("after a successful download restarts the failed engine and refetches detail", async () => {
-    const refresh = vi.spyOn(workspace, "refreshRetrieval").mockResolvedValue({ desired: true, mode: "full" } as never);
-    const detailSpy = vi.spyOn(workspace, "getEnginesDetail").mockResolvedValue(missingModel());
-    window.litecode = stubDesktopBridge({
-      getSessionMode: () => "local",
-      ensureComponent: vi.fn(async () => ({ id: "embed-model" as const, path: "C:/m", downloaded: true })),
-      getComponentStatus: vi.fn(async () => ({
-        id: "embed-model" as const,
-        installed: false,
-        path: null,
-        downloading: false,
-        error: null,
-        status: "idle" as const,
-      })),
-      onComponentProgress: () => () => undefined,
-    });
-    const onChanged = vi.fn();
-    render(<EngineView detail={missingModel()} onChanged={onChanged} />);
-    fireEvent.click(within(section()).getByRole("button", { name: "Download" }));
-    await waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(refresh).toHaveBeenCalledTimes(1);
-    refresh.mockRestore();
-    detailSpy.mockRestore();
+    render(<EngineView workspaceId={WS} detail={missingModel()} onChanged={() => {}} />);
+    const retrieval = screen.getByText("Semantic retrieval").closest("section");
+    const view = within(retrieval as HTMLElement);
+    expect(
+      view.queryByRole("group", { name: "Embedding model download" }),
+    ).toBeNull();
+    expect(
+      view.getAllByText(
+        "Embedding model missing — install it from Global › Engines.",
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(view.getByText("needs model")).toBeTruthy();
   });
 });

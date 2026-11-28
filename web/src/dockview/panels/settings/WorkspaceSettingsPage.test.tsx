@@ -1,0 +1,212 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { WorkspaceListEntry } from "../../../api/workspaces";
+import { useSettingsStore } from "../../../stores/settingsStore";
+import { EMPTY_SLICE, useTurnStore } from "../../../stores/turnStore";
+import { useWorkspaceStore } from "../../../stores/workspaceStore";
+import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage";
+
+// The four cards are stubbed: this test only proves the page composes them
+// with the right workspace id and handles mount / missing states.
+vi.mock("./engines/EnginesSection", () => ({
+  EnginesSection: ({ workspaceId }: { workspaceId: string }) => (
+    <div data-testid="engines">engines:{workspaceId}</div>
+  ),
+}));
+vi.mock("./FilesSection", () => ({
+  FilesSection: ({ workspaceId }: { workspaceId: string }) => (
+    <div data-testid="files">files:{workspaceId}</div>
+  ),
+}));
+vi.mock("./McpServersSection", () => ({
+  McpServersSection: ({ workspaceId }: { workspaceId: string }) => (
+    <div data-testid="mcp">mcp:{workspaceId}</div>
+  ),
+}));
+vi.mock("./CustomToolsSection", () => ({
+  CustomToolsSection: ({ workspaceId }: { workspaceId: string }) => (
+    <div data-testid="custom-tools">custom:{workspaceId}</div>
+  ),
+}));
+
+function wsRow(
+  workspaceId: string,
+  patch: Partial<WorkspaceListEntry> = {},
+): WorkspaceListEntry {
+  return {
+    workspace_id: workspaceId,
+    root: `C:\\ws\\${workspaceId}`,
+    display_name: workspaceId,
+    last_opened_at: 1,
+    pinned: false,
+    sort_index: 0,
+    mounted: true,
+    is_default: false,
+    active_turns: 0,
+    ...patch,
+  };
+}
+
+function seed(patch: Record<string, unknown> = {}) {
+  useSettingsStore.setState({
+    selectedWorkspaceId: "ws-a",
+    mountingWorkspaceId: null,
+    byWorkspace: {
+      "ws-a": {
+        engines: null,
+        excludes: null,
+        customTools: null,
+        customSuites: null,
+        mcpDefs: [],
+        mcpRuntime: {},
+        docClock: {},
+        loading: false,
+        error: null,
+      },
+    },
+    ...patch,
+  });
+}
+
+beforeEach(() => {
+  useTurnStore.setState({ byId: new Map() });
+  useWorkspaceStore.setState({
+    workspaces: [wsRow("ws-a", { display_name: "Alpha" })],
+    activeWorkspaceId: "ws-a",
+  } as never);
+  seed();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("WorkspaceSettingsPage", () => {
+  it("stacks all four workspace sections scoped to the same id", () => {
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    expect(screen.getByTestId("engines").textContent).toBe("engines:ws-a");
+    expect(screen.getByTestId("files").textContent).toBe("files:ws-a");
+    expect(screen.getByTestId("mcp").textContent).toBe("mcp:ws-a");
+    expect(screen.getByTestId("custom-tools").textContent).toBe("custom:ws-a");
+    // Order matches the page contract: engines → files → mcp → custom tools.
+    const ids = Array.from(
+      document.querySelectorAll("[data-testid]"),
+    ).map((el) => el.getAttribute("data-testid"));
+    expect(ids).toEqual(["engines", "files", "mcp", "custom-tools"]);
+  });
+
+  it("labels the page from the roster row and shows its root path", () => {
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    expect(screen.getByRole("heading", { level: 2, name: "Alpha" })).toBeTruthy();
+    expect(screen.getByText("C:\\ws\\ws-a")).toBeTruthy();
+  });
+
+  it("shows the mounting spinner while a cold workspace is being mounted", () => {
+    seed({ mountingWorkspaceId: "ws-a" });
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    expect(screen.getByText("Mounting workspace…")).toBeTruthy();
+    expect(screen.queryByTestId("engines")).toBeNull();
+  });
+
+  it("skips the body until the row is mounted", () => {
+    useWorkspaceStore.setState({
+      workspaces: [wsRow("ws-a", { display_name: "Alpha", mounted: false })],
+    } as never);
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    // Mounted=false keeps the page on a skeleton, never a half-loaded body.
+    expect(screen.queryByTestId("engines")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: "Alpha" })).toBeTruthy();
+  });
+
+  it("explains a registered-but-gone workspace instead of crashing", () => {
+    render(<WorkspaceSettingsPage workspaceId="ws-missing" />);
+    expect(
+      screen.getByText("This workspace is no longer registered."),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("engines")).toBeNull();
+  });
+
+  it("warns that writes are locked while a turn runs in this workspace", () => {
+    useWorkspaceStore.setState({
+      workspaces: [wsRow("ws-a", { display_name: "Alpha", active_turns: 1 })],
+    } as never);
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    expect(screen.getByRole("note")).toBeTruthy();
+    expect(
+      screen.getByText(
+        /A turn is running in this workspace — its settings are locked/,
+      ),
+    ).toBeTruthy();
+  });
+
+  // P1-1: a failed cold mount used to leave a silent permanent skeleton.
+  it("renders the mount failure with a retry instead of a skeleton", () => {
+    useWorkspaceStore.setState({
+      workspaces: [wsRow("ws-a", { display_name: "Alpha", mounted: false })],
+    } as never);
+    seed({
+      byWorkspace: {
+        "ws-a": {
+          engines: null,
+          excludes: null,
+          customTools: null,
+          customSuites: null,
+          mcpDefs: [],
+          mcpRuntime: {},
+          docClock: {},
+          loading: false,
+          error: "root not found",
+        },
+      },
+    });
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    const alert = screen.getByTestId("workspace-error");
+    expect(alert.textContent).toContain("root not found");
+    expect(within(alert).getByRole("button", { name: /Retry/ })).toBeTruthy();
+    expect(screen.queryByTestId("engines")).toBeNull();
+  });
+
+  it("retry re-runs openWorkspaceSettings for the same workspace", () => {
+    const openWorkspaceSettings = vi.fn(async () => undefined);
+    useWorkspaceStore.setState({
+      workspaces: [wsRow("ws-a", { display_name: "Alpha", mounted: false })],
+    } as never);
+    seed({
+      byWorkspace: {
+        "ws-a": {
+          engines: null,
+          excludes: null,
+          customTools: null,
+          customSuites: null,
+          mcpDefs: [],
+          mcpRuntime: {},
+          docClock: {},
+          loading: false,
+          error: "mount failed",
+        },
+      },
+      openWorkspaceSettings,
+    });
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    fireEvent.click(screen.getByRole("button", { name: /Retry/ }));
+    expect(openWorkspaceSettings).toHaveBeenCalledWith("ws-a");
+  });
+
+  // P1-2: a busy sibling workspace must never lock this page.
+  it("stays editable while a DIFFERENT workspace runs a turn", () => {
+    useWorkspaceStore.setState({
+      workspaces: [
+        wsRow("ws-a", { display_name: "Alpha" }),
+        wsRow("ws-b", { display_name: "Beta", active_turns: 1 }),
+      ],
+      activeWorkspaceId: "ws-b",
+    } as never);
+    useTurnStore.setState({
+      byId: new Map([["sess-b", { ...EMPTY_SLICE, runState: "running" }]]),
+    });
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    expect(screen.queryByRole("note")).toBeNull();
+    expect(screen.getByTestId("engines")).toBeTruthy();
+  });
+});

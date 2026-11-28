@@ -15,7 +15,7 @@ import {
   applyToolEnabled,
   getAgent,
   getAvailableTools,
-  getMcpServers,
+  getGlobalMcpServers,
   presetToolIds,
   settingsToolSwitches,
   type AgentProfile,
@@ -222,14 +222,13 @@ export function BotDialog({ mode, onClose, onCreated }: BotDialogProps) {
     Promise.all([
       getAvailableTools(),
       getAgent(BOT_BASE_AGENT_ID),
-      getMcpServers().catch(() => null),
+      // The bot editor is install-wide: only global servers are bindable here.
+      getGlobalMcpServers().catch(() => null),
     ])
       .then(([loadedTools, base, loadedMcp]) => {
         if (cancelled) return;
         setTools(loadedTools);
-        setMcpServers(
-          loadedMcp ? [...loadedMcp.global, ...loadedMcp.workspace] : [],
-        );
+        setMcpServers(loadedMcp ?? []);
         setProfile({
           role: "primary",
           model_ref: "",
@@ -553,6 +552,7 @@ export function BotDialog({ mode, onClose, onCreated }: BotDialogProps) {
                         bindableTools={bindableTools}
                         mcpServers={mcpServers}
                         saveBlocked={busy}
+                        showOriginSuffix={false}
                         onBindingChange={updateBinding}
                         gridStyle={{
                           gridTemplateColumns:

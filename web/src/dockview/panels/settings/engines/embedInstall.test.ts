@@ -9,6 +9,7 @@ import {
   restartRetrievalAfterEmbedInstall,
 } from "./embedInstall";
 import { stubDesktopBridge } from "../../../../test/desktopBridge";
+import { useWorkspaceStore } from "../../../../stores/workspaceStore";
 
 const getEnginesDetail = vi.spyOn(workspace, "getEnginesDetail");
 const refreshRetrieval = vi.spyOn(workspace, "refreshRetrieval");
@@ -26,6 +27,8 @@ beforeEach(() => {
   changed = 0;
   getEnginesDetail.mockReset();
   refreshRetrieval.mockReset().mockResolvedValue({ desired: true, mode: "full" } as never);
+  // Isolated unit tests run with an empty roster: the single unscoped call.
+  useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null } as never);
   window.addEventListener(ENGINES_CHANGED_EVENT, onChanged);
 });
 
@@ -70,8 +73,66 @@ describe("restartRetrievalAfterEmbedInstall", () => {
   });
 });
 
-describe("installEmbedInstallWatcher", () => {
-  function bridge(mode: "local" | "remote") {
+describe("retrieval restart fan-out (P2-3)", () => {
+  function wsRow(
+    workspaceId: string,
+    mounted: boolean,
+  ): ReturnType<typeof useWorkspaceStore.getState>["workspaces"][number] {
+    return {
+      workspace_id: workspaceId,
+      root: `C:\\ws\\${workspaceId}`,
+      display_name: workspaceId,
+      last_opened_at: 1,
+      pinned: false,
+      sort_index: 0,
+      mounted,
+      is_default: false,
+      active_turns: 0,
+    };
+  }
+
+  it("reconciles every mounted workspace by explicit id", async () => {
+    useWorkspaceStore.setState({
+      workspaces: [wsRow("ws-a", true), wsRow("ws-b", true), wsRow("ws-c", false)],
+      activeWorkspaceId: "ws-a",
+    } as never);
+    getEnginesDetail.mockResolvedValue(detail("unavailable"));
+
+    await restartRetrievalAfterEmbedInstall();
+
+    // Unmounted rows are skipped; no ambient/undefined call is made.
+    expect(getEnginesDetail.mock.calls).toEqual([["ws-a"], ["ws-b"]]);
+    expect(refreshRetrieval.mock.calls).toEqual([["ws-a"], ["ws-b"]]);
+    expect(changed).toBe(1);
+  });
+
+  it("never lands on the ambient workspace when the user switches mid-settle", async () => {
+    useWorkspaceStore.setState({
+      workspaces: [wsRow("ws-a", true)],
+      activeWorkspaceId: "ws-a",
+    } as never);
+    getEnginesDetail
+      .mockResolvedValueOnce(detail("warming"))
+      .mockResolvedValue(detail("unavailable"));
+
+    const flight = restartRetrievalAfterEmbedInstall({ pollMs: 1 });
+    // The user switches while the warmup settles.
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-other" } as never);
+    await flight;
+
+    for (const [id] of getEnginesDetail.mock.calls) expect(id).toBe("ws-a");
+    for (const [id] of refreshRetrieval.mock.calls) expect(id).toBe("ws-a");
+  });
+
+  it("falls back to the routed call when the roster is empty", async () => {
+    getEnginesDetail.mockResolvedValue(detail("unavailable"));
+    await restartRetrievalAfterEmbedInstall();
+    expect(getEnginesDetail.mock.calls).toEqual([[undefined]]);
+    expect(refreshRetrieval.mock.calls).toEqual([[undefined]]);
+  });
+});
+
+describe("installEmbedInstallWatcher", () => {  function bridge(mode: "local" | "remote") {
     let handler: ((event: ComponentProgressEvent) => void) | null = null;
     window.litecode = stubDesktopBridge({
       getSessionMode: () => mode,
