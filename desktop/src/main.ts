@@ -76,6 +76,7 @@ import {
 } from "./bundle-paths";
 import { sidecarRoot } from "./paths";
 import {
+  APP_QUIT_CHANNEL,
   BROWSER_AGENT_ACTIVITY_CHANNEL,
   BROWSER_CLOSE_CHANNEL,
   CLOSE_REQUEST_CHANNEL,
@@ -84,6 +85,7 @@ import {
   NATIVE_VIEW_SET_OCCLUDED_CHANNEL,
   REMOTE_DISCONNECTED_CHANNEL,
   REMOTE_PROGRESS_CHANNEL,
+  TRAY_STATUS_CHANNEL,
   TURN_NOTIFICATION_CLICK_CHANNEL,
   type RemoteHistoryItem,
 } from "./bridge-contract";
@@ -110,6 +112,8 @@ import {
 } from "./ssh-session";
 import { SshTargets, type SavedSshTarget } from "./ssh-targets";
 import { readUiTheme, writeUiTheme, type UiThemeName } from "./ui-theme";
+import { createAppTray, quitNeedsConfirm, trayCloseAction, type AppTray } from "./tray";
+import { readTraySettings, writeTraySettings } from "./tray-settings";
 import { httpOrigin, isAllowedExternalUrl, isAllowedLoadUrl, isLoopbackHttpUrl, sameAppHttpOrigin } from "./url-policy";
 import { senderOwnedWindow } from "./window-guard";
 import { BrowserHost } from "./browser-host";
@@ -122,6 +126,14 @@ import {
 } from "./browser-bridge";
 
 type SessionMode = "local" | "remote";
+
+/** One aggregate window: a second launch raises the running one instead. */
+const singleInstanceLock = app.requestSingleInstanceLock();
+if (!singleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => showFromTray());
+}
 
 let mainWindow: BrowserWindow | null = null;
 /** Must match `build.appId`: the NSIS Start Menu shortcut carries this AUMID. */
@@ -173,6 +185,15 @@ let closeConfirmed = false;
 let closePromptOpen = false;
 /** Fallback to the native prompt if the renderer never answers the close. */
 let closeRequestTimer: NodeJS.Timeout | null = null;
+let tray: AppTray | null = null;
+/** No tray (missing icon, headless): close and quit keep their old behaviour. */
+let trayReady = false;
+let closeToTray = true;
+/** The person accepted the quit warning; the next quit goes through. */
+let quitConfirmed = false;
+/** One quit prompt at a time. */
+let quitPromptOpen = false;
+let mainWindowHiddenByTray = false;
 let currentWorkspace: string | null = null;
 let trustContext: IpcTrustContext | null = null;
 
@@ -473,6 +494,102 @@ function clearCloseRequest(): void {
   }
 }
 
+/** Hide every native view the main window owns; popouts stay painted. */
+function setNativeViewsOccluded(occluded: boolean): void {
+  browserHost?.setMainWindowOccluded(occluded);
+  appViewHost?.setMainWindowOccluded(occluded);
+}
+
+function sendTrayStatus(): void {
+  const payload = { visible: !mainWindowHiddenByTray, closeToTray };
+  for (const win of [mainWindow, ...popoutWindows.values()]) {
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) continue;
+    win.webContents.send(TRAY_STATUS_CHANNEL, payload);
+  }
+}
+
+/** Hide, never destroy: daemon, remote tunnel, popouts and turns keep running. */
+function hideToTray(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  mainWindowHiddenByTray = true;
+  setNativeViewsOccluded(true);
+  win.hide();
+  sendTrayStatus();
+}
+
+function showFromTray(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  mainWindowHiddenByTray = false;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  setNativeViewsOccluded(false);
+  sendTrayStatus();
+}
+
+function startTray(): void {
+  try {
+    tray = createAppTray({
+      iconPath: path.join(__dirname, "..", "build", "icon.ico"),
+      activeSessions: sessionsActive ? 1 : 0,
+      closeToTray,
+      onShow: showFromTray,
+      onToggleCloseToTray: (next) => {
+        closeToTray = next;
+        try {
+          writeTraySettings({ closeToTray: next });
+        } catch (error) {
+          console.error("Unable to persist tray settings", error);
+        }
+        sendTrayStatus();
+      },
+      onQuit: requestAppQuit,
+    });
+    trayReady = true;
+  } catch (error) {
+    tray = null;
+    trayReady = false;
+    console.error("[litecode] system tray unavailable:", error);
+  }
+}
+
+/** The tray "Quit" item and `litecode:app-quit` share this guarded path. */
+function requestAppQuit(): void {
+  if (quitNeedsConfirm({ quitConfirmed, sessionsActive })) {
+    void confirmQuitWhileRunning().catch(() => undefined);
+    return;
+  }
+  quitConfirmed = true;
+  app.quit();
+}
+
+async function confirmQuitWhileRunning(): Promise<void> {
+  if (quitPromptOpen) return;
+  quitPromptOpen = true;
+  try {
+    showFromTray();
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    const options: MessageBoxOptions = {
+      type: "warning",
+      buttons: ["Quit anyway", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      message: "A session is still running.",
+      detail: "Quitting stops the local daemon and ends every running turn.",
+    };
+    const { response } = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+    if (response !== 0) return;
+    quitConfirmed = true;
+    app.quit();
+  } finally {
+    quitPromptOpen = false;
+  }
+}
+
 async function createWindow(content: BootContent): Promise<BrowserWindow> {
   const iconPath = path.join(__dirname, "..", "build", "icon.ico");
   const win = new BrowserWindow({
@@ -546,6 +663,14 @@ async function createWindow(content: BootContent): Promise<BrowserWindow> {
   win.webContents.on("will-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
   win.on("close", (event) => {
+    // Close hides to the tray: the daemon, remote tunnel, popouts and every
+    // running turn survive. Quitting is the only path that tears them down.
+    const action = trayCloseAction({ quitting, trayReady, closeToTray, sessionsActive });
+    if (action === "hide-to-tray") {
+      event.preventDefault();
+      hideToTray();
+      return;
+    }
     const decision = closeDecision({
       sessionsActive,
       confirmed: closeConfirmed,
@@ -569,7 +694,11 @@ async function createWindow(content: BootContent): Promise<BrowserWindow> {
       void confirmCloseWhileRunning(win).catch(() => undefined);
     }, CLOSE_REQUEST_TIMEOUT_MS);
   });
-  win.on("closed", clearCloseRequest);
+  win.on("closed", () => {
+    mainWindowHiddenByTray = false;
+    tray?.setActiveSessions(sessionsActive ? 1 : 0);
+    clearCloseRequest();
+  });
 
   if (content.kind === "hub") {
     await loadHub(win);
@@ -2169,6 +2298,11 @@ function registerIpc(): void {
 
   handleTrusted("litecode:sessions-active", "workbench", (_event, active: unknown) => {
     sessionsActive = active === true;
+    tray?.setActiveSessions(sessionsActive ? 1 : 0);
+  });
+
+  handleTrusted(APP_QUIT_CHANNEL, "both", () => {
+    requestAppQuit();
   });
 
   handleTrusted("litecode:close-response", "workbench", (event, answer: unknown) => {
@@ -2243,11 +2377,18 @@ app.whenReady().then(async () => {
   // Only the installed exe may own it: in dev Electron writes its notification
   // shortcut for this AUMID pointing at electron.exe, and Windows then paints the
   // generic Electron icon for both the dev shell and the installed app.
+  if (!singleInstanceLock) return;
   if (process.platform === "win32") {
     app.setAppUserModelId(app.isPackaged ? DESKTOP_APP_ID : DESKTOP_DEV_APP_ID);
   }
   initDesktopI18n(resolveLocale(app.getLocale()));
   registerIpc();
+  try {
+    closeToTray = readTraySettings().closeToTray;
+  } catch {
+    closeToTray = true;
+  }
+  startTray();
   await startBrowserAutomationBridge();
   recents = new RecentWorkspaces(path.join(app.getPath("userData"), "recent-workspaces.json"));
   remoteTargets = new RemoteTargets(path.join(app.getPath("userData"), "remote-targets.json"));
@@ -2271,6 +2412,8 @@ app.whenReady().then(async () => {
 app.on("window-all-closed", () => {
   // A failed boot shows its error dialog and exits itself.
   if (closingFailedBoot) return;
+  // The tray is the app's remaining lifeline: no window is not a quit.
+  if (trayReady) return;
   if (process.platform !== "darwin") {
     app.quit();
   }
@@ -2278,9 +2421,18 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", (e) => {
   if (quitting) return;
+  // A running turn dies with the daemon: ask before throwing it away.
+  if (quitNeedsConfirm({ quitConfirmed, sessionsActive })) {
+    e.preventDefault();
+    void confirmQuitWhileRunning().catch(() => undefined);
+    return;
+  }
   quitting = true;
   e.preventDefault();
   void (async () => {
+    tray?.destroy();
+    tray = null;
+    trayReady = false;
     cancelTunnelReconnect();
     cancelSidecarRestart();
     try {

@@ -75,29 +75,39 @@ function clipOutput(text: string): string {
 export async function startSidecar(opts: {
   token: string;
   parentPid: number;
-  /** Required: one sidecar process = one workspace. */
-  workspace: string;
+  /** One sidecar = one workspace; a daemon may serve none yet. */
+  workspace?: string;
   timeoutMs?: number;
   /**
    * Abort the boot (e.g. window closed during the skeleton). Kills the child
    * immediately and rejects with `signal.reason`. Omitted = unchanged.
    */
   signal?: AbortSignal;
+  /** Resident daemon: outlives this request until the app quits. */
+  daemon?: boolean;
+  /** Daemon state dir (daemon.json, logs). Ignored when `daemon` is false. */
+  stateDir?: string;
 }): Promise<SidecarHandle> {
   if (opts.signal?.aborted) throw opts.signal.reason;
-  const workspace = normalizeWorkspace(opts.workspace);
+  const workspace = opts.workspace?.trim() ? normalizeWorkspace(opts.workspace) : "";
+  if (!workspace && opts.daemon !== true) throw new Error("sidecar requires a workspace");
   const productRoot = sidecarRoot();
   const bin = litecodeBinary(productRoot);
-  const args = [
-    "--workspace",
-    workspace,
+  const args: string[] = [];
+  if (workspace) args.push("--workspace", workspace);
+  args.push(
     "serve",
     "--bind",
     "127.0.0.1:0",
     "--require-auth",
     "--parent-pid",
     String(opts.parentPid),
-  ];
+  );
+  if (opts.daemon === true) {
+    args.push("--daemon");
+    const stateDir = opts.stateDir?.trim();
+    if (stateDir) args.push("--state-dir", path.resolve(stateDir));
+  }
 
   // dist/ -> desktop/ -> repo; a packaged app must never fall back into a source tree.
   const repoRoot = devRepoRoot(app.isPackaged, path.resolve(__dirname, ".."));
@@ -112,7 +122,7 @@ export async function startSidecar(opts: {
 
   const child = spawn(bin, args, {
     // Process cwd must equal workspace (same contract as Rust serve boot chdir).
-    cwd: workspace,
+    cwd: workspace || process.cwd(),
     env,
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,

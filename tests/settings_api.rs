@@ -138,14 +138,24 @@ async fn settings_write_blocked_during_turn() {
     turn_guard.begin_turn();
 
     let client = test_http_client();
-    let resp = client
+    // Global-domain writes stay unblocked during a workspace turn.
+    let global_resp = client
         .put(format!("http://{addr}/api/settings/log"))
         .json(&serde_json::json!({ "level": "warn" }))
         .send()
         .await
-        .expect("put");
-    assert_eq!(resp.status(), 409);
-    let body: Value = resp.json().await.expect("json");
+        .expect("put global");
+    assert_eq!(global_resp.status(), 200);
+
+    // Workspace-domain writes are gated by that workspace's TurnGuard.
+    let ws_resp = client
+        .put(format!("http://{addr}/api/settings/engines"))
+        .json(&serde_json::json!({ "version": 1 }))
+        .send()
+        .await
+        .expect("put workspace");
+    assert_eq!(ws_resp.status(), 409);
+    let body: Value = ws_resp.json().await.expect("json");
     assert_eq!(body["error"].as_str(), Some("turn_in_progress"));
 
     turn_guard.end_turn();

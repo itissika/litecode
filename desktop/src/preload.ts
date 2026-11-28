@@ -21,6 +21,9 @@ import type {
   SESSIONS_ACTIVE_CHANNEL as SessionsActiveChannel,
   CLOSE_REQUEST_CHANNEL as CloseRequestChannel,
   CLOSE_RESPONSE_CHANNEL as CloseResponseChannel,
+  TRAY_STATUS_CHANNEL as TrayStatusChannel,
+  APP_QUIT_CHANNEL as AppQuitChannel,
+  TrayStatusEvent,
   CloseAnswer,
   BrowserBounds,
   BrowserState,
@@ -58,6 +61,8 @@ const BROWSER_AGENT_ACTIVITY_CHANNEL: typeof BrowserAgentActivityChannel =
   "litecode:browser-agent-activity";
 const TURN_NOTIFICATION_CLICK_CHANNEL: typeof TurnNotificationClickChannel =
   "litecode:turn-notification-click";
+const TRAY_STATUS_CHANNEL: typeof TrayStatusChannel = "litecode:tray-status";
+const APP_QUIT_CHANNEL: typeof AppQuitChannel = "litecode:app-quit";
 const SESSIONS_ACTIVE_CHANNEL: typeof SessionsActiveChannel = "litecode:sessions-active";
 const CLOSE_REQUEST_CHANNEL: typeof CloseRequestChannel = "litecode:close-request";
 const CLOSE_RESPONSE_CHANNEL: typeof CloseResponseChannel = "litecode:close-response";
@@ -237,6 +242,16 @@ const bridge = {
   },
   answerCloseRequest: async (answer: CloseAnswer): Promise<void> => {
     await ipcRenderer.invoke(CLOSE_RESPONSE_CHANNEL, answer);
+  },
+  onTrayStatus: (handler: (event: TrayStatusEvent) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: TrayStatusEvent) => {
+      handler(payload);
+    };
+    ipcRenderer.on(TRAY_STATUS_CHANNEL, listener);
+    return () => ipcRenderer.removeListener(TRAY_STATUS_CHANNEL, listener);
+  },
+  quitApp: async (): Promise<void> => {
+    await ipcRenderer.invoke(APP_QUIT_CHANNEL);
   },
   popoutSetAlwaysOnTop: async (dockId: string, onTop: boolean): Promise<boolean> => {
     return (await ipcRenderer.invoke("litecode:popout-set-always-on-top", dockId, onTop)) === true;

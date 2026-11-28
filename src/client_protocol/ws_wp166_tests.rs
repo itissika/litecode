@@ -16,7 +16,7 @@ use crate::config::{
 };
 use crate::engines::WorkspaceEngines;
 use crate::optional::EngineManager;
-use crate::serve::ServeState;
+use crate::serve::{DaemonState, ServeState};
 use crate::session::manager::resume_gate_for_test;
 
 const TOKEN: &str = "wp166-token";
@@ -74,9 +74,15 @@ async fn env() -> Env {
     let web_dist = root.join("web/dist");
     std::fs::create_dir_all(&web_dist).expect("web dist");
     std::fs::write(web_dist.join("index.html"), "<!doctype html>").expect("index");
+    // WS handshakes resolve through the daemon now: one adopted instance, which
+    // is also what an unqualified `?token=` connection resolves to.
+    let daemon = DaemonState::from_single_workspace(
+        state.clone(),
+        Arc::new(crate::config::TurnGuardRegistry::new()),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let app = crate::serve::router::router(state.clone(), web_dist);
+    let app = crate::serve::router::daemon_router(daemon, web_dist);
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

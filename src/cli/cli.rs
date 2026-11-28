@@ -97,6 +97,12 @@ enum Commands {
         /// Exit when stdin reaches EOF (host keepalive pipe). Off by default.
         #[arg(long, env = "LITECODE_SHUTDOWN_ON_STDIN_EOF")]
         shutdown_on_stdin_eof: bool,
+        /// Run as the multi-workspace daemon base.
+        #[arg(long)]
+        daemon: bool,
+        /// Directory holding the global DB (daemon state root).
+        #[arg(long)]
+        state_dir: Option<std::path::PathBuf>,
     },
     /// Bridge a running app's own MCP endpoint to stdio.
     ///
@@ -1116,6 +1122,8 @@ pub fn run() -> anyhow::Result<()> {
         require_auth,
         parent_pid,
         shutdown_on_stdin_eof,
+        daemon,
+        state_dir,
     }) = &cli.command
     {
         // A served session takes its mode from the client (`session/setContextMode`);
@@ -1141,6 +1149,8 @@ pub fn run() -> anyhow::Result<()> {
                 require_auth: *require_auth,
                 parent_pid: *parent_pid,
                 shutdown_on_stdin_eof: *shutdown_on_stdin_eof,
+                daemon: *daemon,
+                state_dir: state_dir.clone(),
             },
         )?;
         return Ok(());

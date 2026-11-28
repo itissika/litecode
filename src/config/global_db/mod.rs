@@ -253,6 +253,84 @@ pub struct EvalSurfaceOverride {
     pub cards: BTreeMap<String, Option<ToolPreset>>,
 }
 
+/// `meta` key holding the workspace registry (a JSON array, not a table).
+///
+/// Deliberately a `meta` row: a real table would need a schema epoch bump, and
+/// `rebuild_incompatible_db` deletes everything except provider credentials.
+/// Losing the user's workspace list to keep it in a table is not a trade.
+pub const WORKSPACE_REGISTRY_META_KEY: &str = "workspaces.registry";
+
+/// One workspace the user has opened, as stored under
+/// [`WORKSPACE_REGISTRY_META_KEY`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RegisteredWorkspace {
+    pub workspace_id: String,
+    pub root: String,
+    pub display_name: String,
+    pub last_opened_at: i64,
+    pub pinned: bool,
+    pub sort_index: i64,
+}
+
+/// Registry identity of a root: `\\` → `/`, trailing separators dropped,
+/// case-folded on Windows. Pure string work — never touches the filesystem, so
+/// a churned or missing path still de-duplicates.
+pub(crate) fn registry_root_key(root: &str) -> String {
+    let mut key = root.trim().replace('\\', "/");
+    while key.len() > 1 && key.ends_with('/') {
+        key.pop();
+    }
+    if cfg!(windows) {
+        key = key.to_ascii_lowercase();
+    }
+    key
+}
+
+/// Display name for a root that was registered without one.
+pub(crate) fn default_display_name(root: &str) -> String {
+    let trimmed = root.trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+/// The workspace registry, in stored order. Missing or corrupt is an empty
+/// list: bookkeeping must never block a boot.
+pub fn load_workspace_registry(db_path: &Path) -> Result<Vec<RegisteredWorkspace>> {
+    with_conn(db_path, store::load_workspace_registry)
+}
+
+pub fn save_workspace_registry(db_path: &Path, rows: &[RegisteredWorkspace]) -> Result<()> {
+    with_conn(db_path, |conn| store::save_workspace_registry(conn, rows))
+}
+
+/// Insert or replace one entry, keyed by `workspace_id` **and** normalized
+/// `root` — a second id for the same folder never becomes a second row.
+pub fn upsert_registered_workspace(
+    db_path: &Path,
+    entry: RegisteredWorkspace,
+) -> Result<Vec<RegisteredWorkspace>> {
+    with_conn(db_path, |conn| store::upsert_registered_workspace(conn, entry))
+}
+
+/// Forget one registration. **Never touches the workspace on disk.**
+pub fn remove_registered_workspace(db_path: &Path, workspace_id: &str) -> Result<bool> {
+    with_conn(db_path, |conn| store::remove_registered_workspace(conn, workspace_id))
+}
+
+/// Apply a user order. Ids not named in `ordered_ids` keep their relative order
+/// at the tail, so a stale list can never hide a workspace.
+pub fn reorder_registered_workspaces(
+    db_path: &Path,
+    ordered_ids: &[String],
+) -> Result<Vec<RegisteredWorkspace>> {
+    with_conn(db_path, |conn| {
+        store::reorder_registered_workspaces(conn, ordered_ids)
+    })
+}
+
 /// Boot-time sibling of the per-commit repair in `SettingsWriter`.
 ///
 /// A provider key removed while the app was closed, or a model this build no
@@ -415,6 +493,129 @@ pub mod store {
             [provider_id],
         )?;
         Ok(())
+    }
+
+    /// The workspace registry, in stored order.
+    pub fn load_workspace_registry(conn: &Connection) -> Result<Vec<RegisteredWorkspace>> {
+        let Some(raw) = super::meta_get(conn, super::WORKSPACE_REGISTRY_META_KEY)? else {
+            return Ok(Vec::new());
+        };
+        if raw.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<RegisteredWorkspace> = match serde_json::from_str(&raw) {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "invalid workspace registry; treating it as empty"
+                );
+                return Ok(Vec::new());
+            }
+        };
+        Ok(rows
+            .into_iter()
+            .filter(|row| !row.workspace_id.trim().is_empty())
+            .collect())
+    }
+
+    pub fn save_workspace_registry(
+        conn: &Connection,
+        rows: &[RegisteredWorkspace],
+    ) -> Result<()> {
+        let raw = serde_json::to_string(rows)?;
+        super::meta_set(conn, super::WORKSPACE_REGISTRY_META_KEY, &raw)
+    }
+
+    pub fn upsert_registered_workspace(
+        conn: &Connection,
+        entry: RegisteredWorkspace,
+    ) -> Result<Vec<RegisteredWorkspace>> {
+        let workspace_id = entry.workspace_id.trim().to_string();
+        if workspace_id.is_empty() {
+            return Err(LitecodeError::Config(
+                "a workspace registry entry needs a workspace_id".into(),
+            ));
+        }
+        let root_key = super::registry_root_key(&entry.root);
+        let mut rows = load_workspace_registry(conn)?;
+        let mut entry = entry;
+        entry.workspace_id = workspace_id.clone();
+        let existing = rows
+            .iter()
+            .position(|row| row.workspace_id == workspace_id || super::registry_root_key(&row.root) == root_key);
+        match existing {
+            Some(index) => {
+                let previous_sort = rows[index].sort_index;
+                let previous_name = rows[index].display_name.clone();
+                if entry.sort_index == 0 {
+                    entry.sort_index = previous_sort;
+                }
+                if entry.display_name.trim().is_empty() {
+                    entry.display_name = previous_name;
+                }
+                // A renamed root wins, but a second id for the same folder is
+                // the same workspace: only one row survives.
+                rows.retain(|row| {
+                    row.workspace_id == workspace_id
+                        || super::registry_root_key(&row.root) != root_key
+                });
+                let index = rows
+                    .iter()
+                    .position(|row| row.workspace_id == workspace_id)
+                    .unwrap_or(rows.len());
+                if index < rows.len() {
+                    rows[index] = entry;
+                } else {
+                    rows.push(entry);
+                }
+            }
+            None => {
+                if entry.sort_index == 0 {
+                    entry.sort_index = rows
+                        .iter()
+                        .map(|row| row.sort_index)
+                        .max()
+                        .map_or(0, |max| max + 1);
+                }
+                if entry.display_name.trim().is_empty() {
+                    entry.display_name = super::default_display_name(&entry.root);
+                }
+                rows.push(entry);
+            }
+        }
+        save_workspace_registry(conn, &rows)?;
+        Ok(rows)
+    }
+
+    /// Registry row only; the folder is never touched.
+    pub fn remove_registered_workspace(conn: &Connection, workspace_id: &str) -> Result<bool> {
+        let mut rows = load_workspace_registry(conn)?;
+        let before = rows.len();
+        rows.retain(|row| row.workspace_id != workspace_id);
+        if rows.len() == before {
+            return Ok(false);
+        }
+        save_workspace_registry(conn, &rows)?;
+        Ok(true)
+    }
+
+    pub fn reorder_registered_workspaces(
+        conn: &Connection,
+        ordered_ids: &[String],
+    ) -> Result<Vec<RegisteredWorkspace>> {
+        let mut rows = load_workspace_registry(conn)?;
+        rows.sort_by_key(|row| {
+            ordered_ids
+                .iter()
+                .position(|id| id == &row.workspace_id)
+                .unwrap_or(usize::MAX)
+        });
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.sort_index = index as i64;
+        }
+        save_workspace_registry(conn, &rows)?;
+        Ok(rows)
     }
 
     /// The evaluator's override from `meta`, if one is stored.
@@ -1078,6 +1279,99 @@ mod open_tests {
             .find(|tool| tool.name == "code_probe")
             .expect("custom tool loaded");
         assert_eq!(custom.command, "echo");
+    }
+}
+
+#[cfg(test)]
+mod workspace_registry_tests {
+    use super::*;
+
+    fn entry(id: &str, root: &str) -> RegisteredWorkspace {
+        RegisteredWorkspace {
+            workspace_id: id.into(),
+            root: root.into(),
+            display_name: String::new(),
+            last_opened_at: 0,
+            pinned: false,
+            sort_index: 0,
+        }
+    }
+
+    #[test]
+    fn upsert_dedupes_by_id_and_by_normalized_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("litecode.db");
+
+        let rows = upsert_registered_workspace(&db, entry("a", "E:\\\\work\\\\a")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].display_name, "a", "name falls back to the leaf");
+
+        // Same id, new root: replaced in place, not appended.
+        let rows = upsert_registered_workspace(&db, entry("a", "E:\\\\work\\\\a2")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].root, "E:\\\\work\\\\a2");
+
+        // Same root, new id: still one row.
+        let rows = upsert_registered_workspace(&db, entry("b", "E:\\\\work\\\\a2\\\\")).unwrap();
+        assert_eq!(rows.len(), 1, "a second id for one folder is one workspace");
+        assert_eq!(rows[0].workspace_id, "b");
+
+        let rows = upsert_registered_workspace(&db, entry("c", "E:\\\\work\\\\c")).unwrap();
+        assert_eq!(rows.len(), 2);
+        let tail = rows.iter().find(|row| row.workspace_id == "c").unwrap();
+        assert_eq!(tail.sort_index, 1, "new rows land after the existing ones");
+        assert_eq!(load_workspace_registry(&db).unwrap(), rows);
+    }
+
+    #[test]
+    fn reorder_is_persisted_and_unlisted_ids_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("litecode.db");
+        for (id, root) in [("a", "E:\\\\r\\\\a"), ("b", "E:\\\\r\\\\b"), ("c", "E:\\\\r\\\\c")] {
+            upsert_registered_workspace(&db, entry(id, root)).unwrap();
+        }
+
+        let ordered = reorder_registered_workspaces(&db, &["c".to_string(), "b".to_string()]).unwrap();
+        let ids: Vec<&str> = ordered.iter().map(|row| row.workspace_id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "b", "a"], "an unlisted id stays at the tail");
+        assert_eq!(ordered[0].sort_index, 0);
+        assert_eq!(ordered[2].sort_index, 2);
+
+        let reloaded = load_workspace_registry(&db).unwrap();
+        let reloaded_ids: Vec<&str> = reloaded.iter().map(|row| row.workspace_id.as_str()).collect();
+        assert_eq!(reloaded_ids, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn remove_only_forgets_the_registry_row_never_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("litecode.db");
+        let root = dir.path().join("workspace-a");
+        std::fs::create_dir_all(root.join(".litecode")).unwrap();
+        std::fs::write(root.join("keep.txt"), b"user data").unwrap();
+        upsert_registered_workspace(&db, entry("a", &root.to_string_lossy())).unwrap();
+
+        assert!(remove_registered_workspace(&db, "a").unwrap());
+        assert!(!remove_registered_workspace(&db, "a").unwrap(), "second remove is a no-op");
+        assert!(load_workspace_registry(&db).unwrap().is_empty());
+        assert!(root.join("keep.txt").is_file(), "the folder must survive");
+        assert!(root.join(".litecode").is_dir());
+    }
+
+    #[test]
+    fn a_missing_or_corrupt_registry_reads_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("litecode.db");
+        assert!(load_workspace_registry(&db).unwrap().is_empty());
+
+        with_conn(&db, |conn| {
+            meta_set(conn, WORKSPACE_REGISTRY_META_KEY, "{not a registry")
+        })
+        .unwrap();
+        assert!(load_workspace_registry(&db).unwrap().is_empty());
+
+        with_conn(&db, |conn| meta_set(conn, WORKSPACE_REGISTRY_META_KEY, "   ")).unwrap();
+        assert!(load_workspace_registry(&db).unwrap().is_empty());
     }
 }
 

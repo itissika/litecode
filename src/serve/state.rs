@@ -18,6 +18,10 @@ use crate::workspace::{WorkspaceService, WorkspaceWatcher};
 
 #[derive(Clone)]
 pub struct ServeState {
+    /// Stable workspace identity this instance serves.
+    pub workspace_id: String,
+    /// Normalized root this instance owns.
+    pub workspace_root: std::path::PathBuf,
     /// Shared IDE service graph; the single ownership boundary for IDE services.
     pub ide: Arc<IdeBaseHandle>,
     pub runtime: Arc<RwLock<RuntimeHandle>>,
@@ -37,8 +41,8 @@ pub struct ServeState {
     /// injection; this field is the websocket/event and RPC entry point.
     pub bots: Arc<crate::bot::BotService>,
     pub watcher: Arc<Mutex<Option<Arc<WorkspaceWatcher>>>>,
-    /// Cross-process exclusive write lease held for the lifetime of this serve process.
-    pub workspace_lock: Arc<std::sync::Mutex<WorkspaceWriteLease>>,
+    /// Cross-process exclusive write lease; `shutdown` takes it out.
+    pub workspace_lock: Arc<std::sync::Mutex<Option<WorkspaceWriteLease>>>,
     /// Process-level shared memory telemetry stream (1 background sampler per
     /// serve process on `spawn_blocking`, fanned out to all WS connections).
     stats_tx: Arc<watch::Sender<Option<crate::telemetry::MemorySample>>>,
@@ -87,6 +91,8 @@ impl ServeState {
     ) -> anyhow::Result<Self> {
         // Snapshot the sessions DB path up front: `workspace_state` is moved
         // into `RuntimeHandle::new` below, so we cannot borrow it afterwards.
+        let workspace_id = workspace_state.workspace_id.clone();
+        let workspace_root = workspace_state.workspace_root.clone();
         let sessions_db_path = workspace_state.paths.sessions_db.clone();
         let litecode_dir = sessions_db_path
             .parent()
@@ -223,6 +229,8 @@ impl ServeState {
         }
         let (stats_tx, _stats_rx) = watch::channel(None);
         Ok(Self {
+            workspace_id,
+            workspace_root,
             ide,
             runtime,
             engine_manager,
@@ -238,7 +246,7 @@ impl ServeState {
             settings_writer,
             bots,
             watcher: Arc::new(Mutex::new(None)),
-            workspace_lock: Arc::new(std::sync::Mutex::new(workspace_lock)),
+            workspace_lock: Arc::new(std::sync::Mutex::new(Some(workspace_lock))),
             stats_tx: Arc::new(stats_tx),
             stats_sampler_started: Arc::new(AtomicBool::new(false)),
         })
@@ -309,6 +317,23 @@ impl ServeState {
 
     pub fn runtime_snapshot(&self) -> RuntimeHandle {
         self.runtime.read().expect("runtime lock").clone()
+    }
+
+    /// Close every resource this workspace owns, then release the lease.
+    pub async fn shutdown(&self) {
+        if let Some(watcher) = self.watcher.lock().await.take() {
+            drop(watcher);
+        }
+        self.service.shutdown_cleanup().await;
+        let mcp_pool = self.runtime.read().expect("runtime lock").mcp_pool.clone();
+        mcp_pool.stop_all().await;
+        self.workspace_engines.shutdown_workspace();
+        self.apps.stop_all();
+        self.settings_writer.unregister_runtime(&self.workspace_root);
+        // Lease first: remounting the same folder must not wait for Arc drops.
+        if let Ok(mut lease) = self.workspace_lock.lock() {
+            let _ = lease.take();
+        }
     }
 }
 

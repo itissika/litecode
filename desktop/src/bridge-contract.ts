@@ -36,6 +36,12 @@ export const SESSIONS_ACTIVE_CHANNEL = "litecode:sessions-active";
 export const CLOSE_REQUEST_CHANNEL = "litecode:close-request";
 /** renderer -> main: the answer to CLOSE_REQUEST_CHANNEL. */
 export const CLOSE_RESPONSE_CHANNEL = "litecode:close-response";
+/** main -> renderer: tray visibility and the close-to-tray preference. */
+export const TRAY_STATUS_CHANNEL = "litecode:tray-status";
+/** renderer -> main: quit, through the same guard as the tray menu item. */
+export const APP_QUIT_CHANNEL = "litecode:app-quit";
+
+export type TrayStatusEvent = { visible: boolean; closeToTray: boolean };
 
 /**
  * `shown` means the question is on screen (the host stops waiting on the
@@ -240,6 +246,10 @@ export type LitecodeDesktopBridge = {
   onCloseRequest(handler: () => void): Unsubscribe;
   /** Answer the close request. See CloseAnswer. */
   answerCloseRequest(answer: CloseAnswer): Promise<void>;
+  /** See TRAY_STATUS_CHANNEL. */
+  onTrayStatus(handler: (event: TrayStatusEvent) => void): Unsubscribe;
+  /** Quit through the host's exit guard. */
+  quitApp(): Promise<void>;
   popoutSetAlwaysOnTop(dockId: string, onTop: boolean): Promise<boolean>;
   /** Window controls for one popout window, addressed by its dock id. */
   popoutWindowMinimize(dockId: string): Promise<void>;

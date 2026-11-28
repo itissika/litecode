@@ -14,6 +14,10 @@ pub struct ServeOptions {
     pub require_auth: bool,
     pub parent_pid: Option<u32>,
     pub shutdown_on_stdin_eof: bool,
+    /// Multi-workspace base (`--daemon`): no implicit default workspace.
+    pub daemon: bool,
+    /// Override the directory holding the global DB.
+    pub state_dir: Option<std::path::PathBuf>,
 }
 
 /// Resolve auth token from `LITECODE_TOKEN` env only (non-empty).
@@ -45,6 +49,17 @@ pub fn validate_serve_bind(
         anyhow::bail!("--require-auth is set but LITECODE_TOKEN is missing or empty");
     }
     Ok(())
+}
+
+/// Resolve the global SQLite path (isolated under `--state-dir` when provided).
+fn resolve_global_db_path(state_dir: Option<&std::path::Path>) -> anyhow::Result<std::path::PathBuf> {
+    match state_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)?;
+            Ok(dir.join("litecode.db"))
+        }
+        None => Ok(crate::config::global_db::default_db_path()),
+    }
 }
 
 pub fn run(
@@ -81,10 +96,8 @@ pub fn run(
     // One guard per workspace root; this serve process owns exactly one workspace.
     let turn_guards = Arc::new(TurnGuardRegistry::new());
     let turn_guard = turn_guards.for_workspace(&workspace.workspace_root);
-    let mut settings_writer = SettingsWriter::with_registry(
-        crate::config::global_db::default_db_path(),
-        turn_guards,
-    );
+    let global_db_path = resolve_global_db_path(options.state_dir.as_deref())?;
+    let mut settings_writer = SettingsWriter::with_registry(global_db_path, Arc::clone(&turn_guards));
     let engine_manager = Arc::new(EngineManager::new());
     let workspace_engines = Arc::new(WorkspaceEngines::new());
     settings_writer.set_engine_manager(Arc::clone(&engine_manager));
@@ -120,16 +133,28 @@ pub fn run(
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    let shutdown_watch = crate::serve::shutdown::ShutdownWatch {
+        parent_pid: options.parent_pid,
+        stdin_eof: options.shutdown_on_stdin_eof,
+    };
 
-    rt.block_on(router::listen(
-        state,
-        addr,
-        web_dist,
-        crate::serve::shutdown::ShutdownWatch {
-            parent_pid: options.parent_pid,
-            stdin_eof: options.shutdown_on_stdin_eof,
-        },
-    ))
+    if options.daemon {
+        // Multi-workspace base: the instance table and the shutdown sequence live
+        // here. The default mount is adopted, never rebuilt, so `sweep_gate` is
+        // still armed before any ServeState exists.
+        let mut daemon =
+            crate::serve::DaemonState::from_single_workspace(state, Arc::clone(&turn_guards));
+        daemon.daemon_mode = true;
+        // A daemon never guesses a default: every request names its workspace.
+        daemon.default_workspace_id = None;
+        tracing::info!(
+            instances = daemon.mounted_count(),
+            "--daemon: multi-workspace base active"
+        );
+        return rt.block_on(router::listen_daemon(daemon, addr, web_dist, shutdown_watch));
+    }
+
+    rt.block_on(router::listen(state, addr, web_dist, shutdown_watch))
 }
 
 #[cfg(test)]

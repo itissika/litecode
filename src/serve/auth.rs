@@ -4,7 +4,7 @@ use axum::http::{Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use crate::serve::state::ServeState;
+use crate::serve::daemon::DaemonState;
 
 /// Normalize an Origin header value to its host component (localhost, IP, or
 /// hostname). Bracketed IPv6 (`http://[::1]:3000`) is unwrapped without any
@@ -28,11 +28,11 @@ pub fn origin_host(origin: &str) -> String {
 mod origin_host_tests {}
 
 pub async fn middleware(
-    State(state): State<ServeState>,
+    State(daemon): State<DaemonState>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let Some(expected) = &state.auth_token else {
+    let Some(expected) = &daemon.auth_token else {
         return next.run(request).await;
     };
 

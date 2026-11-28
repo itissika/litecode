@@ -949,6 +949,8 @@ pub struct SessionController {
     pub runtime: RuntimeHandle,
     pub project: String,
     pub service: Arc<SessionService>,
+    /// Daemon-wide workspace list projected once per handshake.
+    workspaces: Vec<crate::serve::WorkspaceListEntry>,
     pub projections: HashMap<String, Projection>,
     /// Sender for the merged event channel. Each `subscribe` spawns a task
     /// that forwards broadcast events as `(session_id, InternalEnvelope)` pairs.
@@ -1002,6 +1004,7 @@ impl SessionController {
             runtime,
             project,
             service,
+            workspaces: Vec::new(),
             projections: HashMap::new(),
             merged_tx,
             merged_rx,
@@ -1240,6 +1243,12 @@ impl SessionController {
             .and_then(|sid| self.snapshot_for(&sid))
     }
 
+    /// Handshake payload carries every known workspace so the client routes a
+    /// multiplexed connection without a second round trip.
+    pub fn set_workspaces(&mut self, workspaces: Vec<crate::serve::WorkspaceListEntry>) {
+        self.workspaces = workspaces;
+    }
+
     pub fn server_hello(&self) -> serde_json::Value {
         let primary_agents = project::primary_agent_infos(&self.runtime.resolved);
         let models: Vec<ModelInfo> = project::model_infos(&self.runtime.resolved);
@@ -1253,6 +1262,7 @@ impl SessionController {
             self.runtime.desired_primary_agent().to_string(),
             primary_agents,
             models,
+            self.workspaces.clone(),
         )
     }
 
