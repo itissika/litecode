@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use crate::config::global_db::{self, RegisteredWorkspace};
@@ -37,6 +37,8 @@ pub struct WorkspaceListEntry {
     pub sort_index: i64,
     pub mounted: bool,
     pub active_turns: bool,
+    /// The daemon's permanent default workspace: never unmountable, never removed.
+    pub is_default: bool,
 }
 
 /// Hot-index LRU: `workspace_id -> last touch`, cap from env (default 2).
@@ -196,6 +198,9 @@ pub struct DaemonState {
     instances: Arc<RwLock<HashMap<String, Arc<MountedWorkspace>>>>,
     index_residency: Arc<IndexResidency>,
     lifecycle_tx: broadcast::Sender<DaemonWorkspaceEvent>,
+    /// Process-wide RSS stream: one sampler for daemon + shared worker + mounts.
+    stats_tx: Arc<watch::Sender<Option<crate::telemetry::MemorySample>>>,
+    stats_sampler_started: Arc<AtomicBool>,
 }
 
 impl DaemonState {
@@ -209,6 +214,7 @@ impl DaemonState {
         daemon_mode: bool,
     ) -> Self {
         let (lifecycle_tx, _) = broadcast::channel(256);
+        let (stats_tx, _) = watch::channel(None);
         Self {
             engine_manager,
             settings_writer,
@@ -221,12 +227,16 @@ impl DaemonState {
             instances: Arc::new(RwLock::new(HashMap::new())),
             index_residency: Arc::new(IndexResidency::new()),
             lifecycle_tx,
+            stats_tx: Arc::new(stats_tx),
+            stats_sampler_started: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Zero-friction adoption of one already-built instance (single-workspace
     /// serve, integration tests).
     pub fn from_single_workspace(state: ServeState, turn_guards: Arc<TurnGuardRegistry>) -> Self {
+        let (lifecycle_tx, _) = broadcast::channel(256);
+        let (stats_tx, _) = watch::channel(None);
         let daemon = Self {
             engine_manager: Arc::clone(&state.engine_manager),
             settings_writer: Arc::clone(&state.settings_writer),
@@ -238,7 +248,9 @@ impl DaemonState {
             default_agent: "default".to_string(),
             instances: Arc::new(RwLock::new(HashMap::new())),
             index_residency: Arc::new(IndexResidency::new()),
-            lifecycle_tx: broadcast::channel(256).0,
+            lifecycle_tx,
+            stats_tx: Arc::new(stats_tx),
+            stats_sampler_started: Arc::new(AtomicBool::new(false)),
         };
         // Same residency wiring as a daemon mount: one hook, one broker.
         daemon.wire_workspace_engines(&state.workspace_engines, &state.workspace_id);
@@ -274,14 +286,114 @@ impl DaemonState {
     }
 
     /// `Some(id)` looks up exactly that workspace. `None` falls back to the
-    /// default **only** outside daemon mode: a daemon never guesses.
+    /// permanent default workspace, then to any live mount.
     pub fn resolve_instance(&self, workspace_id: Option<&str>) -> Option<ServeState> {
-        let id = match workspace_id {
-            Some(id) => id,
-            None if self.daemon_mode => return None,
-            None => self.default_workspace_id.as_deref()?,
+        if let Some(id) = workspace_id {
+            return self.get_mounted(id).map(|mounted| mounted.state.clone());
+        }
+        if let Some(mounted) = self
+            .default_workspace_id
+            .as_deref()
+            .and_then(|id| self.get_mounted(id))
+        {
+            return Some(mounted.state.clone());
+        }
+        // A single-workspace serve has no registry row: any mount beats a 400.
+        self.mounted_workspaces()
+            .first()
+            .map(|mounted| mounted.state.clone())
+    }
+
+    /// Every mounted workspace, default first then registry order.
+    pub fn mounted_workspaces(&self) -> Vec<Arc<MountedWorkspace>> {
+        let ordered: Vec<String> = match self.list_workspaces() {
+            Ok(entries) => entries
+                .into_iter()
+                .filter(|entry| entry.mounted)
+                .map(|entry| entry.workspace_id)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "workspace registry unreadable; using live mounts only");
+                let instances = self.instances.read().unwrap_or_else(|e| e.into_inner());
+                let mut ids: Vec<String> = instances.keys().cloned().collect();
+                ids.sort();
+                ids
+            }
         };
-        self.get_mounted(id).map(|mounted| mounted.state.clone())
+        ordered
+            .into_iter()
+            .filter_map(|id| self.get_mounted(&id))
+            .collect()
+    }
+
+    /// True process-wide aggregate RSS: this daemon, the shared embed worker and
+    /// every mounted workspace's code-search worker + language servers, taken
+    /// with one OS process-table snapshot.
+    pub fn memory_sample(&self) -> crate::telemetry::MemorySample {
+        let instances = self.instances.read().unwrap_or_else(|e| e.into_inner());
+        sample_daemon_memory(&self.engine_manager, &instances)
+    }
+
+    /// Subscribe to the daemon-wide memory telemetry stream.
+    pub fn subscribe_stats(&self) -> watch::Receiver<Option<crate::telemetry::MemorySample>> {
+        let rx = self.stats_tx.subscribe();
+        self.ensure_stats_sampler();
+        rx
+    }
+
+    /// One sampler per process: 2s ticks on the blocking pool, only while a WS
+    /// subscriber is connected. It dies with the daemon, never with a mount.
+    pub fn ensure_stats_sampler(&self) {
+        if self
+            .stats_sampler_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.stats_sampler_started.store(false, Ordering::SeqCst);
+            return;
+        };
+        let weak_tx = Arc::downgrade(&self.stats_tx);
+        // Weak on purpose: holding the instance table strongly would keep every
+        // mount alive for as long as the loop runs.
+        let weak_instances = Arc::downgrade(&self.instances);
+        let engine_manager = Arc::clone(&self.engine_manager);
+        handle.spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(2));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                let Some(tx) = weak_tx.upgrade() else {
+                    break;
+                };
+                if tx.receiver_count() == 0 {
+                    continue;
+                }
+                let Some(instances) = weak_instances.upgrade() else {
+                    break;
+                };
+                let engines = Arc::clone(&engine_manager);
+                let started = Instant::now();
+                let Ok(sample) = tokio::task::spawn_blocking(move || {
+                    let instances = instances.read().unwrap_or_else(|e| e.into_inner());
+                    sample_daemon_memory(&engines, &instances)
+                })
+                .await
+                else {
+                    continue;
+                };
+                let elapsed = started.elapsed();
+                if elapsed > Duration::from_millis(500) {
+                    tracing::warn!(
+                        elapsed_ms = elapsed.as_millis() as u64,
+                        "daemon memory_sample took longer than 500ms"
+                    );
+                }
+                let _ = tx.send(Some(sample));
+            }
+        });
     }
 
     pub fn subscribe_workspace_events(&self) -> broadcast::Receiver<DaemonWorkspaceEvent> {
@@ -459,6 +571,8 @@ impl DaemonState {
             last_opened_at: now_secs(),
             pinned: false,
             sort_index: 0,
+            // Only the boot path promotes a row to default.
+            is_default: false,
         };
         if let Err(error) = global_db::upsert_registered_workspace(&self.db_path, row) {
             // Bookkeeping only: a mount that works must not fail over it.
@@ -471,7 +585,8 @@ impl DaemonState {
         Ok(mounted)
     }
 
-    /// Unmount one workspace. Refused while a turn is in progress.
+    /// Unmount one workspace. Refused while a turn is in progress, and always
+    /// refused for the default workspace.
     pub async fn unmount_workspace(
         &self,
         workspace_id: &str,
@@ -501,6 +616,13 @@ impl DaemonState {
         let Some(mounted) = self.get_mounted(workspace_id) else {
             return Ok(false);
         };
+        // The default workspace is the daemon's floor; only a forced teardown
+        // (`shutdown_all`) may remove it.
+        if !force && self.default_workspace_id.as_deref() == Some(workspace_id) {
+            anyhow::bail!(
+                "cannot_unmount_default_workspace: the default workspace cannot be unmounted"
+            );
+        }
         // A live turn owns its workspace: refuse unless forced.
         if !force && mounted.state.turn_guard.is_turn_in_progress() {
             anyhow::bail!("turn_in_progress");
@@ -545,10 +667,11 @@ impl DaemonState {
         self.engine_manager.stop_all();
     }
 
-    /// Registry ∪ live instances, with the mount state attached.
+    /// Registry ∪ live instances, default workspace first.
     pub fn list_workspaces(&self) -> anyhow::Result<Vec<WorkspaceListEntry>> {
         let rows = global_db::load_workspace_registry(&self.db_path)?;
         let instances = self.instances.read().unwrap_or_else(|e| e.into_inner());
+        let default_id = self.default_workspace_id.as_deref();
         let active = |root: &Path| self.turn_guards.is_turn_in_progress(root);
         let mut entries: Vec<WorkspaceListEntry> = rows
             .iter()
@@ -565,6 +688,7 @@ impl DaemonState {
                     active_turns: mounted
                         .map(|mounted| active(&mounted.state.workspace_root))
                         .unwrap_or(false),
+                    is_default: row.is_default || default_id == Some(row.workspace_id.as_str()),
                 }
             })
             .collect();
@@ -581,10 +705,35 @@ impl DaemonState {
                 sort_index: i64::MAX,
                 mounted: true,
                 active_turns: active(&mounted.state.workspace_root),
+                is_default: default_id == Some(workspace_id.as_str()),
             });
         }
+        // The default workspace is never dropped and always leads the rail.
+        entries.sort_by_key(|entry| (!entry.is_default, entry.sort_index));
         Ok(entries)
     }
+}
+
+/// One process-table snapshot for the whole daemon tree: the shared embed
+/// worker plus every mount's code-search worker and language servers.
+/// Read-only: sampling never creates the broker, and duplicate pids (pid reuse,
+/// one worker reported twice) are summed once.
+fn sample_daemon_memory(
+    engine_manager: &EngineManager,
+    instances: &HashMap<String, Arc<MountedWorkspace>>,
+) -> crate::telemetry::MemorySample {
+    let mut embed_pids: Vec<u32> = engine_manager.embed_worker_pid().into_iter().collect();
+    let mut lsp_pids: Vec<u32> = Vec::new();
+    for mounted in instances.values() {
+        let engines = &mounted.state.workspace_engines;
+        embed_pids.extend(engines.code_search().worker_pid());
+        lsp_pids.extend(engines.lsp_hub().language_server_pids());
+    }
+    embed_pids.sort_unstable();
+    embed_pids.dedup();
+    lsp_pids.sort_unstable();
+    lsp_pids.dedup();
+    crate::telemetry::sample_memory(&embed_pids, &lsp_pids)
 }
 
 /// Canonical root without the Windows verbatim prefix, so mounted roots compare
@@ -643,7 +792,7 @@ mod tests {
         std::fs::create_dir_all(&root_b).unwrap();
         std::fs::write(root_a.join("keep.txt"), b"user data").unwrap();
 
-        // A daemon never guesses a default workspace.
+        // Nothing is mounted yet, so there is nothing to resolve.
         assert!(daemon.resolve_instance(None).is_none());
 
         let mut events = daemon.subscribe_workspace_events();
@@ -707,5 +856,34 @@ mod tests {
         daemon.shutdown_all().await;
         assert_eq!(daemon.mounted_count(), 0);
         assert_eq!(turn_guards.active_workspaces(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_default_workspace_leads_the_rail_and_cannot_be_unmounted() {
+        let _home = isolate_home();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("litecode.db");
+        let (mut daemon, _turn_guards) = daemon_for(&db);
+
+        let root = dir.path().join("default-workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let mounted = daemon.mount_workspace(root, None).unwrap();
+        let id = mounted.state.workspace_id.clone();
+        daemon.default_workspace_id = Some(id.clone());
+
+        // An unnamed request lands on the default workspace.
+        assert_eq!(daemon.resolve_instance(None).unwrap().workspace_id, id);
+        let listed = daemon.list_workspaces().unwrap();
+        assert!(listed[0].is_default, "the default workspace leads the rail");
+        assert_eq!(listed[0].workspace_id, id);
+        assert_eq!(listed.iter().filter(|entry| entry.is_default).count(), 1);
+
+        let error = daemon.unmount_workspace(&id, true).await.unwrap_err();
+        assert!(error.to_string().contains("cannot_unmount_default_workspace"));
+        assert!(daemon.get_mounted(&id).is_some(), "still mounted");
+
+        // A forced teardown is the only way out.
+        assert!(daemon.unmount_workspace_force(&id, false).await.unwrap());
+        assert_eq!(daemon.mounted_count(), 0);
     }
 }

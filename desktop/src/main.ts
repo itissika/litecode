@@ -962,12 +962,12 @@ function healthUrlFromBase(baseUrl: string): string {
 
 /**
  * Wait until /health reports a bound workspace identity (WorkspaceVerified).
- * When `expectedRoot` is set, the reported root must match (LAP compare).
+ * Every daemon reports one (its permanent default workspace); when
+ * `expectedRoot` is set, the reported root must match (LAP compare).
  */
 async function waitForWorkspaceHealth(
   healthUrl: string,
   expectedRoot?: string,
-  allowNoWorkspace = false,
 ): Promise<HealthPayload> {
   const deadline = Date.now() + 15_000;
   let lastError = "Runtime did not become WorkspaceVerified.";
@@ -982,8 +982,6 @@ async function waitForWorkspaceHealth(
         if (!body.ok) {
           lastError = "Health reported ok=false.";
         } else if (!reportedRoot) {
-          // An empty daemon legitimately reports no workspace yet.
-          if (allowNoWorkspace) return body;
           lastError =
             "Health missing workspace_id/workspace_root (not WorkspaceVerified).";
         } else if (expectedRoot && !healthRootsMatch(reportedRoot, expectedRoot)) {
@@ -1003,12 +1001,10 @@ async function waitForWorkspaceHealth(
 async function waitForRemoteHealth(
   port: number,
   expectedRoot?: string,
-  allowNoWorkspace = false,
 ): Promise<HealthPayload> {
   return waitForWorkspaceHealth(
     `http://127.0.0.1:${port}/health`,
     expectedRoot,
-    allowNoWorkspace,
   );
 }
 
@@ -1017,9 +1013,7 @@ async function verifySidecarAttached(handle: SidecarHandle): Promise<HealthPaylo
   if (!port) {
     throw new Error("Sidecar READY URL is missing a port.");
   }
-  // An empty daemon has no mount yet, so /health may report no workspace.
-  const emptyDaemon = handle.isDaemon && !handle.workspace;
-  return waitForRemoteHealth(Number(port), handle.workspace, emptyDaemon);
+  return waitForRemoteHealth(Number(port), handle.workspace);
 }
 
 function cancelTunnelReconnect(): void {
@@ -1679,7 +1673,7 @@ async function relaunchSidecar(workspacePath: string): Promise<{ ok: true; proje
 
 /**
  * Start the shared daemon for an existing window and load the aggregated
- * workbench. `null` boots an empty roster — never the legacy hub shell.
+ * workbench. `null` keeps the daemon on its permanent default workspace.
  */
 async function bootLocalDaemon(win: BrowserWindow, workspace: string | null): Promise<void> {
   await sidecarLifecycle.run(async () => {
@@ -1831,7 +1825,7 @@ async function boot(): Promise<void> {
       startSidecar({
         token: authToken,
         parentPid: process.pid,
-        // Absent = the daemon starts with an empty roster.
+        // Absent = the daemon boots its permanent default workspace.
         workspace: workspace ?? undefined,
         // One shared daemon so more workspaces mount without a restart.
         daemon: true,

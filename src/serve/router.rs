@@ -33,14 +33,14 @@ const CODE_INDEX_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 /// Response header naming the workspace an API reply came from.
 const WORKSPACE_HEADER: HeaderName = HeaderName::from_static("x-litecode-workspace-id");
 
-/// Every workspace-scoped API surface, unchanged and reusable: the daemon router
-/// forwards into this one tree instead of duplicating handlers.
+/// Every workspace-scoped API surface: the daemon router forwards into this one
+/// tree instead of duplicating handlers.
 fn instance_api_router() -> Router<ServeState> {
     Router::new()
         .nest("/api/workspace", workspace_router())
         .nest("/api/workspace/apps", crate::apps::routes::router())
         .nest("/api/apps", crate::apps::routes::router())
-        .nest("/api/settings", settings::router())
+        .nest("/api/settings", settings::workspace_router())
         .nest("/api/media", crate::serve::media::router())
 }
 
@@ -87,6 +87,10 @@ pub fn daemon_router(daemon: DaemonState, web_dist: PathBuf) -> Router {
         .route("/health", get(health))
         .route("/ws", get(crate::client_protocol::ws::ws_handler))
         .merge(workspaces_api::router())
+        // Install-wide surfaces live on the daemon router; the workspace tree
+        // below only answers paths the dispatch layer forwards into it.
+        .nest("/api/settings", settings::daemon_router())
+        .nest("/api/daemon", crate::serve::engines_api::router())
         .fallback_service(ServeDir::new(web_dist))
         .layer(dispatch_layer)
         .layer(auth_layer)
@@ -110,18 +114,18 @@ async fn health(State(daemon): State<DaemonState>) -> Response {
             })
         })
         .collect();
-    // Legacy single-workspace health checks read these two keys: keep them
-    // pointing at the default mount (or the first mounted instance).
+    // Legacy single-workspace health checks read these two keys: they name the
+    // default mount, which every daemon and single-workspace serve has.
     let preferred = daemon
         .default_workspace_id
-        .clone()
-        .and_then(|id| daemon.get_mounted(&id))
-        .map(|mounted| (mounted.state.workspace_id.clone(), mounted.state.workspace_root.to_string_lossy().to_string()))
-        .or_else(|| {
-            entries
-                .iter()
-                .find(|entry| entry.mounted)
-                .map(|entry| (entry.workspace_id.clone(), entry.root.clone()))
+        .as_deref()
+        .and_then(|id| daemon.get_mounted(id))
+        .map(|mounted| {
+            let state = &mounted.state;
+            (
+                state.workspace_id.clone(),
+                state.workspace_root.to_string_lossy().to_string(),
+            )
         })
         .unwrap_or_default();
     Json(json!({
@@ -130,14 +134,24 @@ async fn health(State(daemon): State<DaemonState>) -> Response {
         "workspace_id": preferred.0,
         "workspace_root": preferred.1,
         "workspaces": mounted,
-        // Registry rows (mounted or cold): 0 mounted stays healthy.
+        // Registry rows (mounted or cold); the default row always exists.
         "registered_count": entries.len(),
     }))
     .into_response()
 }
 
+/// Surfaces the instance tree answers under `/api/workspaces/{id}/{surface}`.
+///
+/// Bare `/api/settings/*` is deliberately absent: it is daemon-owned and must
+/// fall through to `settings::daemon_router()` on [`DaemonState`].
 fn is_instance_surface(segment: &str) -> bool {
-    matches!(segment, "workspace" | "apps" | "settings" | "media")
+    matches!(segment, "workspace" | "apps" | "media")
+}
+
+/// Same predicate plus workspace-scoped settings, reachable only through an
+/// explicit `/api/workspaces/{id}/settings/*` prefix.
+fn is_workspace_surface(segment: &str) -> bool {
+    segment == "settings" || is_instance_surface(segment)
 }
 
 /// Dispatch workspace-scoped API paths before Axum path matching so inner
@@ -152,7 +166,7 @@ async fn workspace_dispatch(
         && let Some((workspace_id, tail)) = rest.split_once('/')
     {
         let surface = tail.split('/').next().unwrap_or("");
-        if !workspace_id.is_empty() && is_instance_surface(surface) {
+        if !workspace_id.is_empty() && is_workspace_surface(surface) {
             let workspace_id = workspace_id.to_string();
             let Some(mounted) = daemon.get_mounted(&workspace_id) else {
                 return unknown_workspace(&workspace_id);
@@ -175,20 +189,11 @@ async fn workspace_dispatch(
                 .and_then(|value: &HeaderValue| value.to_str().ok())
                 .map(str::to_string)
                 .filter(|value| !value.is_empty());
+            // Unnamed requests land on the permanent default workspace; only an
+            // explicit unknown id is a hard rejection.
             let Some(state) = daemon.resolve_instance(requested.as_deref()) else {
-                return match (daemon.daemon_mode, requested) {
-                    (true, None) => (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({ "ok": false, "error": "missing_workspace_id" })),
-                    )
-                        .into_response(),
-                    (_, Some(workspace_id)) => unknown_workspace(&workspace_id),
-                    (_, None) => (
-                        StatusCode::CONFLICT,
-                        Json(json!({ "ok": false, "error": "no_workspace_mounted" })),
-                    )
-                        .into_response(),
-                };
+                // Unreachable in production: every serve has a default mount.
+                return unknown_workspace(requested.as_deref().unwrap_or_default());
             };
             let workspace_id = state.workspace_id.clone();
             return tag(forward(state, request).await, &workspace_id);
@@ -403,9 +408,6 @@ pub async fn listen_daemon(
     shutdown_watch: ShutdownWatch,
 ) -> anyhow::Result<()> {
     let mounted = mounted_instances(&daemon);
-    if mounted.is_empty() {
-        tracing::warn!("no workspace mounted; serving the base API only");
-    }
     for instance in &mounted {
         if instance.mark_upkeep_started() {
             let handles = spawn_workspace_upkeep(&instance.state).await?;

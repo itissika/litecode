@@ -134,11 +134,12 @@ async fn settings_write_blocked_during_turn() {
 
     let (state, web_dist) = test_state(ws.path().to_path_buf(), db_path.clone());
     let turn_guard = state.turn_guard.clone();
+    let workspace_id = state.workspace_id.clone();
     let addr = spawn_server(state, web_dist).await;
     turn_guard.begin_turn();
 
     let client = test_http_client();
-    // Global-domain writes stay unblocked during a workspace turn.
+    // Install-wide writes are daemon-owned and stay unblocked during a turn.
     let global_resp = client
         .put(format!("http://{addr}/api/settings/log"))
         .json(&serde_json::json!({ "level": "warn" }))
@@ -149,7 +150,9 @@ async fn settings_write_blocked_during_turn() {
 
     // Workspace-domain writes are gated by that workspace's TurnGuard.
     let ws_resp = client
-        .put(format!("http://{addr}/api/settings/engines"))
+        .put(format!(
+            "http://{addr}/api/workspaces/{workspace_id}/settings/engines"
+        ))
         .json(&serde_json::json!({ "version": 1 }))
         .send()
         .await
@@ -401,10 +404,13 @@ async fn settings_retrieval_refresh_endpoint_accepts_when_cold() {
     seed_global_db(&db_path);
 
     let (state, web_dist) = test_state(ws.path().to_path_buf(), db_path);
+    let workspace_id = state.workspace_id.clone();
     let addr = spawn_server(state, web_dist).await;
     let client = test_http_client();
     let enable: Value = client
-        .put(format!("http://{addr}/api/settings/engines"))
+        .put(format!(
+            "http://{addr}/api/workspaces/{workspace_id}/settings/engines"
+        ))
         .json(&serde_json::json!({
             "version": 1,
             "lsp": { "desired": false, "servers": [] },
@@ -493,6 +499,89 @@ async fn settings_provider_key_write_is_effective_next_turn() {
         summary["active_model_count"].as_u64(),
         Some(2),
         "both fixture models become selectable: {summary}"
+    );
+}
+
+#[tokio::test]
+async fn scope_query_is_rejected_before_any_global_write() {
+    let ws = TempDir::new().expect("ws");
+    let db_dir = TempDir::new().expect("db");
+    let db_path = db_dir.path().join("litecode.db");
+    seed_global_db(&db_path);
+
+    // A stale `?scope=workspace` caller must fail loud, never write global state.
+    let writer = SettingsWriter::with_path(&db_path, Arc::new(TurnGuard::new()));
+    writer
+        .write_custom_tool(
+            "scoped_probe",
+            litecode::config::schema::CustomToolDefinition {
+                name: "scoped_probe".into(),
+                description: "must survive a rejected scoped call".into(),
+                schema: litecode::config::schema::ToolSchema {
+                    schema_type: "object".into(),
+                    properties: serde_json::json!({}),
+                    required: Vec::new(),
+                },
+                command: "echo".into(),
+                args: Vec::new(),
+                timeout: 120,
+                rules: Vec::new(),
+                suite: None,
+            },
+        )
+        .expect("seed global custom tool");
+
+    let (state, web_dist) = test_state(ws.path().to_path_buf(), db_path.clone());
+    let addr = spawn_server(state, web_dist).await;
+    let client = test_http_client();
+
+    for (method, path) in [
+        ("GET", "/api/settings/custom-tools?scope=workspace"),
+        ("GET", "/api/settings/custom-suites?scope=global"),
+        ("GET", "/api/settings/mcp-servers?scope=workspace"),
+        ("GET", "/api/settings/available-tools?scope=workspace"),
+    ] {
+        let response = client
+            .request(
+                method.parse().expect("method"),
+                format!("http://{addr}{path}"),
+            )
+            .send()
+            .await
+            .expect("scoped request");
+        assert_eq!(response.status(), 400, "{method} {path} must fail loud");
+        let body: Value = response.json().await.expect("json");
+        assert_eq!(body["ok"], serde_json::json!(false));
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("scope_query_removed")),
+            "{method} {path}: {body}"
+        );
+    }
+
+    // The delete a stale workspace page would send did NOT touch global state.
+    let delete = client
+        .delete(format!(
+            "http://{addr}/api/settings/custom-tools/scoped_probe?scope=workspace"
+        ))
+        .send()
+        .await
+        .expect("scoped delete");
+    assert_eq!(delete.status(), 400);
+    let surviving: Value = client
+        .get(format!("http://{addr}/api/settings/custom-tools"))
+        .send()
+        .await
+        .expect("custom tools")
+        .json()
+        .await
+        .expect("json");
+    assert!(
+        surviving["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "scoped_probe")),
+        "a rejected scoped delete must not remove the global definition: {surviving}"
     );
 }
 
@@ -598,7 +687,7 @@ async fn custom_tools_payload_accepts_names_that_map_to_the_same_pascal_case() {
         .as_array()
         .expect("code rejections array");
     assert!(rejected.is_empty(), "{payload}");
-    let cards = payload["global"].as_array().expect("global tools array");
+    let cards = payload["tools"].as_array().expect("global tools array");
     assert!(
         cards.iter().any(|tool| tool["name"] == "foo_bar"),
         "{payload}"

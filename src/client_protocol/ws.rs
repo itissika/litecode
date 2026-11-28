@@ -17,7 +17,6 @@ use crate::client_protocol::protocol::{JsonRpcRequestEnvelope, TransportRequest,
 use crate::client_protocol::workspace;
 use crate::serve::state::ServeState;
 use crate::serve::{DaemonState, DaemonWorkspaceEvent};
-use crate::telemetry;
 
 /// Transport-layer RFC 6455 Ping cadence for server-side half-open TCP detection.
 const WS_PROTOCOL_PING_INTERVAL: Duration = Duration::from_secs(15);
@@ -41,8 +40,8 @@ fn is_ordered_terminal_method(method: &str) -> bool {
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
     token: Option<String>,
-    /// `?workspace_id=` names the instance this connection binds to. A daemon
-    /// never substitutes a default for it.
+    /// `?workspace_id=` names the instance this connection binds to. Absent
+    /// means the permanent default workspace; an unknown id is rejected.
     pub workspace_id: Option<String>,
     /// Optional `?session=<id>` query param used as an initial subscribe hint.
     /// When present, the connection auto-subscribes to that session after
@@ -76,15 +75,12 @@ pub async fn ws_handler(
     {
         return axum::http::StatusCode::UNAUTHORIZED.into_response();
     }
-    // Never guess a workspace: an unnamed or unknown id is a hard rejection.
+    // An unnamed connection binds to the permanent default workspace; only an
+    // explicit unknown id is a hard rejection.
     let Some(instance) = daemon.resolve_instance(query.workspace_id.as_deref()) else {
-        let (status, error) = match query.workspace_id.as_deref() {
-            Some(_) => (axum::http::StatusCode::NOT_FOUND, "unknown_workspace"),
-            None => (axum::http::StatusCode::BAD_REQUEST, "missing_workspace_id"),
-        };
         return (
-            status,
-            axum::Json(serde_json::json!({ "ok": false, "error": error })),
+            axum::http::StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({ "ok": false, "error": "unknown_workspace" })),
         )
             .into_response();
     };
@@ -102,21 +98,15 @@ fn with_workspace(mut frame: serde_json::Value, workspace_id: &str) -> serde_jso
     frame
 }
 
-fn spawn_log_forwarder(response_tx: mpsc::UnboundedSender<serde_json::Value>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut rx = telemetry::subscribe_logs();
-        loop {
-            match rx.recv().await {
-                Ok(line) => {
-                    if response_tx.send(project::log_line(line)).is_err() {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    })
+/// Envelope invariant for one socket: every frame leaving the business lanes
+/// carries a top-level `workspace_id`. A frame that already names its own owner
+/// (`workspace/mounted`, `workspace/unmounted`, cross-workspace pushes) keeps
+/// it; everything else is tagged with this connection's workspace.
+fn tag_frame(frame: serde_json::Value, workspace_id: &str) -> serde_json::Value {
+    if frame.get("workspace_id").is_some() {
+        return frame;
+    }
+    with_workspace(frame, workspace_id)
 }
 
 fn spawn_terminal_forwarder(
@@ -185,7 +175,10 @@ async fn handle_socket(
     let (terminal_cmd_tx, mut terminal_cmd_rx) = mpsc::unbounded_channel::<JsonRpcRequestEnvelope>();
     let mut daemon_events = daemon.subscribe_workspace_events();
     let mut settings_rx = instance.subscribe_settings();
-    let mut stats_rx = instance.subscribe_stats();
+    // One daemon-wide sampler aggregates this daemon, the shared embed worker
+    // and every mounted workspace's engine processes.
+    daemon.ensure_stats_sampler();
+    let mut stats_rx = daemon.subscribe_stats();
 
     let mut bg_tasks: Vec<JoinHandle<()>> = Vec::with_capacity(8);
     let terminal_rx = terminal_hub.attach_connection(conn_id.clone());
@@ -194,7 +187,6 @@ async fn handle_socket(
         terminal_rx,
         workspace_id.clone(),
     ));
-    let mut log_forwarder: Option<JoinHandle<()>> = None;
 
     // Dedicated ordered terminal command lane: preserves keystroke/resize FIFO
     // without ever blocking the WS reader loop.
@@ -544,11 +536,13 @@ async fn handle_socket(
     });
 
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let stats_ws = workspace_id.clone();
+    let frame_ws = workspace_id.clone();
 
     // Two-lane prioritized WS writer: control (`server/ping` replies), cached
-    // process-level `server/stats` (coalesced via `watch`), and RFC 6455 Ping
-    // strictly preempt the business data queue (`response_rx`).
+    // daemon-level `server/stats` (coalesced via `watch`), and RFC 6455 Ping
+    // strictly preempt the business data queue (`response_rx`). Every business
+    // and control frame leaves through `tag_frame`, so the envelope invariant
+    // holds structurally instead of per builder call site.
     let writer = tokio::spawn(async move {
         async fn send_ws_msg(
             ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
@@ -583,14 +577,11 @@ async fn handle_socket(
             send_ws_msg(ws_tx, Message::Text(line.into()), kind).await
         }
 
+        // Daemon-tree aggregate: unscoped, aggregated over the daemon itself,
+        // the shared embed worker and every mounted workspace.
         let initial = *stats_rx.borrow_and_update();
         if let Some(initial) = initial
-            && !send_json(
-                &mut ws_tx,
-                &with_workspace(project::server_stats(initial), &stats_ws),
-                "stats",
-            )
-            .await
+            && !send_json(&mut ws_tx, &project::server_stats(initial), "stats").await
         {
             return;
         }
@@ -608,6 +599,7 @@ async fn handle_socket(
                 Some(ctrl) = control_rx.recv() => {
                     match ctrl {
                         WsControlFrame::Json(val) => {
+                            let val = tag_frame(val, &frame_ws);
                             if !send_json(&mut ws_tx, &val, "control").await {
                                 break;
                             }
@@ -618,12 +610,7 @@ async fn handle_socket(
                 Ok(()) = stats_rx.changed() => {
                     let sample = *stats_rx.borrow_and_update();
                     if let Some(sample) = sample
-                        && !send_json(
-                            &mut ws_tx,
-                            &with_workspace(project::server_stats(sample), &stats_ws),
-                            "stats",
-                        )
-                        .await
+                        && !send_json(&mut ws_tx, &project::server_stats(sample), "stats").await
                     {
                         break;
                     }
@@ -637,6 +624,7 @@ async fn handle_socket(
 
                 maybe_resp = response_rx.recv() => {
                     let Some(resp) = maybe_resp else { break; };
+                    let resp = tag_frame(resp, &frame_ws);
                     if !send_json(&mut ws_tx, &resp, "data").await {
                         break;
                     }
@@ -699,8 +687,8 @@ async fn handle_socket(
                 continue;
             }
             // Intercept agent/permission and convert to PermissionGrant.
-            // Enqueue acceptance is the JSON-RPC receipt (same pattern as
-            // subscribe_logs); grant application still happens asynchronously.
+            // Enqueue acceptance is the JSON-RPC receipt; grant application
+            // still happens asynchronously.
             if rpc.method == methods::AGENT_PERMISSION {
                 #[derive(serde::Deserialize)]
                 struct PermissionParams {
@@ -760,37 +748,13 @@ async fn handle_socket(
                     }
                 }
             }
-            // Intercept log subscription and convert to the log forwarder
-            // task, mirroring the AGENT_PERMISSION intercept above. This
-            // converges the log stream onto the unified JSON-RPC protocol
-            // (the frontend sends `subscribe_logs` as a JSON-RPC method).
-            if rpc.method == methods::SUBSCRIBE_LOGS {
-                if log_forwarder.is_none() {
-                    log_forwarder = Some(spawn_log_forwarder(response_tx.clone()));
-                }
-                emit(
-                    &response_tx,
-                    serde_json::to_value(ok_response(rpc.id.clone(), serde_json::json!({})))
-                        .unwrap(),
-                );
-                continue;
-            }
-            if rpc.method == methods::UNSUBSCRIBE_LOGS {
-                if let Some(handle) = log_forwarder.take() {
-                    handle.abort();
-                }
-                emit(
-                    &response_tx,
-                    serde_json::to_value(ok_response(rpc.id.clone(), serde_json::json!({})))
-                        .unwrap(),
-                );
-                continue;
-            }
             // WP-166: answer session/list here, off the serial session loop, so
             // the reply is never queued behind a subscribe/replay. The loop
             // still owns subscribe/unsubscribe/send and every session frame;
             // this path only reads. On failure the request falls back to the
             // loop's SESSION_LIST branch so the error frames stay identical.
+            // The reply reaches the socket through the writer's `tag_frame`,
+            // which stamps this connection's `workspace_id`.
             if rpc.method == methods::SESSION_LIST {
                 let service = instance.service.clone();
                 let resolved = instance.runtime.read().expect("runtime lock").resolved.clone();
@@ -843,9 +807,6 @@ async fn handle_socket(
         }
     }
 
-    if let Some(handle) = log_forwarder.take() {
-        handle.abort();
-    }
     for handle in bg_tasks {
         handle.abort();
     }
@@ -860,6 +821,26 @@ async fn handle_socket(
     drop(request_tx);
     let _ = loop_handle.await;
     writer.abort();
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+
+    #[test]
+    fn tag_frame_stamps_the_connection_workspace() {
+        let reply = serde_json::json!({"jsonrpc": "2.0", "id": 7, "result": {"ok": true}});
+        let tagged = tag_frame(reply, "ws_a");
+        assert_eq!(tagged["workspace_id"], "ws_a");
+        assert_eq!(tagged["result"]["ok"], true, "payload untouched");
+    }
+
+    #[test]
+    fn tag_frame_keeps_an_explicit_owner() {
+        // `workspace/mounted` and cross-workspace pushes name their own target.
+        let frame = project::notification_ws("workspace/mounted", "ws_b", serde_json::json!({}));
+        assert_eq!(tag_frame(frame, "ws_a")["workspace_id"], "ws_b");
+    }
 }
 
 #[cfg(test)]

@@ -77,7 +77,10 @@ function clipOutput(text: string): string {
 export async function startSidecar(opts: {
   token: string;
   parentPid: number;
-  /** One sidecar = one workspace; a daemon may start with none. */
+  /**
+   * Workspace to mount. Omitted for a daemon: it boots its own permanent
+   * default workspace instead of inheriting the process cwd.
+   */
   workspace?: string;
   timeoutMs?: number;
   /**
@@ -96,7 +99,7 @@ export async function startSidecar(opts: {
   const productRoot = sidecarRoot();
   const bin = litecodeBinary(productRoot);
   const args: string[] = [];
-  // No workspace in daemon mode: never pass --workspace.
+  // No workspace in daemon mode: the daemon creates and mounts its default one.
   if (workspace) args.push("--workspace", workspace);
   args.push(
     "serve",
@@ -124,7 +127,7 @@ export async function startSidecar(opts: {
   }
 
   const child = spawn(bin, args, {
-    // Process cwd must equal workspace (same contract as Rust serve boot chdir).
+    // A non-daemon sidecar owns its workspace folder; a daemon never chdirs.
     cwd: workspace || process.cwd(),
     env,
     stdio: ["ignore", "pipe", "pipe"],

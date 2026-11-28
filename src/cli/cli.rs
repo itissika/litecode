@@ -236,12 +236,9 @@ fn setup_logging(
         .with_level(true)
         .with_writer(std::io::stderr);
 
-    let broadcast_layer = crate::telemetry::log_broadcast_layer();
-
     tracing_subscriber::registry()
         .with(env_filter)
         .with(console_layer)
-        .with(broadcast_layer)
         .with(file_layer)
         .init();
 
@@ -1210,7 +1207,8 @@ pub fn run() -> anyhow::Result<()> {
             daemon: *daemon,
             state_dir: state_dir.clone(),
         };
-        // Multi-workspace base: only an explicit --workspace mounts at boot.
+        // Multi-workspace base: the daemon mounts its permanent default
+        // workspace first; `--workspace` only names the one it replaces.
         if *daemon {
             return crate::serve::run::run_daemon(
                 cli.agent.clone(),

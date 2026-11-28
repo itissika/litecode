@@ -274,6 +274,7 @@ mod workspace_envelope_tests {
             sort_index: 0,
             mounted: true,
             active_turns: false,
+            is_default: false,
         }
     }
 
@@ -855,6 +856,8 @@ pub fn settings_changed(
     )
 }
 
+/// Daemon-tree RSS aggregate (daemon + shared embed worker + every mounted
+/// workspace): one unscoped frame per connection.
 pub fn server_stats(sample: crate::telemetry::MemorySample) -> serde_json::Value {
     notification(
         "server/stats",
@@ -866,10 +869,6 @@ pub fn server_stats(sample: crate::telemetry::MemorySample) -> serde_json::Value
             "ts_ms": chrono::Utc::now().timestamp_millis(),
         }),
     )
-}
-
-pub fn log_line(line: super::protocol::LogLine) -> serde_json::Value {
-    notification("log/line", serde_json::to_value(line).unwrap_or_default())
 }
 
 pub fn terminal_data(id: &str, data: &str) -> serde_json::Value {

@@ -149,7 +149,12 @@ async fn ws_rejection(addr: std::net::SocketAddr, query: &str) -> (u16, Value) {
 }
 
 async fn ws_connect(addr: std::net::SocketAddr, workspace_id: &str) -> Ws {
-    let url = ws_url(addr, &format!("?workspace_id={workspace_id}"));
+    let query = if workspace_id.is_empty() {
+        String::new()
+    } else {
+        format!("?workspace_id={workspace_id}")
+    };
+    let url = ws_url(addr, &query);
     let (socket, response) = tokio_tungstenite::connect_async(url.as_str())
         .await
         .unwrap_or_else(|error| panic!("ws connect {workspace_id}: {error}"));
@@ -303,13 +308,16 @@ fn make_workspace(dir: &Path, name: &str) -> (PathBuf, String) {
     (root, workspace_id)
 }
 
-/// A real daemon (`daemon_mode = true`) behind a real axum listener.
+/// A real daemon (`daemon_mode = true`) behind a real axum listener, booted the
+/// way `run_daemon` does: a permanent default workspace mounts first.
 struct Env {
     _dir: TempDir,
     daemon: DaemonState,
     turn_guards: Arc<TurnGuardRegistry>,
     api: Api,
     addr: std::net::SocketAddr,
+    root_default: PathBuf,
+    default_id: String,
     root_a: PathBuf,
     root_b: PathBuf,
     root_c: PathBuf,
@@ -327,7 +335,7 @@ impl Env {
         let mut writer =
             SettingsWriter::with_registry(db_path.clone(), Arc::clone(&turn_guards));
         writer.set_engine_manager(Arc::clone(&engine_manager));
-        let daemon = DaemonState::new(
+        let mut daemon = DaemonState::new(
             engine_manager,
             Arc::new(writer),
             Arc::clone(&turn_guards),
@@ -336,6 +344,13 @@ impl Env {
             None,
             true,
         );
+
+        // ① the permanent default workspace, exactly like `run_daemon`.
+        let (root_default, default_id) = make_workspace(dir.path(), "ws_default");
+        daemon
+            .mount_workspace(root_default.clone(), None)
+            .unwrap_or_else(|error| panic!("mount default: {error:#}"));
+        daemon.default_workspace_id = Some(default_id.clone());
 
         let web_dist = dir.path().join("web-dist");
         std::fs::create_dir_all(&web_dist).expect("web dist");
@@ -371,6 +386,8 @@ impl Env {
             turn_guards,
             api,
             addr,
+            root_default,
+            default_id,
             root_a,
             root_b,
             root_c,
@@ -492,14 +509,21 @@ async fn daemon_http_workspace_routing_and_isolation() {
     assert!(health_ids.contains(&id_a.as_str()));
     assert!(health_ids.contains(&id_b.as_str()));
 
-    // The registry lists both, both live.
+    // The registry lists the permanent default plus both mounts.
     let listed = env.api.get("/api/workspaces").await;
     assert_eq!(listed.status, 200);
     let rows = listed.body["workspaces"].as_array().expect("workspaces").clone();
-    assert_eq!(rows.len(), 2, "two workspaces registered: {listed:?}");
+    assert_eq!(rows.len(), 3, "default + A + B registered: {listed:?}");
     assert!(rows.iter().all(|row| row["mounted"] == json!(true)));
+    assert_eq!(rows[0]["workspace_id"], json!(env.default_id));
+    assert_eq!(rows[0]["is_default"], json!(true), "default leads: {listed:?}");
+    assert_eq!(
+        rows.iter().filter(|row| row["is_default"] == json!(true)).count(),
+        1,
+        "exactly one default row: {listed:?}"
+    );
 
-    // Reorder persists in the registry, not just in the reply.
+    // Reorder persists and never demotes the default workspace.
     let reordered = env
         .api
         .patch(
@@ -508,10 +532,13 @@ async fn daemon_http_workspace_routing_and_isolation() {
         )
         .await;
     assert_eq!(reordered.status, 200, "{:?}", reordered.body);
-    assert_eq!(reordered.body["workspaces"][0]["workspace_id"], json!(id_b));
+    let order = &reordered.body["workspaces"];
+    assert_eq!(order[0]["workspace_id"], json!(env.default_id));
+    assert_eq!(order[1]["workspace_id"], json!(id_b));
+    assert_eq!(order[2]["workspace_id"], json!(id_a));
     let persisted = env.api.get("/api/workspaces").await;
-    assert_eq!(persisted.body["workspaces"][0]["workspace_id"], json!(id_b));
-    assert_eq!(persisted.body["workspaces"][1]["workspace_id"], json!(id_a));
+    assert_eq!(persisted.body["workspaces"][1]["workspace_id"], json!(id_b));
+    assert_eq!(persisted.body["workspaces"][2]["workspace_id"], json!(id_a));
 
     env.write(&env.root_a, "only_a.txt", "marker-a");
     env.write(&env.root_b, "only_b.txt", "marker-b");
@@ -568,10 +595,37 @@ async fn daemon_http_workspace_routing_and_isolation() {
     assert_eq!(via_header.status, 200, "{:?}", via_header.body);
     assert_eq!(via_header.workspace_tag.as_deref(), Some(id_a.as_str()));
 
-    // A daemon never guesses a default.
-    let no_header = env.api.get("/api/workspace/file?path=only_a.txt").await;
-    assert_eq!(no_header.status, 400, "{:?}", no_header.body);
-    assert_eq!(no_header.error(), "missing_workspace_id");
+    // No header, no workspace_id: the request resolves to the default mount.
+    env.write(&env.root_default, "only_default.txt", "marker-default");
+    let no_header = env.api.get("/api/workspace/file?path=only_default.txt").await;
+    assert_eq!(no_header.status, 200, "{:?}", no_header.body);
+    assert_eq!(
+        no_header.workspace_tag.as_deref(),
+        Some(env.default_id.as_str()),
+        "an unnamed request binds to the permanent default workspace"
+    );
+    assert_eq!(no_header.body["data"]["content"], json!("marker-default"));
+
+    // Global settings are daemon-owned; workspace settings need the id prefix.
+    let global_settings = env.api.get("/api/settings").await;
+    assert_eq!(global_settings.status, 200, "{:?}", global_settings.body);
+    assert!(
+        global_settings.workspace_tag.is_none(),
+        "a bare /api/settings call must not reach any instance: {:?}",
+        global_settings.body
+    );
+    let ws_engines = env
+        .api
+        .get(&format!("/api/workspaces/{id_a}/settings/engines"))
+        .await;
+    assert_eq!(ws_engines.status, 200, "{:?}", ws_engines.body);
+    assert_eq!(ws_engines.workspace_tag.as_deref(), Some(id_a.as_str()));
+    let bare_engines = env.api.get("/api/settings/engines").await;
+    assert_eq!(
+        bare_engines.status, 404,
+        "workspace-only settings must not answer on the daemon surface: {:?}",
+        bare_engines.body
+    );
 
     let unknown_id = env.api.get_as("/api/workspace/tree", "no-such-workspace").await;
     assert_eq!(unknown_id.status, 404, "{:?}", unknown_id.body);
@@ -601,7 +655,8 @@ async fn daemon_dual_domain_turn_guard_isolation() {
         !Arc::ptr_eq(&guard_a, &state_b.turn_guard),
         "each workspace owns its own guard"
     );
-    assert_eq!(env.turn_guards.active_workspaces(), 2);
+    // One guard per mounted workspace: default, A and B.
+    assert_eq!(env.turn_guards.active_workspaces(), 3);
 
     guard_a.begin_turn();
 
@@ -624,15 +679,25 @@ async fn daemon_dual_domain_turn_guard_isolation() {
         allowed_b.body
     );
 
-    // ...and the global domain is never gated by a workspace turn.
+    // ...and the global domain is never gated by a workspace turn: it is
+    // daemon-owned, so it has no workspace prefix to dispatch into.
     let global_log = env
         .api
-        .put(&format!("/api/workspaces/{id_a}/settings/log"), json!({ "level": "info" }))
+        .put("/api/settings/log", json!({ "level": "info" }))
         .await;
     assert!(
         global_log.status < 300,
         "the global domain must ignore a workspace turn: {:?}",
         global_log.body
+    );
+    let prefixed_log = env
+        .api
+        .put(&format!("/api/workspaces/{id_a}/settings/log"), json!({ "level": "info" }))
+        .await;
+    assert_eq!(
+        prefixed_log.status, 404,
+        "install-wide settings are never workspace-scoped: {:?}",
+        prefixed_log.body
     );
 
     guard_a.end_turn();
@@ -675,7 +740,7 @@ async fn daemon_readonly_usage_fanout_mounted_and_cold() {
     assert_eq!(one_c.body["workspace_id"], json!(id_c));
     assert_eq!(one_c.body["mounted"], json!(false));
 
-    // Fanout covers A, B and cold C in one pass.
+    // Fanout covers the default, A, B and cold C in one pass.
     let all = env.api.get("/api/workspaces/usage").await;
     assert_eq!(all.status, 200, "{:?}", all.body);
     assert_eq!(all.body["errors"].as_array().map(Vec::len), Some(0), "{:?}", all.body);
@@ -685,10 +750,15 @@ async fn daemon_readonly_usage_fanout_mounted_and_cold() {
         .filter_map(|entry| entry["workspace_id"].as_str())
         .collect();
     ids.sort_unstable();
-    let mut expected = vec![id_a.as_str(), id_b.as_str(), id_c.as_str()];
+    let mut expected = vec![
+        env.default_id.as_str(),
+        id_a.as_str(),
+        id_b.as_str(),
+        id_c.as_str(),
+    ];
     expected.sort_unstable();
     assert_eq!(ids, expected, "fanout must cover every registered workspace");
-    assert_eq!(all.body["totals"]["workspaces"], json!(3));
+    assert_eq!(all.body["totals"]["workspaces"], json!(4));
 
     // A's single-workspace reply is exactly the fanout's A slice: no bleed.
     let slice_a = per_workspace
@@ -718,10 +788,25 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
     let id_b = env.mount(&env.root_b).await;
     env.write(&env.root_a, "only_a.txt", "marker-a");
 
-    // A daemon never guesses: unnamed and unknown connections are hard rejects.
-    let (status, body) = ws_rejection(env.addr, "").await;
-    assert_eq!(status, 400, "unnamed WS: {body}");
-    assert_eq!(body["error"], json!("missing_workspace_id"));
+    // An unnamed socket binds to the permanent default workspace.
+    let mut ws_default = ws_connect(env.addr, "").await;
+    let default_hello = until_method(&mut ws_default, "server/hello").await;
+    assert_eq!(
+        default_hello["params"]["workspace_id"],
+        json!(env.default_id),
+        "an unnamed WS binds to the default workspace: {default_hello}"
+    );
+    let default_stats = until_method(&mut ws_default, "server/stats").await;
+    assert!(
+        default_stats.get("workspace_id").is_none(),
+        "aggregate daemon stats are unscoped: {default_stats}"
+    );
+    assert!(
+        default_stats["params"]["rss_kb"].as_u64().is_some_and(|kb| kb > 0),
+        "one sampler covers the whole daemon tree: {default_stats}"
+    );
+    drop(ws_default);
+    // Only an explicit unknown id is a hard rejection.
     let (status, body) = ws_rejection(env.addr, "?workspace_id=no-such-workspace").await;
     assert_eq!(status, 404, "unknown WS: {body}");
     assert_eq!(body["error"], json!("unknown_workspace"));
@@ -924,12 +1009,12 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
         .get(&format!("/api/workspaces/{id_b}/workspace/file?path=only_b.txt"))
         .await;
     assert_eq!(b_file.status, 200, "B still serves: {:?}", b_file.body);
-    assert_eq!(env.daemon.mounted_count(), 3, "A remounted, B and D remain");
+    assert_eq!(env.daemon.mounted_count(), 4, "default, A, B and D are mounted");
 }
 
-// ── 5. 0-mount daemon boot + background session roster ──────────────────────
+// ── 5. Cold registry boot + background session roster ──────────────────────
 
-/// A `--daemon` base with zero mounts over an existing global DB.
+/// A `--daemon` base whose registry is empty and which has mounted nothing yet.
 async fn zero_mount_daemon(
     db_path: &Path,
     web_dist: &Path,
@@ -968,9 +1053,9 @@ async fn zero_mount_daemon(
     (daemon, api, addr)
 }
 
-/// 0 mounts is a healthy daemon; the rail gets its roster over HTTP.
+/// An empty registry is a healthy daemon; the rail gets its roster over HTTP.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn daemon_zero_mount_boot_and_background_sessions_endpoint() {
+async fn daemon_cold_registry_boot_and_background_sessions_endpoint() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("litecode.db");
     seed_global_db(&db_path);
@@ -980,7 +1065,7 @@ async fn daemon_zero_mount_boot_and_background_sessions_endpoint() {
         .expect("index.html");
     let (root_a, id_a) = make_workspace(dir.path(), "ws_zero");
 
-    // 1. Cold boot: empty mount set, still ready.
+    // 1. Cold boot: empty registry, still ready.
     let (daemon, api, addr) = zero_mount_daemon(&db_path, &web_dist).await;
     let health = api.get("/health").await;
     assert_eq!(health.status, 200, "{:?}", health.body);
@@ -1073,4 +1158,187 @@ async fn daemon_zero_mount_boot_and_background_sessions_endpoint() {
     assert!(restored_sessions.body["sessions"].is_array());
 
     let _ = api2.delete(&format!("/api/workspaces/{id_a}")).await;
+}
+
+// ── 6. Daemon surfaces: permanent default, global engines, aggregated tools ─
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_default_workspace_engine_and_aggregated_tool_surfaces() {
+    use litecode::config::schema::{CustomToolDefinition, ToolSchema};
+    use litecode::config::workspace::{WorkspaceCustomToolsFile, write_workspace_custom_tools};
+
+    let env = Env::start().await;
+    let id_a = env.mount(&env.root_a).await;
+
+    // The permanent default workspace is a mounted registry row with the flag.
+    let listed = env.api.get("/api/workspaces").await;
+    let rows = listed.body["workspaces"].as_array().expect("workspaces");
+    let default_row = rows
+        .iter()
+        .find(|row| row["workspace_id"] == json!(env.default_id))
+        .expect("default row");
+    assert_eq!(default_row["is_default"], json!(true), "{default_row}");
+    assert_eq!(default_row["mounted"], json!(true), "{default_row}");
+    assert_eq!(rows[0]["workspace_id"], json!(env.default_id));
+
+    // It is never unmountable and never removable from the registry.
+    let refused = env
+        .api
+        .delete(&format!("/api/workspaces/{}", env.default_id))
+        .await;
+    assert_eq!(refused.status, 400, "{:?}", refused.body);
+    assert_eq!(refused.error(), "cannot_unmount_default_workspace");
+    let refused_remove = env
+        .api
+        .call(
+            Method::DELETE,
+            &format!("/api/workspaces/{}?remove=true", env.default_id),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(refused_remove.status, 400, "{:?}", refused_remove.body);
+    assert_eq!(refused_remove.error(), "cannot_unmount_default_workspace");
+    assert!(
+        env.daemon.get_mounted(&env.default_id).is_some(),
+        "the default workspace survives a refused unmount"
+    );
+
+    // Install-wide engines live on the daemon, not on a workspace.
+    let engines = env.api.get("/api/daemon/engines").await;
+    assert_eq!(engines.status, 200, "{:?}", engines.body);
+    assert_eq!(engines.body["ok"], json!(true));
+    assert!(
+        engines.body["data"]["embed_worker"]["alive"].is_boolean(),
+        "{:?}",
+        engines.body
+    );
+    for engine in ["webfetch", "websearch"] {
+        assert!(
+            engines.body["data"]["shared_engines"][engine].is_object(),
+            "{engine} is a daemon engine: {:?}",
+            engines.body
+        );
+    }
+
+    // A workspace definition reaches the aggregate tagged with its own owner.
+    let mut file = WorkspaceCustomToolsFile::default();
+    file.tools.insert(
+        "ws_probe".into(),
+        CustomToolDefinition {
+            name: "ws_probe".into(),
+            description: "workspace scoped".into(),
+            schema: ToolSchema {
+                schema_type: "object".into(),
+                properties: json!({}),
+                required: Vec::new(),
+            },
+            command: "echo".into(),
+            args: Vec::new(),
+            timeout: 120,
+            rules: Vec::new(),
+            suite: None,
+        },
+    );
+    write_workspace_custom_tools(&env.root_a, &file).expect("workspace custom tool write");
+
+    let tools = env.api.get("/api/settings/available-tools").await;
+    assert_eq!(tools.status, 200, "{:?}", tools.body);
+    let cards = tools.body["tools"].as_array().expect("tools");
+    assert!(
+        cards
+            .iter()
+            .all(|card| card["origin_scope"].is_string()),
+        "every card names its layer: {:?}",
+        tools.body
+    );
+    assert!(
+        cards.iter().any(|card| card["origin_scope"] == json!("core")),
+        "core cards are present once: {:?}",
+        tools.body
+    );
+    let scoped = cards
+        .iter()
+        .find(|card| card["id"] == json!("ws_probe"))
+        .unwrap_or_else(|| panic!("workspace card missing: {:?}", tools.body));
+    assert_eq!(scoped["origin_scope"], json!("workspace"), "{scoped}");
+    assert_eq!(scoped["workspace_id"], json!(id_a), "{scoped}");
+    assert_eq!(scoped["workspace_name"], json!("ws_a"), "{scoped}");
+
+    // Workspace-scoped settings answer under the workspace URL only.
+    let workspace_engines = env
+        .api
+        .get(&format!("/api/workspaces/{id_a}/settings/engines"))
+        .await;
+    assert_eq!(workspace_engines.status, 200, "{:?}", workspace_engines.body);
+    let daemon_engines = env.api.get("/api/settings/engines").await;
+    assert_eq!(daemon_engines.status, 404, "{:?}", daemon_engines.body);
+}
+
+// ── 7. A regular row (like `--workspace <custom>`) never steals the default ─
+
+/// Step ③ of `run_daemon` mounts `--workspace` as an ordinary row: the
+/// permanent default must keep `is_default` and stay un-unmountable, while the
+/// extra folder is normally unmountable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extra_workspace_never_steals_the_permanent_default() {
+    let env = Env::start().await;
+    // Same mount call `run_daemon` makes for an explicit `--workspace`.
+    let id_extra = env.mounted(&env.root_a).workspace_id.clone();
+    assert_ne!(id_extra, env.default_id, "two distinct identities");
+
+    let listed = env.api.get("/api/workspaces").await;
+    let rows = listed.body["workspaces"].as_array().expect("workspaces");
+    assert_eq!(rows.len(), 2, "{listed:?}");
+    let default_row = rows
+        .iter()
+        .find(|row| row["workspace_id"] == json!(env.default_id))
+        .expect("default row");
+    assert_eq!(default_row["is_default"], json!(true), "{default_row}");
+    let extra_row = rows
+        .iter()
+        .find(|row| row["workspace_id"] == json!(id_extra))
+        .expect("extra row");
+    assert_eq!(
+        extra_row["is_default"],
+        json!(false),
+        "an explicit folder is an ordinary row: {extra_row}"
+    );
+    assert_eq!(
+        rows.iter().filter(|row| row["is_default"] == json!(true)).count(),
+        1,
+        "exactly one default row: {listed:?}"
+    );
+    assert_eq!(rows[0]["workspace_id"], json!(env.default_id));
+
+    // The permanent default is refused, in both shapes.
+    let refused = env
+        .api
+        .delete(&format!("/api/workspaces/{}", env.default_id))
+        .await;
+    assert_eq!(refused.status, 400, "{:?}", refused.body);
+    assert_eq!(refused.error(), "cannot_unmount_default_workspace");
+    let refused_remove = env
+        .api
+        .call(
+            Method::DELETE,
+            &format!("/api/workspaces/{}?remove=true", env.default_id),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(refused_remove.status, 400, "{:?}", refused_remove.body);
+    assert!(
+        env.daemon.get_mounted(&env.default_id).is_some(),
+        "the default workspace stays mounted"
+    );
+
+    // The extra folder unmounts normally: the user can close what they opened.
+    let closed = env.api.delete(&format!("/api/workspaces/{id_extra}")).await;
+    assert_eq!(closed.status, 200, "{:?}", closed.body);
+    assert!(env.daemon.get_mounted(&id_extra).is_none(), "extra unmounted");
+    assert!(
+        env.daemon.get_mounted(&env.default_id).is_some(),
+        "the default survives the sibling unmount"
+    );
 }

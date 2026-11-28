@@ -43,6 +43,15 @@ pub fn default_db_path() -> PathBuf {
     }
 }
 
+/// Permanent default workspace: the folder next to the global DB
+/// (`<db parent>/default-workspace`). Production and `--state-dir` agree.
+pub fn default_workspace_dir_for(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("default-workspace")
+}
+
 fn xdg_default_db_path() -> PathBuf {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -270,6 +279,9 @@ pub struct RegisteredWorkspace {
     pub last_opened_at: i64,
     pub pinned: bool,
     pub sort_index: i64,
+    /// The daemon's permanent default workspace. At most one row carries it.
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 /// Registry identity of a root: `\\` → `/`, trailing separators dropped,
@@ -513,9 +525,18 @@ pub mod store {
                 return Ok(Vec::new());
             }
         };
+        // At most one default row survives a hand-edited registry: the first.
+        let mut seen_default = false;
         Ok(rows
             .into_iter()
             .filter(|row| !row.workspace_id.trim().is_empty())
+            .map(|mut row| {
+                if row.is_default && seen_default {
+                    row.is_default = false;
+                }
+                seen_default |= row.is_default;
+                row
+            })
             .collect())
     }
 
@@ -541,6 +562,11 @@ pub mod store {
         let mut rows = load_workspace_registry(conn)?;
         let mut entry = entry;
         entry.workspace_id = workspace_id.clone();
+        if entry.is_default {
+            // The default workspace is always pinned: it cannot be demoted.
+            entry.pinned = true;
+        }
+        let make_default = entry.is_default;
         let existing = rows
             .iter()
             .position(|row| row.workspace_id == workspace_id || super::registry_root_key(&row.root) == root_key);
@@ -553,6 +579,13 @@ pub mod store {
                 }
                 if entry.display_name.trim().is_empty() {
                     entry.display_name = previous_name;
+                }
+                // A plain re-mount of the default folder must not demote it.
+                if !entry.is_default {
+                    entry.is_default = rows[index].is_default;
+                }
+                if entry.is_default {
+                    entry.pinned = true;
                 }
                 // A renamed root wins, but a second id for the same folder is
                 // the same workspace: only one row survives.
@@ -584,6 +617,11 @@ pub mod store {
                 rows.push(entry);
             }
         }
+        if make_default {
+            for row in rows.iter_mut().filter(|row| row.workspace_id != workspace_id) {
+                row.is_default = false;
+            }
+        }
         save_workspace_registry(conn, &rows)?;
         Ok(rows)
     }
@@ -591,6 +629,14 @@ pub mod store {
     /// Registry row only; the folder is never touched.
     pub fn remove_registered_workspace(conn: &Connection, workspace_id: &str) -> Result<bool> {
         let mut rows = load_workspace_registry(conn)?;
+        // The default workspace is permanent: forgetting it would re-open the
+        // workspace-less state this whole model exists to delete.
+        if rows
+            .iter()
+            .any(|row| row.workspace_id == workspace_id && row.is_default)
+        {
+            return Ok(false);
+        }
         let before = rows.len();
         rows.retain(|row| row.workspace_id != workspace_id);
         if rows.len() == before {
@@ -1294,6 +1340,7 @@ mod workspace_registry_tests {
             last_opened_at: 0,
             pinned: false,
             sort_index: 0,
+            is_default: false,
         }
     }
 
@@ -1321,6 +1368,45 @@ mod workspace_registry_tests {
         let tail = rows.iter().find(|row| row.workspace_id == "c").unwrap();
         assert_eq!(tail.sort_index, 1, "new rows land after the existing ones");
         assert_eq!(load_workspace_registry(&db).unwrap(), rows);
+    }
+
+    #[test]
+    fn only_one_row_can_be_the_default_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("litecode.db");
+
+        let mut first = entry("default", "E:\\state\\default-workspace");
+        first.is_default = true;
+        let rows = upsert_registered_workspace(&db, first).unwrap();
+        assert!(rows[0].is_default);
+
+        // A plain re-mount of the same folder never demotes it.
+        let rows = upsert_registered_workspace(&db, entry("default", "E:\\state\\default-workspace"))
+            .unwrap();
+        assert!(rows[0].is_default);
+
+        // Naming a second default moves the flag, it never duplicates it.
+        let mut other = entry("b", "E:\\work\\b");
+        other.is_default = true;
+        let rows = upsert_registered_workspace(&db, other).unwrap();
+        assert_eq!(rows.iter().filter(|row| row.is_default).count(), 1);
+        assert!(!rows.iter().find(|row| row.workspace_id == "default").unwrap().is_default);
+        assert_eq!(
+            load_workspace_registry(&db).unwrap().iter().filter(|row| row.is_default).count(),
+            1,
+            "the flag round-trips through meta"
+        );
+    }
+
+    #[test]
+    fn the_default_workspace_dir_sits_next_to_the_database() {
+        let db = Path::new("E:\\state\\litecode.db");
+        assert_eq!(
+            default_workspace_dir_for(db),
+            PathBuf::from("E:\\state\\default-workspace")
+        );
+        let bare = default_workspace_dir_for(Path::new("litecode.db"));
+        assert!(bare.ends_with("default-workspace"), "{bare:?}");
     }
 
     #[test]
@@ -1356,6 +1442,18 @@ mod workspace_registry_tests {
         assert!(load_workspace_registry(&db).unwrap().is_empty());
         assert!(root.join("keep.txt").is_file(), "the folder must survive");
         assert!(root.join(".litecode").is_dir());
+    }
+
+    #[test]
+    fn the_default_workspace_row_cannot_be_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("litecode.db");
+        let mut row = entry("default", &dir.path().join("default-workspace").to_string_lossy());
+        row.is_default = true;
+        upsert_registered_workspace(&db, row).unwrap();
+
+        assert!(!remove_registered_workspace(&db, "default").unwrap());
+        assert_eq!(load_workspace_registry(&db).unwrap().len(), 1);
     }
 
     #[test]

@@ -1212,3 +1212,48 @@ async fn server_ping_answers_immediately_while_subscribe_is_parked() {
     let (sub, _) = until_reply(&mut ws, 1).await;
     assert!(sub.get("error").is_none(), "subscribe ok: {sub}");
 }
+
+/// Phase 5 §5: every workspace-scoped frame on a socket carries a top-level
+/// `workspace_id` — including the `session/list` fast-path reply — while the
+/// daemon-level `server/stats` aggregate stays unscoped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_workspace_scoped_frame_carries_workspace_id() {
+    let env = env().await;
+    let expected = env.state.workspace_id.clone();
+    let mut ws = connect(&env.url).await;
+
+    let hello = until_method(&mut ws, "server/hello").await;
+    assert_eq!(
+        hello.get("workspace_id").and_then(Value::as_str),
+        Some(expected.as_str()),
+        "handshake frame is workspace-scoped: {hello}"
+    );
+
+    send(&mut ws, 1, "session/list", json!({})).await;
+    let (list, before) = until_reply(&mut ws, 1).await;
+    assert_eq!(
+        list.get("workspace_id").and_then(Value::as_str),
+        Some(expected.as_str()),
+        "fast-path session/list reply is workspace-scoped: {list}"
+    );
+    for frame in before.iter().filter(|frame| {
+        frame.get("method").and_then(Value::as_str) != Some("server/stats")
+    }) {
+        assert!(
+            frame.get("workspace_id").is_some(),
+            "workspace-scoped frame without workspace_id: {frame}"
+        );
+    }
+
+    let stats = tokio::time::timeout(Duration::from_secs(8), until_method(&mut ws, "server/stats"))
+        .await
+        .expect("daemon-level server/stats frame");
+    assert!(
+        stats.get("workspace_id").is_none(),
+        "server/stats aggregates the whole daemon and must stay unscoped: {stats}"
+    );
+    assert!(
+        stats.pointer("/params/ts_ms").and_then(Value::as_i64).is_some(),
+        "server/stats payload: {stats}"
+    );
+}

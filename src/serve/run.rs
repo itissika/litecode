@@ -14,7 +14,7 @@ pub struct ServeOptions {
     pub require_auth: bool,
     pub parent_pid: Option<u32>,
     pub shutdown_on_stdin_eof: bool,
-    /// Multi-workspace base (`--daemon`): no implicit default workspace.
+    /// Multi-workspace base (`--daemon`): mounts its permanent default workspace.
     pub daemon: bool,
     /// Override the directory holding the global DB.
     pub state_dir: Option<std::path::PathBuf>,
@@ -150,8 +150,6 @@ pub fn run(
         let mut daemon =
             crate::serve::DaemonState::from_single_workspace(state, Arc::clone(&turn_guards));
         daemon.daemon_mode = true;
-        // A daemon never guesses a default: every request names its workspace.
-        daemon.default_workspace_id = None;
         tracing::info!(
             instances = daemon.mounted_count(),
             "--daemon: multi-workspace base active"
@@ -162,11 +160,11 @@ pub fn run(
     rt.block_on(router::listen(state, addr, web_dist, shutdown_watch))
 }
 
-/// `--daemon` boot: zero mounts, then the registry, then `--workspace`.
+/// `--daemon` boot: default workspace first, then the registry, then `--workspace`.
 ///
-/// Unlike [`run`] no implicit (cwd) workspace is adopted: `initial_workspace`
-/// is `Some` only when the user passed `--workspace` explicitly. Previously
-/// registered roots are re-mounted best-effort so a restart restores the rail.
+/// The permanent default workspace lives next to the global DB and always mounts
+/// first, so no request ever meets a workspace-less daemon. Previously registered
+/// roots are re-mounted best-effort so a restart restores the rail.
 pub fn run_daemon(
     agent_name: String,
     initial_workspace: Option<std::path::PathBuf>,
@@ -201,7 +199,7 @@ pub fn run_daemon(
     settings_writer.set_engine_manager(Arc::clone(&engine_manager));
     let settings_writer = Arc::new(settings_writer);
 
-    // Zero instances: every mount below is explicit, never guessed.
+    // Zero instances at first: the default workspace below is the floor.
     let mut daemon = crate::serve::DaemonState::new(
         engine_manager,
         settings_writer,
@@ -213,6 +211,11 @@ pub fn run_daemon(
     );
     daemon.default_agent = agent_name;
 
+    // Canonical default workspace: `<state dir>/default-workspace`.
+    let default_dir = crate::config::global_db::default_workspace_dir_for(&global_db_path);
+    std::fs::create_dir_all(&default_dir)
+        .map_err(|e| anyhow::anyhow!("default workspace {}: {e}", default_dir.display()))?;
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -222,7 +225,28 @@ pub fn run_daemon(
     };
 
     rt.block_on(async move {
-        // Restore the last session's workspaces, one row at a time.
+        // ① The default workspace always mounts first; `session_id` belongs to it
+        // unless `--workspace` names another folder.
+        let default_session = if initial_workspace.is_none() {
+            session_id.clone()
+        } else {
+            None
+        };
+        let default_mounted = daemon
+            .mount_workspace(default_dir.clone(), default_session)
+            .map_err(|error| {
+                anyhow::anyhow!("default workspace {}: {error:#}", default_dir.display())
+            })?;
+        let default_id = default_mounted.state.workspace_id.clone();
+        daemon.default_workspace_id = Some(default_id.clone());
+        register_default_workspace(&global_db_path, &default_id, default_mounted.root());
+        tracing::info!(
+            workspace_id = %default_id,
+            root = %default_mounted.root().display(),
+            "--daemon: default workspace mounted"
+        );
+
+        // ② Restore the last session's workspaces, one row at a time.
         let rows = crate::config::global_db::load_workspace_registry(&global_db_path)
             .unwrap_or_default();
         let mut restored = 0usize;
@@ -241,22 +265,50 @@ pub fn run_daemon(
             }
         }
 
-        // An explicit `--workspace` is the user's choice, not a guess.
+        // ③ An explicit `--workspace` is mounted as an ordinary row: the
+        // permanent `<state dir>/default-workspace` from step ① stays the only
+        // default, so this folder remains normally unmountable.
         if let Some(root) = initial_workspace {
             let mounted = daemon.mount_workspace(root.clone(), session_id).map_err(|error| {
                 anyhow::anyhow!("--workspace {}: {error:#}", root.display())
             })?;
-            daemon.default_workspace_id = Some(mounted.state.workspace_id.clone());
+            tracing::info!(
+                workspace_id = %mounted.state.workspace_id,
+                root = %mounted.root().display(),
+                "--daemon: --workspace mounted as a regular row"
+            );
         }
 
         tracing::info!(
             instances = daemon.mounted_count(),
             restored,
+            default_workspace = ?daemon.default_workspace_id,
             "--daemon: multi-workspace base ready"
         );
-        // `listen_daemon` starts upkeep for every mount, empty is fine.
         router::listen_daemon(daemon, addr, web_dist, shutdown_watch).await
     })
+}
+
+/// Mark one registry row as THE default: `Default` name, pinned, and the flag
+/// cleared from every other row.
+fn register_default_workspace(db_path: &std::path::Path, workspace_id: &str, root: &std::path::Path) {
+    let last_opened_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    let row = crate::config::global_db::RegisteredWorkspace {
+        workspace_id: workspace_id.to_string(),
+        root: root.to_string_lossy().to_string(),
+        display_name: "Default".to_string(),
+        last_opened_at,
+        pinned: true,
+        sort_index: 0,
+        is_default: true,
+    };
+    if let Err(error) = crate::config::global_db::upsert_registered_workspace(db_path, row) {
+        // Bookkeeping only: a daemon that works must not die over its registry.
+        tracing::warn!(workspace_id = %workspace_id, error = %error, "default workspace registry upsert failed");
+    }
 }
 
 #[cfg(test)]

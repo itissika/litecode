@@ -12,9 +12,8 @@
 //! ```
 //!
 //! or the same spec as the log level in Settings (applies live, unless
-//! `LITECODE_LOG` is set). Lines go to the serve process stderr and the Web
-//! log panel. The JSON file sink (`litecode.log`) stays at info and does not
-//! carry them.
+//! `LITECODE_LOG` is set). Lines go to the serve process stderr. The JSON file
+//! sink (`litecode.log`) stays at info and does not carry them.
 //!
 //! Every line reads `latency seg=<name> ms=<f64>`, plus `step=` for per-step
 //! segments and `parts="a=1.2 b=0.3"` for segments split into sub-stages.

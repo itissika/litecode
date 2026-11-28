@@ -123,6 +123,14 @@ async fn unmount_workspace(
     UrlPath(workspace_id): UrlPath<String>,
     Query(query): Query<UnmountQuery>,
 ) -> Response {
+    // The default workspace is the daemon's floor: it never leaves the registry.
+    if query.remove && daemon.default_workspace_id.as_deref() == Some(workspace_id.as_str()) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "cannot_unmount_default_workspace",
+            "the default workspace can never be removed from the registry",
+        );
+    }
     match daemon.unmount_workspace(&workspace_id, query.remove).await {
         Ok(true) => Json(json!({
             "ok": true,
@@ -136,6 +144,9 @@ async fn unmount_workspace(
             "unknown_workspace",
             format!("workspace {workspace_id} is not mounted"),
         ),
+        Err(error) if error.to_string().contains("cannot_unmount_default_workspace") => {
+            fail(StatusCode::BAD_REQUEST, "cannot_unmount_default_workspace", error)
+        }
         Err(error) if error.to_string().contains("turn_in_progress") => {
             fail(StatusCode::CONFLICT, "turn_in_progress", error)
         }

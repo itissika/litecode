@@ -217,6 +217,16 @@ impl EngineManager {
         }
     }
 
+    /// Read-only pid probe: never creates the broker (the 2s RSS sampler calls
+    /// this on every tick).
+    pub fn embed_worker_pid(&self) -> Option<u32> {
+        let slot = self
+            .embed_broker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.as_ref().and_then(|broker| broker.worker_pid())
+    }
+
     /// Settings changed (or CLI startup): rebuild now. The old client is
     /// dropped and a new one is built with the current settings, on the
     /// blocking pool when a runtime exists, inline otherwise.
@@ -475,6 +485,23 @@ mod tests {
             "configure still runs"
         );
         assert_eq!(mgr.builds.load(Ordering::SeqCst), 2, "1 + webfetch rebuild");
+    }
+
+    #[test]
+    fn embed_worker_pid_never_creates_the_broker() {
+        let mgr = EngineManager::new();
+        assert!(mgr.embed_worker_pid().is_none(), "no broker yet, no pid");
+        assert!(
+            mgr.embed_broker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none(),
+            "the RSS sampler's pid probe must stay read-only"
+        );
+        // The creating accessor still works and is what wires the worker.
+        assert!(mgr.embed_broker().is_some());
+        assert!(mgr.embed_worker_pid().is_none(), "lazy worker: no pid until used");
+        mgr.stop_all();
     }
 
     /// B12: a panic while holding the states lock must not poison every later call.

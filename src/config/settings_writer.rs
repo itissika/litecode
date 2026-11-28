@@ -334,16 +334,41 @@ impl SettingsWriter {
         }
     }
 
-    pub fn reconcile_engines(&self, workspace: &super::resolved::WorkspaceState) -> Result<()> {
-        let Some(engine_manager) = &self.engine_manager else {
-            return Ok(());
-        };
-        let settings = self.load()?;
-        let catalog = self.catalog()?;
-        let workspace = workspace::workspace_with_disk_readiness(workspace);
-        let resolved = ConfigManager::resolve(settings, workspace, catalog);
-        engine_manager.reconcile(&resolved);
-        Ok(())
+    /// Every runtime still alive in this process (dead weak entries pruned).
+    fn live_runtimes(&self) -> Vec<Arc<RwLock<crate::runtime::RuntimeHandle>>> {
+        let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = Vec::with_capacity(runtimes.len());
+        runtimes.retain(|_, weak| match weak.upgrade() {
+            Some(runtime) => {
+                live.push(runtime);
+                true
+            }
+            None => false,
+        });
+        live
+    }
+
+    /// Global commit fan-out: one global write lands on **every** mounted
+    /// workspace, because a global doc is not owned by any single root.
+    /// Workspace docs are ignored here (their own runtime answers them).
+    pub fn reload_all_global(&self, docs: &[DocId]) {
+        let plan = DocId::apply_plan(docs);
+        let log_dirty = docs.contains(&DocId::Log);
+        if !plan.reload_global && !log_dirty {
+            return;
+        }
+        let engine_manager = self.engine_manager.as_ref().map(Arc::clone);
+        for runtime in self.live_runtimes() {
+            let mut runtime = runtime.write().unwrap_or_else(|e| e.into_inner());
+            if let Err(error) = runtime.apply_global(docs) {
+                tracing::warn!(%error, "global settings write: runtime apply failed");
+            }
+            // Shared web engines follow global settings only; workspace engines
+            // reconcile from their own commit.
+            if let Some(engine_manager) = &engine_manager {
+                engine_manager.defer_reconcile(&runtime.resolved);
+            }
+        }
     }
 
     pub fn global_revision_handle(&self) -> Arc<AtomicU64> {

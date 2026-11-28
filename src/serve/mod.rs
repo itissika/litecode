@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod daemon;
+pub mod engines_api;
 pub mod media;
 pub mod router;
 pub mod run;
