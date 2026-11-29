@@ -12,11 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentProfile } from "../api/settings";
 import type { SessionInfo } from "../api/types";
 import { uploadMedia } from "../api/media";
-import { useBotStore } from "../stores/botStore";
+import { EMPTY_BOT_BUCKET, useBotStore } from "../stores/botStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { useConnectionStore } from "../stores/connectionStore";
 import { appendComposerText } from "../stores/composerDraft";
 import { useMessageStore } from "../stores/messageStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { EMPTY_SESSION_BUCKET, useSessionStore } from "../stores/sessionStore";
 import { useToastStore } from "../stores/toastStore";
 import { EMPTY_SLICE, useTurnStore } from "../stores/turnStore";
 import {
@@ -67,9 +68,12 @@ const botProfile: AgentProfile = {
 
 function seedSessionRow(patch: Partial<SessionInfo> = {}) {
   useSessionStore.setState({
-    sessions: [
-      {
-        id: "session-1",
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: {
+        ...EMPTY_SESSION_BUCKET,
+        sessions: [
+          {
+            id: "session-1",
         project: "",
         updated_at: 0,
         preview: "",
@@ -78,9 +82,11 @@ function seedSessionRow(patch: Partial<SessionInfo> = {}) {
         agent_id: "bot_b1",
         api_model_id: "model-1",
         ...patch,
+          },
+        ],
       },
-    ],
-  } as never);
+    },
+  });
 }
 
 function seedSession(sessionId: string) {
@@ -119,7 +125,7 @@ beforeEach(() => {
   useTurnStore.setState({ byId: new Map() });
   useMessageStore.setState({ bySession: new Map() });
   useToastStore.setState({ toasts: [] });
-  useBotStore.setState({ bots: [], botsLoading: false, botsError: null });
+  useBotStore.setState({ byWorkspace: {} });
   useConnectionStore.setState({
     state: "connected",
     sendRpc: vi.fn(async () => ({ started: true })),
@@ -140,11 +146,11 @@ afterEach(() => {
   useToastStore.setState({ toasts: [] });
   useSessionStore.setState({
     byId: new Map(),
-    sessions: [],
+    byWorkspace: {},
     primaryAgents: [],
     availableModels: [],
   } as never);
-  useBotStore.setState({ bots: [], botsLoading: false, botsError: null });
+  useBotStore.setState({ byWorkspace: {} });
 });
 
 describe("AgentChatInput silent send", () => {
@@ -435,7 +441,7 @@ describe("AgentPicker bots", () => {
       byId,
       primaryAgents: [{ id: "default", description: "" }],
     } as never);
-    useBotStore.setState({ bots: [researcher] });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [researcher] } } });
 
     render(<AgentChatInput sessionId="session-1" />);
 
@@ -453,7 +459,7 @@ describe("AgentPicker bots", () => {
 
   it("treats session.bot null as no bot even when the directory has a stale record", () => {
     seedSessionRow({ bot: null });
-    useBotStore.setState({ bots: [researcher] });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [researcher] } } });
 
     render(<AgentChatInput sessionId="session-1" />);
     expect(screen.queryByRole("button", { name: "Researcher" })).toBeNull();
@@ -461,7 +467,7 @@ describe("AgentPicker bots", () => {
 
   it("labels from session.bot, not the stale directory name", () => {
     seedSessionRow({ bot: { id: "b1", name: "Session identity" } });
-    useBotStore.setState({ bots: [researcher] });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [researcher] } } });
 
     render(<AgentChatInput sessionId="session-1" />);
     expect(

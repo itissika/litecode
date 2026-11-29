@@ -4,10 +4,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { knowledgeFixture, knowledgeFolderFixture } from "../../test/fixtures/knowledge";
 import { useEditorStore } from "../../stores/editorStore";
 import { knowledgeSnapshot, useKnowledgeStore } from "../../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  getKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+
+function setKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  const cur = getKnowledgeBucket(useKnowledgeStore.getState());
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      ...useKnowledgeStore.getState().byWorkspace,
+      [FALLBACK_WORKSPACE_BUCKET]: { ...cur, ...patch },
+    },
+  });
+}
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { KnowledgeMarkdown } from "./KnowledgeMarkdown";
 
 beforeEach(() => {
-  useKnowledgeStore.setState({
+  resetKnowledgeBucket({
     ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
     expanded: new Set(),
     graphExpanded: new Set(),
@@ -33,12 +59,12 @@ describe("KnowledgeMarkdown", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "seq" }));
-    expect(useKnowledgeStore.getState().focusedId).toBe("seq");
-    expect(useKnowledgeStore.getState().expanded.has("seq")).toBe(false);
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("seq");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).expanded.has("seq")).toBe(false);
   });
 
   it("marks a dangling knowledge citation and does not focus", () => {
-    useKnowledgeStore.setState({
+    setKnowledgeBucket({
       ready: true,
       refsByNode: new Map([
         [
@@ -75,7 +101,7 @@ describe("KnowledgeMarkdown", () => {
     expect(
       screen.getByText("not-a-node").closest(".knowledge-token")?.classList.contains("is-invalid"),
     ).toBe(true);
-    expect(useKnowledgeStore.getState().focusedId).toBeNull();
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBeNull();
   });
 
   it("does not turn a citation inside a code block into a chip", () => {

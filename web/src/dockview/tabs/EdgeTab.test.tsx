@@ -4,6 +4,21 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { KnowledgeIssue } from "../../lib/knowledge/types";
 import { useKnowledgeStore } from "../../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { EdgeTab } from "./EdgeTab";
 
 function edgeProps(component: string): IDockviewPanelProps {
@@ -26,7 +41,7 @@ function edgeProps(component: string): IDockviewPanelProps {
 
 afterEach(() => {
   cleanup();
-  useKnowledgeStore.setState({ issues: [], load: async () => {} });
+  resetKnowledgeBucket({ issues: [] }, { load: async () => {} });
 });
 
 describe("EdgeTab knowledge badge", () => {
@@ -45,7 +60,7 @@ describe("EdgeTab knowledge badge", () => {
         message: "inactive",
       },
     ];
-    useKnowledgeStore.setState({ issues, load: async () => {} });
+    resetKnowledgeBucket({ issues }, { load: async () => {} });
     render(<EdgeTab {...edgeProps("knowledge")} />);
     const badge = screen.getByLabelText("1 nodes have validation errors");
     expect(badge.textContent).toBe("1");
@@ -53,17 +68,19 @@ describe("EdgeTab knowledge badge", () => {
   });
 
   it("stays off other rail icons", () => {
-    useKnowledgeStore.setState({
-      issues: [
-        {
-          nodeId: "a",
-          severity: "error",
-          code: "missing_file",
-          message: "missing",
-        },
-      ],
-      load: async () => {},
-    });
+    resetKnowledgeBucket(
+      {
+        issues: [
+          {
+            nodeId: "a",
+            severity: "error",
+            code: "missing_file",
+            message: "missing",
+          },
+        ],
+      },
+      { load: async () => {} },
+    );
     render(<EdgeTab {...edgeProps("filetree")} />);
     expect(screen.queryByText("1")).toBeNull();
   });

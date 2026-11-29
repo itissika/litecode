@@ -15,8 +15,9 @@ import type {
   AvailableTool,
 } from "../api/settings";
 import { useBotStore } from "../stores/botStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { useConnectionStore } from "../stores/connectionStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { EMPTY_SESSION_BUCKET, useSessionStore } from "../stores/sessionStore";
 import { botDialogSize, composeBotDraftTools, BotDialog } from "./BotDialog";
 
 vi.mock("../api/settings", async (importOriginal) => {
@@ -138,7 +139,7 @@ function expectCard(toolId: string, state: { enabled: boolean; locked?: boolean 
 }
 
 beforeEach(() => {
-  useBotStore.setState({ bots: [], botsLoading: false, botsError: null });
+  useBotStore.setState({ byWorkspace: {} });
   useSessionStore.setState({
     primaryAgents: [{ id: "default", description: "General" }],
     activePrimary: "default",
@@ -366,8 +367,13 @@ describe("BotDialog edit", () => {
 
   it("stages the model and applies it to the bot session on save", async () => {
     useSessionStore.setState({
-      sessions: [{ id: "s1", model_id: "main/default" }],
-    } as never);
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_SESSION_BUCKET,
+          sessions: [{ id: "s1", model_id: "main/default" } as never],
+        },
+      },
+    });
     const sendRpc = vi.fn(async (method: string) => {
       if (method === "bot/update") return { bot: bot({ name: "Renamed" }) };
       return {};
@@ -437,8 +443,13 @@ describe("BotDialog edit", () => {
 
   it("disables the model picker while the bot is running", async () => {
     useSessionStore.setState({
-      sessions: [{ id: "s1", model_id: "main/default", running: true }],
-    } as never);
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_SESSION_BUCKET,
+          sessions: [{ id: "s1", model_id: "main/default", running: true } as never],
+        },
+      },
+    });
 
     render(<BotDialog mode={{ kind: "edit", bot: bot() }} onClose={vi.fn()} />);
     await screen.findByRole("dialog");
@@ -451,8 +462,13 @@ describe("BotDialog edit", () => {
 
   it("locks the role box and tool grid while busy, but still renames", async () => {
     useSessionStore.setState({
-      sessions: [{ id: "s1", model_id: "main/default", running: true }],
-    } as never);
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_SESSION_BUCKET,
+          sessions: [{ id: "s1", model_id: "main/default", running: true } as never],
+        },
+      },
+    });
     const sendRpc = vi.fn(async (method: string, _params?: unknown) => {
       if (method === "bot/update") return { bot: bot({ name: "Renamed" }) };
       return {};
@@ -492,8 +508,13 @@ describe("BotDialog edit", () => {
 
   it("lets Escape close the model menu without closing the dialog", async () => {
     useSessionStore.setState({
-      sessions: [{ id: "s1", model_id: "main/default" }],
-    } as never);
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_SESSION_BUCKET,
+          sessions: [{ id: "s1", model_id: "main/default" } as never],
+        },
+      },
+    });
 
     render(<BotDialog mode={{ kind: "edit", bot: bot() }} onClose={vi.fn()} />);
     await screen.findByRole("dialog");

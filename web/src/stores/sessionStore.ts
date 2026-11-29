@@ -158,7 +158,6 @@ interface SessionState {
   project: string;
   pendingSessionOp: OperationKind | null;
   statusMessage: string | null;
-  showSessionList: boolean;
   availableModels: ModelInfo[];
   deletedSessionIds: Record<string, true>;
 }
@@ -209,7 +208,6 @@ interface SessionStore extends SessionState {
   deleteFolder: (id: string, wsId?: string) => void;
   reorderFolders: (ids: string[], wsId?: string) => void;
 
-  setShowSessionList: (open: boolean) => void;
   clearWorkspace: (wsId: string) => void;
 }
 
@@ -686,7 +684,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     project: "",
     pendingSessionOp: null,
     statusMessage: null,
-    showSessionList: false,
     availableModels: [],
     deletedSessionIds: {},
 
@@ -764,7 +761,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       const targetWs = wireWorkspaceId(workspaceId);
       set({
         pendingSessionOp: "new_session",
-        showSessionList: false,
         statusMessage: "Starting new session…",
       });
       sendSessionRpc<{ session_id: string }>("session/new", undefined, targetWs)
@@ -1122,10 +1118,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
           .getState()
           .showToast(i18n.t("session.reorderFolderFailed"), "error");
       });
-    },
-
-    setShowSessionList: (open: boolean) => {
-      set({ showSessionList: open });
     },
 
     clearWorkspace: (wsId) => {

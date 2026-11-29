@@ -3,6 +3,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useEditorStore } from "../../stores/editorStore";
 import { useKnowledgeStore } from "../../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  getKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { MentionText } from "./MentionText";
 
 afterEach(() => {
@@ -12,7 +28,7 @@ afterEach(() => {
 describe("MentionText", () => {
   it("draws node, file, and symbol capsules and leaves the prose to markdown", async () => {
     const seqNode = { id: "seq", key: "seq", path: "arch/seq.md", status: "enabled" };
-    useKnowledgeStore.setState({
+    resetKnowledgeBucket({
       byKey: new Map([["seq", seqNode]]),
       byId: new Map([["seq", seqNode]]),
       byLogicalPath: new Map([["knowledge/arch/seq.md", seqNode]]),
@@ -25,7 +41,7 @@ describe("MentionText", () => {
       "see [seq](knowledge/arch/seq.md) and [a.rs](src/a.rs) then [Store.save](src/a.rs#Store.save)";
     render(<MentionText text={text} />);
     fireEvent.click(await screen.findByRole("button", { name: "seq" }));
-    expect(useKnowledgeStore.getState().focusedId).toBe("seq");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("seq");
     fireEvent.click(screen.getByRole("button", { name: "a.rs : save" }));
     expect(openFile).toHaveBeenCalledWith("src/a.rs");
     expect(openFileAt).not.toHaveBeenCalled();

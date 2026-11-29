@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { DockviewReact } from "dockview-react";
 import type { DockviewTheme } from "dockview";
 
@@ -7,6 +7,7 @@ import { keyboardKeymap } from "../config/keymap";
 import { useDockviewConfig } from "../hooks/useDockviewConfig";
 import { BrowserHeaderAction } from "./BrowserHeaderAction";
 import { WelcomeWatermark } from "../watermark/WelcomeWatermark";
+import { recoverDefaultLayout } from "../workbench/edges";
 import { stopWorkbench } from "../workbench/lifecycle";
 import { onPopoutCountChange } from "../workbench/windows";
 import type { WorkbenchTier } from "../../stores/workbenchTierStore";
@@ -24,16 +25,35 @@ interface HostProps {
 
 /** One workspace's dock. Mounting starts its lifecycle, unmounting stops it. */
 function WorkspaceDockviewHost({ workspaceId, visible, tier, theme }: HostProps) {
-  const { onReady, onWillDrop, getTabContextMenuItems } = useDockviewConfig(workspaceId);
+  const { apiRef, onReady, onWillDrop, getTabContextMenuItems } = useDockviewConfig(workspaceId);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const wasVisibleRef = useRef(visible);
 
   // Tier 2 eviction is the only unmount path: the layout stays on disk.
   useEffect(() => () => stopWorkbench(workspaceId), [workspaceId]);
+
+  useEffect(() => {
+    const becameVisible = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!becameVisible) return;
+    const raf = requestAnimationFrame(() => {
+      const api = apiRef.current;
+      const el = hostRef.current;
+      if (!api || !el) return;
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        api.layout(el.clientWidth, el.clientHeight);
+      }
+      recoverDefaultLayout(api);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [apiRef, visible]);
 
   return (
     <WorkspaceVisibilityProvider visible={visible} workspaceId={workspaceId}>
       {/* Layout-preserving hide: `display: none` measures 0x0 and leaves the
           grid collapsed when the workspace comes back. */}
       <div
+        ref={hostRef}
         className="absolute inset-0"
         data-workspace={workspaceId}
         data-tier={tier}

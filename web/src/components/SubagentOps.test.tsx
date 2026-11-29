@@ -12,10 +12,22 @@ import { childStatusWord, deletedChildIds } from "../lib/subagentUi";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useMessageStore } from "../stores/messageStore";
 import {
+  EMPTY_SESSION_BUCKET,
+  getSessionBucket,
   resetDeleteSessionInFlight,
   resetListSessionsInFlight,
   useSessionStore,
 } from "../stores/sessionStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
+
+function setSessions(sessions: SessionInfo[], extra?: Partial<ReturnType<typeof useSessionStore.getState>>) {
+  useSessionStore.setState({
+    ...(extra ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions },
+    },
+  });
+}
 import { useToastStore } from "../stores/toastStore";
 import { EMPTY_SLICE, useTurnStore } from "../stores/turnStore";
 import { AgentChatInput } from "./AgentChatInput";
@@ -70,24 +82,22 @@ beforeEach(() => {
   useTurnStore.setState({ byId: new Map() });
   useMessageStore.setState({ bySession: new Map() });
   useToastStore.setState({ toasts: [] });
-  useSessionStore.setState({
-    sessions: [
+  setSessions(
+    [
       session(PARENT),
       session(CHILD, { parent_session_id: PARENT, parent_call_id: "call_1" }),
     ],
-    deletedSessionIds: {},
-  } as never);
+    { deletedSessionIds: {} },
+  );
   mockRpc(() => ({}));
 });
 afterEach(() => cleanup());
 
 function setChild(patch: Partial<SessionInfo>) {
-  useSessionStore.setState({
-    sessions: [
-      session(PARENT),
-      session(CHILD, { parent_session_id: PARENT, parent_call_id: "call_1", ...patch }),
-    ],
-  } as never);
+  setSessions([
+    session(PARENT),
+    session(CHILD, { parent_session_id: PARENT, parent_call_id: "call_1", ...patch }),
+  ]);
 }
 
 describe("WP-089 T1 子会话视图", () => {
@@ -130,7 +140,7 @@ describe("WP-089 T2 cancelled:false", () => {
     useSessionStore.getState().stopSubagent(CHILD);
     await waitFor(() => expect(toasts()).toHaveLength(1));
     expect(toasts()[0]).toMatchObject({ message: "No turn is running", variant: "info" });
-    expect(useSessionStore.getState().sessions.find((s) => s.id === CHILD)?.status).toBe("running");
+    expect(getSessionBucket(useSessionStore.getState()).sessions.find((s) => s.id === CHILD)?.status).toBe("running");
   });
   it("cancelled:true 不提示", async () => {
     mockRpc(() => ({ cancelled: true }));
@@ -179,7 +189,7 @@ describe("WP-089 T4 deleted 事件", () => {
       child_session_id: CHILD,
     });
     act(() =>
-      useSessionStore.getState().onSessionLifecycle({
+      useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
         session_id: CHILD,
         event: "deleted",
         turn: null,
@@ -196,7 +206,7 @@ describe("WP-089 T4 deleted 事件", () => {
   });
   it("级联：每个子各一条 deleted 都各自处理", () => {
     for (const id of ["c-a", "c-b"]) {
-      useSessionStore.getState().onSessionLifecycle({
+      useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
         session_id: id,
         event: "deleted",
         turn: null,
@@ -218,7 +228,7 @@ describe("WP-089 T5 重连统一拉一次 session/list", () => {
       sessions: [session(PARENT, { status: "running_with_subagent", running: true })],
     });
     await waitFor(() =>
-      expect(useSessionStore.getState().sessions[0]?.status).toBe("running_with_subagent"),
+      expect(getSessionBucket(useSessionStore.getState()).sessions[0]?.status).toBe("running_with_subagent"),
     );
     useSessionStore.getState().listSessions();
     expect(sendRpc).toHaveBeenCalledTimes(2);
@@ -227,13 +237,13 @@ describe("WP-089 T5 重连统一拉一次 session/list", () => {
 
 describe("WP-089 T6 lifecycle 原始 status", () => {
   const fire = (event: "turn_started" | "turn_finished", status?: SessionInfo["status"]) =>
-    useSessionStore.getState().onSessionLifecycle({
+    useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
       session_id: PARENT,
       event,
       turn: null,
       ...(status ? { status } : {}),
     });
-  const parent = () => useSessionStore.getState().sessions.find((s) => s.id === PARENT)!;
+  const parent = () => getSessionBucket(useSessionStore.getState()).sessions.find((s) => s.id === PARENT)!;
   it("turn_finished 带 running_with_subagent 保持", () => {
     fire("turn_finished", "running_with_subagent");
     expect(parent().status).toBe("running_with_subagent");
@@ -254,41 +264,41 @@ describe("WP-089 T6 lifecycle 原始 status", () => {
 
 describe("WP-089 T7 回归：主会话删除", () => {
   it("在跑不删；idle 删除走 session/delete 并只关 agent 面板", async () => {
-    useSessionStore.setState({ sessions: [session("main", { running: true })] } as never);
+    setSessions([session("main", { running: true })]);
     useSessionStore.getState().deleteSession("main");
     expect(sendRpc).not.toHaveBeenCalled();
-    useSessionStore.setState({ sessions: [session("main")] } as never);
+    setSessions([session("main")]);
     useSessionStore.getState().deleteSession("main");
     expect(sendRpc).toHaveBeenCalledWith("session/delete", { id: "main" });
     // Not optimistic: the row survives until the server confirms.
-    expect(useSessionStore.getState().sessions).toHaveLength(1);
+    expect(getSessionBucket(useSessionStore.getState()).sessions).toHaveLength(1);
     expect(closePanel).not.toHaveBeenCalled();
     await waitFor(() => expect(closePanel).toHaveBeenCalledWith("agent-main"));
-    expect(useSessionStore.getState().sessions).toHaveLength(0);
+    expect(getSessionBucket(useSessionStore.getState()).sessions).toHaveLength(0);
   });
 
   it("删除提交后，晚到的旧 session/list 不会复活该行", async () => {
-    useSessionStore.setState({ sessions: [session("main")] } as never);
+    setSessions([session("main")]);
     useSessionStore.getState().deleteSession("main");
-    await waitFor(() => expect(useSessionStore.getState().sessions).toHaveLength(0));
+    await waitFor(() => expect(getSessionBucket(useSessionStore.getState()).sessions).toHaveLength(0));
 
-    useSessionStore.getState().onSessionList([session("main"), session("other")]);
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["other"]);
+    useSessionStore.getState().onWorkspaceSessionList(FALLBACK_WORKSPACE_BUCKET, [session("main"), session("other")], []);
+    expect(getSessionBucket(useSessionStore.getState()).sessions.map((s) => s.id)).toEqual(["other"]);
   });
 
   it("删除提交后，晚到的 lifecycle 不会 upsert 回来", async () => {
-    useSessionStore.setState({ sessions: [session("main")] } as never);
+    setSessions([session("main")]);
     useSessionStore.getState().deleteSession("main");
     await waitFor(() =>
       expect(useSessionStore.getState().deletedSessionIds.main).toBe(true),
     );
-    useSessionStore.getState().onSessionLifecycle({
+    useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
       session_id: "main",
       event: "preview_updated",
       turn: null,
       preview: "late",
     });
-    expect(useSessionStore.getState().sessions.some((s) => s.id === "main")).toBe(false);
+    expect(getSessionBucket(useSessionStore.getState()).sessions.some((s) => s.id === "main")).toBe(false);
   });
 
   it("同一会话的删除在飞行中不重复发送", async () => {
@@ -301,12 +311,12 @@ describe("WP-089 T7 回归：主会话删除", () => {
       }
       return {};
     });
-    useSessionStore.setState({ sessions: [session("main")] } as never);
+    setSessions([session("main")]);
     useSessionStore.getState().deleteSession("main");
     useSessionStore.getState().deleteSession("main");
     expect(sendRpc).toHaveBeenCalledTimes(1);
     finish({});
-    await waitFor(() => expect(useSessionStore.getState().sessions).toHaveLength(0));
+    await waitFor(() => expect(getSessionBucket(useSessionStore.getState()).sessions).toHaveLength(0));
   });
 });
 
@@ -387,17 +397,17 @@ describe("WP-089 T9 删除被拒提示", () => {
 
 describe("WP-089 T10 status_changed", () => {
   it("只更新 status；缺 status 忽略", () => {
-    const lc = useSessionStore.getState().onSessionLifecycle;
+    const lc = (ev: Parameters<ReturnType<typeof useSessionStore.getState>["onWorkspaceSessionLifecycle"]>[1]) => useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, ev);
     lc({ session_id: PARENT, event: "status_changed", turn: null, status: "running_with_subagent" });
-    let p = useSessionStore.getState().sessions.find((s) => s.id === PARENT)!;
+    let p = getSessionBucket(useSessionStore.getState()).sessions.find((s) => s.id === PARENT)!;
     expect(p.status).toBe("running_with_subagent");
     expect(p.running).toBe(true);
     lc({ session_id: PARENT, event: "status_changed", turn: null, status: "idle" });
-    p = useSessionStore.getState().sessions.find((s) => s.id === PARENT)!;
+    p = getSessionBucket(useSessionStore.getState()).sessions.find((s) => s.id === PARENT)!;
     expect(p.status).toBe("idle");
     expect(p.running).toBe(false);
     lc({ session_id: PARENT, event: "status_changed", turn: null });
-    expect(useSessionStore.getState().sessions.find((s) => s.id === PARENT)!.status).toBe("idle");
+    expect(getSessionBucket(useSessionStore.getState()).sessions.find((s) => s.id === PARENT)!.status).toBe("idle");
   });
 });
 

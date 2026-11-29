@@ -4,21 +4,38 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { knowledgeFixture, knowledgeFolderFixture } from "../../test/fixtures/knowledge";
 import { knowledgeSnapshot, useKnowledgeStore } from "../../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { KnowledgeFlowCard } from "./KnowledgeFlowCard";
 
 beforeEach(() => {
-  useKnowledgeStore.setState({
-    ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
-    expanded: new Set(),
-    graphExpanded: new Set(["session"]),
-    focusedId: null,
-    focusNonce: 0,
-    flashId: null,
-    flashNonce: 0,
-    loading: false,
-    error: null,
-    saveNode: async () => true,
-  });
+  resetKnowledgeBucket(
+    {
+      ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
+      expanded: new Set(),
+      graphExpanded: new Set(["session"]),
+      focusedId: null,
+      focusNonce: 0,
+      flashId: null,
+      flashNonce: 0,
+      loading: false,
+      error: null,
+    },
+    { saveNode: async () => true },
+  );
 });
 
 afterEach(() => {

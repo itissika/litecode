@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { bindDockview } from "../../dockview/workbench/host";
-import { useKnowledgeStore } from "../../stores/knowledgeStore";
+import { createEmptyKnowledgeBucket, getKnowledgeBucket, useKnowledgeStore } from "../../stores/knowledgeStore";
 import { followCitation, openKnowledgeGraphPanel, revealKnowledgeNode } from "./panel";
 import { EMPTY_EDITOR_BUCKET, useEditorStore } from "../../stores/editorStore";
 import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
@@ -91,8 +91,13 @@ describe("openKnowledgeGraphPanel", () => {
 describe("revealKnowledgeNode", () => {
   it("focuses the node and opens the graph", () => {
     useKnowledgeStore.setState({
-      byId: new Map([["seq", { id: "seq" }]]),
-    } as never);
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...createEmptyKnowledgeBucket(),
+          byId: new Map([["seq", { id: "seq" } as never]]),
+        },
+      },
+    });
     const addPanel = vi.fn();
     bindDockview({
       getPanel: vi.fn(() => undefined),
@@ -101,7 +106,7 @@ describe("revealKnowledgeNode", () => {
       groups: [],
     } as never);
     revealKnowledgeNode("seq");
-    expect(useKnowledgeStore.getState().focusedId).toBe("seq");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("seq");
     expect(addPanel).toHaveBeenCalled();
   });
 });
@@ -122,11 +127,16 @@ describe("followCitation", () => {
   it("focuses the card and does not add a panel while the graph is showing", () => {
     const seqNode = { id: "seq", key: "seq", path: "arch/seq.md" };
     useKnowledgeStore.setState({
-      byId: new Map([["seq", seqNode]]),
-      byKey: new Map([["seq", seqNode]]),
-      byLogicalPath: new Map([["knowledge/arch/seq.md", seqNode]]),
-      visibility: "public",
-    } as never);
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...createEmptyKnowledgeBucket(),
+          byId: new Map([["seq", seqNode as never]]),
+          byKey: new Map([["seq", seqNode as never]]),
+          byLogicalPath: new Map([["knowledge/arch/seq.md", seqNode as never]]),
+          visibility: "public",
+        },
+      },
+    });
     const addPanel = vi.fn();
     bindDockview({
       activePanel: { id: "knowledge-graph", api: { component: "knowledgeGraph" } },
@@ -137,7 +147,7 @@ describe("followCitation", () => {
     } as never);
     followCitation({ path: "knowledge/arch/seq.md" });
     expect(addPanel).not.toHaveBeenCalled();
-    expect(useKnowledgeStore.getState().focusedId).toBe("seq");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("seq");
   });
 
   it("asks the editor to open a workspace file", () => {

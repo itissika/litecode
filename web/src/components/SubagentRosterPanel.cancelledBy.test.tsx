@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../api/types";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useMessageStore } from "../stores/messageStore";
-import { resetListSessionsInFlight, useSessionStore } from "../stores/sessionStore";
+import { EMPTY_SESSION_BUCKET, resetListSessionsInFlight, useSessionStore } from "../stores/sessionStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { useTurnStore } from "../stores/turnStore";
 import { SessionStatusLine } from "./SessionStatusLine";
 import { SubagentRosterPanel } from "./SubagentRosterPanel";
@@ -40,12 +41,12 @@ function child(patch: Partial<SessionInfo> = {}): SessionInfo {
 const parent: SessionInfo = { ...child(), id: PARENT, parent_session_id: null, parent_call_id: null };
 
 function seed(patch: Partial<SessionInfo>) {
-  useSessionStore.setState({ sessions: [parent, child(patch)], deletedSessionIds: {} } as never);
+  useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [parent, child(patch)] } }, deletedSessionIds: {} });
 }
 const mark = () => screen.queryByTestId("subagent-roster-cancelled-by-user");
 const finished = () => screen.getByTestId("subagent-roster-finished").textContent;
 const lc = (p: Record<string, unknown>) =>
-  act(() => useSessionStore.getState().onSessionLifecycle({ session_id: CHILD, turn: null, ...p } as never));
+  act(() => useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, { session_id: CHILD, turn: null, ...p } as never));
 
 let sendRpc: ReturnType<typeof vi.fn>;
 beforeEach(() => {
@@ -99,7 +100,7 @@ describe("WP-097 Workers 名单 cancelled · by you", () => {
       sessions: [parent, child({ last_turn_reason: "cancelled", last_turn_cancelled_by: "user" })],
     }));
     useConnectionStore.setState({ sendRpc } as never);
-    useSessionStore.setState({ sessions: [parent], deletedSessionIds: {} } as never);
+    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [parent] } }, deletedSessionIds: {} });
     render(<SubagentRosterPanel sessionId={PARENT} />);
     await act(async () => {
       useSessionStore.getState().listSessions();

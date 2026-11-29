@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useConnectionStore } from "../stores/connectionStore";
 import { openSubagentPanel } from "../lib/sessionPanelNav";
 import { useMessageStore } from "../stores/messageStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { EMPTY_SESSION_BUCKET, useSessionStore } from "../stores/sessionStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { useTurnStore } from "../stores/turnStore";
 import { SubagentRosterPanel } from "./SubagentRosterPanel";
 
@@ -25,20 +26,25 @@ const CHILD = "child-a";
 
 function seedSession(agentId: string, preview: string, running = false): void {
   useSessionStore.setState({
-    sessions: [
-      {
-        id: CHILD,
-        project: "/p",
-        updated_at: 0,
-        preview,
-        running,
-        turn: null,
-        agent_id: agentId,
-        api_model_id: "m",
-        parent_session_id: PARENT,
-        parent_call_id: "call_a",
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: {
+        ...EMPTY_SESSION_BUCKET,
+        sessions: [
+          {
+            id: CHILD,
+            project: "/p",
+            updated_at: 0,
+            preview,
+            running,
+            turn: null,
+            agent_id: agentId,
+            api_model_id: "m",
+            parent_session_id: PARENT,
+            parent_call_id: "call_a",
+          },
+        ],
       },
-    ],
+    },
   });
 }
 
@@ -52,21 +58,26 @@ function seedListSession(patch: {
   last_turn_reason?: string;
 }): void {
   useSessionStore.setState({
-    sessions: [
-      {
-        id: CHILD,
-        project: "/p",
-        updated_at: 0,
-        running: false,
-        turn: null,
-        agent_id: "researcher",
-        api_model_id: "m",
-        parent_session_id: PARENT,
-        parent_call_id: "call_a",
-        ...patch,
-        preview: patch.preview ?? "user prompt",
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: {
+        ...EMPTY_SESSION_BUCKET,
+        sessions: [
+          {
+            id: CHILD,
+            project: "/p",
+            updated_at: 0,
+            running: false,
+            turn: null,
+            agent_id: "researcher",
+            api_model_id: "m",
+            parent_session_id: PARENT,
+            parent_call_id: "call_a",
+            ...patch,
+            preview: patch.preview ?? "user prompt",
+          },
+        ],
       },
-    ],
+    },
     byId: new Map(),
   });
 }
@@ -91,7 +102,7 @@ afterEach(() => {
   useMessageStore.getState().reset(PARENT);
   useMessageStore.getState().reset(CHILD);
   useTurnStore.getState().resetTurn(CHILD);
-  useSessionStore.setState({ sessions: [], byId: new Map() });
+  useSessionStore.setState({ byWorkspace: {}, byId: new Map() });
   openSubagentPanelMock.mockClear();
   vi.restoreAllMocks();
 });
@@ -216,16 +227,12 @@ describe("SubagentRosterPanel — card header", () => {
       parent_session_id: PARENT,
       parent_call_id: `call_${id.at(-1)}`,
     });
-    useSessionStore.setState({
-      sessions: [session(CHILD, "alpha", 2), session("child-b", "beta", 1)],
-    });
+    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [session(CHILD, "alpha", 2), session("child-b", "beta", 1)] } } });
 
     const roster = renderPanel();
     const headers = () => within(roster).getAllByRole("button", { name: /^Subagent / });
 
-    useSessionStore.setState({
-      sessions: [session("child-b", "beta", 3), session(CHILD, "alpha", 2)],
-    });
+    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [session("child-b", "beta", 3), session(CHILD, "alpha", 2)] } } });
 
     expect(
       headers().map((header) => header.getAttribute("aria-label")),
@@ -281,7 +288,7 @@ describe("SubagentRosterPanel — row navigation", () => {
       within(roster).getByRole("button", { name: "Subagent researcher" }),
     );
 
-    expect(openSubagentPanelMock).toHaveBeenCalledWith(CHILD);
+    expect(openSubagentPanelMock).toHaveBeenCalledWith(CHILD, undefined, undefined);
     // Still no embedded transcript after the click.
     expect(screen.queryByTestId("message-list")).toBeNull();
   });

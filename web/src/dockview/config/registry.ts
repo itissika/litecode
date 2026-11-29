@@ -9,7 +9,6 @@ import { GitPanelHost as GitPanel } from "../panels/GitPanel";
 import { AgentPanel } from "../panels/AgentPanel";
 import { SubagentReadOnlyPanel } from "../panels/SubagentReadOnlyPanel";
 import { AboutPanel } from "../panels/AboutPanel";
-import { SessionListPanel } from "../panels/SessionListPanel";
 import { TerminalPanel } from "../panels/TerminalPanel";
 import { KnowledgePanel } from "../panels/KnowledgePanel";
 import { KnowledgeGraphPanel } from "../panels/KnowledgeGraphPanel";
@@ -37,7 +36,6 @@ export const panelComponents: Record<
   agent: AgentPanel,
   subagent: SubagentReadOnlyPanel,
   about: AboutPanel, // registered; not in the default layout, kept for a future standalone panel
-  sessions: SessionListPanel, // persistent Sessions panel on the right
   terminal: TerminalPanel,
   knowledge: KnowledgePanel,
   knowledgeGraph: KnowledgeGraphPanel,

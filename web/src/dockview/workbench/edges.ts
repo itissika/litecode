@@ -1,7 +1,7 @@
 import type { DockviewApi } from "dockview-react";
 
 import { appsAvailable } from "../../lib/appsAvailability";
-import { dockview } from "./host";
+import { activeDockviewWorkspace, dockview, workspaceIdOfApi } from "./host";
 import { edgeKinds, kindForComponent, type EdgeRail } from "./kinds";
 
 const EDGE_OPTS: Record<
@@ -80,7 +80,9 @@ function hasRequiredRails(api: DockviewApi): boolean {
 
 /** Only the active workspace may lose its layout; a kept-alive one is repaired in place. */
 function mayClear(api: DockviewApi): boolean {
-  return dockview() === api;
+  const owner = workspaceIdOfApi(api);
+  if (owner !== null) return owner === activeDockviewWorkspace();
+  return activeDockviewWorkspace() === null;
 }
 
 /**

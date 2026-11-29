@@ -5,6 +5,32 @@ import { resolveCitations } from "../api/workspace";
 import { resetCitationCacheForTests } from "../lib/citationResolve";
 import { useEditorStore } from "../stores/editorStore";
 import { useKnowledgeStore } from "../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  getKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
+
+function setKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  const cur = getKnowledgeBucket(useKnowledgeStore.getState());
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      ...useKnowledgeStore.getState().byWorkspace,
+      [FALLBACK_WORKSPACE_BUCKET]: { ...cur, ...patch },
+    },
+  });
+}
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { useSessionStore } from "../stores/sessionStore";
 import { AgentMarkdown } from "./AgentMarkdown";
 
@@ -28,13 +54,7 @@ afterEach(() => {
     openFile: originalOpenFile,
     openFileAt: originalOpenFileAt,
   } as never);
-  useKnowledgeStore.setState({
-    byId: new Map(),
-    byKey: new Map(),
-    byLogicalPath: new Map(),
-    refsByNode: new Map(),
-    focusedId: null,
-  });
+  resetKnowledgeBucket({});
   vi.mocked(resolveCitations).mockReset();
 });
 
@@ -248,7 +268,7 @@ describe("AgentMarkdown citations", () => {
 
   it("automatically folds a valid knowledge .md link into a knowledge node chip", () => {
     const seqNode = { id: "seq", key: "seq", path: "arch/seq.md", status: "enabled" };
-    useKnowledgeStore.setState({
+    setKnowledgeBucket({
       byKey: new Map([["seq", seqNode]]),
       byId: new Map([["seq", seqNode]]),
       byLogicalPath: new Map([["knowledge/arch/seq.md", seqNode]]),
@@ -263,7 +283,7 @@ describe("AgentMarkdown citations", () => {
     const nodeBtn = screen.getByRole("button", { name: "序号" });
     expect(nodeBtn.parentElement?.className).not.toContain("is-file");
     fireEvent.click(nodeBtn);
-    expect(useKnowledgeStore.getState().focusedId).toBe("seq");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("seq");
     expect(screen.getByRole("button", { name: "a.rs" }).parentElement?.className).toContain(
       "is-file",
     );
@@ -272,7 +292,7 @@ describe("AgentMarkdown citations", () => {
   });
 
   it("takes a chip's state from the source node's snapshot by syntax ref_key", async () => {
-    useKnowledgeStore.setState({
+    setKnowledgeBucket({
       ready: true,
       refsByNode: new Map([
         [
@@ -340,7 +360,7 @@ describe("AgentMarkdown citations", () => {
 
   it("does not turn a citation inside a code block into a capsule", () => {
     const seqNode = { id: "seq", key: "seq", path: "arch/seq.md", status: "enabled" };
-    useKnowledgeStore.setState({
+    setKnowledgeBucket({
       byKey: new Map([["seq", seqNode]]),
       byId: new Map([["seq", seqNode]]),
       byLogicalPath: new Map([["knowledge/arch/seq.md", seqNode]]),

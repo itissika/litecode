@@ -1,6 +1,7 @@
 import type { DockviewApi } from "dockview-react";
 
 import { noteLayoutSettled } from "../../lib/centreChat";
+import { dropRetiredPanels } from "../config/layoutMigration";
 import {
   applyStagedPopoutBounds,
   preparePopoutRestore,
@@ -32,7 +33,7 @@ export interface LayoutStore {
 const LAYOUT_STORAGE_KEY = "litecode-dockview-layout-v2";
 
 /** Bump when a persisted snapshot can no longer be trusted. Old files are rebuilt. */
-export const LAYOUT_SCHEMA_VERSION = 4;
+export const LAYOUT_SCHEMA_VERSION = 5;
 
 const POPOUT_RESTORE_MS = 5000;
 
@@ -43,6 +44,7 @@ interface WorkspaceLifecycleController {
   /** Suppress layout saves through popout restore as well. */
   suppressSave: boolean;
   stopShell?: () => void;
+  flushSave?: () => void;
   stopListeners?: () => void;
   stopLayoutRepair?: () => void;
   /** rAF id for deferred noteLayoutSettled after restore/edges. */
@@ -167,6 +169,8 @@ function teardownController(workspaceId: string): void {
   controller.restoreTimer = undefined;
   controller.stopShell?.();
   controller.stopShell = undefined;
+  controller.flushSave?.();
+  controller.flushSave = undefined;
   controller.stopListeners?.();
   controller.stopListeners = undefined;
   controller.stopLayoutRepair?.();
@@ -240,7 +244,8 @@ export function startWorkbench(api: DockviewApi, workspaceId: string): void {
       if (!parsed || parsed.schemaVersion !== LAYOUT_SCHEMA_VERSION) {
         finishChromeAndSettle(controller);
       } else {
-        const prepared = preparePopoutRestore(parsed.layout, {
+        const sanitized = dropRetiredPanels(parsed.layout);
+        const prepared = preparePopoutRestore(sanitized, {
           x: window.screenX,
           y: window.screenY,
         });
@@ -309,22 +314,40 @@ export function startWorkbench(api: DockviewApi, workspaceId: string): void {
   }
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  const layoutSub = api.onDidLayoutChange(() => {
+  const writeSnapshot = () => {
     if (controller.suppressSave) return;
-    if (saveTimer !== undefined) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
+    try {
       store.save(
         JSON.stringify({
           schemaVersion: LAYOUT_SCHEMA_VERSION,
           layout: api.toJSON(),
         }),
       );
+    } catch {
+      // Ignore storage quota or detached api errors during teardown.
+    }
+  };
+  controller.flushSave = () => {
+    if (saveTimer === undefined) return;
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    writeSnapshot();
+  };
+  const layoutSub = api.onDidLayoutChange(() => {
+    if (controller.suppressSave) return;
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      writeSnapshot();
     }, 500);
   });
   controller.stopListeners = () => {
     removeSub.dispose();
     for (const sub of activeSubs) sub.dispose();
     layoutSub.dispose();
-    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    if (saveTimer !== undefined) {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
   };
 }

@@ -16,26 +16,44 @@ import {
   knowledgeSnapshot,
   useKnowledgeStore,
 } from "../../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  getKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { KnowledgeDocument } from "./KnowledgeDocument";
 
 const saveNode = vi.fn(async () => true);
 
 function seed(overrides: Record<string, unknown> = {}) {
-  useKnowledgeStore.setState({
-    ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
-    expanded: new Set(),
-    graphExpanded: new Set(),
-    focusedId: "session",
-    focusNonce: 0,
-    history: ["session"],
-    historyIndex: 0,
-    flashId: null,
-    flashNonce: 0,
-    loading: false,
-    error: null,
-    saveNode,
-    ...overrides,
-  });
+  resetKnowledgeBucket(
+    {
+      ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
+      expanded: new Set(),
+      graphExpanded: new Set(),
+      focusedId: "session",
+      focusNonce: 0,
+      history: ["session"],
+      historyIndex: 0,
+      flashId: null,
+      flashNonce: 0,
+      loading: false,
+      error: null,
+      ...(overrides as Partial<KnowledgeBucket>),
+    },
+    { saveNode },
+  );
 }
 
 beforeEach(() => {
@@ -49,7 +67,7 @@ afterEach(() => {
 
 /** The panel keys the document by node, so a chip jump remounts it. */
 function KeyedDocument() {
-  const focusedId = useKnowledgeStore((s) => s.focusedId);
+  const focusedId = useKnowledgeStore((s) => getKnowledgeBucket(s).focusedId);
   return <KnowledgeDocument key={focusedId ?? "empty"} />;
 }
 
@@ -67,7 +85,7 @@ describe("KnowledgeDocument", () => {
 
     fireEvent.click(within(body as HTMLElement).getByRole("button", { name: "seq" }));
 
-    expect(useKnowledgeStore.getState().focusedId).toBe("seq");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("seq");
     expect(screen.getByRole("heading", { name: "seq" })).toBeTruthy();
     const nextBody = document.querySelector(".knowledge-document-body");
     expect(within(nextBody as HTMLElement).getByText(/会话日志的序号/)).toBeTruthy();
@@ -96,7 +114,7 @@ describe("KnowledgeDocument", () => {
     seed({ focusedId: "compact", expandedFolders: new Set() });
     render(<KeyedDocument />);
 
-    const state = useKnowledgeStore.getState();
+    const state = getKnowledgeBucket(useKnowledgeStore.getState());
     expect(state.expandedFolders.has("内核")).toBe(true);
     expect(state.expandedFolders.has("内核/上下文")).toBe(true);
     expect(state.flashId).toBe("compact");

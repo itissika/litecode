@@ -14,7 +14,8 @@ import { releaseSessionTab } from "../../components/sessionTeardown";
 import { openSessionPanel } from "../../lib/sessionPanelNav";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useMessageStore } from "../../stores/messageStore";
-import { useSessionStore } from "../../stores/sessionStore";
+import { EMPTY_SESSION_BUCKET, useSessionStore } from "../../stores/sessionStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
 import { useToastStore } from "../../stores/toastStore";
 import { useTurnStore } from "../../stores/turnStore";
 import { SubagentReadOnlyPanel } from "./SubagentReadOnlyPanel";
@@ -113,20 +114,25 @@ function seedChild(rows: HumanRow[]): void {
 
 function seedSession(parentSessionId: string | null): void {
   useSessionStore.setState({
-    sessions: [
-      {
-        id: CHILD,
-        project: "/p",
-        updated_at: 0,
-        preview: "the child summary",
-        running: false,
-        turn: null,
-        agent_id: "researcher",
-        api_model_id: "m",
-        parent_session_id: parentSessionId,
-        parent_call_id: parentSessionId ? "call_a" : null,
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: {
+        ...EMPTY_SESSION_BUCKET,
+        sessions: [
+          {
+            id: CHILD,
+            project: "/p",
+            updated_at: 0,
+            preview: "the child summary",
+            running: false,
+            turn: null,
+            agent_id: "researcher",
+            api_model_id: "m",
+            parent_session_id: parentSessionId,
+            parent_call_id: parentSessionId ? "call_a" : null,
+          },
+        ],
       },
-    ],
+    },
   });
 }
 
@@ -177,7 +183,7 @@ afterEach(() => {
   useConnectionStore.setState({ state: "disconnected" });
   useMessageStore.getState().reset(CHILD);
   useTurnStore.getState().resetTurn(CHILD);
-  useSessionStore.setState({ sessions: [], byId: new Map() });
+  useSessionStore.setState({ byWorkspace: {}, byId: new Map() });
   releaseSessionTabMock.mockClear();
   openSessionPanelMock.mockClear();
   vi.restoreAllMocks();
@@ -243,7 +249,7 @@ describe("SubagentReadOnlyPanel — full read-only transcript", () => {
 
     renderPanel();
 
-    expect(subscribe).toHaveBeenCalledWith(CHILD);
+    expect(subscribe).toHaveBeenCalledWith(CHILD, undefined);
   });
 
   it("closes and toasts when the session no longer exists", async () => {
@@ -277,7 +283,7 @@ describe("SubagentReadOnlyPanel — full read-only transcript", () => {
     const { view } = renderPanel();
     view.unmount();
 
-    expect(releaseSessionTabMock).toHaveBeenCalledWith(CHILD);
+    expect(releaseSessionTabMock).toHaveBeenCalledWith(CHILD, undefined);
   });
 
   it("clicking a user bubble never opens MiniChat nor replays", () => {
@@ -335,7 +341,7 @@ describe("SubagentReadOnlyPanel — root escape hatch", () => {
     // …and the writable panel is only opened afterwards.
     expect(openSessionPanelMock).not.toHaveBeenCalled();
     vi.runAllTimers();
-    expect(openSessionPanelMock).toHaveBeenCalledWith(CHILD);
+    expect(openSessionPanelMock).toHaveBeenCalledWith(CHILD, undefined, undefined);
   });
 
   it("does not offer the escape hatch for a child session", () => {

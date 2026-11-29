@@ -58,6 +58,16 @@ flowchart TD
 
 ---
 
+## Handover Audit & Adjustments (Cloud_Gemini)
+
+接手审阅结论与微调（基于 `0eac447f` 合并后实测）：
+- **Wave 1（后端）已验证通过**：`cargo check` 0 报错；`g3_auth`（5/5）、`multi_workspace_daemon`（10/10）、`session_new_first_snapshot`（4/4）、`terminal_ws_isolation`（3/3）全部通过。
+- **Wave 2–3（前端传输层与 4 个平铺 Store）已落地**：`editorStore`、`explorerStore`、`appsStore`、`workspaceChangeStore` 已全量按 `byWorkspace` 分桶，`workspaceBadges` 已去除重复 session 列表。**微调**：`api/auth.ts` 保留由 `workspaceStore` 单向推送的 `setActiveWorkspaceId`（显式 `opts.workspaceId` 优先），避免 `api/auth.ts` 反向导入 `stores/workspaceStore.ts` 引入循环依赖。
+- **Wave 4（去顶层镜像）生产代码已完成**：`web/ npx tsc -b` 生产源码 0 报错，`disposeWorkspaceState` 已落地；剩余缺口为 **23 个 `*.test.ts(x)` 单测文件** 仍使用旧顶层镜像字段，需迁移至 `byWorkspace` 桶接口后完成 Wave 4 收口。
+- **Wave 5（未开始）全量推进**：按原计划依次落地 Dockview 健壮性（`model.ts`/`placement.ts`/`edges.ts`/`WorkspaceStage.tsx`/`lifecycle.ts`/`useDockviewConfig.ts`/`host.ts`）、删除幽灵 `sessions` 面板与 `layoutMigration.ts`（schema v5）、`guard.test.ts` + `architecture.test.ts` 静态守卫、单工作区噪音清零及 `knowledge/` 契约同步。
+
+---
+
 ## Proposed Changes
 
 整体按 **5 个独立可验证波次（Wave 1 → Wave 5）** 推进：每波次结束都必须通过对应端编译 + 单测门禁，再进入下一波；从 Wave 2 起每波次均可直接在 `dev_win` 热更新体验。

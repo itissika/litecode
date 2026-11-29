@@ -4,10 +4,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { knowledgeFixture, knowledgeFolderFixture } from "../../test/fixtures/knowledge";
 import { useEditorStore } from "../../stores/editorStore";
 import { knowledgeSnapshot, useKnowledgeStore } from "../../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  getKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+
+function setKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  const cur = getKnowledgeBucket(useKnowledgeStore.getState());
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      ...useKnowledgeStore.getState().byWorkspace,
+      [FALLBACK_WORKSPACE_BUCKET]: { ...cur, ...patch },
+    },
+  });
+}
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { KnowledgeBodyEditor } from "./KnowledgeBodyEditor";
 
 beforeEach(() => {
-  useKnowledgeStore.setState({
+  resetKnowledgeBucket({
     ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
     expanded: new Set(),
     graphExpanded: new Set(),
@@ -46,13 +72,13 @@ describe("KnowledgeBodyEditor mention chip", () => {
     );
     const chip = await screen.findByRole("button", { name: "seq" });
     fireEvent.click(chip);
-    expect(useKnowledgeStore.getState().focusedId).toBe("seq");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("seq");
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "seq" })).toBeTruthy();
   });
 
   it("does not jump when the backend marks a knowledge path dangling", async () => {
-    useKnowledgeStore.setState({
+    setKnowledgeBucket({
       ready: true,
       refsByNode: new Map([
         [
@@ -91,7 +117,7 @@ describe("KnowledgeBodyEditor mention chip", () => {
     );
     expect(await screen.findByText("not-a-node")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "not-a-node" })).toBeNull();
-    expect(useKnowledgeStore.getState().focusedId).toBeNull();
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBeNull();
   });
 
   it("opens a present file and leaves a missing path red", async () => {
@@ -112,7 +138,7 @@ describe("KnowledgeBodyEditor mention chip", () => {
     expect(openFile).toHaveBeenCalledWith("src/a.rs");
     unmount();
 
-    useKnowledgeStore.setState({
+    setKnowledgeBucket({
       ready: true,
       refsByNode: new Map([
         [

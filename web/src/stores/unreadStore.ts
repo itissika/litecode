@@ -9,7 +9,7 @@ import { panelVisible } from "../dockview/workbench/queries";
 interface UnreadStore {
   /** Root sessions that settled to idle while their transcript was hidden. */
   unread: Record<string, true>;
-  /** Origin workspace per marked session; absent in single-workspace mode. */
+  /** Origin workspace per marked session. */
   wsBySession: Record<string, string>;
   mark: (sessionId: string, wsId?: string) => void;
   /** The panel became active; the mark has been seen. */

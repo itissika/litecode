@@ -87,7 +87,7 @@ fn trim_opt(s: Option<String>) -> Option<String> {
 pub struct AskPrompt<'a> {
     pub tool: &'a str,
     pub rule_id: &'a str,
-    /// Optional card title; for legacy single-question ask_user may equal the prompt.
+    /// Optional card title; for one-question ask_user may equal the prompt.
     pub summary: &'a str,
     pub kind: AskKind,
     /// Approval: show free-text. Legacy ask_user (no `questions`): top-level free_text flag.

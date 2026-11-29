@@ -9,6 +9,32 @@ import {
   knowledgeSnapshot,
   useKnowledgeStore,
 } from "../../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  getKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+
+function setKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  const cur = getKnowledgeBucket(useKnowledgeStore.getState());
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      ...useKnowledgeStore.getState().byWorkspace,
+      [FALLBACK_WORKSPACE_BUCKET]: { ...cur, ...patch },
+    },
+  });
+}
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
 
 vi.mock("../../components/knowledge/KnowledgeGraph", () => ({
@@ -25,18 +51,20 @@ const api = {
 
 beforeEach(() => {
   updateParameters.mockClear();
-  useKnowledgeStore.setState({
-    ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
-    expanded: new Set(),
-    graphExpanded: new Set(),
-    focusedId: "session",
-    focusNonce: 0,
-    flashId: null,
-    flashNonce: 0,
-    loading: false,
-    error: null,
-    notePanelVisible: async () => {},
-  });
+  resetKnowledgeBucket(
+    {
+      ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
+      expanded: new Set(),
+      graphExpanded: new Set(),
+      focusedId: "session",
+      focusNonce: 0,
+      flashId: null,
+      flashNonce: 0,
+      loading: false,
+      error: null,
+    },
+    { notePanelVisible: async () => {} },
+  );
 });
 
 afterEach(() => {
@@ -65,7 +93,7 @@ describe("KnowledgeGraphPanel", () => {
   });
 
   it("opens the document stored in the layout params after a restart", () => {
-    useKnowledgeStore.setState({ focusedId: null });
+    setKnowledgeBucket({ focusedId: null });
     render(
       <KnowledgeGraphPanel
         api={api}
@@ -74,13 +102,13 @@ describe("KnowledgeGraphPanel", () => {
       />,
     );
 
-    expect(useKnowledgeStore.getState().focusedId).toBe("seq");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("seq");
     expect(screen.getByRole("heading", { name: "seq" })).toBeTruthy();
   });
 
   it("keeps the first-node fallback when the stored document is gone", () => {
-    useKnowledgeStore.setState({ focusedId: null });
-    const first = useKnowledgeStore.getState().nodes[0].id;
+    setKnowledgeBucket({ focusedId: null });
+    const first = getKnowledgeBucket(useKnowledgeStore.getState()).nodes[0].id;
     render(
       <KnowledgeGraphPanel
         api={api}
@@ -89,7 +117,7 @@ describe("KnowledgeGraphPanel", () => {
       />,
     );
 
-    expect(useKnowledgeStore.getState().focusedId).toBe(first);
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe(first);
   });
 
   it("stores each document read in the panel params", () => {

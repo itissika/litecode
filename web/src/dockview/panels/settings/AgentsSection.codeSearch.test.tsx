@@ -10,7 +10,8 @@ import type {
   LlmSettings,
 } from "../../../api/settings";
 import { applyToolEnabled, putAgent } from "../../../api/settings";
-import { useEngineStore } from "../../../stores/engineStore";
+import { EMPTY_ENGINE_BUCKET, useEngineStore } from "../../../stores/engineStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../../stores/workspaceScope";
 import { useSettingsStore } from "../../../stores/settingsStore";
 import { AgentsSection } from "./AgentsSection";
 
@@ -52,7 +53,12 @@ const card = (state: "enabled" | "disabled") =>
 
 function setEngine(state: EngineWarmupState) {
   useEngineStore.setState({
-    engineStatuses: { code_search: { desired: true, state, error: null } },
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: {
+        ...EMPTY_ENGINE_BUCKET,
+        engineStatuses: { code_search: { desired: true, state, error: null } },
+      },
+    },
   });
 }
 
@@ -81,7 +87,7 @@ describe("AgentsSection code_search binding (WP-150)", () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    useEngineStore.setState({ engineStatuses: {} });
+    useEngineStore.setState({ byWorkspace: {} });
   });
 
   for (const state of ["stopped", "warming"] as const) {

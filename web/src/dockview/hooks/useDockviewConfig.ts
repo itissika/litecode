@@ -5,7 +5,7 @@ import { buildTabContextMenuItems } from "../config/tabContextMenu";
 import { dragSourceLocation } from "../drag/bindTabDrag";
 import { rejectsDockTarget } from "../drag/tabDragPolicy";
 import { routePopoutReturnDrop } from "../workbench/commands";
-import { startWorkbench, stopWorkbench } from "../workbench/lifecycle";
+import { startWorkbench } from "../workbench/lifecycle";
 
 /** Center grid and popout windows are one dock. Edge rails stay on their own. */
 export function preventCrossZoneDrop(event: DockviewWillDropEvent, api: DockviewApi) {
@@ -25,11 +25,6 @@ export function useDockviewConfig(workspaceId: string) {
     [workspaceId],
   );
 
-  const onDispose = useCallback(() => {
-    apiRef.current = null;
-    stopWorkbench(workspaceId);
-  }, [workspaceId]);
-
   const onWillDrop = useCallback((event: DockviewWillDropEvent) => {
     if (apiRef.current) {
       preventCrossZoneDrop(event, apiRef.current);
@@ -40,7 +35,6 @@ export function useDockviewConfig(workspaceId: string) {
   return {
     apiRef,
     onReady,
-    onDispose,
     onWillDrop,
     getTabContextMenuItems: buildTabContextMenuItems,
   };

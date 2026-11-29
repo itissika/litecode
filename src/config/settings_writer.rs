@@ -375,7 +375,7 @@ impl SettingsWriter {
         self.global_revision.clone()
     }
 
-    /// Compat alias: the cursor a single-workspace consumer follows.
+    /// Revision cursor returned alongside workspace settings updates.
     pub fn revision_handle(&self) -> Arc<AtomicU64> {
         self.global_revision.clone()
     }

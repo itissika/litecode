@@ -1,5 +1,4 @@
 import {
-  Chats,
   FolderSimple,
   File,
   Robot,
@@ -25,7 +24,6 @@ const ICON_MAP: Record<string, IconComponent> = {
   git: GitBranch,
   editor: File,
   agent: Robot,
-  sessions: Chats, // session list / history
   knowledge: BookOpen,
   knowledgeGraph: BookOpen,
   browser: Globe,

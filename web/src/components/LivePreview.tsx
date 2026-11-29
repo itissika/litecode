@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { WrenchIcon } from "@phosphor-icons/react";
-import { useSessionsPanelVisible } from "../stores/sessionsPanelVisibility";
+import { useWorkspaceVisible } from "../lib/panelVisibility";
 
 type StepKind = "reasoning" | "toolcall" | "text";
 
@@ -145,7 +145,7 @@ export function LivePreview({
   updatedAt,
   now,
 }: LivePreviewProps) {
-  const panelVisible = useSessionsPanelVisible();
+  const panelVisible = useWorkspaceVisible();
   const debug = useDebug();
 
   // ── emoji state ──

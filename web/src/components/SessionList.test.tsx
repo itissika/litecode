@@ -15,9 +15,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BotInfo, SessionInfo } from "../api/types";
-import { useBotStore } from "../stores/botStore";
+import { EMPTY_BOT_BUCKET, useBotStore } from "../stores/botStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { useConnectionStore } from "../stores/connectionStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { getSessionBucket, useSessionStore } from "../stores/sessionStore";
 import { useUnreadStore } from "../stores/unreadStore";
 import { bindDockview } from "../dockview/workbench/host";
 import { BOT_DRAG_MIME, SESSION_DRAG_MIME } from "./dnd/sessionDnd";
@@ -40,24 +41,16 @@ function session(id: string, patch: Partial<SessionInfo> = {}): SessionInfo {
 beforeEach(() => {
   window.localStorage.clear();
   useUnreadStore.setState({ unread: {} });
-  useSessionStore.setState({
-    sessions: [],
-    sessionsLoading: false,
-    sessionListError: null,
-  } as never);
-  useBotStore.setState({ bots: [], botsLoading: false, botsError: null });
+  useSessionStore.setState({ byWorkspace: {} });
+  useBotStore.setState({ byWorkspace: {} });
 });
 
 afterEach(() => {
   cleanup();
   bindDockview(null);
   useUnreadStore.setState({ unread: {} });
-  useSessionStore.setState({
-    sessions: [],
-    sessionsLoading: false,
-    sessionListError: null,
-  } as never);
-  useBotStore.setState({ bots: [], botsLoading: false, botsError: null });
+  useSessionStore.setState({ byWorkspace: {} });
+  useBotStore.setState({ byWorkspace: {} });
   useConnectionStore.setState({ state: "disconnected" } as never);
   vi.restoreAllMocks();
 });
@@ -303,7 +296,7 @@ describe("SessionList — bots share the sidebar tree", () => {
       position: { kind: "folder", id: "bot-folder-f1" },
       sort_order: 1,
     };
-    useBotStore.setState({ bots: [bot], botsLoading: false, botsError: null });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [bot] } } });
     const sendRpc = vi.fn(async (method: string) => {
       if (method === "session/list") {
         return {
@@ -349,7 +342,7 @@ describe("SessionList — bots share the sidebar tree", () => {
       sort_order: 1,
     };
     const botSession = session("bot-s", { preview: "hidden bot preview" });
-    useBotStore.setState({ bots: [bot], botsLoading: false, botsError: null });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [bot] } } });
     const sendRpc = vi.fn(async (method: string) => {
       if (method === "session/list") {
         return { sessions: [botSession], folders: [] };
@@ -411,11 +404,7 @@ describe("SessionList — bots share the sidebar tree", () => {
       position: { kind: "none" },
       sort_order: 3,
     };
-    useBotStore.setState({
-      bots: [parent, child, other],
-      botsLoading: false,
-      botsError: null,
-    });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [parent, child, other] } } });
     const sendRpc = vi.fn(async (method: string, params?: unknown) => {
       if (method === "session/list") {
         return {
@@ -482,7 +471,7 @@ describe("SessionList — bots share the sidebar tree", () => {
     };
     const botSession = session("bot-s", { preview: "hidden bot preview" });
     const normal = session("s1", { preview: "normal work" });
-    useBotStore.setState({ bots: [bot], botsLoading: false, botsError: null });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [bot] } } });
     const sendRpc = vi.fn(async (method: string) => {
       if (method === "session/list") {
         return { sessions: [botSession, normal], folders: [] };
@@ -577,7 +566,7 @@ describe("SessionList — unread marker", () => {
     // No dockview is bound, so the transcript is not visible: the settle marks
     // the row through the same path the wire uses.
     act(() => {
-      useSessionStore.getState().onSessionLifecycle({
+      useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
         session_id: "s1",
         event: "turn_finished",
         turn: null,
@@ -633,7 +622,7 @@ describe("SessionList — root filtering (P7)", () => {
     expect(await screen.findByText("root work")).toBeTruthy();
     // The child is in the store — the roster reads it from there — but the
     // sidebar must not surface it as a session of its own.
-    expect(useSessionStore.getState().sessions).toHaveLength(2);
+    expect(getSessionBucket(useSessionStore.getState()).sessions).toHaveLength(2);
     expect(screen.queryByText("child work")).toBeNull();
     expect(
       screen.getAllByRole("button", { name: "Delete session" }),
@@ -655,7 +644,7 @@ describe("SessionList — root filtering (P7)", () => {
 
     // A child's `created` broadcast can beat the (racy) list push to the client.
     act(() => {
-      useSessionStore.getState().onSessionLifecycle({
+      useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
         session_id: "child-1",
         event: "created",
         project: "/p",
@@ -668,8 +657,7 @@ describe("SessionList — root filtering (P7)", () => {
     });
 
     expect(
-      useSessionStore
-        .getState()
+      getSessionBucket(useSessionStore.getState())
         .sessions.map((s) => s.id)
         .sort(),
     ).toEqual(["child-1", "root-1"]);

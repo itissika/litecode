@@ -12,21 +12,49 @@ import {
   knowledgeSnapshot,
   useKnowledgeStore,
 } from "../../stores/knowledgeStore";
+import {
+  createEmptyKnowledgeBucket,
+  getKnowledgeBucket,
+  type KnowledgeBucket,
+} from "../../stores/knowledgeStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+
+function setKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  const cur = getKnowledgeBucket(useKnowledgeStore.getState());
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      ...useKnowledgeStore.getState().byWorkspace,
+      [FALLBACK_WORKSPACE_BUCKET]: { ...cur, ...patch },
+    },
+  });
+}
+function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial<ReturnType<typeof useKnowledgeStore.getState>>) {
+  useKnowledgeStore.setState({
+    ...(actions ?? {}),
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...createEmptyKnowledgeBucket(), ...patch },
+    },
+  });
+}
+
 import { KnowledgeBrowser } from "./KnowledgeBrowser";
 
 beforeEach(() => {
-  useKnowledgeStore.setState({
-    ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
-    unknown: [],
-    expanded: new Set(),
-    graphExpanded: new Set(),
-    focusedId: null,
-    flashId: null,
-    flashNonce: 0,
-    loading: false,
-    error: null,
-    load: async () => {},
-  });
+  resetKnowledgeBucket(
+    {
+      ...knowledgeSnapshot(knowledgeFixture, knowledgeFolderFixture),
+      unknown: [],
+      expanded: new Set(),
+      graphExpanded: new Set(),
+      focusedId: null,
+      flashId: null,
+      flashNonce: 0,
+      loading: false,
+      error: null,
+    },
+    { load: async () => {} },
+  );
 });
 
 afterEach(() => {
@@ -50,7 +78,7 @@ const inactive: KnowledgeIssue = {
 
 describe("KnowledgeBrowser attention mark", () => {
   it("puts the amber exclamation after a warning node title only", () => {
-    useKnowledgeStore.setState({
+    setKnowledgeBucket({
       issuesByNode: new Map([
         ["session", [mismatch]],
         ["seq", [inactive]],
@@ -79,7 +107,7 @@ describe("KnowledgeBrowser attention mark", () => {
   });
 
   it("lists node keys without a summary", () => {
-    useKnowledgeStore.setState({ expanded: new Set(["session"]) });
+    setKnowledgeBucket({ expanded: new Set(["session"]) });
     const { container } = render(<KnowledgeBrowser />);
     expect(container.querySelector(".knowledge-side-summary")).toBeNull();
     expect(container.textContent).toContain("session");
@@ -97,7 +125,7 @@ describe("KnowledgeBrowser attention mark", () => {
     render(<KnowledgeBrowser />);
     expect(screen.queryByRole("button", { name: "Open Graph" })).toBeNull();
     fireEvent.click(screen.getByText("session"));
-    expect(useKnowledgeStore.getState().focusedId).toBe("session");
+    expect(getKnowledgeBucket(useKnowledgeStore.getState()).focusedId).toBe("session");
     expect(addPanel).toHaveBeenCalledWith(
       expect.objectContaining({
         id: "knowledge-graph",

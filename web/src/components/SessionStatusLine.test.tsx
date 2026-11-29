@@ -21,7 +21,8 @@ import {
   emptySlice as emptyMessageSlice,
   useMessageStore,
 } from "../stores/messageStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { EMPTY_SESSION_BUCKET, useSessionStore } from "../stores/sessionStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { emptySlice, useTurnStore, type TurnSlice } from "../stores/turnStore";
 import { useWorkspaceChangeStore } from "../stores/workspaceChangeStore";
 import {
@@ -137,7 +138,7 @@ beforeEach(() => {
   useTurnStore.setState({ byId: new Map() });
   useSessionStore.setState({
     project: null,
-    sessions: [],
+    byWorkspace: {},
     byId: new Map(),
   } as never);
   useEditorStore.setState({ openFile: originalOpenFile } as never);
@@ -153,7 +154,7 @@ afterEach(() => {
   useTurnStore.setState({ byId: new Map() });
   useSessionStore.setState({
     project: null,
-    sessions: [],
+    byWorkspace: {},
     byId: new Map(),
   } as never);
   useEditorStore.setState({ openFile: originalOpenFile } as never);
@@ -248,7 +249,7 @@ describe("SessionStatusLine — resident capsules", () => {
     useBashStore
       .getState()
       .applySnapshot("s1", { jobs: [bashJob, bashJob2], waits: [] });
-    useSessionStore.setState({ sessions: [subagentSession()] });
+    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [subagentSession()] } } });
     seedTurn("s1", {
       todoItems: [{ id: "t1", content: "do a", status: "pending" }],
       todoPending: 1,
@@ -285,9 +286,12 @@ describe("SessionStatusLine — resident capsules", () => {
     // bindings live only in memory (bound events never replay); the child rows
     // in `session/list` are durable, so the capsule total must come from there.
     useSessionStore.setState({
-      sessions: [
-        {
-          id: "ch1",
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_SESSION_BUCKET,
+          sessions: [
+            {
+              id: "ch1",
           project: "E:\\p",
           updated_at: 0,
           preview: "p",
@@ -311,6 +315,8 @@ describe("SessionStatusLine — resident capsules", () => {
           parent_call_id: "c2",
         },
       ],
+        },
+      },
     });
 
     render(<SessionStatusLine sessionId="s1" />);
@@ -580,7 +586,7 @@ describe("SessionStatusLine — level 1 horizontal expansion", () => {
     useBashStore
       .getState()
       .applySnapshot("s1", { jobs: [bashJob, bashJob2], waits: [] });
-    useSessionStore.setState({ sessions: [subagentSession()] });
+    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [subagentSession()] } } });
     seedTurn("s1", {
       todoItems: [
         { id: "t1", content: "first", status: "in_progress" },
@@ -648,7 +654,7 @@ describe("SessionStatusLine — level 1 horizontal expansion", () => {
 
   it("counts bound subagents into the worker summary", () => {
     // One running child plus two more durable bindings → 1 running of 3 total.
-    useSessionStore.setState({ sessions: [subagentSession()] });
+    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [subagentSession()] } } });
 
     render(<SessionStatusLine sessionId="s1" />);
     // Landing the bindings after mount claims the worker slot while idle.
@@ -1548,9 +1554,7 @@ describe("SessionStatusLine — subagent roster panel (dock)", () => {
 
   it("labels a running subagent from its child session", () => {
     bind("call_a", CHILD_A);
-    useSessionStore.setState({
-      sessions: [subagentSession(CHILD_A, PARENT, true, "explore")],
-    });
+    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [subagentSession(CHILD_A, PARENT, true, "explore")] } } });
 
     const roster = openRoster();
     expect(
@@ -1562,12 +1566,17 @@ describe("SessionStatusLine — subagent roster panel (dock)", () => {
   it("labels a finished subagent from the child's last turn reason", () => {
     bind("call_b", CHILD_B);
     useSessionStore.setState({
-      sessions: [
-        {
-          ...subagentSession(CHILD_B, PARENT, false, "worker"),
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_SESSION_BUCKET,
+          sessions: [
+            {
+              ...subagentSession(CHILD_B, PARENT, false, "worker"),
           last_turn_reason: "completed",
         },
       ],
+        },
+      },
     });
 
     const roster = openRoster();
@@ -1611,7 +1620,7 @@ describe("SessionStatusLine — subagent roster panel (dock)", () => {
 
 describe("SessionStatusLine — subagent variant", () => {
   it("renders only the terminal capsule: plan/todo/Workers/memory are all gone", () => {
-    useSessionStore.setState({ sessions: [subagentSession()] } as never);
+    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [subagentSession()] } } });
 
     render(<SessionStatusLine sessionId="s1" variant="subagent" />);
 

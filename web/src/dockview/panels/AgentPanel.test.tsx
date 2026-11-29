@@ -6,7 +6,8 @@ import { userTextItem } from "../../api/adapter";
 import type { HumanRow } from "../../api/types";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useMessageStore } from "../../stores/messageStore";
-import { useSessionStore } from "../../stores/sessionStore";
+import { EMPTY_SESSION_BUCKET, getSessionBucket, useSessionStore } from "../../stores/sessionStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
 import { useTurnStore } from "../../stores/turnStore";
 import { useUnreadStore } from "../../stores/unreadStore";
 import { AgentPanel } from "./AgentPanel";
@@ -104,24 +105,29 @@ function seedMessages(rows: HumanRow[]): void {
 
 function seedSession(parentSessionId: string | null | undefined): void {
   if (parentSessionId === undefined) {
-    useSessionStore.setState({ sessions: [], byId: new Map() });
+    useSessionStore.setState({ byWorkspace: {}, byId: new Map() });
     return;
   }
   useSessionStore.setState({
-    sessions: [
-      {
-        id: ID,
-        project: "/p",
-        updated_at: 0,
-        preview: "preview",
-        running: false,
-        turn: null,
-        agent_id: "default",
-        api_model_id: "m",
-        parent_session_id: parentSessionId,
-        parent_call_id: parentSessionId ? "call_a" : null,
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: {
+        ...EMPTY_SESSION_BUCKET,
+        sessions: [
+          {
+            id: ID,
+            project: "/p",
+            updated_at: 0,
+            preview: "preview",
+            running: false,
+            turn: null,
+            agent_id: "default",
+            api_model_id: "m",
+            parent_session_id: parentSessionId,
+            parent_call_id: parentSessionId ? "call_a" : null,
+          },
+        ],
       },
-    ],
+    },
   });
 }
 
@@ -155,7 +161,7 @@ afterEach(() => {
   useConnectionStore.setState({ state: "disconnected" });
   useMessageStore.getState().reset(ID);
   useTurnStore.getState().resetTurn(ID);
-  useSessionStore.setState({ sessions: [], byId: new Map() });
+  useSessionStore.setState({ byWorkspace: {}, byId: new Map() });
   useUnreadStore.setState({ unread: {} });
   vi.restoreAllMocks();
 });
@@ -164,9 +170,16 @@ describe("AgentPanel — unread marker", () => {
   it("clears a mark raised by the lifecycle feed when the panel is activated", () => {
     seedSession(null);
     useSessionStore.setState({
-      sessions: useSessionStore
-        .getState()
-        .sessions.map((row) => ({ ...row, running: true, status: "running" as const })),
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_SESSION_BUCKET,
+          sessions: getSessionBucket(useSessionStore.getState()).sessions.map((row) => ({
+            ...row,
+            running: true,
+            status: "running" as const,
+          })),
+        },
+      },
     });
     let activate: ((event: { isActive: boolean }) => void) | undefined;
     const props = {
@@ -189,7 +202,7 @@ describe("AgentPanel — unread marker", () => {
     // The wire settles the turn while the transcript is hidden: the mark must
     // come from the lifecycle path, not from a test calling mark() directly.
     act(() => {
-      useSessionStore.getState().onSessionLifecycle({
+      useSessionStore.getState().onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
         session_id: ID,
         event: "turn_finished",
         turn: null,

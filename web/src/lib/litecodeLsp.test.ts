@@ -13,7 +13,8 @@ import {
   shouldApplyPublishedDiagnostics,
   toFileUri,
 } from "./litecodeLsp";
-import { useEngineStore } from "../stores/engineStore";
+import { EMPTY_ENGINE_BUCKET, useEngineStore } from "../stores/engineStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 
 describe("toFileUri", () => {
   it("builds absolute file uri from workspace root and relative path", () => {
@@ -84,15 +85,21 @@ describe("monacoCompletionTriggerToLsp", () => {
 describe("isLspWarm", () => {
   it("requires warm engine state", () => {
     useEngineStore.setState({
-      engineStatuses: {
-        lsp: { desired: true, state: "warm" },
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_ENGINE_BUCKET,
+          engineStatuses: { lsp: { desired: true, state: "warm" } },
+        },
       },
     });
     expect(isLspWarm()).toBe(true);
 
     useEngineStore.setState({
-      engineStatuses: {
-        lsp: { desired: true, state: "warming" },
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_ENGINE_BUCKET,
+          engineStatuses: { lsp: { desired: true, state: "warming" } },
+        },
       },
     });
     expect(isLspWarm()).toBe(false);
@@ -103,10 +110,13 @@ describe("isLspServerReady", () => {
   it("is false on hub Warm with no running instance", () => {
     dropWorkspaceLsp();
     useEngineStore.setState({
-      engineStatuses: {
-        lsp: { desired: true, state: "warm" },
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_ENGINE_BUCKET,
+          engineStatuses: { lsp: { desired: true, state: "warm" } },
+          lspServers: [],
+        },
       },
-      lspServers: [],
     });
     expect(isLspWarm()).toBe(true);
     expect(isLspServerReady()).toBe(false);
@@ -115,10 +125,11 @@ describe("isLspServerReady", () => {
   it("is true when engines detail reports a running instance", () => {
     dropWorkspaceLsp();
     useEngineStore.setState({
-      engineStatuses: {
-        lsp: { desired: true, state: "warm" },
-      },
-      lspServers: [
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_ENGINE_BUCKET,
+          engineStatuses: { lsp: { desired: true, state: "warm" } },
+          lspServers: [
         {
           command: "rust-analyzer",
           project_root: "/proj",
@@ -127,6 +138,8 @@ describe("isLspServerReady", () => {
           restart_count: 0,
         },
       ],
+        },
+      },
     });
     expect(isLspServerReady()).toBe(true);
   });

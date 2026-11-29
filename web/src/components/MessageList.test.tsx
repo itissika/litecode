@@ -148,6 +148,7 @@ const sessionRows = vi.hoisted(() => ({
 }));
 
 vi.mock("../stores/sessionStore", () => ({
+  findSessionById: (_state: unknown, id: string) => sessionRows.rows.find((r) => r.id === id),
   useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
       project: "/test/project",

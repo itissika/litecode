@@ -53,10 +53,10 @@ export function groupRole(facts: GroupFacts): GroupRole | null {
   return null;
 }
 
-/** A center group that can show a panel. Anchors and zero-size groups cannot. */
+/** Popouts are always usable; main-center rejects 0-width or 0-height collapsed strips. */
 export function isUsableCenter(facts: GroupFacts): boolean {
   const role = groupRole(facts);
-  if (role !== "main-center" && role !== "popout-center") return false;
-  if (facts.width == null && facts.height == null) return true;
-  return (facts.width ?? 0) > 0 || (facts.height ?? 0) > 0;
+  if (role === "popout-center") return true;
+  if (role !== "main-center") return false;
+  return (facts.width == null || facts.width > 0) && (facts.height == null || facts.height > 0);
 }

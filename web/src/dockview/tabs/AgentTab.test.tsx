@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IDockviewPanelProps } from "dockview-react";
 
 import type { BotInfo, SessionInfo } from "../../api/types";
-import { useBotStore } from "../../stores/botStore";
-import { useSessionStore } from "../../stores/sessionStore";
+import { EMPTY_BOT_BUCKET, useBotStore } from "../../stores/botStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+import { EMPTY_SESSION_BUCKET, useSessionStore } from "../../stores/sessionStore";
 import { AgentTab } from "./AgentTab";
 
 const ID = "abcdef12-3456-7890-abcd-ef1234567890";
@@ -19,29 +20,34 @@ function panelProps(params: Record<string, unknown>): IDockviewPanelProps {
 /** Seed the session list with `ID` (or an empty list for an unseen session). */
 function seed(session: Partial<SessionInfo> | null): void {
   useSessionStore.setState({
-    sessions:
-      session === null
-        ? []
-        : [
-            {
-              id: ID,
-              project: "/p",
-              updated_at: 0,
-              preview: "",
-              running: false,
-              turn: null,
-              agent_id: "default",
-              api_model_id: "m",
-              ...session,
-            },
-          ],
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: {
+        ...EMPTY_SESSION_BUCKET,
+        sessions:
+          session === null
+            ? []
+            : [
+                {
+                  id: ID,
+                  project: "/p",
+                  updated_at: 0,
+                  preview: "",
+                  running: false,
+                  turn: null,
+                  agent_id: "default",
+                  api_model_id: "m",
+                  ...session,
+                },
+              ],
+      },
+    },
   });
 }
 
 afterEach(() => {
   cleanup();
-  useSessionStore.setState({ sessions: [] });
-  useBotStore.setState({ bots: [] });
+  useSessionStore.setState({ byWorkspace: {} });
+  useBotStore.setState({ byWorkspace: {} });
 });
 
 function bot(patch: Partial<BotInfo> = {}): BotInfo {
@@ -82,7 +88,7 @@ describe("AgentTab title", () => {
       preview: "preview",
       bot: { id: "b1", name: "Name from session/list" },
     });
-    useBotStore.setState({ bots: [bot({ name: "Directory name" })] });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [bot({ name: "Directory name" })] } } });
     render(
       <AgentTab {...panelProps({ sessionId: ID, sessionKind: "root" })} />,
     );
@@ -93,7 +99,7 @@ describe("AgentTab title", () => {
 
   it("treats bot:null as an ordinary session even when the directory has a stale record", () => {
     seed({ title: "Normal title", bot: null });
-    useBotStore.setState({ bots: [bot()] });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [bot()] } } });
     render(
       <AgentTab {...panelProps({ sessionId: ID, sessionKind: "root" })} />,
     );
@@ -104,7 +110,7 @@ describe("AgentTab title", () => {
 
   it("names a bot session from the directory, never its latest message", () => {
     seed({ title: "Old session title", preview: "[from bot id=b1 name=Researcher]\nhi" });
-    useBotStore.setState({ bots: [bot()] });
+    useBotStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [bot()] } } });
     render(
       <AgentTab {...panelProps({ sessionId: ID, sessionKind: "root" })} />,
     );

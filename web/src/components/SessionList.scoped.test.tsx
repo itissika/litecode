@@ -10,6 +10,7 @@ import type { BotInfo, SessionInfo } from "../api/types";
 import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
 import {
+  getSessionBucket,
   resetDeleteSessionInFlight,
   resetListSessionsInFlight,
   useSessionStore,
@@ -68,19 +69,12 @@ beforeEach(() => {
   });
   useUnreadStore.setState({ unread: {} });
   useSessionStore.setState({
-    sessions: [],
-    folders: [],
     byWorkspace: {},
     deletedSessionIds: {},
-  } as never);
-  useSessionStore.getState().syncActiveWorkspace("ws-a");
+  });
   useBotStore.setState({
-    bots: [],
-    botsLoading: false,
-    botsError: null,
     byWorkspace: {},
   });
-  useBotStore.getState().syncActiveWorkspace("ws-a");
 });
 
 afterEach(() => {
@@ -110,11 +104,11 @@ describe("background SessionList mutations", () => {
 
     useSessionStore.getState().deleteSession("s-b", "ws-b");
     await vi.waitFor(() =>
-      expect(sendRpc).toHaveBeenCalledWith("session/delete", { id: "s-b" }),
+      expect(sendRpc).toHaveBeenCalledWith("session/delete", { id: "s-b" }, "ws-b"),
     );
 
     const state = useSessionStore.getState();
-    expect(state.sessions.map((s) => s.id)).toEqual(["s-a"]);
+    expect(getSessionBucket(state, "ws-a").sessions.map((s) => s.id)).toEqual(["s-a"]);
     expect(state.byWorkspace["ws-b"].sessions).toEqual([]);
   });
 
@@ -129,7 +123,7 @@ describe("background SessionList mutations", () => {
     const state = useSessionStore.getState();
     expect(state.byWorkspace["ws-b"].sessions[0].title).toBe("Renamed");
     expect(state.byWorkspace["ws-a"].sessions[0].title).toBeUndefined();
-    expect(state.sessions.map((s) => s.id)).toEqual(["s-a"]);
+    expect(getSessionBucket(state, "ws-a").sessions.map((s) => s.id)).toEqual(["s-a"]);
   });
 
   it("moves and reorders folders inside the named workspace only", () => {
