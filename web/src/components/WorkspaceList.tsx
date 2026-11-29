@@ -308,6 +308,7 @@ export function WorkspaceList() {
         <ListRow
           as="div"
           size="section"
+          depth={0}
           data-remote-active={remoteActive ? "true" : undefined}
           className={
             isActive
@@ -376,18 +377,14 @@ export function WorkspaceList() {
             )}
           </div>
         </ListRow>
-        {open && (
-          <div className="h-[min(45vh,420px)] overflow-hidden border-b border-(--_dk-line)">
-            <SessionList embedded workspaceId={ws.workspace_id} />
-          </div>
-        )}
+        {open && <SessionList workspaceId={ws.workspace_id} depth={1} />}
       </div>
     );
   };
 
   return (
-    <div className="flex h-full flex-col bg-(--_dk-overlay)">
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-(--_dk-line) px-2">
+    <div className="flex h-full flex-col bg-(--_dk-sidepanel)">
+      <div className="flex h-[34px] shrink-0 items-center justify-between border-b border-(--_dk-line) px-2">
         <span className="text-[10px] font-medium uppercase tracking-wide text-(--_dk-text-muted)">
           Workspaces
         </span>

@@ -247,7 +247,7 @@ export function openPanel(
   const existing = live.getPanel(request.id);
   if (existing) {
     const api = panelApi(existing);
-    if (request.title) api.setTitle?.(request.title);
+    if (!existing.api.title && request.title) api.setTitle?.(request.title);
     if (request.params) api.updateParameters?.(request.params);
     const where = hosting(existing);
     if (where === "popout") {

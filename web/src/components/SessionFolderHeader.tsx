@@ -27,6 +27,7 @@ type FolderDropPayload =
 
 interface SessionFolderHeaderProps {
   folder: SessionFolder;
+  depth?: number;
   count: number;
   collapsed: boolean;
   renaming: boolean;
@@ -47,6 +48,7 @@ interface SessionFolderHeaderProps {
 /** Folder row: collapse, inline rename, same-domain row drop, and folder reorder. */
 export function SessionFolderHeader({
   folder,
+  depth = 0,
   count,
   collapsed,
   renaming,
@@ -100,6 +102,8 @@ export function SessionFolderHeader({
     <ListRow
       as="div"
       size="section"
+      depth={depth}
+      guides={depth > 0}
       role="button"
       tabIndex={0}
       aria-expanded={!collapsed}

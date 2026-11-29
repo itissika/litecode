@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 
 import { SubagentReadOnlyContent } from "../../components/SubagentReadOnlyContent";
@@ -8,6 +7,7 @@ import {
 } from "../../lib/panelVisibility";
 import { openSessionPanel } from "../../lib/sessionPanelNav";
 import { usePanelVisible } from "../hooks/usePanelVisible";
+import { useSyncPanelTitle } from "../tabs/usePanelTitle";
 import { useSessionPanelBootstrap } from "./useSessionPanelBootstrap";
 
 /**
@@ -33,9 +33,7 @@ export function SubagentReadOnlyPanel(props: IDockviewPanelProps) {
       0,
     );
   };
-  useEffect(() => {
-    props.api.setTitle(title || sessionId.slice(0, 8));
-  }, [props.api, sessionId, title]);
+  useSyncPanelTitle(props.api, title || sessionId.slice(0, 8));
 
   if (!sessionId) {
     return (

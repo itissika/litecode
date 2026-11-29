@@ -2,6 +2,7 @@ import type { IDockviewPanelProps } from "dockview-react";
 
 import { BaseTab, TabIcon, TabTitle } from "./BaseTab";
 import { getPanelIcon } from "./icons";
+import { usePanelTitle } from "./usePanelTitle";
 import { AppIcon } from "../../components/apps/AppIcon";
 import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { getAppsBucket, useAppsStore } from "../../stores/appsStore";
@@ -21,7 +22,7 @@ export function AppTab(
       (item) => item.id === appId,
     ),
   );
-  const title = props.api.title || app?.name || props.api.id;
+  const title = usePanelTitle(props.api, props.api.id);
   const Icon = getPanelIcon("appview");
   return (
     <BaseTab onClose={() => props.api.close()}>

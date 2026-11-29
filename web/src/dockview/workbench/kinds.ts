@@ -105,7 +105,7 @@ export const PANEL_KINDS: readonly PanelKindSpec[] = [
   },
   {
     component: "knowledgeGraph",
-    tabComponent: "knowledgeGraph",
+    tabComponent: "default",
     zone: "center",
     canPopout: true,
     singletonId: "knowledge-graph",
@@ -114,7 +114,7 @@ export const PANEL_KINDS: readonly PanelKindSpec[] = [
   },
   {
     component: "browser",
-    tabComponent: "browser",
+    tabComponent: "default",
     zone: "center",
     canPopout: true,
     placement: "document",

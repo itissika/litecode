@@ -10,7 +10,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -236,21 +235,6 @@ describe("SessionList — folders and titles", () => {
     });
   });
 
-  it("opens the bot creator from the bot icon button", async () => {
-    useConnectionStore.setState({
-      state: "connected",
-      sendRpc: vi.fn(async () => ({ sessions: [], folders: [] })),
-    } as never);
-
-    render(<SessionList />);
-    fireEvent.click(screen.getByRole("button", { name: "New bot" }));
-
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByRole("heading", { name: "Create bot" }),
-    ).toBeTruthy();
-  });
-
   it("renames a session from the context menu", async () => {
     const target = session("s1", { preview: "auto preview" });
     const sendRpc = vi.fn(async (method: string) => {
@@ -259,10 +243,15 @@ describe("SessionList — folders and titles", () => {
     });
     useConnectionStore.setState({ state: "connected", sendRpc } as never);
 
-    render(<SessionList />);
+    render(
+      <>
+        <button type="button">external</button>
+        <SessionList />
+      </>,
+    );
     // A composer or another control may own focus when the menu opens; Rename
     // must hand focus to its inline editor, not restore it to that control.
-    screen.getByRole("button", { name: "New" }).focus();
+    screen.getByRole("button", { name: "external" }).focus();
     fireEvent.contextMenu(await screen.findByText("auto preview"));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename session" }));
 
@@ -627,9 +616,6 @@ describe("SessionList — root filtering (P7)", () => {
     expect(
       screen.getAllByRole("button", { name: "Delete session" }),
     ).toHaveLength(1);
-    // The header count is gone; the workspace usage read-out took its place at
-    // the far right.
-    expect(screen.getByRole("button", { name: "Workspace usage" })).toBeTruthy();
   });
 
   it("never lists a child that arrived on the lifecycle feed first", async () => {

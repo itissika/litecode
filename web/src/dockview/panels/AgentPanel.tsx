@@ -26,6 +26,7 @@ import { hostElementFromTarget, viewOf } from "../../lib/domView";
 import { PanelVisibilityProvider } from "../../lib/panelVisibility";
 import { usePanelVisible } from "../hooks/usePanelVisible";
 import { SubagentReadOnlyContent } from "../../components/SubagentReadOnlyContent";
+import { useSyncPanelTitle } from "../tabs/usePanelTitle";
 import { useSessionPanelBootstrap } from "./useSessionPanelBootstrap";
 import { composerCardClass } from "../../components/composerCard";
 import { UserMessageRail } from "../../components/transcript/UserMessageRail";
@@ -122,13 +123,7 @@ export function AgentPanel(props: IDockviewPanelProps) {
   // intent fails closed.
   const knownChild = session !== undefined && !!session.parent_session_id;
   const writable = !knownChild && (explicitRootIntent || session !== undefined);
-  // Mirror the session-list name as the tab title. The default dockview tab
-  // clamps/truncates the text, so we get the same form the SessionItem shows.
-  // Falls back to "NEW" for a writable session with no name yet (a freshly
-  // created one); a child keeps its short id.
-  useEffect(() => {
-    props.api.setTitle(title || fallbackSessionTitle(sessionId, writable));
-  }, [props.api, sessionId, title, writable]);
+  useSyncPanelTitle(props.api, title || fallbackSessionTitle(sessionId, writable));
 
   const close = () => {
     props.api.close();

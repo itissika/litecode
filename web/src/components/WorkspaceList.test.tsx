@@ -12,9 +12,9 @@ import { WorkspaceList } from "./WorkspaceList";
 const SESSION_IDS: string[] = [];
 
 vi.mock("./SessionList", () => ({
-  SessionList: ({ workspaceId }: { workspaceId?: string }) => {
+  SessionList: ({ workspaceId, depth }: { workspaceId?: string; depth?: number }) => {
     SESSION_IDS.push(workspaceId ?? "");
-    return <div data-testid="session-list" data-workspace-id={workspaceId} />;
+    return <div data-testid="session-list" data-workspace-id={workspaceId} data-depth={depth} />;
   },
 }));
 
@@ -80,6 +80,9 @@ describe("WorkspaceList unified roster", () => {
       "ws-def",
       "ws-other",
     ]);
+    expect(lists.map((node) => node.getAttribute("data-depth"))).toEqual(["1", "1"]);
+    // Inline tree nesting: no fixed-height sub-pane wrapper around SessionList.
+    expect(lists[0].parentElement?.className ?? "").not.toContain("h-[min(");
   });
 
   it("hides the unmount button for the permanent default workspace only", () => {

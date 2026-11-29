@@ -75,3 +75,31 @@ describe("ShellRail drawer toggle", () => {
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
   });
 });
+
+describe("ShellRail resize", () => {
+  it("resizes the drawer by dragging the seam, clamps bounds, and persists width", () => {
+    render(<ShellRail />);
+    const drawerEl = document.querySelector("[data-testid='shell-rail-drawer']") as HTMLElement;
+    const handle = document.querySelector("[data-testid='shell-rail-resize']") as HTMLElement;
+    expect(drawerEl.style.width).toBe("260px");
+
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 260 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 340 });
+    expect(drawerEl.style.width).toBe("340px");
+
+    // Clamp lower bound.
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 0 });
+    expect(drawerEl.style.width).toBe("180px");
+
+    // Clamp upper bound and persist.
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 900 });
+    expect(drawerEl.style.width).toBe("512px");
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 900 });
+    expect(window.localStorage.getItem("litecode-shell-rail-width-v1")).toBe("512");
+
+    cleanup();
+    render(<ShellRail />);
+    const restored = document.querySelector("[data-testid='shell-rail-drawer']") as HTMLElement;
+    expect(restored.style.width).toBe("512px");
+  });
+});

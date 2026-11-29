@@ -9,6 +9,7 @@ import {
   useKnowledgeStore,
 } from "../../stores/knowledgeStore";
 import { getPanelIcon } from "./icons";
+import { usePanelTitle } from "./usePanelTitle";
 
 function badgeLabel(tone: "error" | "warning", count: number): string {
   return tone === "error"
@@ -19,7 +20,7 @@ function badgeLabel(tone: "error" | "warning", count: number): string {
 export function EdgeTab(props: IDockviewPanelProps) {
   const dockWsId = useDockWorkspaceId();
   const wsScope = dockWsId || undefined;
-  const title = props.api.title ?? props.api.id;
+  const title = usePanelTitle(props.api, props.api.id);
   const Icon = getPanelIcon(props.api.component);
   const isKnowledge = props.api.component === "knowledge";
   const issues = useKnowledgeStore((state) =>

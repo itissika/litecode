@@ -6,6 +6,7 @@ import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { fileNameFromPath } from "../../utils/language";
 import { BaseTab, TabIcon, TabTitle } from "./BaseTab";
 import { getPanelIcon } from "./icons";
+import { usePanelTitle } from "./usePanelTitle";
 
 export function EditorTab(props: IDockviewPanelProps<{ filePath: string }>) {
   const dockWsId = useDockWorkspaceId();
@@ -17,6 +18,7 @@ export function EditorTab(props: IDockviewPanelProps<{ filePath: string }>) {
   const dirty = tab?.dirty ?? false;
   const canSave = dirty && !tab?.external && tab?.kind === "text";
 
+  const title = usePanelTitle(props.api, fileNameFromPath(filePath));
   const Icon = getPanelIcon(props.api.component);
 
   return (
@@ -30,7 +32,7 @@ export function EditorTab(props: IDockviewPanelProps<{ filePath: string }>) {
           <Icon size={14} weight="regular" />
         )}
       </TabIcon>
-      <TabTitle>{fileNameFromPath(filePath)}</TabTitle>
+      <TabTitle>{title}</TabTitle>
       {canSave && (
         <button
           type="button"

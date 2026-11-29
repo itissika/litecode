@@ -7,7 +7,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Info, Robot, StackSimple } from "@phosphor-icons/react";
+import { Robot, StackSimple } from "@phosphor-icons/react";
 
 import type { BotInfo, SessionFolder, SessionInfo } from "../api/types";
 import { useConnectionStore } from "../stores/connectionStore";
@@ -23,10 +23,9 @@ import { SessionFolderHeader } from "./SessionFolderHeader";
 import { ContextMenu, type ContextMenuItem } from "./ui/ContextMenu";
 import { useConfirmDialog } from "./ui/useConfirmDialog";
 import { ListRow } from "./ui/ListRow";
-import { Popover } from "./ui/Popover";
-import { WorkspaceUsage } from "./WorkspaceUsage";
+import { treeRowPaddingLeft } from "./TreeIndentGuides";
 import { folderScope, type FolderScope } from "../lib/botFolders";
-import { botFolderId, botParentId } from "../lib/botDirectory";
+import { botFolderId, botForSession, botParentId, sessionDisplayTitle } from "../lib/botDirectory";
 import { botChildren, botRoots, botSubtree } from "../lib/botOrg";
 import { reorderFolderIds } from "../lib/sessionFolders";
 import { openSessionPanel } from "../lib/sessionPanelNav";
@@ -43,16 +42,6 @@ function nextFrame(): Promise<void> {
     requestAnimationFrame(() => resolve()),
   );
 }
-/**
- * Grouped rows sit under their header's name. A folder header's label starts at
- * 43px (px-2 8 + caret 10 + gap 6 + folder glyph 13 + gap 6); a session row
- * leads with its 2px status bar plus an 8px gap, so padding the row by 33px
- * lands its text on the folder name. The flat, headerless list keeps 12px.
- */
-const FOLDER_LABEL_INSET_PX = 43;
-const SESSION_ROW_LEADING_PX = 15;
-const GROUPED_ROW_INDENT_PX = FOLDER_LABEL_INSET_PX - SESSION_ROW_LEADING_PX;
-
 type MenuState =
   | { kind: "session"; id: string; x: number; y: number }
   | { kind: "bot"; id: string; x: number; y: number }
@@ -75,13 +64,21 @@ function SectionHeader({
   icon,
   label,
   count,
+  depth = 0,
 }: {
   icon: ReactNode;
   label: string;
   count: number;
+  depth?: number;
 }) {
   return (
-    <ListRow as="div" size="section" className="text-(--_dk-text-secondary)">
+    <ListRow
+      as="div"
+      size="section"
+      depth={depth}
+      guides={depth > 0}
+      className="text-(--_dk-text-secondary)"
+    >
       {icon}
       <span className="min-w-0 flex-1 truncate text-[10px] font-medium uppercase tracking-wide text-(--_dk-text-muted)">
         {label}
@@ -94,18 +91,15 @@ function SectionHeader({
 }
 
 /**
- * `embedded` 用于工作区行内联渲染：只保留列表本体与状态提示，
- * 顶部的 New / Bot / 用量入口归工作区文件夹行所有。
- *
- * 同一份实现服务活动工作区与后台工作区：`workspaceId` 决定读哪个桶，
- * 在非活动工作区点开会话时先切区再开面板。
+ * 工作区折叠树内的会话/Bot 分支：`workspaceId` 决定读哪个桶，
+ * `depth` 对齐统一的 ListRow / TreeIndentGuides 缩进层级。
  */
 export function SessionList({
-  embedded = false,
   workspaceId,
+  depth = 0,
 }: {
-  embedded?: boolean;
   workspaceId?: string;
+  depth?: number;
 } = {}) {
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const effectiveWsId = workspaceId ?? activeWorkspaceId ?? "";
@@ -125,7 +119,6 @@ export function SessionList({
   const bots = botsBucket?.bots ?? [];
   const botsError = botsBucket?.error ?? null;
   const deleteSession = useSessionStore((s) => s.deleteSession);
-  const newSession = useSessionStore((s) => s.newSession);
   const listSessions = useSessionStore((s) => s.listSessions);
   const listSessionsFor = useSessionStore((s) => s.listSessionsFor);
   const renameSession = useSessionStore((s) => s.renameSession);
@@ -301,7 +294,10 @@ export function SessionList({
     const ok = await routeIfBackground();
     if (!ok) return;
     if (switched) await nextFrame();
-    openSessionPanel(sessionId, undefined, effectiveWsId || undefined);
+    const row = sessionsById.get(sessionId);
+    const bot = row?.bot === null ? undefined : (row?.bot ?? botForSession(bots, sessionId));
+    const initialTitle = sessionDisplayTitle(row, bot) || undefined;
+    openSessionPanel(sessionId, undefined, effectiveWsId || undefined, initialTitle);
   };
 
   const runScoped = (action: () => void) => {
@@ -482,7 +478,7 @@ export function SessionList({
       key={session.id}
       session={session}
       now={now}
-      indentPx={grouped ? GROUPED_ROW_INDENT_PX : undefined}
+      depth={depth + (grouped ? 1 : 0)}
       focused={activeSessionIds.includes(session.id)}
       unread={unread[session.id] === true}
       onOpen={handleSessionClick}
@@ -514,7 +510,7 @@ export function SessionList({
 
   const renderBot = (
     bot: BotInfo,
-    depth = 0,
+    botDepth = 0,
     grouped = false,
     seen: Set<string> = new Set(),
   ) => {
@@ -527,7 +523,7 @@ export function SessionList({
           bot={bot}
           session={botSession(bot)}
           now={now}
-          indentPx={(grouped ? GROUPED_ROW_INDENT_PX : 12) + depth * 16}
+          depth={depth + (grouped ? 1 : 0) + botDepth}
           focused={activeSessionIds.includes(bot.session_id)}
           unread={unread[bot.session_id] === true}
           onOpen={(id) => void openBotById(id)}
@@ -548,7 +544,7 @@ export function SessionList({
           onRename={(name) => void commitBotRename(bot, name)}
           onRenameCancel={() => setRenamingBotId(null)}
         />
-        {children.map((child) => renderBot(child, depth + 1, grouped, seen))}
+        {children.map((child) => renderBot(child, botDepth + 1, grouped, seen))}
       </Fragment>
     );
   };
@@ -728,6 +724,7 @@ export function SessionList({
       <div key={folder.id}>
         <SessionFolderHeader
           folder={folder}
+          depth={depth}
           count={count}
           collapsed={isCollapsed}
           renaming={renamingFolderId === folder.id}
@@ -767,7 +764,7 @@ export function SessionList({
           ) : (
             <p
               className="py-1 pr-2 text-[10px] text-(--_dk-text-disabled)"
-              style={{ paddingLeft: FOLDER_LABEL_INSET_PX }}
+              style={{ paddingLeft: treeRowPaddingLeft(depth + 1) }}
             >
               {i18n.t("session.emptyFolder")}
             </p>
@@ -825,6 +822,7 @@ export function SessionList({
               }
               label={i18n.t("bot.title")}
               count={orderedBots.length}
+              depth={depth}
             />
             {botFolders.map((folder) => renderFolder(folder, "bot"))}
             {renderBotEntries(botUngrouped)}
@@ -845,6 +843,7 @@ export function SessionList({
               }
               label={i18n.t("session.sectionTitle")}
               count={roots.length}
+              depth={depth}
             />
             {sessionFolders.map((folder) => renderFolder(folder, "session"))}
             {renderSessionEntries(sessionUngrouped)}
@@ -880,82 +879,23 @@ export function SessionList({
   );
 
   return (
-    <div className="flex flex-col h-full">
-      {embedded ? (
-        (error && connState === "connected") ||
-        loading ||
-        connecting ? (
-          <div className="flex items-center justify-end gap-2 px-3 pt-1">
-            {listStatus}
-          </div>
-        ) : null
-      ) : (
-        <div className="flex items-center justify-between px-3 py-2">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (workspaceId !== undefined) {
-                  void routeToWorkspace(workspaceId).then(() =>
-                    newSession(workspaceId),
-                  );
-                  return;
-                }
-                newSession(effectiveWsId || undefined);
-              }}
-              className="btn-ghost btn-sm"
-            >
-              {i18n.t("common.new")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setBotDialog({ kind: "create" })}
-              aria-label={i18n.t("bot.new")}
-              title={i18n.t("bot.new")}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
-            >
-              <Robot size={13} />
-            </button>
-          </div>
-          <div className="flex min-w-0 items-center gap-2">
-            {listStatus}
-            {/* Workspace spend sits at the far right, where a quiet read-out
-                belongs. Same popover shell as the per-session ctx ring, so the two
-                usage surfaces read as one idea. Reads only on open. */}
-            <Popover
-              width="auto"
-              trigger={({ open, toggle: togglePopover }) => (
-                <button
-                  type="button"
-                  onClick={togglePopover}
-                  aria-expanded={open}
-                  aria-label={i18n.t("session.workspaceUsage")}
-                  title={i18n.t("session.workspaceUsage")}
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
-                >
-                  <Info size={13} />
-                </button>
-              )}
-            >
-              <WorkspaceUsage />
-            </Popover>
-          </div>
+    <div>
+      {((error && connState === "connected") || loading || connecting) && (
+        <div className="flex items-center justify-end gap-2 px-3 pt-1">
+          {listStatus}
         </div>
       )}
-
-      <div className="flex-1 overflow-y-auto">
-        {botsError && bots.length === 0 && (
-          <button
-            type="button"
-            onClick={() => listBots(workspaceId)}
-            title={botsError}
-            className="block w-full px-3 py-2 text-left text-[10px] text-(--_dk-ix-danger-fg)"
-          >
-            {i18n.t("bot.loadFailed")} · {i18n.t("bot.retry")}
-          </button>
-        )}
-        {renderBody()}
-      </div>
+      {botsError && bots.length === 0 && (
+        <button
+          type="button"
+          onClick={() => listBots(workspaceId)}
+          title={botsError}
+          className="block w-full px-3 py-2 text-left text-[10px] text-(--_dk-ix-danger-fg)"
+        >
+          {i18n.t("bot.loadFailed")} · {i18n.t("bot.retry")}
+        </button>
+      )}
+      {renderBody()}
       {menu && menuItems.length > 0 && (
         <ContextMenu
           x={menu.x}

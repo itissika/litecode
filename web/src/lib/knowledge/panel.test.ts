@@ -63,7 +63,7 @@ describe("openKnowledgeGraphPanel", () => {
         id: "knowledge-graph",
         component: "knowledgeGraph",
         title: "Knowledge",
-        tabComponent: "knowledgeGraph",
+        tabComponent: "default",
         position: { referenceGroup: "g1" },
       }),
     );

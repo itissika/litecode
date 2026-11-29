@@ -56,4 +56,20 @@ describe("workbench guard", () => {
     const lifecycle = readFileSync(path.join(wbDir, "lifecycle.ts"), "utf8");
     expect(lifecycle).toMatch(/teardownController[\s\S]*flushSave/);
   });
+
+  it("enforces single-source panel titles across all tab components", () => {
+    const tabsDir = path.join(SRC, "dockview/tabs");
+    const tabFiles = readdirSync(tabsDir).filter(
+      (name) => name.endsWith("Tab.tsx") && name !== "BaseTab.tsx",
+    );
+    expect(tabFiles).not.toContain("BrowserTab.tsx");
+    expect(tabFiles).not.toContain("KnowledgeGraphTab.tsx");
+    for (const name of tabFiles) {
+      const text = readFileSync(path.join(tabsDir, name), "utf8");
+      expect(text, `${name} must use usePanelTitle`).toMatch(/\busePanelTitle\s*\(/);
+      expect(text, `${name} must not read props.api.title directly`).not.toMatch(/props\.api\.title/);
+    }
+    const agentTab = readFileSync(path.join(tabsDir, "AgentTab.tsx"), "utf8");
+    expect(agentTab).not.toMatch(/botIdentity|sessionDisplayTitle|fallbackSessionTitle/);
+  });
 });

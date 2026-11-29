@@ -58,7 +58,7 @@ function WorkspaceDockviewHost({ workspaceId, visible, tier, theme }: HostProps)
         data-workspace={workspaceId}
         data-tier={tier}
         data-workspace-hidden={visible ? undefined : "true"}
-        style={visible ? undefined : { visibility: "hidden", pointerEvents: "none" }}
+        style={visible ? undefined : { visibility: "hidden", opacity: 0, pointerEvents: "none" }}
         inert={!visible || undefined}
         aria-hidden={!visible || undefined}
       >

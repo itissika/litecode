@@ -15,13 +15,13 @@ import { TerminalPanel } from "./TerminalPanel";
 
 const WIDTH_KEY = "litecode-terminal-sidebar-width";
 
-function panelProps(): IDockviewPanelProps {
+function panelProps(collapsed = false): IDockviewPanelProps {
   return {
     params: {},
     api: {
       group: {
         api: {
-          isCollapsed: () => false,
+          isCollapsed: () => collapsed,
           onDidCollapsedChange: () => ({ dispose: () => {} }),
         },
       },
@@ -191,5 +191,29 @@ describe("TerminalPanel sidebar", () => {
     cleanup();
     render(<TerminalPanel {...panelProps()} />);
     expect(screen.getByTestId("terminal-sidebar").style.width).toBe("420px");
+  });
+
+  it("hides the panel root when collapsed and never sets explicit visibility: visible", () => {
+    useTerminalTabs.setState({
+      tabs: [
+        { key: "t1", title: "Terminal 1", shell: "bash" },
+        { key: "t2", title: "Terminal 2", shell: "zsh" },
+      ],
+      activeKey: "t1",
+    });
+
+    const { container, rerender } = render(<TerminalPanel {...panelProps(false)} />);
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toContain("flex");
+    expect(root.className).not.toContain("hidden");
+
+    const activeWrapper = screen.getByTestId("terminal-instance-t1").parentElement as HTMLElement;
+    const idleWrapper = screen.getByTestId("terminal-instance-t2").parentElement as HTMLElement;
+    expect(activeWrapper.style.visibility).toBe("");
+    expect(idleWrapper.style.visibility).toBe("hidden");
+
+    rerender(<TerminalPanel {...panelProps(true)} />);
+    expect(root.className).toContain("hidden");
+    expect(root.className).not.toContain("flex");
   });
 });

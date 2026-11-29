@@ -19,8 +19,6 @@ import { AppViewPanel } from "../panels/AppViewPanel";
 import { EdgeTab } from "../tabs/EdgeTab";
 import { EditorTab } from "../tabs/EditorTab";
 import { AgentTab } from "../tabs/AgentTab";
-import { KnowledgeGraphTab } from "../tabs/KnowledgeGraphTab";
-import { BrowserTab } from "../tabs/BrowserTab";
 import { AppTab } from "../tabs/AppTab";
 import { DefaultTab } from "../tabs/DefaultTab";
 
@@ -52,7 +50,5 @@ export const tabComponents: Record<
   edge: EdgeTab,
   editor: EditorTab,
   agent: AgentTab,
-  knowledgeGraph: KnowledgeGraphTab,
-  browser: BrowserTab,
   app: AppTab,
 };

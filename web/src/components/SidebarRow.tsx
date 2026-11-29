@@ -21,6 +21,7 @@ export interface SidebarRowProps {
   running: boolean;
   updatedAt: number;
   now: number;
+  depth?: number;
   indentPx?: number;
   /** Optional glyph between the status bar and the label (bot robot). */
   icon?: ReactNode;
@@ -62,6 +63,7 @@ export function SidebarRow({
   running,
   updatedAt,
   now,
+  depth,
   indentPx = 12,
   icon,
   drag,
@@ -86,7 +88,9 @@ export function SidebarRow({
     <div className="group relative h-9" {...dataAttrs}>
       <ListRow
         size="session"
-        inset={indentPx}
+        depth={depth}
+        inset={depth !== undefined ? undefined : indentPx}
+        guides={Boolean(depth && depth > 0)}
         className={`cursor-pointer text-(--_dk-ix-fg) hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-secondary) active:bg-(--_dk-ix-bg-pressed) focus-visible:shadow-[0_0_0_2px_var(--_dk-ix-ring)] ${
           focused
             ? "bg-(--_dk-ix-bg-selected) shadow-[inset_1px_0_0_var(--_dk-accent-ring)]"

@@ -56,6 +56,7 @@ interface SessionItemProps {
    * deeper inset so they read as children of that header; the flat list keeps
    * the default.
    */
+  depth?: number;
   indentPx?: number;
   /** This session is what the agent area currently shows. */
   focused?: boolean;
@@ -86,6 +87,7 @@ interface SessionItemProps {
 export const SessionItem = memo(function SessionItem({
   session,
   now,
+  depth,
   indentPx = 12,
   focused = false,
   unread = false,
@@ -155,6 +157,7 @@ export const SessionItem = memo(function SessionItem({
       running={session.running}
       updatedAt={session.updated_at}
       now={now}
+      depth={depth}
       indentPx={indentPx}
       drag={drag}
       dropHandlers={drop.handlers}

@@ -72,7 +72,7 @@ export function addBrowserPanel(preferredGroupId?: string): void {
     id: `browser-${crypto.randomUUID()}`,
     component: "browser",
     title: "Browser",
-    tabComponent: "browser",
+    tabComponent: "default",
     params: { url: "" },
     preferredGroupId,
   });
@@ -84,7 +84,7 @@ export function openAgentBrowserPanel(id: string, url: string): void {
     id,
     component: "browser",
     title: "Browser",
-    tabComponent: "browser",
+    tabComponent: "default",
     params: { url },
   });
 }

@@ -23,7 +23,7 @@ export function openKnowledgeGraphPanel(workspaceId?: string): void {
       id: KNOWLEDGE_GRAPH_PANEL_ID,
       component: "knowledgeGraph",
       title: "Knowledge",
-      tabComponent: "knowledgeGraph",
+      tabComponent: "default",
     },
     undefined,
     workspaceId,

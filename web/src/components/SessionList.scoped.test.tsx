@@ -87,7 +87,7 @@ describe("background SessionList mutations", () => {
     useSessionStore
       .getState()
       .onWorkspaceSessionList("ws-b", [session("s-b")], []);
-    render(<SessionList embedded workspaceId="ws-b" />);
+    render(<SessionList workspaceId="ws-b" />);
 
     fireEvent.click(screen.getByText("s-b"));
 
@@ -161,12 +161,12 @@ describe("background SessionList mutations", () => {
       .getState()
       .applyBotEvent({ event: "created", bot: bot("b") }, "ws-b");
 
-    render(<SessionList embedded workspaceId="ws-a" />);
+    render(<SessionList workspaceId="ws-a" />);
     expect(screen.getByText("a")).toBeTruthy();
     expect(screen.queryByText("b")).toBeNull();
 
     cleanup();
-    render(<SessionList embedded workspaceId="ws-b" />);
+    render(<SessionList workspaceId="ws-b" />);
     expect(screen.getByText("b")).toBeTruthy();
     expect(screen.queryByText("a")).toBeNull();
   });

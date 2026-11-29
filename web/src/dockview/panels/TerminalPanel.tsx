@@ -130,7 +130,10 @@ export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
   };
 
   return (
-    <div ref={rootRef} className="flex h-full min-h-0 w-full bg-(--_dk-editor)">
+    <div
+      ref={rootRef}
+      className={`${collapsed ? "hidden" : "flex"} h-full min-h-0 w-full bg-(--_dk-editor)`}
+    >
       <div className="relative min-h-0 min-w-0 flex-1">
         {tabs.map((tab) => {
           const isActive = tab.key === activeKey;
@@ -138,7 +141,7 @@ export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
             <div
               key={tab.key}
               className="absolute inset-1"
-              style={{ visibility: isActive ? "visible" : "hidden" }}
+              style={isActive ? undefined : { visibility: "hidden" }}
             >
               <TerminalInstance
                 tabKey={tab.key}

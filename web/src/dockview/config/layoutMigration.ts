@@ -4,11 +4,14 @@
  */
 
 const RETIRED_COMPONENTS = new Set(["sessions"]);
+const RETIRED_TAB_COMPONENTS = new Set(["browser", "knowledgeGraph"]);
 
 interface SerializedPanel {
   id?: string;
   contentComponent?: string;
   component?: string;
+  tabComponent?: string;
+  view?: { tab?: { id?: string } };
 }
 
 interface SerializedGroup {
@@ -73,6 +76,13 @@ export function dropRetiredPanels<T>(layout: T): T {
     if (isRetired(spec)) {
       dropped.add(id);
       delete panels[id];
+      continue;
+    }
+    if (spec?.tabComponent && RETIRED_TAB_COMPONENTS.has(spec.tabComponent)) {
+      spec.tabComponent = "default";
+    }
+    if (spec?.view?.tab?.id && RETIRED_TAB_COMPONENTS.has(spec.view.tab.id)) {
+      spec.view.tab.id = "default";
     }
   }
   if (dropped.size === 0) return clone as unknown as T;

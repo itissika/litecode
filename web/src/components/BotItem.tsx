@@ -24,6 +24,7 @@ export interface BotItemProps {
   /** The bot's ordinary default session, when the session list has it. */
   session?: SessionInfo;
   now: number;
+  depth?: number;
   indentPx?: number;
   focused?: boolean;
   unread?: boolean;
@@ -43,6 +44,7 @@ export function BotItem({
   bot,
   session,
   now,
+  depth,
   indentPx,
   focused = false,
   unread = false,
@@ -102,6 +104,7 @@ export function BotItem({
       running={Boolean(session?.running)}
       updatedAt={updatedAt}
       now={now}
+      depth={depth}
       indentPx={indentPx}
       icon={<Robot size={13} className="shrink-0 text-(--_dk-text-secondary)" />}
       drag={drag}

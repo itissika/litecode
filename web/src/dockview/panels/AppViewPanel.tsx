@@ -20,6 +20,7 @@ import {
 } from "../../lib/panelVisibility";
 import { getAppsBucket, useAppsStore } from "../../stores/appsStore";
 import { useToastStore } from "../../stores/toastStore";
+import { useSyncPanelTitle } from "../tabs/usePanelTitle";
 import { movePanelToMain } from "../workbench/commands";
 
 const ZERO_BOUNDS: BrowserBounds = { x: 0, y: 0, width: 0, height: 0 };
@@ -72,6 +73,7 @@ function AppSurface({
   const appId = typeof params?.appId === "string" ? params.appId : "";
   const bucket = useAppsStore((state) => getAppsBucket(state, wsScope));
   const app = bucket.apps.find((item) => item.id === appId);
+  useSyncPanelTitle(api, app?.name ?? "");
   const running = app?.status === "running";
   const start = useAppsStore((state) => state.start);
   const stop = useAppsStore((state) => state.stop);

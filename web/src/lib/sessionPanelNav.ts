@@ -112,6 +112,7 @@ export function openSessionPanel(
   sessionId: string,
   revealSeq?: number,
   workspaceId?: string,
+  initialTitle?: string,
 ): void {
   if (revealSeq != null) requestSeqReveal(sessionId, revealSeq);
   const scope = dockScope(workspaceId);
@@ -119,7 +120,7 @@ export function openSessionPanel(
     {
       id: `agent-${sessionId}`,
       component: "agent",
-      title: fallbackSessionTitle(sessionId, true),
+      title: initialTitle?.trim() || fallbackSessionTitle(sessionId, true),
       tabComponent: "agent",
       params: { sessionId, sessionKind: "root" },
     },
