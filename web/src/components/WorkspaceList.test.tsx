@@ -165,7 +165,7 @@ describe("WorkspaceList unified roster", () => {
     );
   });
 
-  it("folds unread sessions into one green workspace dot", () => {
+  it("folds unread sessions into one blue workspace dot", () => {
     useUnreadStore.setState({
       unread: { "s-1": true, "s-2": true },
       wsBySession: { "s-1": "ws-def", "s-2": "ws-def" },
@@ -178,7 +178,24 @@ describe("WorkspaceList unified roster", () => {
     expect(dots[0].getAttribute("data-workspace-unread")).toBe("true");
     expect(dots[0].textContent).toBe("");
     expect(dots[0].className).toContain("h-1.5");
-    expect(dots[0].className).toContain("bg-(--_dk-emerald-500)");
+    expect(dots[0].className).toContain("bg-(--_dk-cat-blue)");
+  });
+
+  it("prioritizes asking count over the unread dot in the same slot", () => {
+    useWorkspaceBadgesStore.setState({
+      byWorkspace: {
+        "ws-def": { running: [], asking: ["s-2"], updatedAt: 1 },
+      },
+    });
+    useUnreadStore.setState({
+      unread: { "s-1": true },
+      wsBySession: { "s-1": "ws-def" },
+    });
+
+    render(<WorkspaceList />);
+
+    expect(screen.getByLabelText("1 waiting for you")).toBeTruthy();
+    expect(screen.queryByLabelText("unread")).toBeNull();
   });
 
   it("renders no zero-mount hint when the roster is populated", () => {

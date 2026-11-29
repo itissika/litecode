@@ -20,3 +20,6 @@ y : 180
 - 到处散落：同一个按钮、同一种阴影在几个地方各写一遍，改一处漏一片。
 - 自行构建视觉效果：单个组件自己定颜色、阴影、层级，绕开统一来源。
 - 造第二套语言：同一个动作两种形态，同一个元素两种长相，用户得重新学。
+
+上层：[product-brief](knowledge/product-brief.md)、[ux-design](knowledge/design/ux-design.md)。
+依据：[tokens.css](web/src/theme/tokens.css)。

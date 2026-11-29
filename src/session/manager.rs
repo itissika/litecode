@@ -1062,16 +1062,20 @@ impl SessionManager {
             .lock()
             .unwrap()
             .insert(sid.to_string(), record);
-        // `created`: the only frame a sibling workspace sees.
-        self.emit_lifecycle(LifecycleEvent::SessionAdded {
-            session_id: sid.to_string(),
-            project: project.to_string(),
-            agent_id: meta.agent_id.clone(),
-            parent_session_id: meta.parent_session_id.clone(),
-            parent_call_id: meta.parent_call_id.clone(),
-            responsibility: meta.responsibility.clone(),
-            updated_at: meta.updated_at,
-        });
+        // Align incremental `created` with `SessionListRow::is_listed`:
+        // child sessions enter the list immediately, while an empty root
+        // session stays unlisted until it has content, a turn, a title, or a folder.
+        if meta.parent_session_id.is_some() {
+            self.emit_lifecycle(LifecycleEvent::SessionAdded {
+                session_id: sid.to_string(),
+                project: project.to_string(),
+                agent_id: meta.agent_id.clone(),
+                parent_session_id: meta.parent_session_id.clone(),
+                parent_call_id: meta.parent_call_id.clone(),
+                responsibility: meta.responsibility.clone(),
+                updated_at: meta.updated_at,
+            });
+        }
     }
 
     /// Open a durable child session linked to a parent `subagent_launch` call.

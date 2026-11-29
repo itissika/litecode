@@ -231,27 +231,33 @@ export function focusedCenterSessionId(
   return typeof sessionId === "string" && sessionId ? sessionId : undefined;
 }
 
-/** Subscribe to {@link activeCenterSessionIds}; fires only when it changes. */
-export function watchActiveCenterSessionIds(
-  onChange: (ids: readonly string[]) => void,
+export interface CenterSessionMarkers {
+  visible: readonly string[];
+  focused: string | undefined;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+function watchDockviewValue<T>(
+  initial: T,
+  read: (api: DockviewApi | null | undefined) => T,
+  equals: (a: T, b: T) => boolean,
+  onChange: (next: T) => void,
   workspaceId?: string,
 ): () => void {
   let stopLayout: (() => void) | undefined;
   let stopActive: (() => void) | undefined;
   let stopGroup: (() => void) | undefined;
   let stopResync: (() => void) | undefined;
-  let last: readonly string[] = [];
+  let last = initial;
 
   const targetApi = () => (workspaceId ? dockviewOf(workspaceId) : dockview());
 
   const sync = () => {
-    const next = activeCenterSessionIds(targetApi());
-    if (
-      next.length === last.length &&
-      next.every((id, index) => id === last[index])
-    ) {
-      return;
-    }
+    const next = read(targetApi());
+    if (equals(last, next)) return;
     last = next;
     onChange(next);
   };
@@ -291,59 +297,49 @@ export function watchActiveCenterSessionIds(
   };
 }
 
+/** Subscribe to both visible and focused center sessions in one atomic listener. */
+export function watchCenterSessionMarkers(
+  onChange: (markers: CenterSessionMarkers) => void,
+  workspaceId?: string,
+): () => void {
+  return watchDockviewValue<CenterSessionMarkers>(
+    { visible: [], focused: undefined },
+    (api) => ({
+      visible: activeCenterSessionIds(api),
+      focused: focusedCenterSessionId(api),
+    }),
+    (a, b) => a.focused === b.focused && sameStringList(a.visible, b.visible),
+    onChange,
+    workspaceId,
+  );
+}
+
+/** Subscribe to {@link activeCenterSessionIds}; fires only when it changes. */
+export function watchActiveCenterSessionIds(
+  onChange: (ids: readonly string[]) => void,
+  workspaceId?: string,
+): () => void {
+  return watchDockviewValue<readonly string[]>(
+    [],
+    activeCenterSessionIds,
+    sameStringList,
+    onChange,
+    workspaceId,
+  );
+}
+
 /** Subscribe to {@link focusedCenterSessionId}; fires only when it changes. */
 export function watchFocusedCenterSessionId(
   onChange: (id: string | undefined) => void,
   workspaceId?: string,
 ): () => void {
-  let stopLayout: (() => void) | undefined;
-  let stopActive: (() => void) | undefined;
-  let stopGroup: (() => void) | undefined;
-  let stopResync: (() => void) | undefined;
-  let last: string | undefined;
-
-  const targetApi = () => (workspaceId ? dockviewOf(workspaceId) : dockview());
-
-  const sync = () => {
-    const next = focusedCenterSessionId(targetApi());
-    if (next === last) return;
-    last = next;
-    onChange(next);
-  };
-
-  const arm = () => {
-    stopLayout?.();
-    stopLayout = undefined;
-    stopActive?.();
-    stopActive = undefined;
-    stopGroup?.();
-    stopGroup = undefined;
-    stopResync?.();
-    stopResync = undefined;
-    const api = targetApi();
-    if (!api) {
-      sync();
-      return;
-    }
-    const layout = api.onDidLayoutChange?.(sync);
-    if (layout) stopLayout = () => disposeSub(layout);
-    const active = api.onDidActivePanelChange?.(sync);
-    if (active) stopActive = () => disposeSub(active);
-    const group = api.onDidActiveGroupChange?.(sync);
-    if (group) stopGroup = () => disposeSub(group);
-    const frame = requestAnimationFrame(sync);
-    stopResync = () => cancelAnimationFrame(frame);
-    sync();
-  };
-
-  const off = onDockviewAttached(arm);
-  return () => {
-    off();
-    stopLayout?.();
-    stopActive?.();
-    stopGroup?.();
-    stopResync?.();
-  };
+  return watchDockviewValue<string | undefined>(
+    undefined,
+    focusedCenterSessionId,
+    (a, b) => a === b,
+    onChange,
+    workspaceId,
+  );
 }
 
 /** True when the main center already hosts any panel (size ignored).

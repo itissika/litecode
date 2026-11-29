@@ -159,7 +159,7 @@ export function SidebarRow({
         {unread && (
           <span
             aria-hidden
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-(--_dk-emerald-500)"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-(--_dk-cat-blue)"
           />
         )}
         {relative}

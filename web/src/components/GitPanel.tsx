@@ -605,7 +605,7 @@ function GitPanelView({
 
   const busy = mutating;
   const hasChanges = status.staged.length > 0 || status.changes.length > 0;
-  const canCommit = !busy && message.trim().length > 0;
+  const canCommit = !busy && hasChanges && message.trim().length > 0;
   const commitTitle = !message.trim()
     ? "Write a commit message first"
     : status.staged.length === 0
@@ -673,7 +673,7 @@ function GitPanelView({
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
-                void commit(wsId);
+                if (canCommit) void commit(wsId);
               }
             }}
           />

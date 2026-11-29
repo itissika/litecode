@@ -20,7 +20,57 @@ pub struct SeamCtx {
 pub enum SpineNode {
     Compacted,
     Reminder(Reminder),
+    ToolOutput(Vec<String>),
     Other,
+}
+
+/// Extract background bash `job_id`s already visible in a tool output item.
+pub fn spine_node_from_item(item: &crate::types::Item) -> SpineNode {
+    use crate::authority::responses::{FunctionCallOutput, InputContent};
+    let crate::types::Item::FunctionCallOutput(out) = item else {
+        return SpineNode::Other;
+    };
+    let mut ids = Vec::new();
+    match &out.output {
+        FunctionCallOutput::Text(text) => extract_background_job_ids(text, &mut ids),
+        FunctionCallOutput::Content(parts) => {
+            for part in parts {
+                if let InputContent::InputText(text) = part {
+                    extract_background_job_ids(&text.text, &mut ids);
+                }
+            }
+        }
+    }
+    if ids.is_empty() {
+        SpineNode::Other
+    } else {
+        SpineNode::ToolOutput(ids)
+    }
+}
+
+fn extract_background_job_ids(text: &str, out: &mut Vec<String>) {
+    const PREFIX: &str = "background (job_id: ";
+    for (idx, _) in text.match_indices(PREFIX) {
+        let rest = &text[idx + PREFIX.len()..];
+        if let Some(end) = rest.find(')') {
+            let id = rest[..end].trim();
+            if !id.is_empty() && !out.iter().any(|existing| existing == id) {
+                out.push(id.to_string());
+            }
+        }
+    }
+    const JSON_KEY: &str = "\"job_id\":";
+    for (idx, _) in text.match_indices(JSON_KEY) {
+        let rest = text[idx + JSON_KEY.len()..].trim_start();
+        if let Some(after_quote) = rest.strip_prefix('"') {
+            if let Some(end) = after_quote.find('"') {
+                let id = after_quote[..end].trim();
+                if !id.is_empty() && !out.iter().any(|existing| existing == id) {
+                    out.push(id.to_string());
+                }
+            }
+        }
+    }
 }
 
 /// Baseline for Diff and Restore. Only the current spine counts.
@@ -29,6 +79,7 @@ pub struct SpineReminderView {
     pub compacted_head: Option<u64>,
     pub latest_by_kind: HashMap<ReminderKind, Reminder>,
     pub kinds_after_compacted: HashSet<ReminderKind>,
+    pub visible_bash_job_ids: HashSet<String>,
 }
 
 impl SpineReminderView {
@@ -47,29 +98,54 @@ pub fn view_from_spine(nodes: &[(u64, SpineNode)]) -> SpineReminderView {
     });
     let mut latest_by_kind = HashMap::new();
     let mut kinds_after_compacted = HashSet::new();
+    let mut visible_bash_job_ids = HashSet::new();
     let mut passed_head = compacted_head.is_none();
     for (seq, node) in nodes {
         if Some(*seq) == compacted_head {
             passed_head = true;
             continue;
         }
-        if let SpineNode::Reminder(reminder) = node {
-            // A restore bundle stands for its parts: each component keeps its own
-            // kind on the spine, so Diff (env) and restore-once (tasks, memory,
-            // background) still resolve.
-            for component in reminder.components() {
-                let kind = component.kind();
-                latest_by_kind.insert(kind, component.clone());
-                if compacted_head.is_some() && passed_head {
-                    kinds_after_compacted.insert(kind);
+        match node {
+            SpineNode::Reminder(reminder) => {
+                // A restore bundle stands for its parts: each component keeps its own
+                // kind on the spine, so Diff (env) and restore-once (tasks, memory,
+                // background) still resolve.
+                for component in reminder.components() {
+                    let kind = component.kind();
+                    latest_by_kind.insert(kind, component.clone());
+                    if compacted_head.is_some() && passed_head {
+                        kinds_after_compacted.insert(kind);
+                        match component {
+                            Reminder::Background(body) => {
+                                for job in &body.running_bash {
+                                    visible_bash_job_ids.insert(job.job_id.clone());
+                                }
+                            }
+                            Reminder::BashExit(body) => {
+                                for job in &body.running {
+                                    visible_bash_job_ids.insert(job.job_id.clone());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
+            SpineNode::ToolOutput(job_ids) => {
+                if compacted_head.is_some() && passed_head {
+                    for id in job_ids {
+                        visible_bash_job_ids.insert(id.clone());
+                    }
+                }
+            }
+            SpineNode::Compacted | SpineNode::Other => {}
         }
     }
     SpineReminderView {
         compacted_head,
         latest_by_kind,
         kinds_after_compacted,
+        visible_bash_job_ids,
     }
 }
 
@@ -117,7 +193,9 @@ pub fn sync(ctx: &SeamCtx, view: &SpineReminderView, facts: &Facts) -> Vec<Remin
     if let Some(reminder) = sources::memory(view, &facts.memory) {
         out.push(reminder);
     }
-    if let Some(reminder) = sources::background(view, &facts.background) {
+    if let Some(reminder) =
+        sources::background(view, &facts.background, !facts.bash_exits.is_empty())
+    {
         out.push(reminder);
     }
     if let Some(reminder) = sources::files_changed(&facts.changed_paths) {
@@ -360,5 +438,111 @@ mod tests {
             Some(ReminderKind::Restore)
         );
         assert!(crate::reminder::hidden_kind(parsed.kind().wire()));
+    }
+
+    #[test]
+    fn background_does_not_re_inject_job_already_in_post_compaction_tool_output() {
+        let view = view_from_spine(&[
+            (1, SpineNode::Compacted),
+            (
+                2,
+                SpineNode::ToolOutput(vec!["bg_11111111".into()]),
+            ),
+        ]);
+        let facts = Facts {
+            background: BackgroundFacts {
+                running_bash: vec![RunningBash {
+                    job_id: "bg_11111111".into(),
+                    command: "sleep 60".into(),
+                    output_file: ".litecode/run/bg_11111111.stdout".into(),
+                }],
+                children_running: 0,
+                children_idle: 0,
+            },
+            ..Facts::default()
+        };
+        let out = sync(&ctx(), &view, &facts);
+        assert!(!has_component(&out, ReminderKind::Background), "{out:?}");
+    }
+
+    #[test]
+    fn background_re_injects_only_missing_alive_jobs_after_compaction() {
+        let view = view_from_spine(&[
+            (1, SpineNode::Compacted),
+            (2, SpineNode::ToolOutput(vec!["bg_kept".into()])),
+        ]);
+        let facts = Facts {
+            background: BackgroundFacts {
+                running_bash: vec![
+                    RunningBash {
+                        job_id: "bg_lost".into(),
+                        command: "sleep 60".into(),
+                        output_file: ".litecode/run/bg_lost.stdout".into(),
+                    },
+                    RunningBash {
+                        job_id: "bg_kept".into(),
+                        command: "sleep 30".into(),
+                        output_file: ".litecode/run/bg_kept.stdout".into(),
+                    },
+                ],
+                children_running: 0,
+                children_idle: 0,
+            },
+            ..Facts::default()
+        };
+        let out = sync(&ctx(), &view, &facts);
+        assert!(has_component(&out, ReminderKind::Background), "{out:?}");
+        let joined = out.iter().map(Reminder::text).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("bg_lost"), "{joined}");
+        assert!(!joined.contains("bg_kept"), "{joined}");
+    }
+
+    #[test]
+    fn background_skips_running_bash_when_bash_exit_covers_same_seam() {
+        let alive = RunningBash {
+            job_id: "bg_alive".into(),
+            command: "sleep 60".into(),
+            output_file: ".litecode/run/bg_alive.stdout".into(),
+        };
+        let facts = Facts {
+            background: BackgroundFacts {
+                running_bash: vec![alive.clone()],
+                children_running: 0,
+                children_idle: 0,
+            },
+            bash_exits: vec![super::super::kinds::BashExitEntry {
+                job_id: "bg_done".into(),
+                command: "echo hi".into(),
+                exit_code: 0,
+                killed: false,
+                output_file: ".litecode/run/bg_done.stdout".into(),
+            }],
+            bash_running: vec![alive.clone()],
+            ..Facts::default()
+        };
+        let view = SpineReminderView {
+            compacted_head: Some(1),
+            ..SpineReminderView::default()
+        };
+        let first = sync(&ctx(), &view, &facts);
+        assert!(!has_component(&first, ReminderKind::Background), "{first:?}");
+        assert!(has_component(&first, ReminderKind::BashExit), "{first:?}");
+
+        // Next seam: BashExit on the spine already carries bg_alive, so still no duplicate.
+        let mut nodes = vec![(1, SpineNode::Compacted)];
+        for (i, r) in first.into_iter().enumerate() {
+            nodes.push((2 + i as u64, SpineNode::Reminder(r)));
+        }
+        let next_view = view_from_spine(&nodes);
+        let next_facts = Facts {
+            background: BackgroundFacts {
+                running_bash: vec![alive],
+                children_running: 0,
+                children_idle: 0,
+            },
+            ..Facts::default()
+        };
+        let second = sync(&ctx(), &next_view, &next_facts);
+        assert!(!has_component(&second, ReminderKind::Background), "{second:?}");
     }
 }

@@ -500,6 +500,8 @@ interface Tools {
     exit_code: Integer | null;
     /** Combined stdout/stderr captured before returning. */
     output: string;
+    /** Background job id (present only when running in the background); pass to `stop_command`. */
+    job_id?: string;
   }>;
   /** Stop a background command started in this session by its `job_id`. */
   stop_command(args: {

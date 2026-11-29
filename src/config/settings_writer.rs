@@ -801,7 +801,7 @@ impl SettingsWriter {
         &self,
         retrieval: crate::config::schema::GlobalRetrievalSettings,
     ) -> Result<CommitAck> {
-        self.commit_partial(&[DocId::Websearch], |settings| {
+        self.commit_partial(&[DocId::Retrieval], |settings| {
             settings.retrieval = retrieval;
             Ok(false)
         })

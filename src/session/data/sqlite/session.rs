@@ -2982,6 +2982,12 @@ impl Session {
                     crate::reminder::SpineNode::Compacted
                 } else if let Some(reminder) = projection.reminders_by_seq.get(seq) {
                     crate::reminder::SpineNode::Reminder(reminder.clone())
+                } else if let Some(item) = projection
+                    .payloads_by_seq
+                    .get(seq)
+                    .and_then(WorkingPayload::as_item)
+                {
+                    crate::reminder::spine_node_from_item(item)
                 } else {
                     crate::reminder::SpineNode::Other
                 };

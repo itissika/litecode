@@ -1,34 +1,52 @@
 use crate::reminder::engine::{BackgroundFacts, SpineReminderView};
-use crate::reminder::kinds::{BackgroundBody, ChildCountsBody, Reminder, ReminderKind};
+use crate::reminder::kinds::{BackgroundBody, ChildCountsBody, Reminder, ReminderKind, RunningBash};
 
-pub(crate) fn background(view: &SpineReminderView, facts: &BackgroundFacts) -> Option<Reminder> {
+pub(crate) fn background(
+    view: &SpineReminderView,
+    facts: &BackgroundFacts,
+    bash_exit_covers_running: bool,
+) -> Option<Reminder> {
     if view.compacted_head.is_none() {
         return None;
     }
-    if view
+    let missing_bash: Vec<RunningBash> = if bash_exit_covers_running {
+        Vec::new()
+    } else {
+        facts
+            .running_bash
+            .iter()
+            .filter(|job| !view.visible_bash_job_ids.contains(&job.job_id))
+            .cloned()
+            .collect()
+    };
+    let include_children = !view
         .kinds_after_compacted
         .contains(&ReminderKind::Background)
-    {
+        && (facts.children_running > 0 || facts.children_idle > 0);
+    if missing_bash.is_empty() && !include_children {
         return None;
     }
-    let idle = facts.children_idle;
-    let running = facts.children_running;
-    if facts.running_bash.is_empty() && running == 0 && idle == 0 {
-        return None;
-    }
-    let text = render(facts);
+    let (children_running, children_idle) = if include_children {
+        (facts.children_running, facts.children_idle)
+    } else {
+        (0, 0)
+    };
+    let text = render(&missing_bash, children_running, children_idle);
     Some(Reminder::Background(BackgroundBody {
-        running_bash: facts.running_bash.clone(),
-        children: ChildCountsBody { running, idle },
+        running_bash: missing_bash,
+        children: ChildCountsBody {
+            running: children_running,
+            idle: children_idle,
+        },
         text,
     }))
 }
 
-fn render(facts: &BackgroundFacts) -> String {
+fn render(running_bash: &[RunningBash], children_running: usize, children_idle: usize) -> String {
     let mut parts = Vec::new();
-    if !facts.running_bash.is_empty() {
-        let mut lines = vec![format!("Running bash: {}", facts.running_bash.len())];
-        for job in &facts.running_bash {
+    if !running_bash.is_empty() {
+        let mut lines = vec![format!("Running bash: {}", running_bash.len())];
+        for job in running_bash {
             lines.push(format!(
                 "- {}  {}  ({})",
                 job.job_id, job.command, job.output_file
@@ -36,11 +54,10 @@ fn render(facts: &BackgroundFacts) -> String {
         }
         parts.push(lines.join("\n"));
     }
-    let total = facts.children_running + facts.children_idle;
+    let total = children_running + children_idle;
     if total > 0 {
         parts.push(format!(
-            "Children: {total} ({} running, {} idle)",
-            facts.children_running, facts.children_idle
+            "Children: {total} ({children_running} running, {children_idle} idle)"
         ));
     }
     parts.join("\n\n")

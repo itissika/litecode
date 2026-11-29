@@ -1,13 +1,13 @@
 ```node
 node : session-service
 status : enabled
-summary : 会话业务只有一个入口：业务动作走 SessionService，SessionManager 只当原子原语。
+summary : 会话业务动作统一走 SessionService，SessionManager 只提供原子原语，避免各方各自拼装回合流程。
 x : 5688
 y : 720
 domain : harness-core
 ```
 
-**目标：** 会话业务只有一个入口——业务动作走 `SessionService`，`SessionManager` 只当原子原语，谁也别在外面自己拼一套回合。
+**一句话：** 会话业务只有一个入口——业务动作走 `SessionService`，`SessionManager` 只当原子原语，谁也别在外面自己拼一套回合。
 
 **必须做到：**
 
@@ -18,7 +18,7 @@ domain : harness-core
 - 回退的租约要盖住整个动作：会话回退到投影刷新和帧发出之后，文件回退到工作区恢复和结果帧之后；手动压缩先拿到独占 episode 和全部输入，再交给 worker。
 - 对外契约只映射业务面，不映射支撑面。
 
-**绝对不做：**
+**绝对不允许：**
 
 - 在 UI、subagent、自动回合里各自组装回合启动——预占、失败释放、pending 清理会立刻分叉。
 - 让 service 自己写库，或者把 `SessionManager` 变成第二个业务入口。

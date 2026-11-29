@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sdk_hash": "a8def8e2e3d2a0f0f88ba836cc59f68230a77bee7a7e31f12598ba29955bee93",
+  "sdk_hash": "ca7d84a54f28ebe372772068a971d09ff65f6df8cc5a1451e3209c030dd03562",
   "tools": {
     "apply_edits": {
       "path": [
@@ -574,7 +574,7 @@
       "suite": "process",
       "tool": "exec_command",
       "doc": "Run a non-interactive shell command (stdin closed). Waits up to timeout_ms; commands still running auto-promote to background and deliver an exit notice with log path when done. Pass directly to `inspect(r)`—prints raw output and prepends `exit_code` only when non-zero.",
-      "signature": "exec_command(args: {\n  cmd: string; // Shell command to execute.\n  workdir?: string; // Working directory; defaults to the workspace root (follows active exec permission mode).\n  timeout_ms?: Integer; // Wait timeout in ms before auto-promoting to background (1000-300000, default 60000).\n  background?: boolean; // True starts in the background and returns immediately after initial output capture.\n}): Promise<{\n  /** Process exit code once exited; null when still running in the background. */\n  exit_code: Integer | null;\n  /** Combined stdout/stderr captured before returning. */\n  output: string;\n}>;",
+      "signature": "exec_command(args: {\n  cmd: string; // Shell command to execute.\n  workdir?: string; // Working directory; defaults to the workspace root (follows active exec permission mode).\n  timeout_ms?: Integer; // Wait timeout in ms before auto-promoting to background (1000-300000, default 60000).\n  background?: boolean; // True starts in the background and returns immediately after initial output capture.\n}): Promise<{\n  /** Process exit code once exited; null when still running in the background. */\n  exit_code: Integer | null;\n  /** Combined stdout/stderr captured before returning. */\n  output: string;\n  /** Background job id (present only when running in the background); pass to `stop_command`. */\n  job_id?: string;\n}>;",
       "input_type": "(inline)",
       "output_type": "(inline)",
       "type_deps": [
@@ -623,6 +623,10 @@
           "output": {
             "type": "string",
             "description": "Combined stdout/stderr captured before returning."
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Background job id (present only when running in the background); pass to `stop_command`."
           }
         },
         "required": [

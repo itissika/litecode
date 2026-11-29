@@ -346,6 +346,7 @@ export const useGitStore = create<GitStore>((set, get) => {
     commit: async (wsId) => {
       const key = bucketId(wsId);
       const scope = readScope(key);
+      if (scope.mutating) return;
       const message = scope.message.trim();
       if (!message) {
         useToastStore

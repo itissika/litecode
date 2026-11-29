@@ -29,8 +29,8 @@ import { botChildren, botRoots, botSubtree } from "../lib/botOrg";
 import { reorderFolderIds } from "../lib/sessionFolders";
 import { openSessionPanel } from "../lib/sessionPanelNav";
 import {
-  watchActiveCenterSessionIds,
-  watchFocusedCenterSessionId,
+  watchCenterSessionMarkers,
+  type CenterSessionMarkers,
 } from "../dockview/workbench/queries";
 import { routeToWorkspace } from "./WorkspaceList";
 import i18n from "../i18n";
@@ -231,8 +231,12 @@ export function SessionList({
   );
   // Sessions shown by the agent-area groups; a split can show several.
   // Focused is the one active tab among them, and drives the stronger marker.
-  const [visibleSessionIds, setVisibleSessionIds] = useState<readonly string[]>([]);
-  const [focusedSessionId, setFocusedSessionId] = useState<string | undefined>();
+  const [centerMarkers, setCenterMarkers] = useState<CenterSessionMarkers>({
+    visible: [],
+    focused: undefined,
+  });
+  const visibleSessionIds = centerMarkers.visible;
+  const focusedSessionId = centerMarkers.focused;
   // A background workspace keeps its own dock active panel; only the mounted
   // workspace may paint the visibility / focus marker.
   const paintsMarkers = !effectiveWsId || effectiveWsId === activeWorkspaceId;
@@ -254,20 +258,10 @@ export function SessionList({
     }
   }, [collapsed, workspaceId]);
 
-  useEffect(() => {
-    const stopVisible = watchActiveCenterSessionIds(
-      setVisibleSessionIds,
-      effectiveWsId || undefined,
-    );
-    const stopFocused = watchFocusedCenterSessionId(
-      setFocusedSessionId,
-      effectiveWsId || undefined,
-    );
-    return () => {
-      stopVisible();
-      stopFocused();
-    };
-  }, [effectiveWsId]);
+  useEffect(
+    () => watchCenterSessionMarkers(setCenterMarkers, effectiveWsId || undefined),
+    [effectiveWsId],
+  );
 
   // Shared wall-clock tick (1min) so each row's relative "time since update"
   // stays live at minute granularity without spawning a timer per SessionItem.

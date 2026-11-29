@@ -10,8 +10,8 @@ pub mod knowledge_status;
 mod sources;
 
 pub use engine::{
-    BackgroundFacts, Facts, MemoryFacts, SeamCtx, SpineNode, SpineReminderView, TaskFacts, sync,
-    view_from_spine,
+    BackgroundFacts, Facts, MemoryFacts, SeamCtx, SpineNode, SpineReminderView, TaskFacts,
+    spine_node_from_item, sync, view_from_spine,
 };
 pub use file_tracker::FileTracker;
 pub use kinds::{

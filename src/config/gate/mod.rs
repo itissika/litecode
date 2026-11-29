@@ -30,6 +30,8 @@ pub enum DocId {
     Log,
     #[serde(rename = "websearch")]
     Websearch,
+    #[serde(rename = "retrieval")]
+    Retrieval,
     #[serde(rename = "custom_tools.global")]
     CustomToolsGlobal,
     #[serde(rename = "custom_tools.workspace")]
@@ -50,6 +52,7 @@ impl DocId {
         DocId::Agents,
         DocId::Log,
         DocId::Websearch,
+        DocId::Retrieval,
         DocId::CustomToolsGlobal,
         DocId::CustomToolsWorkspace,
         DocId::McpGlobal,
@@ -65,6 +68,7 @@ impl DocId {
                 | DocId::Agents
                 | DocId::Log
                 | DocId::Websearch
+                | DocId::Retrieval
                 | DocId::CustomToolsGlobal
                 | DocId::McpGlobal
         )

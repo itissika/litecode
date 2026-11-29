@@ -1,13 +1,13 @@
 ```node
 node : knowledge-client-view
 status : enabled
-summary : 知识库真相在磁盘、经后端索引；前端只显示，不判断对错。
+summary : 知识库真相在磁盘并经后端索引裁决，前端只做展示与即时预览，不自行判断引用对错。
 x : 5832
 y : 414
 domain : client-ux
 ```
 
-**目标：** 一条引用对不对、一个节点存不存在，答案只能来自后端索引。前端负责显示和打字时的即时预览，不负责裁决。
+**一句话：** 一条引用对不对、一个节点存不存在，答案只能来自后端索引；前端只负责显示和打字时的即时预览，不负责裁决。
 
 **必须做到：**
 
@@ -17,10 +17,8 @@ domain : client-ux
 
 **绝对不允许：**
 
-- 前端自己扫 `/tree`、`/file`、`/symbol-refs` 去判断引用真假——那是第二真相。
+- 前端自己扫 `/tree`、`/file`、`/symbol-refs` 去判断引用真假——那是第二真相，还会拖垮打开面板的时延。
 - 打开面板时写盘。
 - 自判磁盘状态，绕过后端快照。
-
-后果两条：引用真假出现两个答案；打开面板的时延被前端扫描拖垮。
 
 上层：[ux](knowledge/framework/ux.md)。相关：[client-projection](knowledge/contracts/client/client-projection.md)、[knowledge-ref-authority](knowledge/contracts/knowledge/knowledge-ref-authority.md)。

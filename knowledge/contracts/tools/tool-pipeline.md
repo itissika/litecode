@@ -2,23 +2,19 @@
 node : tool-pipeline
 status : enabled
 domain : tools-permission
-summary : 工具执行：模型参数与执行事实分离；按资源冲突调度；结果按 call_id 配对、按调用顺序落地。
+summary : 公共工具管线总纲：统一入口、事实注入、授权调度与出口整形，各环节由子契约细化。
 x : 990
 y : 548
 w : 452
 h : 414
 ```
 
-**主张：** 工具实现可以不同，生产执行入口、授权与输出契约不能绕过。
+**边界：** 所有工具（内置 / Custom / MCP）都必须经统一执行管线；工具只做业务，入口校验、执行事实注入、授权裁决、并发调度、结果交代与出口整形由公共管线单点兜底。
 
-- 统一合约：内置 / Custom / MCP 经同一执行入口；模型参数与执行事实分离，会话、路径模式、取消等由内核注入，不由模型 JSON 决定。
-- 调度按声明：并发安全且资源不冲突才并行，其余按批串行、串行批构成屏障；跨会话互斥只覆盖文件写（write / edit），冲突显式失败不排队。
-- 授权单管线：Allow / Ask / Deny 三动作；安全 floor 不可放宽，有序策略首条命中；进程内许可只能把 Ask 软化为 Allow，Deny 不可软化。
-- 拨盘显式：ALL / SAFE 由后端目录声明——内置 opt-in 白名单、新工具默认固定；Custom 声明了规则才有拨盘，其余工具只有开 / 关。
-- 活规则：Custom 策略在求值时取当前声明——工作区同名条目整份覆盖，空规则撤销全局规则与拨盘；SAFE 逐条求值、未命中放行，ALL 放行；绑定只记录档位，不存权威策略。
-- 子 agent 收紧：child 的 Ask 一律视为 Deny，不向人类问询，也不继承父侧许可。
-- 结果契约：按 call_id 配对、按调用顺序输出，每个调用都有结果——取消补中断结果，模型永不见悬空调用；已完成的结果不被晚到的取消覆盖。
-- 出口统一整形：截断、超大结果落盘、信号合成在管线完成，工具不自造方言。
+- **跨会话写锁：** `WorkspaceWriteLock` 覆盖所有 `effects.writes` 非空的工具（`write`、`apply_edits`、非只读 `exec_command` 持 `ResourceKey::Workspace` 至子进程 spawn、`knowledge.create`），抢不到直接报冲突不排队；`stop_command` 仅限本会话且归 `exec` 能力卡直接放行。
+- **调用侧契约：** 入口目录、参数校验、生命周期与顺序落库见 [tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)。
+- **控制接缝：** 授权规则、并发调度与执行上下文见 [tool-control-boundary](knowledge/contracts/tools/tool-control-boundary.md)、[tool-authorization](knowledge/contracts/tools/tool-authorization.md)、[tool-scheduling](knowledge/contracts/tools/tool-scheduling.md)。
+- **实现与出口：** 工具接入规范见 [tool-implementation-contract](knowledge/contracts/tools/tool-implementation-contract.md)，统一出口整形见 [tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)。
 
 上层：[tools](knowledge/framework/tools.md)。相关：[ux-interaction](knowledge/framework/ux-interaction.md)。
-依据：[executor.rs](src/tool/executor.rs)、[engine.rs](src/permission/engine.rs)、[presets.rs](src/permission/presets.rs)。
+依据：[executor.rs](src/tool/executor.rs)、[engine.rs](src/permission/engine.rs)。

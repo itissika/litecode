@@ -1,7 +1,7 @@
 ```node
 node : release-design
 status : enabled
-summary : 发布形态：Windows 唯一瘦 NSIS；大资源按需从本仓 GitHub Releases 拉取，不用 CDN。
+summary : 桌面端发布形态：Windows 唯一瘦 NSIS；大体积组件按需从本仓 GitHub Releases 拉取，不引入第二套分发源。
 x : 846
 y : 180
 w : 480
@@ -9,9 +9,19 @@ h : 354
 domain : release-desktop
 ```
 
-**准入：** A1 / A7。安装包体积与可重复发版是产品边界：默认包只带内核壳，模型与 Linux remote tar 外置；更新源锁死本仓 Releases，禁止第二套 CDN/镜像合约。坏了要么安装包膨胀失控，要么客户端拉到不可信源。
+**一句话：** 桌面端发布形态为 Windows 唯一瘦 NSIS 安装包，默认包体积可控、组件更新来源唯一可信。
+
+**必须做到：**
+
+- **默认安装包保持精简**：只内置桌面壳与核心二进制，模型文件与 Linux 远程运行包等大资源全部外置、按需下载。
+- **分发源唯一锁定**：所有按需组件与版本更新只从本仓 GitHub Releases 拉取，保证发版可重复、来源可验证。
+
+**绝对不允许：**
+
+- 把大模型或跨平台运行包打进默认安装包导致体积膨胀失控。
+- 引入第二套 CDN、第三方镜像或不可信更新源。
 
 上层：[product-brief](knowledge/product-brief.md)。
 框架展开：[desktop-shell](knowledge/framework/desktop-shell.md)。
-
-- 默认瘦 NSIS —— [package_win.ps1](scripts/package_win.ps1)、[package.json](desktop/package.json)；按需组件契约见 [component-distribution](knowledge/contracts/release/component-distribution.md)。
+契约展开：[component-distribution](knowledge/contracts/release/component-distribution.md)。
+依据：[package_win.ps1](scripts/package_win.ps1)、[package.json](desktop/package.json)。

@@ -47,12 +47,15 @@ pub fn project_code_result(tool: &str, mut result: ToolCallResult) -> ToolCallRe
     match tool {
         "exec_command" => {
             let mut kept = Map::new();
-            for key in ["exit_code", "output"] {
+            for key in ["exit_code", "output", "job_id"] {
                 if let Some(value) = data.remove(key) {
                     kept.insert(key.to_string(), value);
                 }
             }
-            move_keys(&mut data, &mut metadata, &["job_id", "output_file", "clamped"]);
+            if let Some(job_id) = kept.get("job_id").cloned() {
+                metadata.insert("job_id".to_string(), job_id);
+            }
+            move_keys(&mut data, &mut metadata, &["output_file", "clamped"]);
             data = kept;
         }
         "write" => {

@@ -331,14 +331,17 @@ export const WorkspaceList = memo(function WorkspaceList({
             <span className="min-w-0 truncate text-[11px]">{titleOf(ws)}</span>
           </button>
           <span className="ml-auto flex shrink-0 items-center gap-1">
-            {asking > 0 && <Indicator count={asking} />}
-            {hasUnreadMarker && (
-              <span
-                aria-label="unread"
-                title="unread"
-                data-workspace-unread="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-(--_dk-emerald-500)"
-              />
+            {asking > 0 ? (
+              <Indicator count={asking} />
+            ) : (
+              hasUnreadMarker && (
+                <span
+                  aria-label="unread"
+                  title="unread"
+                  data-workspace-unread="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-(--_dk-cat-blue)"
+                />
+              )
             )}
           </span>
           <div className="flex shrink-0 items-center gap-0.5">

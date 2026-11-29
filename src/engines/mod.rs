@@ -463,7 +463,7 @@ impl WorkspaceEngines {
                         "session semantic search requires code_search engine Warm".into(),
                     ));
                 }
-                match self.retrieval_job_gate() {
+                match self.session_semantic_gate() {
                     CodeSearchCallGate::Failed(detail) => {
                         return Err(LitecodeError::ToolExecution(detail));
                     }
