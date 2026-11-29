@@ -178,7 +178,8 @@ describe("WorkspaceList unified roster", () => {
       screen.getByRole("button", { name: "Expand sidebar" }),
     ).toBeTruthy();
     expect(screen.queryByText("Workspaces")).toBeNull();
-    expect(screen.queryByTestId("session-list")).toBeNull();
+    const hiddenBody = screen.getByTestId("session-list").closest("[aria-hidden='true']");
+    expect(hiddenBody?.classList.contains("hidden")).toBe(true);
   });
 
   it("renders remote SSH targets as peer top-level workspace rows without a separate section", () => {

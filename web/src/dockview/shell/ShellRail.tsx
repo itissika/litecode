@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -6,6 +7,7 @@ import {
 } from "react";
 
 import { WorkspaceList } from "../../components/WorkspaceList";
+import { activeDockviewWorkspace, dockviewOf } from "../workbench/host";
 
 /** Drawer state lives outside Dockview layout on purpose (never in toJSON). */
 const COLLAPSED_KEY = "litecode-shell-rail-v1";
@@ -42,6 +44,23 @@ function readWidth(): number {
 }
 
 /**
+ * Synchronously relayout the active workspace's Dockview in the same frame
+ * after mutating the rail drawer width so the left rail and right stage never
+ * tear by one ResizeObserver frame.
+ */
+function syncActiveDockviewLayout(): void {
+  const wsId = activeDockviewWorkspace();
+  if (!wsId) return;
+  const api = dockviewOf(wsId);
+  if (!api) return;
+  const host = document.querySelector<HTMLElement>(
+    `[data-workspace="${CSS.escape(wsId)}"]`,
+  );
+  if (!host || host.clientWidth <= 0 || host.clientHeight <= 0) return;
+  api.layout(host.clientWidth, host.clientHeight);
+}
+
+/**
  * Fixed, non-draggable left rail: never a Dockview panel, never a drop target.
  * Collapsed it is the 34px `--_dk-side` strip; expanded it is the
  * `--_dk-sidepanel` drawer with the split-view 1px `--_dk-line` separator and
@@ -50,6 +69,7 @@ function readWidth(): number {
 export function ShellRail() {
   const [expanded, setExpanded] = useState<boolean>(readExpanded);
   const [drawerWidth, setDrawerWidth] = useState<number>(readWidth);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const drawerWidthRef = useRef(drawerWidth);
   drawerWidthRef.current = drawerWidth;
   const [dragging, setDragging] = useState(false);
@@ -64,6 +84,10 @@ export function ShellRail() {
     }
   }, [expanded]);
 
+  const toggleExpanded = useCallback(() => {
+    setExpanded((open) => !open);
+  }, []);
+
   const onResizeStart = (e: ReactPointerEvent) => {
     e.preventDefault();
     draggingRef.current = true;
@@ -77,7 +101,15 @@ export function ShellRail() {
   const onResizeMove = (e: ReactPointerEvent) => {
     if (!draggingRef.current) return;
     const pulled = e.clientX - dragStartRef.current.x;
-    setDrawerWidth(clampWidth(dragStartRef.current.width + pulled));
+    const next = clampWidth(dragStartRef.current.width + pulled);
+    if (next === drawerWidthRef.current) return;
+    drawerWidthRef.current = next;
+    // Direct DOM width write avoids per-pixel React re-renders of WorkspaceList
+    // and keeps the active Dockview layout synchronized in the same frame.
+    if (drawerRef.current) {
+      drawerRef.current.style.width = `${next}px`;
+    }
+    syncActiveDockviewLayout();
   };
 
   const onResizeEnd = (e: ReactPointerEvent) => {
@@ -90,8 +122,10 @@ export function ShellRail() {
     }
     document.body.style.userSelect = "";
     document.body.style.cursor = "";
+    const committed = drawerWidthRef.current;
+    setDrawerWidth(committed);
     try {
-      window.localStorage.setItem(WIDTH_KEY, String(drawerWidthRef.current));
+      window.localStorage.setItem(WIDTH_KEY, String(committed));
     } catch {
       // private mode
     }
@@ -106,6 +140,7 @@ export function ShellRail() {
       }`}
     >
       <div
+        ref={drawerRef}
         data-testid="shell-rail-drawer"
         data-overlay-boundary=""
         data-collapsed={expanded ? undefined : "true"}
@@ -114,10 +149,7 @@ export function ShellRail() {
         }`}
         style={{ width: expanded ? drawerWidth : 34 }}
       >
-        <WorkspaceList
-          collapsed={!expanded}
-          onToggle={() => setExpanded((open) => !open)}
-        />
+        <WorkspaceList collapsed={!expanded} onToggle={toggleExpanded} />
       </div>
       {expanded && (
         <div

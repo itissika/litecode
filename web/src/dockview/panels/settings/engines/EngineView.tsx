@@ -218,7 +218,7 @@ function RetrievalSection({
           ) : null}
         </div>
         <Switch
-          checked={desired && globalAccepted}
+          checked={desired}
           onChange={onToggleDesired}
           aria-label={t("settings.engines.semanticRetrieval")}
           data-testid="workspace-retrieval-toggle"

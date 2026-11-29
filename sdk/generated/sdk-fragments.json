@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sdk_hash": "ff85000a19036844ed764f5c89bece57f6fe4464a00995f7bf8d4ba7d23f13b6",
+  "sdk_hash": "a8def8e2e3d2a0f0f88ba836cc59f68230a77bee7a7e31f12598ba29955bee93",
   "declarations": "/**\n * Emit values into the `run_code` output stream; callable anywhere, any number of times.\n * Accepts any JS value (`Error`, `Set`, `Map`, `Date`, `BigInt`, circular refs). `inspect(label, value)` labels a block.\n * Media handles (`__litecode_media`) are attached to the turn only when emitted via `inspect(...)`.\n */\ndeclare function inspect(...values: unknown[]): void;",
   "libs": "type CsvOptions = {\n  /** Field separator; one character. Default \",\". */\n  delimiter?: string;\n  /** Quote character; one character. Default is a double quote. */\n  quote?: string;\n  /** Trim fields while parsing. Default false. */\n  trim?: boolean;\n};\n\ntype HistogramBin = {\n  start: number;\n  end: number;\n  count: number;\n};\n\ntype DiffLine = {\n  kind: \"equal\" | \"insert\" | \"delete\";\n  text: string;\n};\n\ndeclare const libs: {\n  stats: {\n    sum(values: number[]): number;\n    mean(values: number[]): number;\n    median(values: number[]): number;\n    variance(values: number[], sample?: boolean): number;\n    stddev(values: number[], sample?: boolean): number;\n    quantile(values: number[], q: number): number;\n    histogram(values: number[], bins?: number): HistogramBin[];\n    min(values: number[]): number;\n    max(values: number[]): number;\n  };\n  csv: {\n    parse(text: string, options?: CsvOptions): string[][];\n    format(rows: Array<Array<unknown>>, options?: CsvOptions): string;\n  };\n  text: {\n    lines(text: string): string[];\n    words(text: string): string[];\n    count(text: string, needle: string): number;\n    normalizeNewlines(text: string): string;\n    truncate(text: string, maxChars: number, suffix?: string): string;\n    diffLines(left: string, right: string): DiffLine[];\n  };\n  data: {\n    groupBy<T>(rows: T[], key: string | ((row: T) => unknown)): Record<string, T[]>;\n    countBy<T>(rows: T[], key: string | ((row: T) => unknown)): Record<string, number>;\n    unique<T>(values: T[]): T[];\n    sortBy<T>(rows: T[], key: string | ((row: T) => unknown), direction?: \"asc\" | \"desc\"): T[];\n  };\n};\n\n/** Read-only filesystem probes. Synchronous; path scope follows the active read permission mode. */\ndeclare const fs: {\n  /** One level, sorted by name (up to 500 entries; larger directories surface a run warning). */\n  ls(path: string): { entries: Array<{ name: string; type: \"file\" | \"dir\" | \"symlink\" | \"other\"; size: number }> };\n  /** mtime is ms since the Unix epoch. */\n  stat(path: string): { type: \"file\" | \"dir\" | \"symlink\" | \"other\"; size: number; mtime: number };\n  exists(path: string): boolean;\n};",
   "types": {
@@ -123,6 +123,15 @@
       "type_deps": [
         "Integer"
       ]
+    },
+    "stop_command": {
+      "path": [
+        "stop_command"
+      ],
+      "suite": "process",
+      "doc": "Stop a background command started in this session by its `job_id`.",
+      "signature": "stop_command(args: {\n  job_id: string; // Background job_id returned by exec_command or reminder/background.\n}): Promise<{\n  /** Background job id that was stopped. */\n  job_id: string;\n  /** True if the job was still running when stop was requested. */\n  stopped: boolean;\n}>;",
+      "type_deps": []
     },
     "webfetch": {
       "path": [

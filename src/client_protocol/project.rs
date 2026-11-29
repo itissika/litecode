@@ -1036,6 +1036,7 @@ pub fn session_lifecycle_created(
     let mut params = json!({
         "session_id": session_id,
         "event": "created",
+        "status": "idle",
         "project": project,
         "agent_id": agent_id,
         "responsibility": responsibility,

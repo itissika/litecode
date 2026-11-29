@@ -24,7 +24,7 @@ use crate::tools::{
     code::{CodeTool, CodeToolHost},
     code_search::CodeSearchTool,
     custom::CustomTool,
-    exec_command::ExecCommandTool,
+    exec_command::{ExecCommandTool, StopCommandTool},
     glob::GlobTool,
     grep::GrepTool,
     knowledge::{KnowledgeCheckTool, KnowledgeCreateTool, KnowledgeListTool, KnowledgeRefsTool},
@@ -53,6 +53,7 @@ fn builtin_tool(
 ) -> Option<Arc<dyn Tool>> {
     let tool: Arc<dyn Tool> = match id {
         "exec_command" => Arc::new(ExecCommandTool::new(Arc::clone(&ide.terminal.jobs))),
+        "stop_command" => Arc::new(StopCommandTool::new(Arc::clone(&ide.terminal.jobs))),
         "read" => Arc::new(ReadTool::with_ide(Arc::clone(&ide))),
         "write" => Arc::new(WriteTool::with_ide(Arc::clone(&ide))),
         "apply_edits" => Arc::new(ApplyEditsTool::with_ide(Arc::clone(&ide))),
@@ -645,6 +646,9 @@ pub fn builtin_code_surface_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(ApplyEditsTool::new()),
         Arc::new(WriteTool::new()),
         Arc::new(ExecCommandTool::new(Arc::new(
+            crate::terminal::AgentJobRegistry::new(),
+        ))),
+        Arc::new(StopCommandTool::new(Arc::new(
             crate::terminal::AgentJobRegistry::new(),
         ))),
         // Network tools are Code-only.

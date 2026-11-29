@@ -354,7 +354,7 @@ pub fn capability_catalog(resolved: &ResolvedConfig) -> CapabilityCatalog {
             "exec" => push_builtin(
                 &mut catalog,
                 "exec",
-                &["exec_command"],
+                &["exec_command", "stop_command"],
                 CapabilityKind::Core,
                 ToolOrigin::Builtin,
             ),
@@ -590,7 +590,10 @@ mod tests {
             assert!(catalog.get(id).is_some(), "missing {id}");
         }
         let exec = catalog.get("exec").expect("exec");
-        assert_eq!(exec.member_ids().collect::<Vec<_>>(), ["exec_command"]);
+        assert_eq!(
+            exec.member_ids().collect::<Vec<_>>(),
+            ["exec_command", "stop_command"]
+        );
         assert_eq!(catalog.member_capability_id("exec_command"), Some("exec"));
         assert_eq!(catalog.member_capability_id("apply_edits"), Some("edit"));
         let memory = catalog.get("memory").expect("memory");

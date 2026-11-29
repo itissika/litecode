@@ -17,7 +17,8 @@ import {
 } from "../../api/workspace";
 import i18n from "../../i18n";
 import { useEditorStore } from "../../stores/editorStore";
-import { useDockWorkspaceId } from "../../lib/panelVisibility";
+import { useDockWorkspaceId, usePanelVisible } from "../../lib/panelVisibility";
+import { ENGINES_CHANGED_EVENT } from "./settings/engines/embedInstall";
 import {
   fileBaseName,
   fileDir,
@@ -228,12 +229,16 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const textDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const semDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wasReadyRef = useRef(false);
+  const sessionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTextKeyRef = useRef<string | null>(null);
+  const lastSemKeyRef = useRef<string | null>(null);
+  const lastSessionKeyRef = useRef<string | null>(null);
   const textGenRef = useRef(0);
   const semGenRef = useRef(0);
   const sessionGenRef = useRef(0);
 
   const dockWsId = useDockWorkspaceId();
+  const panelVisible = usePanelVisible();
   const routeOpen = useCallback(
     (sessionId: string, revealSeq?: number) => {
       const state = useSessionStore.getState();
@@ -246,8 +251,10 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   const clearTimers = () => {
     if (textDebounceRef.current) clearTimeout(textDebounceRef.current);
     if (semDebounceRef.current) clearTimeout(semDebounceRef.current);
+    if (sessionDebounceRef.current) clearTimeout(sessionDebounceRef.current);
     textDebounceRef.current = null;
     semDebounceRef.current = null;
+    sessionDebounceRef.current = null;
   };
 
   const refreshWarm = useCallback(async () => {
@@ -269,18 +276,25 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   }, [dockWsId]);
 
   useEffect(() => {
+    if (!panelVisible) return;
     void refreshWarm();
+    const onEnginesChanged = () => void refreshWarm();
+    window.addEventListener(ENGINES_CHANGED_EVENT, onEnginesChanged);
     const id = setInterval(() => {
       void refreshWarm();
     }, WARM_POLL_MS);
-    return () => clearInterval(id);
-  }, [refreshWarm]);
+    return () => {
+      window.removeEventListener(ENGINES_CHANGED_EVENT, onEnginesChanged);
+      clearInterval(id);
+    };
+  }, [panelVisible, refreshWarm]);
 
   const runTextSearch = useCallback(
-    async (q: string) => {
+    async (q: string, key: string) => {
       const trimmed = q.trim();
       const gen = ++textGenRef.current;
       if (!trimmed) {
+        lastTextKeyRef.current = null;
         setTextHits([]);
         setError(null);
         return;
@@ -288,21 +302,26 @@ export function SearchPanel(_props: IDockviewPanelProps) {
       setTextBusy(true);
       setError(null);
       try {
-        const data = await retrievalSearch({
-          query: trimmed,
-          corpus: "code",
-          case_sensitive: caseSensitive,
-          whole_word: wholeWord,
-          is_regex: isRegex,
-          include: include.trim() || undefined,
-          exclude: exclude.trim() || undefined,
-          top_k: 50,
-          include_semantic: false,
-        });
+        const data = await retrievalSearch(
+          {
+            query: trimmed,
+            corpus: "code",
+            case_sensitive: caseSensitive,
+            whole_word: wholeWord,
+            is_regex: isRegex,
+            include: include.trim() || undefined,
+            exclude: exclude.trim() || undefined,
+            top_k: 50,
+            include_semantic: false,
+          },
+          dockWsId || undefined,
+        );
         if (gen !== textGenRef.current) return;
+        lastTextKeyRef.current = key;
         setTextHits(data.text ?? []);
       } catch (e) {
         if (gen !== textGenRef.current) return;
+        lastTextKeyRef.current = null;
         setTextHits([]);
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -311,32 +330,39 @@ export function SearchPanel(_props: IDockviewPanelProps) {
         }
       }
     },
-    [caseSensitive, wholeWord, isRegex, include, exclude],
+    [caseSensitive, wholeWord, isRegex, include, exclude, dockWsId],
   );
 
   const runSemanticSearch = useCallback(
-    async (q: string) => {
+    async (q: string, key: string) => {
       const trimmed = q.trim();
       const gen = ++semGenRef.current;
       if (!trimmed || !retrievalReady || !semanticEnabled) {
-        if (!trimmed && gen === semGenRef.current) setSemanticHits([]);
+        if (!trimmed && gen === semGenRef.current) {
+          lastSemKeyRef.current = null;
+          setSemanticHits([]);
+        }
         return;
       }
       setSemBusy(true);
       setSemPending(true);
       try {
-        const data = await retrievalSearch({
-          query: trimmed,
-          corpus: "code",
-          case_sensitive: caseSensitive,
-          include: include.trim() || undefined,
-          top_k: 50,
-          include_semantic: true,
-        });
+        const data = await retrievalSearch(
+          {
+            query: trimmed,
+            corpus: "code",
+            case_sensitive: caseSensitive,
+            include: include.trim() || undefined,
+            top_k: 50,
+            include_semantic: true,
+          },
+          dockWsId || undefined,
+        );
         if (gen !== semGenRef.current) return;
+        lastSemKeyRef.current = key;
         setSemanticHits(data.semantic ?? []);
       } catch {
-        // The empty lane remains; the text lane is unaffected.
+        if (gen === semGenRef.current) lastSemKeyRef.current = null;
       } finally {
         if (gen === semGenRef.current) {
           setSemBusy(false);
@@ -344,14 +370,15 @@ export function SearchPanel(_props: IDockviewPanelProps) {
         }
       }
     },
-    [retrievalReady, semanticEnabled, caseSensitive, include],
+    [retrievalReady, semanticEnabled, caseSensitive, include, dockWsId],
   );
 
   const runSessionSearch = useCallback(
-    async (q: string) => {
+    async (q: string, key: string) => {
       const trimmed = q.trim();
       const gen = ++sessionGenRef.current;
       if (!trimmed) {
+        lastSessionKeyRef.current = null;
         setSessionPage(null);
         setError(null);
         return;
@@ -359,14 +386,18 @@ export function SearchPanel(_props: IDockviewPanelProps) {
       setTextBusy(true);
       setError(null);
       try {
-        const data = await retrievalSearch({
-          query: trimmed,
-          corpus: "session",
-          case_sensitive: caseSensitive,
-          include_semantic: true,
-          offset: 0,
-        });
+        const data = await retrievalSearch(
+          {
+            query: trimmed,
+            corpus: "session",
+            case_sensitive: caseSensitive,
+            include_semantic: true,
+            offset: 0,
+          },
+          dockWsId || undefined,
+        );
         if (gen !== sessionGenRef.current) return;
+        lastSessionKeyRef.current = key;
         setSessionPage(
           data.session_page ?? {
             groups: [],
@@ -377,6 +408,7 @@ export function SearchPanel(_props: IDockviewPanelProps) {
         );
       } catch (e) {
         if (gen !== sessionGenRef.current) return;
+        lastSessionKeyRef.current = null;
         setSessionPage(null);
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -385,7 +417,7 @@ export function SearchPanel(_props: IDockviewPanelProps) {
         }
       }
     },
-    [caseSensitive],
+    [caseSensitive, dockWsId],
   );
 
   const loadMoreSessions = useCallback(async () => {
@@ -395,13 +427,16 @@ export function SearchPanel(_props: IDockviewPanelProps) {
     const gen = sessionGenRef.current;
     setSessionMoreBusy(true);
     try {
-      const data = await retrievalSearch({
-        query: trimmed,
-        corpus: "session",
-        case_sensitive: caseSensitive,
-        include_semantic: true,
-        offset: page.next_offset,
-      });
+      const data = await retrievalSearch(
+        {
+          query: trimmed,
+          corpus: "session",
+          case_sensitive: caseSensitive,
+          include_semantic: true,
+          offset: page.next_offset,
+        },
+        dockWsId || undefined,
+      );
       if (gen !== sessionGenRef.current) return;
       const next = data.session_page;
       if (next) setSessionPage((prev) => mergeSessionPage(prev, next));
@@ -413,85 +448,125 @@ export function SearchPanel(_props: IDockviewPanelProps) {
         setSessionMoreBusy(false);
       }
     }
-  }, [sessionPage, query, caseSensitive]);
+  }, [sessionPage, query, caseSensitive, dockWsId]);
 
-  // Workspace: text + semantic debounce. Sessions: single text-like debounce.
+  // Independent workspace text search lane (never triggered by semantic engine state).
   useEffect(() => {
-    clearTimers();
+    if (textDebounceRef.current) clearTimeout(textDebounceRef.current);
+    textDebounceRef.current = null;
     const trimmed = query.trim();
-    if (!trimmed) {
+    if (target !== "workspace" || !trimmed) {
       textGenRef.current += 1;
-      semGenRef.current += 1;
-      sessionGenRef.current += 1;
-      setTextHits([]);
-      setSemanticHits([]);
-      setSessionPage(null);
-      setError(null);
-      setTextBusy(false);
-      setSemBusy(false);
-      setSemPending(false);
-      setSessionMoreBusy(false);
+      lastTextKeyRef.current = null;
+      if (target === "workspace") {
+        setTextHits([]);
+        setError(null);
+        setTextBusy(false);
+      }
       return;
     }
+    const key = JSON.stringify([
+      dockWsId ?? "",
+      trimmed,
+      caseSensitive,
+      wholeWord,
+      isRegex,
+      include.trim(),
+      exclude.trim(),
+    ]);
+    if (lastTextKeyRef.current === key) return;
+    textDebounceRef.current = setTimeout(() => {
+      void runTextSearch(trimmed, key);
+    }, TEXT_DEBOUNCE_MS);
+    return () => {
+      if (textDebounceRef.current) clearTimeout(textDebounceRef.current);
+      textDebounceRef.current = null;
+    };
+  }, [
+    target,
+    query,
+    caseSensitive,
+    wholeWord,
+    isRegex,
+    include,
+    exclude,
+    dockWsId,
+    runTextSearch,
+  ]);
 
-    if (target === "sessions") {
+  // Independent workspace semantic search lane (unaffected by wholeWord/isRegex/exclude
+  // and deduplicated so repeated warm polls never re-fire unchanged queries).
+  useEffect(() => {
+    if (semDebounceRef.current) clearTimeout(semDebounceRef.current);
+    semDebounceRef.current = null;
+    const trimmed = query.trim();
+    if (target !== "workspace" || !trimmed || !semanticEnabled) {
       semGenRef.current += 1;
+      lastSemKeyRef.current = null;
       setSemanticHits([]);
       setSemBusy(false);
       setSemPending(false);
-      textDebounceRef.current = setTimeout(() => {
-        void runSessionSearch(query);
-      }, TEXT_DEBOUNCE_MS);
-      return () => clearTimers();
+      return;
     }
-
-    textDebounceRef.current = setTimeout(() => {
-      void runTextSearch(query);
-    }, TEXT_DEBOUNCE_MS);
-
+    const key = JSON.stringify([
+      dockWsId ?? "",
+      trimmed,
+      caseSensitive,
+      include.trim(),
+    ]);
+    if (lastSemKeyRef.current === key) {
+      setSemPending(false);
+      return;
+    }
     semGenRef.current += 1;
     setSemanticHits([]);
     setSemBusy(false);
-    if (semanticEnabled) {
-      setSemPending(true);
-      if (retrievalReady) {
-        semDebounceRef.current = setTimeout(() => {
-          void runSemanticSearch(query);
-        }, SEMANTIC_DEBOUNCE_MS);
-      }
-    } else {
-      setSemPending(false);
-    }
-
-    return () => clearTimers();
+    setSemPending(true);
+    if (!retrievalReady) return;
+    semDebounceRef.current = setTimeout(() => {
+      void runSemanticSearch(trimmed, key);
+    }, SEMANTIC_DEBOUNCE_MS);
+    return () => {
+      if (semDebounceRef.current) clearTimeout(semDebounceRef.current);
+      semDebounceRef.current = null;
+    };
   }, [
-    query,
     target,
-    retrievalReady,
+    query,
+    caseSensitive,
+    include,
+    dockWsId,
     semanticEnabled,
-    runTextSearch,
+    retrievalReady,
     runSemanticSearch,
-    runSessionSearch,
   ]);
 
-  // Engine became ready while query is non-empty → schedule semantic (3s debounce).
+  // Independent session search lane.
   useEffect(() => {
-    const becameReady = retrievalReady && !wasReadyRef.current;
-    wasReadyRef.current = retrievalReady;
-    if (
-      !becameReady ||
-      target !== "workspace" ||
-      !query.trim() ||
-      !semanticEnabled
-    ) {
+    if (sessionDebounceRef.current) clearTimeout(sessionDebounceRef.current);
+    sessionDebounceRef.current = null;
+    const trimmed = query.trim();
+    if (target !== "sessions" || !trimmed) {
+      sessionGenRef.current += 1;
+      lastSessionKeyRef.current = null;
+      if (target === "sessions") {
+        setSessionPage(null);
+        setError(null);
+        setTextBusy(false);
+        setSessionMoreBusy(false);
+      }
       return;
     }
-    setSemPending(true);
-    if (semDebounceRef.current) clearTimeout(semDebounceRef.current);
-    semDebounceRef.current = setTimeout(() => {
-      void runSemanticSearch(query);
-    }, SEMANTIC_DEBOUNCE_MS);
-  }, [retrievalReady, semanticEnabled, target, query, runSemanticSearch]);
+    const key = JSON.stringify([dockWsId ?? "", trimmed, caseSensitive]);
+    if (lastSessionKeyRef.current === key) return;
+    sessionDebounceRef.current = setTimeout(() => {
+      void runSessionSearch(trimmed, key);
+    }, TEXT_DEBOUNCE_MS);
+    return () => {
+      if (sessionDebounceRef.current) clearTimeout(sessionDebounceRef.current);
+      sessionDebounceRef.current = null;
+    };
+  }, [target, query, caseSensitive, dockWsId, runSessionSearch]);
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus();
@@ -503,6 +578,9 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   const switchTarget = (next: SearchTarget) => {
     if (next === target) return;
     clearTimers();
+    lastTextKeyRef.current = null;
+    lastSemKeyRef.current = null;
+    lastSessionKeyRef.current = null;
     setTarget(next);
     setTextHits([]);
     setSemanticHits([]);

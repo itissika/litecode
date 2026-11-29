@@ -52,7 +52,7 @@ pub fn project_code_result(tool: &str, mut result: ToolCallResult) -> ToolCallRe
                     kept.insert(key.to_string(), value);
                 }
             }
-            move_keys(&mut data, &mut metadata, &["session_id", "output_file", "clamped"]);
+            move_keys(&mut data, &mut metadata, &["job_id", "output_file", "clamped"]);
             data = kept;
         }
         "write" => {
@@ -280,7 +280,7 @@ mod more_tests {
         let result = project_code_result(
             "exec_command",
             crate::tool::outcome::ok_data(json!({
-                "session_id": "bg_1",
+                "job_id": "bg_1",
                 "exit_code": null,
                 "output": "hello",
                 "output_file": ".litecode/run/bg_1.stdout",
@@ -297,7 +297,7 @@ mod more_tests {
         assert_eq!(
             result.metadata,
             Some(json!({
-                "session_id": "bg_1",
+                "job_id": "bg_1",
                 "output_file": ".litecode/run/bg_1.stdout",
                 "clamped": [{"parameter": "timeout_ms", "requested": 600000, "applied": 300000}]
             }))

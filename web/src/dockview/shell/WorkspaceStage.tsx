@@ -110,7 +110,7 @@ export function WorkspaceStage({ theme }: { theme: DockviewTheme }) {
   const mountedIds = useMemo(() => {
     if (!activeId) return [];
     if (liveIds.includes(activeId)) return liveIds;
-    return [activeId, ...liveIds];
+    return [...liveIds, activeId];
   }, [liveIds, activeId]);
 
   if (!activeId) return <div className="relative h-full w-full overflow-hidden" />;

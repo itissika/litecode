@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import {
   CaretDown,
   CaretRight,
@@ -142,7 +142,7 @@ function IconAction({
 }
 
 /** Left drawer: one folder row per workspace, with its own actions and roster. */
-export function WorkspaceList({
+export const WorkspaceList = memo(function WorkspaceList({
   collapsed = false,
   onToggle,
 }: {
@@ -170,8 +170,7 @@ export function WorkspaceList({
     y: number;
     items: ContextMenuItem[];
   } | null>(null);
-  /** Hidden per-row Popover triggers; the context-menu Usage item clicks them. */
-  const usageTriggers = useRef(new Map<string, HTMLButtonElement>());
+  const [usageWsId, setUsageWsId] = useState<string | null>(null);
 
   useEffect(() => {
     // Non-blocking: browser mode resolves to a no-op.
@@ -286,7 +285,7 @@ export function WorkspaceList({
             items.push({
               id: "usage",
               label: "Usage",
-              onClick: () => usageTriggers.current.get(ws.workspace_id)?.click(),
+              onClick: () => setUsageWsId(ws.workspace_id),
             });
             if (remoteActive) {
               items.push({
@@ -359,27 +358,22 @@ export function WorkspaceList({
               <Robot size={12} />
             </IconAction>
           </div>
-          <span className="absolute top-1/2 right-2 -translate-y-1/2">
-            <Popover
-              width="auto"
-              placement="down-right"
-              trigger={({ toggle }) => (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-hidden
-                  ref={(el) => {
-                    if (el) usageTriggers.current.set(ws.workspace_id, el);
-                    else usageTriggers.current.delete(ws.workspace_id);
-                  }}
-                  onClick={toggle}
-                  className="block h-0 w-0 cursor-default opacity-0"
-                />
-              )}
-            >
-              <WorkspaceUsage workspaceId={ws.workspace_id} />
-            </Popover>
-          </span>
+          <Popover
+            width="auto"
+            placement="down-right"
+            open={usageWsId === ws.workspace_id}
+            onOpenChange={(next) => {
+              if (!next) {
+                setUsageWsId((current) =>
+                  current === ws.workspace_id ? null : current,
+                );
+              }
+            }}
+            className="pointer-events-none absolute inset-y-0 right-2 flex items-center"
+            trigger={() => <span className="block h-px w-px" aria-hidden />}
+          >
+            <WorkspaceUsage workspaceId={ws.workspace_id} />
+          </Popover>
         </ListRow>
         {open && <SessionList workspaceId={ws.workspace_id} depth={1} />}
       </div>
@@ -406,39 +400,42 @@ export function WorkspaceList({
     </button>
   ) : null;
 
-  if (collapsed) {
-    return (
-      <div className="flex h-full flex-col bg-(--_dk-side)">
-        {toggleButton}
-      </div>
-    );
-  }
-
   return (
-    <div className="flex h-full flex-col bg-(--_dk-sidepanel)">
-      <div className="panel-head">
-        {toggleButton}
-        <span className="panel-head-title">
-          {i18n.t("session.workspacesTitle")}
-        </span>
-        <span className="flex shrink-0 items-center gap-0.5">
-          {loading && (
-            <span className="h-3 w-3 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent" />
-          )}
-          <IconAction
-            label={i18n.t("session.addWorkspace")}
-            onClick={() => void addWorkspace()}
-          >
-            <Plus size={13} />
-          </IconAction>
-        </span>
-      </div>
-      {error && (
+    <div
+      className={`flex h-full flex-col ${
+        collapsed ? "bg-(--_dk-side)" : "bg-(--_dk-sidepanel)"
+      }`}
+    >
+      {collapsed ? (
+        toggleButton
+      ) : (
+        <div className="panel-head">
+          {toggleButton}
+          <span className="panel-head-title">
+            {i18n.t("session.workspacesTitle")}
+          </span>
+          <span className="flex shrink-0 items-center gap-0.5">
+            {loading && (
+              <span className="h-3 w-3 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent" />
+            )}
+            <IconAction
+              label={i18n.t("session.addWorkspace")}
+              onClick={() => void addWorkspace()}
+            >
+              <Plus size={13} />
+            </IconAction>
+          </span>
+        </div>
+      )}
+      {!collapsed && error && (
         <p className="px-2 py-1 text-[10px] text-(--_dk-ix-danger-fg)" title={error}>
           {error}
         </p>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+      <div
+        className={collapsed ? "hidden" : "min-h-0 flex-1 overflow-y-auto py-1"}
+        aria-hidden={collapsed || undefined}
+      >
         {workspaces.map(renderWorkspace)}
         {railError && (
           <p className="px-2 py-1 text-[10px] text-(--_dk-ix-danger-fg)" title={railError}>
@@ -466,4 +463,4 @@ export function WorkspaceList({
       )}
     </div>
   );
-}
+});

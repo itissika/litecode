@@ -487,7 +487,11 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         title: null,
         folder_id: null,
         label: "",
-        running: status ? status !== "idle" : event !== "turn_finished",
+        running: status
+          ? status !== "idle"
+          : event === "turn_started" ||
+            event === "turn_step" ||
+            event === "turn_updated",
         ...(status ? { status } : {}),
         turn: turn ?? null,
         agent_id: agent_id ?? "",

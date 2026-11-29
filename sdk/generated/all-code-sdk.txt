@@ -501,6 +501,15 @@ interface Tools {
     /** Combined stdout/stderr captured before returning. */
     output: string;
   }>;
+  /** Stop a background command started in this session by its `job_id`. */
+  stop_command(args: {
+    job_id: string; // Background job_id returned by exec_command or reminder/background.
+  }): Promise<{
+    /** Background job id that was stopped. */
+    job_id: string;
+    /** True if the job was still running when stop was requested. */
+    stopped: boolean;
+  }>;
 
   /** Fetch one http(s) URL. */
   webfetch(args: {

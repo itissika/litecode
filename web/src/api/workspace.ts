@@ -638,12 +638,16 @@ export async function retrievalSearch(body: {
   /** When false, code corpus skips semantic lane (text-only). Default true.
    *  Session corpus: when false, keeps lexical hits only. */
   include_semantic?: boolean;
-}): Promise<RetrievalSearchResult> {
-  const res = await apiFetch("/api/workspace/retrieval/search", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+}, workspaceId?: string): Promise<RetrievalSearchResult> {
+  const res = await apiFetch(
+    "/api/workspace/retrieval/search",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   return parseJson<RetrievalSearchResult>(res);
 }
 

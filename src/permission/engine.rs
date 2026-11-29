@@ -189,7 +189,7 @@ impl PermissionEngine {
     fn policy_name(tool_name: &str) -> &str {
         match tool_name {
             "apply_edits" => "edit",
-            "exec_command" => "exec",
+            "exec_command" | "stop_command" => "exec",
             "workspace.help" | "workspace.status" => "litecode_workspace",
             _ => tool_name,
         }
@@ -207,6 +207,9 @@ impl PermissionEngine {
             if preset == Some(ToolPreset::Safe) && !rules.is_empty() {
                 return (ToolPolicy::from_rules(rules), BindingPathMode::Unrestricted);
             }
+            return (ToolPolicy::allow_all(), BindingPathMode::Unrestricted);
+        }
+        if tool_name == "stop_command" {
             return (ToolPolicy::allow_all(), BindingPathMode::Unrestricted);
         }
         if tool_name == "workspace.refresh" {

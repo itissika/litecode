@@ -934,6 +934,21 @@ impl AgentJobRegistry {
     ///   pipe closes and the readers can finish.
     /// - sealed: nothing left to signal.
     ///
+    /// Kill a registered job only if it belongs to `session_id`.
+    /// Returns `(killed, was_alive)` or `None` when missing or owned by another session.
+    pub fn kill_for_session(&self, session_id: &str, job_id: &str) -> Option<(KilledJob, bool)> {
+        let was_alive = {
+            let g = self.inner.lock().expect("jobs lock");
+            let rec = g.jobs.get(job_id)?;
+            if rec.session_id != session_id {
+                return None;
+            }
+            rec.alive
+        };
+        let killed = self.kill_registered(job_id, false)?;
+        Some((killed, was_alive))
+    }
+
     /// Human PTY ids are not in this registry and return `None`.
     pub fn kill_registered(&self, id: &str, user_killed: bool) -> Option<KilledJob> {
         let (alive, reader_eof, tree, pid, output_path) = {

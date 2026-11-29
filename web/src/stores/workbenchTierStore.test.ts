@@ -128,3 +128,14 @@ describe("workbenchTierStore forget", () => {
     expect(state().activeId).toBe("b");
   });
 });
+
+describe("workbenchTierStore stable mount order", () => {
+  it("keeps liveIds order stable when switching between already-live workspaces", () => {
+    state().touch("ws-a");
+    state().touch("ws-b");
+    const orderOnB = [...liveWorkspaceIds()];
+    state().touch("ws-a");
+    const orderBackOnA = [...liveWorkspaceIds()];
+    expect(orderBackOnA).toEqual(orderOnB);
+  });
+});

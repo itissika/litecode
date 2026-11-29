@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sdk_hash": "ff85000a19036844ed764f5c89bece57f6fe4464a00995f7bf8d4ba7d23f13b6",
+  "sdk_hash": "a8def8e2e3d2a0f0f88ba836cc59f68230a77bee7a7e31f12598ba29955bee93",
   "tools": {
     "apply_edits": {
       "path": [
@@ -628,6 +628,49 @@
         "required": [
           "exit_code",
           "output"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "stop_command": {
+      "path": [
+        "stop_command"
+      ],
+      "suite": "process",
+      "tool": "stop_command",
+      "doc": "Stop a background command started in this session by its `job_id`.",
+      "signature": "stop_command(args: {\n  job_id: string; // Background job_id returned by exec_command or reminder/background.\n}): Promise<{\n  /** Background job id that was stopped. */\n  job_id: string;\n  /** True if the job was still running when stop was requested. */\n  stopped: boolean;\n}>;",
+      "input_type": "(inline)",
+      "output_type": "(inline)",
+      "type_deps": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "Background job_id returned by exec_command or reminder/background."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "Background job id that was stopped."
+          },
+          "stopped": {
+            "type": "boolean",
+            "description": "True if the job was still running when stop was requested."
+          }
+        },
+        "required": [
+          "job_id",
+          "stopped"
         ],
         "additionalProperties": false
       }

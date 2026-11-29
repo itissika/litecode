@@ -604,4 +604,20 @@ describe("sessionStore lifecycle — subagent child metadata (P7)", () => {
     expect(entry?.assistant_preview).toBe("read the panel wiring");
     expect(entry?.updated_at).toBe(5);
   });
+
+  it("keeps newly created sessions idle when created lifecycle omits status", () => {
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "bot-sess-1",
+        event: "created",
+        project: "/repo/a",
+        agent_id: "bot-1",
+        updated_at: 1000,
+        turn: null,
+      });
+    const created = sessions().find((s) => s.id === "bot-sess-1");
+    expect(created).toBeDefined();
+    expect(created?.running).toBe(false);
+  });
 });

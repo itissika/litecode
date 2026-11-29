@@ -441,6 +441,16 @@ interface Tools {
     output: string;
   }>;
 
+  /** Stop a background command started in this session by its `job_id`. @tool stop_command @suite process */
+  stop_command(args: {
+    job_id: string; // Background job_id returned by exec_command or reminder/background.
+  }): Promise<{
+    /** Background job id that was stopped. */
+    job_id: string;
+    /** True if the job was still running when stop was requested. */
+    stopped: boolean;
+  }>;
+
   /** Fetch one http(s) URL. @tool webfetch @suite web */
   webfetch(args: {
     url: string; // URL to fetch. Only http(s) URLs are accepted.

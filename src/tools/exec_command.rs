@@ -51,7 +51,7 @@ pub struct ExecCommandData {
     /// only populated when the command is running in the background or an arg
     /// was clamped. Never exposed to JS `exec_command` return objects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
+    pub job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_file: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -204,7 +204,7 @@ impl ExecCommandTool {
                 let data = ExecCommandData {
                     exit_code,
                     output,
-                    session_id: None,
+                    job_id: None,
                     output_file: None,
                     clamped: args.clamped,
                 };
@@ -227,18 +227,18 @@ impl ExecCommandTool {
                 let data = ExecCommandData {
                     exit_code: None,
                     output,
-                    session_id: Some(job_id.clone()),
+                    job_id: Some(job_id.clone()),
                     output_file,
                     clamped: args.clamped,
                 };
                 tracing::info!(
                     tool = "exec_command",
-                    session_id = %job_id,
+                    job_id = %job_id,
                     background = args.background,
                     timeout_ms = args.timeout_ms,
                     "exec_command backgrounded"
                 );
-                ToolOutcome::ok(data).into_call_result(format!("session_id: {job_id}\n"))
+                ToolOutcome::ok(data).into_call_result(format!("job_id: {job_id}\n"))
             }
             PipeDecision::Cancelled { .. } => coded_error("cancelled", "exec_command cancelled"),
             PipeDecision::Failed { message } => coded_error("io", message),
@@ -308,6 +308,79 @@ impl Tool for ExecCommandTool {
 
     fn max_result_size(&self) -> usize {
         200_000
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StopCommandData {
+    pub job_id: String,
+    pub stopped: bool,
+}
+
+pub struct StopCommandTool {
+    jobs: Arc<AgentJobRegistry>,
+}
+
+impl StopCommandTool {
+    pub fn new(jobs: Arc<AgentJobRegistry>) -> Self {
+        Self { jobs }
+    }
+
+    fn not_found_message(&self, session_id: &str, job_id: &str) -> String {
+        let running = self.jobs.running(session_id);
+        if running.is_empty() {
+            format!("background job '{job_id}' not found in this session (no running background jobs)")
+        } else {
+            let list = running
+                .iter()
+                .map(|job| format!("{} ({})", job.id, job.command_preview))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("background job '{job_id}' not found in this session. Running jobs: {list}")
+        }
+    }
+}
+
+impl Tool for StopCommandTool {
+    fn name(&self) -> &str {
+        "stop_command"
+    }
+
+    fn execute(
+        &self,
+        input: Value,
+        execution: ToolExecutionContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolCallResult> + Send + '_>> {
+        Box::pin(async move {
+            let job_id = match crate::tool::require_nonempty_string_trimmed(&input, "job_id") {
+                Ok(id) => id.to_string(),
+                Err(error) => return coded_error("invalid_input", error),
+            };
+            match self.jobs.kill_for_session(&execution.session_id, &job_id) {
+                Some((killed, was_alive)) => {
+                    tracing::info!(
+                        tool = "stop_command",
+                        session_id = %execution.session_id,
+                        job_id = %killed.id,
+                        stopped = was_alive,
+                        "stop_command completed"
+                    );
+                    let data = StopCommandData {
+                        job_id: killed.id,
+                        stopped: was_alive,
+                    };
+                    ToolOutcome::ok(data).into_call_result(format!("stopped: {was_alive}\n"))
+                }
+                None => coded_error(
+                    "not_found",
+                    self.not_found_message(&execution.session_id, &job_id),
+                ),
+            }
+        })
+    }
+
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        true
     }
 }
 
@@ -453,7 +526,7 @@ mod tests {
         assert!(started.error.is_none(), "{started:?}");
         let started = data(&started);
         assert!(started.exit_code.is_none(), "{started:?}");
-        let session_id = started.session_id.expect("background session_id");
+        let session_id = started.job_id.expect("background job_id");
         assert!(started.output_file.is_some(), "background log path expected");
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -528,7 +601,7 @@ pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
     let full = ExecCommandData {
         exit_code: Some(0),
         output: "hello\n".into(),
-        session_id: Some("bg_00000001".into()),
+        job_id: Some("bg_00000001".into()),
         output_file: Some(".litecode/run/bg_00000001.stdout".into()),
         clamped: vec![crate::tool::clamp::Clamp {
             parameter: "timeout_ms".into(),
@@ -539,13 +612,28 @@ pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
     let bare = ExecCommandData {
         exit_code: None,
         output: String::new(),
-        session_id: None,
+        job_id: None,
         output_file: None,
         clamped: Vec::new(),
     };
-    vec![crate::tool::code_contract::DriftCase {
-        tool: "exec_command",
-        all_optional_present: ToolOutcome::ok(full).into_call_result("full"),
-        all_optional_absent: ToolOutcome::ok(bare).into_call_result("bare"),
-    }]
+    let stop_full = StopCommandData {
+        job_id: "bg_00000001".into(),
+        stopped: true,
+    };
+    let stop_bare = StopCommandData {
+        job_id: "bg_00000001".into(),
+        stopped: false,
+    };
+    vec![
+        crate::tool::code_contract::DriftCase {
+            tool: "exec_command",
+            all_optional_present: ToolOutcome::ok(full).into_call_result("full"),
+            all_optional_absent: ToolOutcome::ok(bare).into_call_result("bare"),
+        },
+        crate::tool::code_contract::DriftCase {
+            tool: "stop_command",
+            all_optional_present: ToolOutcome::ok(stop_full).into_call_result("full"),
+            all_optional_absent: ToolOutcome::ok(stop_bare).into_call_result("bare"),
+        },
+    ]
 }

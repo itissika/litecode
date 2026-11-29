@@ -30,7 +30,10 @@ function tierOf(wsId: string, s: TierInput): WorkbenchTier {
   return index >= 0 && index < s.maxKeepAlive ? 1 : 2;
 }
 
-function project(s: TierInput): {
+function project(
+  s: TierInput,
+  prevLiveIds: readonly string[],
+): {
   tiers: Record<string, WorkbenchTier>;
   liveIds: string[];
 } {
@@ -41,11 +44,18 @@ function project(s: TierInput): {
   ]);
   if (s.activeId) ids.add(s.activeId);
   const tiers: Record<string, WorkbenchTier> = {};
-  const liveIds: string[] = [];
+  const nextLiveSet = new Set<string>();
   for (const wsId of ids) {
     const tier = tierOf(wsId, s);
     tiers[wsId] = tier;
-    if (tier !== 2) liveIds.push(wsId);
+    if (tier !== 2) nextLiveSet.add(wsId);
+  }
+  // Keep already-mounted workspaces in their existing DOM order and append new
+  // ones so React never calls insertBefore (which resets scrollTop to 0).
+  const liveIds = prevLiveIds.filter((wsId) => nextLiveSet.has(wsId));
+  const kept = new Set(liveIds);
+  for (const wsId of nextLiveSet) {
+    if (!kept.has(wsId)) liveIds.push(wsId);
   }
   return { tiers, liveIds };
 }
@@ -66,7 +76,7 @@ export const useWorkbenchTierStore = create<WorkbenchTierStore>((set, get) => {
         popoutCounts: patch.popoutCounts ?? state.popoutCounts,
         ptyCounts: patch.ptyCounts ?? state.ptyCounts,
       };
-      return { ...next, ...project(next) };
+      return { ...next, ...project(next, state.liveIds) };
     });
   };
 

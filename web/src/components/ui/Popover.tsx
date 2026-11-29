@@ -48,6 +48,10 @@ interface PopoverProps {
   className?: string;
   /** Classes for the panel shell; merged after the default shell. */
   panelClassName?: string;
+  /** Optional controlled open state (omitted = internal uncontrolled state). */
+  open?: boolean;
+  /** Called whenever open state changes (required when `open` is controlled). */
+  onOpenChange?: (open: boolean) => void;
   /** Trigger renderer. Receives open state + toggle. */
   trigger: (api: PopoverApi) => ReactNode;
   /** Panel content. Receives a close function. */
@@ -107,10 +111,31 @@ export function Popover({
   estimatedHeight = PANEL_MAX_H,
   className = "",
   panelClassName = "",
+  open: controlledOpen,
+  onOpenChange,
   trigger,
   children,
 }: PopoverProps) {
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  const setOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      if (isControlled) {
+        const resolved = typeof next === "function" ? next(controlledOpen) : next;
+        onOpenChangeRef.current?.(resolved);
+      } else {
+        setUncontrolledOpen((prev) => {
+          const resolved = typeof next === "function" ? next(prev) : next;
+          onOpenChangeRef.current?.(resolved);
+          return resolved;
+        });
+      }
+    },
+    [isControlled, controlledOpen],
+  );
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   /** The panel's own CSS max-height, measured once per open before the inline

@@ -118,4 +118,49 @@ describe("SearchPanel semantic lane", () => {
     expect(semanticIndex).toBeGreaterThanOrEqual(0);
     expect(textIndex).toBeGreaterThan(semanticIndex);
   });
+
+  it("does not re-fire semantic search when toggling text-only filters (wholeWord/isRegex)", async () => {
+    vi.useFakeTimers();
+    try {
+      mockedGetEnginesDetail.mockResolvedValue(
+        engines({ desired: true, global_enabled: true, usable: "ready" }),
+      );
+      mockedRetrievalSearch.mockResolvedValue({
+        text: [{ path: "text.ts", start_line: 1, summary: "text hit" }],
+        semantic: [{ path: "sem.ts", start_line: 1, summary: "sem hit" }],
+      } as never);
+
+      renderPanel();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const input = screen.getAllByRole("textbox")[0];
+      fireEvent.change(input, { target: { value: "needle" } });
+      await act(async () => {
+        vi.advanceTimersByTime(3100);
+        await Promise.resolve();
+      });
+
+      const semCallsBefore = mockedRetrievalSearch.mock.calls.filter(
+        ([args]) => args.include_semantic,
+      ).length;
+      expect(semCallsBefore).toBe(1);
+
+      // Toggling wholeWord ("Ab") and regex (".*") must only re-run text search, never semantic.
+      fireEvent.click(screen.getByText("Ab"));
+      fireEvent.click(screen.getByText(".*"));
+      await act(async () => {
+        vi.advanceTimersByTime(3500);
+        await Promise.resolve();
+      });
+
+      const semCallsAfter = mockedRetrievalSearch.mock.calls.filter(
+        ([args]) => args.include_semantic,
+      ).length;
+      expect(semCallsAfter).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

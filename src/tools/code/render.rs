@@ -391,8 +391,8 @@ fn is_lsp_tool(tool: &str) -> bool {
 /// Foreground completion needs no reminder; overflow spilling is owned solely
 /// by the outer `run_code` model view.
 fn exec_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
-    if let Some(session_id) = object
-        .get("session_id")
+    if let Some(job_id) = object
+        .get("job_id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
@@ -403,7 +403,7 @@ fn exec_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>
             .map(|p| format!("; log: {p}"))
             .unwrap_or_default();
         out.push(format!(
-            "background ({session_id}){log_part}; exit notice on finish"
+            "background (job_id: {job_id}){log_part}; stop with stop_command or wait for exit notice"
         ));
     }
     out.extend(clamp_reminders(object));
@@ -3362,7 +3362,7 @@ mod metadata_reminder_tests {
             "output": "booting...\n"
         });
         let metadata = json!({
-            "session_id": "bg_1",
+            "job_id": "bg_1",
             "output_file": ".litecode/run/bg_1.stdout",
             "clamped": [{"parameter": "timeout_ms", "requested": 600000, "applied": 300000}]
         });

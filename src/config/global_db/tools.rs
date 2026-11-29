@@ -99,7 +99,7 @@ pub fn non_transport_name_rejection(name: &str) -> Option<&'static str> {
 /// shell names stay reserved so custom tools cannot reclaim them.
 pub fn reserved_command_name_rejection(name: &str) -> Option<&'static str> {
     match name {
-        "run" | "wait" | "kill" | "exec_command" | "write_stdin" => {
+        "run" | "wait" | "kill" | "exec_command" | "stop_command" | "write_stdin" => {
             Some("name is reserved for a code command tool")
         }
         "apply_edits" => Some("name is reserved for a code edit tool"),
