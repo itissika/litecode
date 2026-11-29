@@ -4,8 +4,9 @@ import {
   useEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
-import { MagnifyingGlass } from "@phosphor-icons/react";
+import { CircleNotch, MagnifyingGlass } from "@phosphor-icons/react";
 
 import {
   getEnginesDetail,
@@ -14,11 +15,13 @@ import {
   type SessionSearchGroup,
   type SessionSearchPage,
 } from "../../api/workspace";
+import i18n from "../../i18n";
 import { useEditorStore } from "../../stores/editorStore";
 import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import {
   fileBaseName,
   fileDir,
+  SearchResultGroupCard,
   SearchResultList,
   SearchSection,
 } from "../../components/SearchResults";
@@ -28,26 +31,58 @@ import type {
 } from "../../components/SearchResults";
 import { openKnownSessionPanel } from "../../lib/sessionPanelNav";
 import { getSessionBucket, useSessionStore } from "../../stores/sessionStore";
-import { useVerticalSplit } from "../../lib/useVerticalSplit";
 
 const TEXT_DEBOUNCE_MS = 280;
 const SEMANTIC_DEBOUNCE_MS = 3000;
 const WARM_POLL_MS = 5000;
 
-const SPLIT_KEY = "litecode-search-split";
-const SPLIT_DEFAULT = 0.5;
-
 type SearchTarget = "workspace" | "sessions";
+
+function SearchLaneHeader({
+  label,
+  count,
+  loading = false,
+  badge,
+}: {
+  label: string;
+  count: number;
+  loading?: boolean;
+  badge?: ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-1.5 px-2 pb-1 pt-2 text-dk-2xs uppercase tracking-wide text-(--_dk-text-muted)">
+      <span>{label}</span>
+      {badge}
+      {loading ? (
+        <span
+          role="status"
+          aria-label="Searching"
+          className="inline-flex shrink-0"
+        >
+          <CircleNotch
+            size={11}
+            className="animate-spin text-(--_dk-text-disabled)"
+            aria-hidden
+          />
+        </span>
+      ) : (
+        <span className="text-(--_dk-text-disabled)">({count})</span>
+      )}
+    </div>
+  );
+}
 
 function ToggleChip({
   label,
   title,
   active,
+  caps = false,
   onClick,
 }: {
   label: string;
   title: string;
   active: boolean;
+  caps?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -56,7 +91,9 @@ function ToggleChip({
       title={title}
       aria-pressed={active}
       onClick={onClick}
-      className={`rounded px-1.5 py-0.5 font-mono text-dk-xs ${
+      className={`inline-flex h-5 items-center rounded px-1.5 text-dk-2xs font-medium ${
+        caps ? "uppercase tracking-wide" : ""
+      } ${
         active
           ? "bg-(--_dk-ix-bg-selected) text-(--_dk-text-secondary)"
           : "text-(--_dk-text-muted) hover:text-(--_dk-text-secondary)"
@@ -184,6 +221,8 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [textBusy, setTextBusy] = useState(false);
   const [semBusy, setSemBusy] = useState(false);
+  const [semPending, setSemPending] = useState(false);
+  const [semanticEnabled, setSemanticEnabled] = useState(false);
   const [retrievalReady, setRetrievalReady] = useState(false);
   const [cudaOrt, setCudaOrt] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -193,10 +232,6 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   const textGenRef = useRef(0);
   const semGenRef = useRef(0);
   const sessionGenRef = useRef(0);
-  const { split, paneRef, onSplitterDown } = useVerticalSplit(
-    SPLIT_KEY,
-    SPLIT_DEFAULT,
-  );
 
   const dockWsId = useDockWorkspaceId();
   const routeOpen = useCallback(
@@ -217,14 +252,21 @@ export function SearchPanel(_props: IDockviewPanelProps) {
 
   const refreshWarm = useCallback(async () => {
     try {
-      const detail = await getEnginesDetail();
-      setRetrievalReady(detail.retrieval.usable === "ready");
-      setCudaOrt(detail.retrieval.embed_device === "cuda-ort");
+      const detail = await getEnginesDetail(dockWsId || undefined);
+      const retrieval = detail.retrieval;
+      const enabled =
+        retrieval.desired &&
+        (retrieval.global_enabled ?? true) &&
+        retrieval.usable !== "unavailable";
+      setSemanticEnabled(enabled);
+      setRetrievalReady(enabled && retrieval.usable === "ready");
+      setCudaOrt(retrieval.embed_device === "cuda-ort");
     } catch {
+      setSemanticEnabled(false);
       setRetrievalReady(false);
       setCudaOrt(false);
     }
-  }, []);
+  }, [dockWsId]);
 
   useEffect(() => {
     void refreshWarm();
@@ -276,11 +318,12 @@ export function SearchPanel(_props: IDockviewPanelProps) {
     async (q: string) => {
       const trimmed = q.trim();
       const gen = ++semGenRef.current;
-      if (!trimmed || !retrievalReady) {
+      if (!trimmed || !retrievalReady || !semanticEnabled) {
         if (!trimmed && gen === semGenRef.current) setSemanticHits([]);
         return;
       }
       setSemBusy(true);
+      setSemPending(true);
       try {
         const data = await retrievalSearch({
           query: trimmed,
@@ -291,17 +334,17 @@ export function SearchPanel(_props: IDockviewPanelProps) {
           include_semantic: true,
         });
         if (gen !== semGenRef.current) return;
-        // Keep previous semantic until a successful response (plan: retain until new returns).
         setSemanticHits(data.semantic ?? []);
       } catch {
-        // Leave previous semantic hits on failure.
+        // The empty lane remains; the text lane is unaffected.
       } finally {
         if (gen === semGenRef.current) {
           setSemBusy(false);
+          setSemPending(false);
         }
       }
     },
-    [retrievalReady, caseSensitive, include],
+    [retrievalReady, semanticEnabled, caseSensitive, include],
   );
 
   const runSessionSearch = useCallback(
@@ -372,7 +415,7 @@ export function SearchPanel(_props: IDockviewPanelProps) {
     }
   }, [sessionPage, query, caseSensitive]);
 
-  // Workspace: dual debounce. Sessions: single text-like debounce.
+  // Workspace: text + semantic debounce. Sessions: single text-like debounce.
   useEffect(() => {
     clearTimers();
     const trimmed = query.trim();
@@ -386,11 +429,16 @@ export function SearchPanel(_props: IDockviewPanelProps) {
       setError(null);
       setTextBusy(false);
       setSemBusy(false);
+      setSemPending(false);
       setSessionMoreBusy(false);
       return;
     }
 
     if (target === "sessions") {
+      semGenRef.current += 1;
+      setSemanticHits([]);
+      setSemBusy(false);
+      setSemPending(false);
       textDebounceRef.current = setTimeout(() => {
         void runSessionSearch(query);
       }, TEXT_DEBOUNCE_MS);
@@ -401,12 +449,18 @@ export function SearchPanel(_props: IDockviewPanelProps) {
       void runTextSearch(query);
     }, TEXT_DEBOUNCE_MS);
 
-    if (retrievalReady) {
-      semDebounceRef.current = setTimeout(() => {
-        void runSemanticSearch(query);
-      }, SEMANTIC_DEBOUNCE_MS);
+    semGenRef.current += 1;
+    setSemanticHits([]);
+    setSemBusy(false);
+    if (semanticEnabled) {
+      setSemPending(true);
+      if (retrievalReady) {
+        semDebounceRef.current = setTimeout(() => {
+          void runSemanticSearch(query);
+        }, SEMANTIC_DEBOUNCE_MS);
+      }
     } else {
-      setSemanticHits([]);
+      setSemPending(false);
     }
 
     return () => clearTimers();
@@ -414,6 +468,7 @@ export function SearchPanel(_props: IDockviewPanelProps) {
     query,
     target,
     retrievalReady,
+    semanticEnabled,
     runTextSearch,
     runSemanticSearch,
     runSessionSearch,
@@ -423,12 +478,20 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   useEffect(() => {
     const becameReady = retrievalReady && !wasReadyRef.current;
     wasReadyRef.current = retrievalReady;
-    if (!becameReady || target !== "workspace" || !query.trim()) return;
+    if (
+      !becameReady ||
+      target !== "workspace" ||
+      !query.trim() ||
+      !semanticEnabled
+    ) {
+      return;
+    }
+    setSemPending(true);
     if (semDebounceRef.current) clearTimeout(semDebounceRef.current);
     semDebounceRef.current = setTimeout(() => {
       void runSemanticSearch(query);
     }, SEMANTIC_DEBOUNCE_MS);
-  }, [retrievalReady, target, query, runSemanticSearch]);
+  }, [retrievalReady, semanticEnabled, target, query, runSemanticSearch]);
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus();
@@ -443,6 +506,8 @@ export function SearchPanel(_props: IDockviewPanelProps) {
     setTarget(next);
     setTextHits([]);
     setSemanticHits([]);
+    setSemBusy(false);
+    setSemPending(false);
     setSessionPage(null);
     setError(null);
   };
@@ -451,39 +516,64 @@ export function SearchPanel(_props: IDockviewPanelProps) {
     void openFileAt(hit.path, hit.start_line);
   };
 
-  const showSemanticSection = target === "workspace" && retrievalReady;
-  const busy = textBusy || semBusy;
+  const hasQuery = query.trim().length > 0;
+  const busy = textBusy || semBusy || semPending;
+  const semanticLoading =
+    target === "workspace" &&
+    hasQuery &&
+    semanticEnabled &&
+    (!retrievalReady || semPending || semBusy);
+  const semanticGroups =
+    target === "workspace" && semanticEnabled
+      ? buildCodeGroups(
+          semanticHits,
+          onOpenFile,
+          query.trim(),
+          caseSensitive,
+        ).map((group) => ({ ...group, key: `semantic:${group.key}` }))
+      : [];
+  const textGroups =
+    target === "workspace"
+      ? buildCodeGroups(textHits, onOpenFile, query.trim(), caseSensitive).map(
+          (group) => ({ ...group, key: `text:${group.key}` }),
+        )
+      : [];
+  const resultCount = semanticGroups.length + textGroups.length;
 
   return (
     <div className="flex h-full flex-col bg-(--_dk-sidepanel)">
-      <div className="shrink-0 space-y-2 border-b border-(--_dk-line) p-2">
+      <div className="panel-head-stack space-y-2">
         <div className="flex flex-wrap items-center gap-1">
           <ToggleChip
-            label="Workspace"
-            title="Search workspace files"
+            label={i18n.t("search.workspace")}
+            title={i18n.t("search.workspaceTitle")}
             active={target === "workspace"}
+            caps
             onClick={() => switchTarget("workspace")}
           />
           <ToggleChip
-            label="Sessions"
-            title="Search conversation transcripts"
+            label={i18n.t("search.sessions")}
+            title={i18n.t("search.sessionsTitle")}
             active={target === "sessions"}
+            caps
             onClick={() => switchTarget("sessions")}
           />
         </div>
         <div className="flex items-center gap-1 rounded border border-(--_dk-line) bg-(--_dk-editor) px-2">
           <MagnifyingGlass
-            size={14}
+            size={12}
             className="shrink-0 text-(--_dk-text-muted)"
           />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              target === "workspace" ? "Search workspace" : "Search sessions"
-            }
-            className="min-w-0 flex-1 border-0 bg-transparent py-1.5 text-sm text-(--_dk-text-secondary) outline-none placeholder:text-(--_dk-text-disabled)"
+            placeholder={i18n.t(
+              target === "workspace"
+                ? "search.workspacePlaceholder"
+                : "search.sessionsPlaceholder",
+            )}
+            className="min-w-0 flex-1 border-0 bg-transparent py-1 text-dk-2xs text-(--_dk-text-secondary) outline-none placeholder:text-(--_dk-text-disabled)"
           />
           {busy && (
             <span className="text-dk-2xs text-(--_dk-text-disabled)">…</span>
@@ -492,7 +582,7 @@ export function SearchPanel(_props: IDockviewPanelProps) {
         <div className="flex flex-wrap items-center gap-1">
           <ToggleChip
             label="Aa"
-            title="Match case"
+            title={i18n.t("search.matchCase")}
             active={caseSensitive}
             onClick={() => setCaseSensitive((v) => !v)}
           />
@@ -500,13 +590,13 @@ export function SearchPanel(_props: IDockviewPanelProps) {
             <>
               <ToggleChip
                 label="Ab"
-                title="Match whole word"
+                title={i18n.t("search.matchWholeWord")}
                 active={wholeWord}
                 onClick={() => setWholeWord((v) => !v)}
               />
               <ToggleChip
                 label=".*"
-                title="Use regular expression"
+                title={i18n.t("search.useRegex")}
                 active={isRegex}
                 onClick={() => setIsRegex((v) => !v)}
               />
@@ -518,77 +608,70 @@ export function SearchPanel(_props: IDockviewPanelProps) {
             <input
               value={include}
               onChange={(e) => setInclude(e.target.value)}
-              placeholder="files to include (e.g. *.rs, src/**)"
-              className="w-full rounded border border-(--_dk-line) bg-(--_dk-editor) px-2 py-1 font-mono text-dk-xs text-(--_dk-text-secondary) outline-none placeholder:text-(--_dk-text-disabled)"
+              placeholder={i18n.t("search.includePlaceholder")}
+              className="w-full rounded border border-(--_dk-line) bg-(--_dk-editor) px-2 py-1 font-mono text-dk-2xs text-(--_dk-text-secondary) outline-none placeholder:text-(--_dk-text-disabled)"
             />
             <input
               value={exclude}
               onChange={(e) => setExclude(e.target.value)}
-              placeholder="files to exclude"
-              className="w-full rounded border border-(--_dk-line) bg-(--_dk-editor) px-2 py-1 font-mono text-dk-xs text-(--_dk-text-secondary) outline-none placeholder:text-(--_dk-text-disabled)"
+              placeholder={i18n.t("search.excludePlaceholder")}
+              className="w-full rounded border border-(--_dk-line) bg-(--_dk-editor) px-2 py-1 font-mono text-dk-2xs text-(--_dk-text-secondary) outline-none placeholder:text-(--_dk-text-disabled)"
             />
           </div>
         )}
         {error && <p className="text-xs text-(--_dk-red-500)">{error}</p>}
+        <div
+          style={{ marginTop: 0 }}
+          className="pointer-events-none absolute inset-x-2 bottom-0 h-px bg-(--_dk-line)"
+        />
       </div>
 
-      <div ref={paneRef} className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col">
         {target === "workspace" ? (
-          <>
-            {showSemanticSection && (
-              <SearchSection
-                style={{ flex: split }}
-                title="Semantic"
-                badge={
-                  cudaOrt ? (
-                    <span className="tag tag-ok tag-soft tag-xs ml-1">
-                      cuda
-                    </span>
-                  ) : undefined
-                }
-                count={semanticHits.length}
-                empty={
-                  query.trim()
-                    ? semBusy
-                      ? "Searching…"
-                      : "No semantic matches"
-                    : "Type to search"
-                }
-              >
-                <SearchResultList
-                  groups={buildCodeGroups(
-                    semanticHits,
-                    onOpenFile,
-                    query.trim(),
-                    caseSensitive,
+          <div className="min-h-0 flex-1 overflow-auto">
+            <div className="py-1">
+              {hasQuery ? (
+                <>
+                  {semanticEnabled && (
+                    <>
+                      <SearchLaneHeader
+                        label="Semantic"
+                        count={semanticHits.length}
+                        loading={semanticLoading}
+                        badge={
+                          cudaOrt ? (
+                            <span className="tag tag-ok tag-soft tag-xs">
+                              cuda
+                            </span>
+                          ) : undefined
+                        }
+                      />
+                      {!semanticLoading &&
+                        semanticGroups.map((group) => (
+                          <SearchResultGroupCard
+                            key={group.key}
+                            group={group}
+                          />
+                        ))}
+                    </>
                   )}
-                />
-              </SearchSection>
-            )}
-            {showSemanticSection && (
-              <div
-                role="separator"
-                aria-orientation="horizontal"
-                className="h-1 shrink-0 cursor-ns-resize bg-(--_dk-line) hover:bg-(--_dk-text-muted)"
-                onMouseDown={onSplitterDown}
-              />
-            )}
-            <SearchSection
-              style={showSemanticSection ? { flex: 1 - split } : undefined}
-              title="Text"
-              count={textHits.length}
-              empty={query.trim() ? "No text matches" : "Type to search"}
-            >
-              <SearchResultList
-                groups={buildCodeGroups(
-                  textHits,
-                  onOpenFile,
-                  query.trim(),
-                  caseSensitive,
-                )}
-              />
-            </SearchSection>
-          </>
+                  <SearchLaneHeader label="Text" count={textHits.length} />
+                  {textGroups.map((group) => (
+                    <SearchResultGroupCard key={group.key} group={group} />
+                  ))}
+                  {!semanticLoading && !textBusy && resultCount === 0 && (
+                    <p className="px-2 py-2 text-xs text-(--_dk-text-disabled)">
+                      No matches
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="px-2 py-2 text-xs text-(--_dk-text-disabled)">
+                  Type to search
+                </p>
+              )}
+            </div>
+          </div>
         ) : (
           <SearchSection
             title="Sessions"
