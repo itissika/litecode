@@ -23,13 +23,15 @@ import { SessionFolderHeader } from "./SessionFolderHeader";
 import { ContextMenu, type ContextMenuItem } from "./ui/ContextMenu";
 import { useConfirmDialog } from "./ui/useConfirmDialog";
 import { ListRow } from "./ui/ListRow";
-import { treeRowPaddingLeft } from "./TreeIndentGuides";
 import { folderScope, type FolderScope } from "../lib/botFolders";
 import { botFolderId, botForSession, botParentId, sessionDisplayTitle } from "../lib/botDirectory";
 import { botChildren, botRoots, botSubtree } from "../lib/botOrg";
 import { reorderFolderIds } from "../lib/sessionFolders";
 import { openSessionPanel } from "../lib/sessionPanelNav";
-import { watchActiveCenterSessionIds } from "../dockview/workbench/queries";
+import {
+  watchActiveCenterSessionIds,
+  watchFocusedCenterSessionId,
+} from "../dockview/workbench/queries";
 import { routeToWorkspace } from "./WorkspaceList";
 import i18n from "../i18n";
 
@@ -81,7 +83,7 @@ function DefaultGroupHeader({
   return (
     <ListRow
       as="button"
-      size="section"
+      size="session"
       depth={depth}
       guides={depth > 0}
       aria-expanded={!collapsed}
@@ -95,7 +97,7 @@ function DefaultGroupHeader({
       )}
       {icon}
       <span className="min-w-0 flex-1 truncate text-left">{label}</span>
-      <span className="ml-auto shrink-0 text-[10px] text-(--_dk-text-disabled)">
+      <span className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-[10px] text-(--_dk-text-disabled)">
         {count}
       </span>
     </ListRow>
@@ -227,9 +229,13 @@ export function SessionList({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
     loadCollapsed(workspaceId ? `${COLLAPSED_KEY}:${workspaceId}` : COLLAPSED_KEY),
   );
-  // Sessions currently shown by the agent-area groups. Tracked from the
-  // workbench (not panel isActive) so the marker survives clicking the list.
-  const [activeSessionIds, setActiveSessionIds] = useState<readonly string[]>([]);
+  // Sessions shown by the agent-area groups; a split can show several.
+  // Focused is the one active tab among them, and drives the stronger marker.
+  const [visibleSessionIds, setVisibleSessionIds] = useState<readonly string[]>([]);
+  const [focusedSessionId, setFocusedSessionId] = useState<string | undefined>();
+  // A background workspace keeps its own dock active panel; only the mounted
+  // workspace may paint the visibility / focus marker.
+  const paintsMarkers = !effectiveWsId || effectiveWsId === activeWorkspaceId;
   const unread = useUnreadStore((s) => s.unread);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renamingBotId, setRenamingBotId] = useState<string | null>(null);
@@ -248,14 +254,20 @@ export function SessionList({
     }
   }, [collapsed, workspaceId]);
 
-  useEffect(
-    () =>
-      watchActiveCenterSessionIds(
-        setActiveSessionIds,
-        effectiveWsId || undefined,
-      ),
-    [effectiveWsId],
-  );
+  useEffect(() => {
+    const stopVisible = watchActiveCenterSessionIds(
+      setVisibleSessionIds,
+      effectiveWsId || undefined,
+    );
+    const stopFocused = watchFocusedCenterSessionId(
+      setFocusedSessionId,
+      effectiveWsId || undefined,
+    );
+    return () => {
+      stopVisible();
+      stopFocused();
+    };
+  }, [effectiveWsId]);
 
   // Shared wall-clock tick (1min) so each row's relative "time since update"
   // stays live at minute granularity without spawning a timer per SessionItem.
@@ -491,7 +503,8 @@ export function SessionList({
       session={session}
       now={now}
       depth={depth + (grouped ? 1 : 0)}
-      focused={activeSessionIds.includes(session.id)}
+      visible={paintsMarkers && visibleSessionIds.includes(session.id)}
+      focused={paintsMarkers && focusedSessionId === session.id}
       unread={unread[session.id] === true}
       onOpen={handleSessionClick}
       onDelete={(id) => runScoped(() => deleteSession(id, effectiveWsId))}
@@ -536,7 +549,8 @@ export function SessionList({
           session={botSession(bot)}
           now={now}
           depth={depth + (grouped ? 1 : 0) + botDepth}
-          focused={activeSessionIds.includes(bot.session_id)}
+          visible={paintsMarkers && visibleSessionIds.includes(bot.session_id)}
+          focused={paintsMarkers && focusedSessionId === bot.session_id}
           unread={unread[bot.session_id] === true}
           onOpen={(id) => void openBotById(id)}
           onDelete={requestDeleteBot}
@@ -774,12 +788,16 @@ export function SessionList({
               renderSessionEntries(entries as SessionInfo[], true)
             )
           ) : (
-            <p
-              className="py-1 pr-2 text-[10px] text-(--_dk-text-disabled)"
-              style={{ paddingLeft: treeRowPaddingLeft(depth + 1) }}
+            <ListRow
+              size="session"
+              depth={depth + 1}
+              guides
+              className="text-(--_dk-text-disabled)"
             >
-              {i18n.t("session.emptyFolder")}
-            </p>
+              <span className="min-w-0 truncate">
+                {i18n.t("session.emptyFolder")}
+              </span>
+            </ListRow>
           ))}
       </div>
     );

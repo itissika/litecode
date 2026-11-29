@@ -15,6 +15,9 @@ export interface SidebarRowProps {
   title?: string;
   status: SessionStatus;
   unread: boolean;
+  /** Shown by an agent-area group; gets the visibility wash. */
+  visible?: boolean;
+  /** Active agent-area tab; gets the stronger wash and right rail. */
   focused: boolean;
   relative: string;
   stepKinds?: TurnStepKind[];
@@ -48,15 +51,16 @@ export interface SidebarRowProps {
 }
 
 /**
- * One sidebar row shared by sessions and bots. Selection, unread/running
- * presentation, hover time, delete slot, context menu, drag, and inline rename
- * are intentionally identical for both product identities.
+ * One sidebar row shared by sessions and bots. Visibility/focus wash, unread
+ * and running presentation, hover time, delete slot, context menu, drag, and
+ * inline rename are intentionally identical for both product identities.
  */
 export function SidebarRow({
   label,
   title,
   status,
   unread,
+  visible = false,
   focused,
   relative,
   stepKinds,
@@ -91,10 +95,12 @@ export function SidebarRow({
         depth={depth}
         inset={depth !== undefined ? undefined : indentPx}
         guides={Boolean(depth && depth > 0)}
-        className={`cursor-pointer text-(--_dk-ix-fg) hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-secondary) active:bg-(--_dk-ix-bg-pressed) focus-visible:shadow-[0_0_0_2px_var(--_dk-ix-ring)] ${
+        className={`cursor-pointer text-(--_dk-ix-fg) hover:text-(--_dk-text-secondary) focus-visible:shadow-[0_0_0_2px_var(--_dk-ix-ring)] ${
           focused
-            ? "bg-(--_dk-ix-bg-selected) shadow-[inset_1px_0_0_var(--_dk-accent-ring)]"
-            : ""
+            ? "bg-(--_dk-ix-bg-hover) after:pointer-events-none after:absolute after:inset-y-0 after:right-px after:w-px after:bg-(--_dk-accent-ring) after:content-['']"
+            : visible
+              ? "bg-(--_dk-ix-bg-selected) hover:bg-(--_dk-ix-bg-hover) active:bg-(--_dk-ix-bg-pressed)"
+              : "hover:bg-(--_dk-ix-bg-hover) active:bg-(--_dk-ix-bg-pressed)"
         }`}
         {...drag}
         {...dropHandlers}

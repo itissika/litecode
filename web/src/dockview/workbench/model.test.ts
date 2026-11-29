@@ -4,7 +4,9 @@ import { groupRole, isUsableCenter, type GroupFacts } from "./model";
 import {
   activeCenterSessionIds,
   centerGroups,
+  focusedCenterSessionId,
   watchActiveCenterSessionIds,
+  watchFocusedCenterSessionId,
   whereIs,
 } from "./queries";
 import { bindDockview } from "./host";
@@ -120,10 +122,60 @@ describe("center group queries", () => {
       },
       panels: [],
     };
-    bindDockview({ groups: [main, anchor, edge] } as never);
+    bindDockview({ activePanel: main.activePanel, groups: [main, anchor, edge] } as never);
 
     expect(activeCenterSessionIds()).toEqual(["s1"]);
+    expect(focusedCenterSessionId()).toBe("s1");
     bindDockview(null);
+  });
+
+  it("follows the focused center tab and ignores non-session panels", () => {
+    const panel = (sessionId: string) => ({
+      id: `agent-${sessionId}`,
+      params: { sessionId },
+      api: { component: "agent" },
+    });
+    let activePanel:
+      | { id: string; params: Record<string, unknown>; api: { component: string } }
+      | undefined = panel("s1");
+    let activeListener: (() => void) | undefined;
+    const api = {
+      get activePanel() {
+        return activePanel;
+      },
+      groups: [
+        {
+          api: { id: "main", location: { type: "grid" }, isVisible: true },
+          activePanel: activePanel,
+          panels: [],
+        },
+      ],
+      getPanel: () => undefined,
+      onDidLayoutChange: () => ({ dispose: () => {} }),
+      onDidActivePanelChange: (callback: () => void) => {
+        activeListener = callback;
+        return { dispose: () => {} };
+      },
+    };
+    bindDockview(api as never);
+    const seen: Array<string | undefined> = [];
+    const stop = watchFocusedCenterSessionId((id) => seen.push(id));
+    try {
+      expect(seen.at(-1)).toBe("s1");
+      activePanel = panel("s2");
+      activeListener?.();
+      expect(seen.at(-1)).toBe("s2");
+      activePanel = {
+        id: "sessions",
+        params: {},
+        api: { component: "sessions" },
+      };
+      activeListener?.();
+      expect(seen.at(-1)).toBeUndefined();
+    } finally {
+      stop();
+      bindDockview(null);
+    }
   });
 
   it("re-reads after the next frame when a restore lands without a layout event", async () => {

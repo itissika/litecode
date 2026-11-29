@@ -215,12 +215,30 @@ export function activeCenterSessionIds(api?: DockviewApi | null): string[] {
   return [...ids];
 }
 
+/**
+ * Session in the currently focused center panel. At most one: Dockview's
+ * `activePanel` is the active tab of the active group, unlike the per-group
+ * active panels that drive {@link activeCenterSessionIds}.
+ */
+export function focusedCenterSessionId(
+  api?: DockviewApi | null,
+): string | undefined {
+  const panel = apiOr(api)?.activePanel;
+  if (!panel || !SESSION_PANEL_COMPONENTS.has(panel.api.component)) {
+    return undefined;
+  }
+  const sessionId = panel.params?.sessionId;
+  return typeof sessionId === "string" && sessionId ? sessionId : undefined;
+}
+
 /** Subscribe to {@link activeCenterSessionIds}; fires only when it changes. */
 export function watchActiveCenterSessionIds(
   onChange: (ids: readonly string[]) => void,
   workspaceId?: string,
 ): () => void {
   let stopLayout: (() => void) | undefined;
+  let stopActive: (() => void) | undefined;
+  let stopGroup: (() => void) | undefined;
   let stopResync: (() => void) | undefined;
   let last: readonly string[] = [];
 
@@ -241,6 +259,10 @@ export function watchActiveCenterSessionIds(
   const arm = () => {
     stopLayout?.();
     stopLayout = undefined;
+    stopActive?.();
+    stopActive = undefined;
+    stopGroup?.();
+    stopGroup = undefined;
     stopResync?.();
     stopResync = undefined;
     const api = targetApi();
@@ -250,6 +272,10 @@ export function watchActiveCenterSessionIds(
     }
     const layout = api.onDidLayoutChange?.(sync);
     if (layout) stopLayout = () => disposeSub(layout);
+    const active = api.onDidActivePanelChange?.(sync);
+    if (active) stopActive = () => disposeSub(active);
+    const group = api.onDidActiveGroupChange?.(sync);
+    if (group) stopGroup = () => disposeSub(group);
     const frame = requestAnimationFrame(sync);
     stopResync = () => cancelAnimationFrame(frame);
     sync();
@@ -259,6 +285,63 @@ export function watchActiveCenterSessionIds(
   return () => {
     off();
     stopLayout?.();
+    stopActive?.();
+    stopGroup?.();
+    stopResync?.();
+  };
+}
+
+/** Subscribe to {@link focusedCenterSessionId}; fires only when it changes. */
+export function watchFocusedCenterSessionId(
+  onChange: (id: string | undefined) => void,
+  workspaceId?: string,
+): () => void {
+  let stopLayout: (() => void) | undefined;
+  let stopActive: (() => void) | undefined;
+  let stopGroup: (() => void) | undefined;
+  let stopResync: (() => void) | undefined;
+  let last: string | undefined;
+
+  const targetApi = () => (workspaceId ? dockviewOf(workspaceId) : dockview());
+
+  const sync = () => {
+    const next = focusedCenterSessionId(targetApi());
+    if (next === last) return;
+    last = next;
+    onChange(next);
+  };
+
+  const arm = () => {
+    stopLayout?.();
+    stopLayout = undefined;
+    stopActive?.();
+    stopActive = undefined;
+    stopGroup?.();
+    stopGroup = undefined;
+    stopResync?.();
+    stopResync = undefined;
+    const api = targetApi();
+    if (!api) {
+      sync();
+      return;
+    }
+    const layout = api.onDidLayoutChange?.(sync);
+    if (layout) stopLayout = () => disposeSub(layout);
+    const active = api.onDidActivePanelChange?.(sync);
+    if (active) stopActive = () => disposeSub(active);
+    const group = api.onDidActiveGroupChange?.(sync);
+    if (group) stopGroup = () => disposeSub(group);
+    const frame = requestAnimationFrame(sync);
+    stopResync = () => cancelAnimationFrame(frame);
+    sync();
+  };
+
+  const off = onDockviewAttached(arm);
+  return () => {
+    off();
+    stopLayout?.();
+    stopActive?.();
+    stopGroup?.();
     stopResync?.();
   };
 }

@@ -26,6 +26,7 @@ export interface BotItemProps {
   now: number;
   depth?: number;
   indentPx?: number;
+  visible?: boolean;
   focused?: boolean;
   unread?: boolean;
   onOpen: (id: string) => void;
@@ -46,6 +47,7 @@ export function BotItem({
   now,
   depth,
   indentPx,
+  visible = false,
   focused = false,
   unread = false,
   onOpen,
@@ -98,6 +100,7 @@ export function BotItem({
       title={bot.description || bot.name}
       status={status}
       unread={unread}
+      visible={visible}
       focused={focused}
       relative={relative}
       stepKinds={session?.step_kinds ?? []}
@@ -111,7 +114,8 @@ export function BotItem({
       dropHandlers={drop.handlers}
       dropPosition={drop.position}
       dataAttrs={{
-        "data-bot-active": focused ? "true" : undefined,
+        "data-bot-visible": visible || focused ? "true" : undefined,
+        "data-bot-focused": focused ? "true" : undefined,
         "data-bot-unread": unread ? "true" : undefined,
         "data-bot-parent": botParentId(bot) ?? undefined,
       }}

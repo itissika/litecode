@@ -64,7 +64,8 @@ function syncActiveDockviewLayout(): void {
  * Fixed, non-draggable left rail: never a Dockview panel, never a drop target.
  * Collapsed it is the 34px `--_dk-side` strip; expanded it is the
  * `--_dk-sidepanel` drawer with the split-view 1px `--_dk-line` separator and
- * a 4px sash that stays transparent at rest and washes in on hover / drag.
+ * a 4px sash overlaid on the drawer edge: transparent at rest, washed in on
+ * hover / drag.
  */
 export function ShellRail() {
   const [expanded, setExpanded] = useState<boolean>(readExpanded);
@@ -92,6 +93,7 @@ export function ShellRail() {
     e.preventDefault();
     draggingRef.current = true;
     setDragging(true);
+    if (drawerRef.current) drawerRef.current.style.transition = "none";
     dragStartRef.current = { x: e.clientX, width: drawerWidthRef.current };
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     document.body.style.userSelect = "none";
@@ -123,6 +125,10 @@ export function ShellRail() {
     document.body.style.userSelect = "";
     document.body.style.cursor = "";
     const committed = drawerWidthRef.current;
+    if (drawerRef.current) {
+      drawerRef.current.style.width = `${committed}px`;
+      drawerRef.current.style.transition = "";
+    }
     setDrawerWidth(committed);
     try {
       window.localStorage.setItem(WIDTH_KEY, String(committed));
@@ -135,7 +141,7 @@ export function ShellRail() {
     <div
       data-shell-rail=""
       data-expanded={expanded ? "true" : "false"}
-      className={`flex h-full flex-shrink-0 select-none items-stretch bg-(--_dk-side) ${
+      className={`relative flex h-full flex-shrink-0 select-none items-stretch bg-(--_dk-side) ${
         expanded ? "" : "border-r border-(--_dk-line)"
       }`}
     >
@@ -147,7 +153,12 @@ export function ShellRail() {
         className={`h-full shrink-0 overflow-hidden ${
           expanded ? "bg-(--_dk-sidepanel)" : "bg-(--_dk-side)"
         }`}
-        style={{ width: expanded ? drawerWidth : 34 }}
+        style={{
+          width: expanded ? drawerWidth : 34,
+          transition: dragging
+            ? "none"
+            : "width 200ms ease-out, background-color 200ms ease-out",
+        }}
       >
         <WorkspaceList collapsed={!expanded} onToggle={toggleExpanded} />
       </div>
@@ -161,10 +172,10 @@ export function ShellRail() {
           onPointerMove={onResizeMove}
           onPointerUp={onResizeEnd}
           onPointerCancel={onResizeEnd}
-          className={`relative w-1 shrink-0 cursor-ew-resize transition-colors duration-120 after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-(--_dk-line) after:content-[''] ${
+          className={`absolute inset-y-0 right-0 z-10 w-1 cursor-ew-resize transition-colors duration-120 after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-(--_dk-line) after:content-[''] ${
             dragging
               ? "bg-(--_dk-line-visible)"
-              : "bg-(--_dk-sidepanel) hover:bg-(--_dk-line-visible)"
+              : "bg-transparent hover:bg-(--_dk-line-visible)"
           }`}
         />
       )}

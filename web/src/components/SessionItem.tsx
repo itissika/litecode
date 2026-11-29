@@ -58,7 +58,9 @@ interface SessionItemProps {
    */
   depth?: number;
   indentPx?: number;
-  /** This session is what the agent area currently shows. */
+  /** This session is shown by any agent-area group; gets the visibility wash. */
+  visible?: boolean;
+  /** This session's panel is the active one; gets the stronger wash and rail. */
   focused?: boolean;
   /** Settled to idle while its transcript was hidden; cleared on focus. */
   unread?: boolean;
@@ -89,6 +91,7 @@ export const SessionItem = memo(function SessionItem({
   now,
   depth,
   indentPx = 12,
+  visible = false,
   focused = false,
   unread = false,
   onOpen,
@@ -151,6 +154,7 @@ export const SessionItem = memo(function SessionItem({
       title={label}
       status={shown}
       unread={unread}
+      visible={visible}
       focused={focused}
       relative={relative}
       stepKinds={session.step_kinds ?? []}
@@ -163,7 +167,8 @@ export const SessionItem = memo(function SessionItem({
       dropHandlers={drop.handlers}
       dropPosition={drop.position}
       dataAttrs={{
-        "data-session-active": focused ? "true" : undefined,
+        "data-session-visible": visible || focused ? "true" : undefined,
+        "data-session-focused": focused ? "true" : undefined,
         "data-session-unread": unread ? "true" : undefined,
       }}
       onOpen={() => onOpen(session.id)}

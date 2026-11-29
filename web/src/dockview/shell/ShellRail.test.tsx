@@ -92,7 +92,8 @@ describe("ShellRail drawer toggle", () => {
     fireEvent.click(toggle());
     expect(drawer()?.getAttribute("data-collapsed")).toBe("true");
     expect(drawerShell().style.width).toBe("34px");
-    expect(drawerShell().style.transition).toBe("");
+    expect(drawerShell().style.transition).toContain("width 200ms");
+    expect(drawerShell().style.transition).toContain("background-color 200ms");
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(window.localStorage.getItem(KEY)).toBe("1");
   });
@@ -120,8 +121,12 @@ describe("ShellRail resize", () => {
     const drawerEl = document.querySelector("[data-testid='shell-rail-drawer']") as HTMLElement;
     const handle = document.querySelector("[data-testid='shell-rail-resize']") as HTMLElement;
     expect(drawerEl.style.width).toBe("260px");
+    expect(handle.className).toContain("absolute");
+    expect(handle.className).toContain("right-0");
+    expect(handle.className).toContain("bg-transparent");
 
     fireEvent.pointerDown(handle, { pointerId: 1, clientX: 260 });
+    expect(drawerEl.style.transition).toBe("none");
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 340 });
     expect(drawerEl.style.width).toBe("340px");
 
@@ -133,6 +138,8 @@ describe("ShellRail resize", () => {
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 900 });
     expect(drawerEl.style.width).toBe("512px");
     fireEvent.pointerUp(handle, { pointerId: 1, clientX: 900 });
+    expect(drawerEl.style.transition).toContain("width 200ms");
+    expect(drawerEl.style.transition).toContain("background-color 200ms");
     expect(window.localStorage.getItem("litecode-shell-rail-width-v1")).toBe("512");
 
     cleanup();

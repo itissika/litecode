@@ -80,6 +80,21 @@ describe("SessionList — folders and titles", () => {
     expect(screen.getByText("loose work")).toBeTruthy();
     expect(screen.getByText("Sessions")).toBeTruthy();
     expect(screen.getByText("Empty")).toBeTruthy();
+
+    const folderHeader = screen.getByRole("button", {
+      name: "Collapse folder: Work",
+    });
+    expect(folderHeader.className).toContain("h-9");
+    expect(folderHeader.className).toContain("pr-12");
+    expect(folderHeader.className).toContain("text-[11px]");
+
+    const groupHeader = screen.getByText("Sessions").closest("button");
+    expect(groupHeader?.className).toContain("h-9");
+    expect(groupHeader?.className).toContain("pr-12");
+
+    const emptyFolder = screen.getByText("Empty").parentElement;
+    expect(emptyFolder?.className).toContain("h-9");
+    expect(emptyFolder?.className).toContain("text-[11px]");
   });
 
   it("orders folders by sort_order, not arrival order", async () => {
@@ -489,26 +504,37 @@ describe("SessionList — bots share the sidebar tree", () => {
   });
 });
 
-describe("SessionList — active session marker", () => {
-  it("marks the session the agent area shows, and only that one", async () => {
+describe("SessionList — visibility and focus markers", () => {
+  it("washes every visible session and rails only the focused one", async () => {
     const shown = session("s-shown", { preview: "shown work" });
+    const split = session("s-split", { preview: "split work" });
     const hidden = session("s-hidden", { preview: "hidden work" });
     useConnectionStore.setState({
       state: "connected",
-      sendRpc: vi.fn(async () => ({ sessions: [shown, hidden], folders: [] })),
+      sendRpc: vi.fn(async () => ({
+        sessions: [shown, split, hidden],
+        folders: [],
+      })),
     } as never);
 
-    const activePanel = {
-      id: "agent-s-shown",
-      params: { sessionId: "s-shown" },
+    const panel = (sessionId: string) => ({
+      id: `agent-${sessionId}`,
+      params: { sessionId },
       api: { component: "agent" },
-    };
+    });
+    const shownPanel = panel("s-shown");
     bindDockview({
+      activePanel: shownPanel,
       groups: [
         {
           api: { id: "center", location: { type: "grid" }, isVisible: true },
-          activePanel,
-          panels: [activePanel],
+          activePanel: shownPanel,
+          panels: [shownPanel],
+        },
+        {
+          api: { id: "split", location: { type: "grid" }, isVisible: true },
+          activePanel: panel("s-split"),
+          panels: [panel("s-split")],
         },
         {
           api: { id: "sessions", location: { type: "edge" }, isVisible: true },
@@ -526,12 +552,27 @@ describe("SessionList — active session marker", () => {
 
     render(<SessionList />);
 
-    const row = (await screen.findByText("shown work")).closest(
-      "[data-session-active]",
+    const focusedRow = (await screen.findByText("shown work")).closest(
+      "[data-session-focused]",
     );
-    expect(row?.getAttribute("data-session-active")).toBe("true");
+    expect(focusedRow?.getAttribute("data-session-focused")).toBe("true");
+    expect(focusedRow?.getAttribute("data-session-visible")).toBe("true");
+    const focusedListRow = focusedRow?.firstElementChild as HTMLElement;
+    expect(focusedListRow.className).toContain("bg-(--_dk-ix-bg-hover)");
+    expect(focusedListRow.className).toContain("after:right-px");
+    expect(focusedListRow.className).toContain("after:w-px");
+
+    const visibleRow = screen.getByText("split work").closest(
+      "[data-session-visible]",
+    );
+    expect(visibleRow?.getAttribute("data-session-visible")).toBe("true");
+    expect(visibleRow?.getAttribute("data-session-focused")).toBeNull();
+    const visibleListRow = visibleRow?.firstElementChild as HTMLElement;
+    expect(visibleListRow.className).toContain("bg-(--_dk-ix-bg-selected)");
+    expect(visibleListRow.className).not.toContain("after:right-px");
+
     expect(
-      screen.getByText("hidden work").closest("[data-session-active]"),
+      screen.getByText("hidden work").closest("[data-session-visible]"),
     ).toBeNull();
   });
 });

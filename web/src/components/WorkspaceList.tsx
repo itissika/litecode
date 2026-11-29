@@ -79,32 +79,23 @@ export async function addWorkspaceViaPicker(): Promise<void> {
   await useWorkspaceStore.getState().addWorkspace(root);
 }
 
-function countUnread(
+function hasUnread(
   wsId: string,
   unread: Record<string, true>,
   owners: Record<string, string>,
-): number {
-  let total = 0;
+): boolean {
   for (const sessionId of Object.keys(unread)) {
-    if (owners[sessionId] === wsId) total += 1;
+    if (owners[sessionId] === wsId) return true;
   }
-  return total;
+  return false;
 }
 
-function Indicator({ tone, count }: { tone: "running" | "ask" | "unread"; count: number }) {
-  const fill =
-    tone === "ask"
-      ? "bg-(--_dk-amber-500)"
-      : tone === "unread"
-        ? "bg-(--_dk-accent-hover)"
-        : "bg-(--_dk-emerald-500)";
-  const label =
-    tone === "ask" ? "waiting for you" : tone === "unread" ? "unread" : "running";
+function Indicator({ count }: { count: number }) {
   return (
     <span
-      title={`${count} ${label}`}
-      aria-label={`${count} ${label}`}
-      className={`inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9px] leading-none font-medium text-white ${fill}`}
+      title={`${count} waiting for you`}
+      aria-label={`${count} waiting for you`}
+      className="inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-(--_dk-amber-500) px-1 text-[9px] leading-none font-medium text-white"
     >
       {count > 99 ? "99+" : count}
     </span>
@@ -268,9 +259,8 @@ export const WorkspaceList = memo(function WorkspaceList({
     // The permanent default workspace cannot be unmounted (daemon rejects it).
     const removable = ws.is_default !== true;
     const badge = byWorkspace[ws.workspace_id];
-    const running = badge?.running.length ?? 0;
     const asking = badge?.asking.length ?? 0;
-    const unreadCount = countUnread(ws.workspace_id, unread, unreadOwners);
+    const hasUnreadMarker = hasUnread(ws.workspace_id, unread, unreadOwners);
     const busy = ws.active_turns > 0;
 
     return (
@@ -279,6 +269,7 @@ export const WorkspaceList = memo(function WorkspaceList({
           as="div"
           size="section"
           depth={0}
+          data-workspace-active={isActive ? "true" : undefined}
           data-remote-active={remoteActive ? "true" : undefined}
           onContextMenu={(event) => {
             const items: ContextMenuItem[] = [];
@@ -340,9 +331,15 @@ export const WorkspaceList = memo(function WorkspaceList({
             <span className="min-w-0 truncate text-[11px]">{titleOf(ws)}</span>
           </button>
           <span className="ml-auto flex shrink-0 items-center gap-1">
-            {running > 0 && <Indicator tone="running" count={running} />}
-            {asking > 0 && <Indicator tone="ask" count={asking} />}
-            {unreadCount > 0 && <Indicator tone="unread" count={unreadCount} />}
+            {asking > 0 && <Indicator count={asking} />}
+            {hasUnreadMarker && (
+              <span
+                aria-label="unread"
+                title="unread"
+                data-workspace-unread="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-(--_dk-emerald-500)"
+              />
+            )}
           </span>
           <div className="flex shrink-0 items-center gap-0.5">
             <IconAction
@@ -390,24 +387,22 @@ export const WorkspaceList = memo(function WorkspaceList({
       aria-expanded={!collapsed}
       aria-label={toggleLabel}
       title={toggleLabel}
-      className={
-        collapsed
-          ? "flex h-[34px] w-full shrink-0 items-center justify-center bg-(--_dk-side) text-(--_dk-text-muted) hover:brightness-125 active:brightness-75"
-          : "panel-head-button"
-      }
+      className="shell-rail-toggle"
     >
-      <SidebarSimple size={collapsed ? 16 : 13} />
+      <SidebarSimple size={14} />
     </button>
   ) : null;
 
   return (
     <div
-      className={`flex h-full flex-col ${
+      className={`flex h-full flex-col transition-colors duration-200 ease-out ${
         collapsed ? "bg-(--_dk-side)" : "bg-(--_dk-sidepanel)"
       }`}
     >
       {collapsed ? (
-        toggleButton
+        <div className="flex h-[34px] shrink-0 items-center justify-center">
+          {toggleButton}
+        </div>
       ) : (
         <div className="panel-head">
           {toggleButton}

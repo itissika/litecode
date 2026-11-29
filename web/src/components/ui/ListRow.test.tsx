@@ -17,6 +17,19 @@ describe("ListRow", () => {
     expect(container.querySelectorAll("[aria-hidden]")).toHaveLength(2);
   });
 
+  it("owns the session row geometry", () => {
+    const { container } = render(
+      <ListRow size="session" depth={2}>
+        row
+      </ListRow>,
+    );
+    const row = container.firstElementChild as HTMLElement;
+    expect(row.className).toContain("h-9");
+    expect(row.className).toContain("pr-12");
+    expect(row.className).toContain("text-[11px]");
+    expect(row.style.paddingLeft).toBe("32px");
+  });
+
   it("supports the dense source-control rows", () => {
     const { container } = render(
       <ListRow size="tree-compact" inset={20} transition={false}>

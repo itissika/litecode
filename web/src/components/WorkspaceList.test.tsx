@@ -89,6 +89,18 @@ describe("WorkspaceList unified roster", () => {
     expect(lists[0].parentElement?.className ?? "").not.toContain("h-[min(");
   });
 
+  it("paints the active workspace at the visibility tier and session height", () => {
+    render(<WorkspaceList />);
+
+    const row = screen
+      .getByTitle("/repo/ws-def")
+      .closest("[data-workspace-active]");
+    expect(row?.getAttribute("data-workspace-active")).toBe("true");
+    expect(row?.className).toContain("h-9");
+    expect(row?.className).toContain("bg-(--_dk-ix-bg-selected)");
+    expect(row?.className).not.toContain("rounded");
+  });
+
   it("moves workspace unmount to right-click context menu with no inline button", () => {
     render(<WorkspaceList />);
 
@@ -139,17 +151,34 @@ describe("WorkspaceList unified roster", () => {
     expect(screen.getByTestId("workspace-usage")).toBeTruthy();
   });
 
-  it("renders the aggregated running count in green", () => {
+  it("keeps the asking count but drops the running count", () => {
     useWorkspaceBadgesStore.setState({
       byWorkspace: {
-        "ws-def": { running: ["s-1"], asking: [], updatedAt: 1 },
+        "ws-def": { running: ["s-1"], asking: ["s-2"], updatedAt: 1 },
       },
     });
 
     render(<WorkspaceList />);
-    expect(screen.getByLabelText("1 running").className).toContain(
-      "bg-(--_dk-emerald-500)",
+    expect(screen.queryByLabelText("1 running")).toBeNull();
+    expect(screen.getByLabelText("1 waiting for you").className).toContain(
+      "bg-(--_dk-amber-500)",
     );
+  });
+
+  it("folds unread sessions into one green workspace dot", () => {
+    useUnreadStore.setState({
+      unread: { "s-1": true, "s-2": true },
+      wsBySession: { "s-1": "ws-def", "s-2": "ws-def" },
+    });
+
+    render(<WorkspaceList />);
+
+    const dots = screen.getAllByLabelText("unread");
+    expect(dots).toHaveLength(1);
+    expect(dots[0].getAttribute("data-workspace-unread")).toBe("true");
+    expect(dots[0].textContent).toBe("");
+    expect(dots[0].className).toContain("h-1.5");
+    expect(dots[0].className).toContain("bg-(--_dk-emerald-500)");
   });
 
   it("renders no zero-mount hint when the roster is populated", () => {
@@ -165,6 +194,9 @@ describe("WorkspaceList unified roster", () => {
 
     const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.classList.contains("shell-rail-toggle")).toBe(true);
+    expect(toggle.classList.contains("panel-head-button")).toBe(false);
+    expect(toggle.querySelector("svg")?.getAttribute("width")).toBe("14");
     expect(toggle.nextElementSibling?.textContent).toBe("Workspaces");
 
     fireEvent.click(toggle);
@@ -174,9 +206,10 @@ describe("WorkspaceList unified roster", () => {
   it("renders only the expand toggle when collapsed", () => {
     render(<WorkspaceList collapsed onToggle={() => {}} />);
 
-    expect(
-      screen.getByRole("button", { name: "Expand sidebar" }),
-    ).toBeTruthy();
+    const toggle = screen.getByRole("button", { name: "Expand sidebar" });
+    expect(toggle.classList.contains("shell-rail-toggle")).toBe(true);
+    expect(toggle.classList.contains("panel-head-button")).toBe(false);
+    expect(toggle.querySelector("svg")?.getAttribute("width")).toBe("14");
     expect(screen.queryByText("Workspaces")).toBeNull();
     const hiddenBody = screen.getByTestId("session-list").closest("[aria-hidden='true']");
     expect(hiddenBody?.classList.contains("hidden")).toBe(true);

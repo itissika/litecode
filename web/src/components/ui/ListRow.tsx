@@ -19,10 +19,10 @@ const SIZE_CLASS: Record<ListRowSize, string> = {
   tree: "gap-1 px-2 py-0.5 text-sm",
   /** Dense tree row (source control): smaller type, caller supplies the inset. */
   "tree-compact": "gap-1 py-0.5 pr-2 text-dk-xs",
-  /** Sidebar folder header. */
-  section: "h-8 gap-1.5 rounded px-2 text-[11px]",
-  /** Session row inside the sidebar. */
-  session: "h-9 gap-2 pr-12",
+  /** Workspace header row; same 36px paint footprint as a session row. */
+  section: "h-9 gap-1.5 px-2 text-[11px]",
+  /** Session-sized sidebar row (sessions, bots, group headers). */
+  session: "h-9 gap-2 pr-12 text-[11px]",
 };
 
 export interface ListRowProps extends HTMLAttributes<HTMLElement> {

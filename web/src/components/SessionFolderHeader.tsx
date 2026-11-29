@@ -101,7 +101,7 @@ export function SessionFolderHeader({
   return (
     <ListRow
       as="div"
-      size="section"
+      size="session"
       depth={depth}
       guides={depth > 0}
       role="button"
@@ -157,7 +157,7 @@ export function SessionFolderHeader({
       ) : (
         <span className="min-w-0 flex-1 truncate">{folder.name}</span>
       )}
-      <span className="ml-auto shrink-0 text-[10px] text-(--_dk-text-disabled)">
+      <span className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-[10px] text-(--_dk-text-disabled)">
         {count}
       </span>
     </ListRow>
