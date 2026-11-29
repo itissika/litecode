@@ -345,20 +345,38 @@ export const useGitStore = create<GitStore>((set, get) => {
 
     commit: async (wsId) => {
       const key = bucketId(wsId);
-      const message = readScope(key).message.trim();
+      const scope = readScope(key);
+      const message = scope.message.trim();
       if (!message) {
         useToastStore
           .getState()
           .showToast("Commit message is required", "error", 4000, "git");
         return;
       }
+      const { staged, changes } = scope.status;
+      if (staged.length === 0 && changes.length === 0) {
+        useToastStore
+          .getState()
+          .showToast("Nothing to commit", "info", 4000, "git");
+        return;
+      }
+      const wireWs = wireWorkspaceId(key);
       writeScope(key, { mutating: true });
       try {
-        await gitCommit(message, wireWorkspaceId(key));
+        // Nothing staged: commit the whole change set, like a one-click commit.
+        if (staged.length === 0) {
+          await gitStage(
+            changes.map((f) => f.path),
+            wireWs,
+          );
+          get().clearSelection(key);
+        }
+        await gitCommit(message, wireWs);
         writeScope(key, { message: "" });
         await refreshScope(key);
       } catch (err) {
         toastError(err);
+        await refreshScope(key, { history: false });
       } finally {
         writeScope(key, { mutating: false });
       }

@@ -17,6 +17,7 @@ import {
   Check,
   Copy,
   GitBranch,
+  GitCommit,
   Minus,
   Plus,
   ArrowCounterClockwise,
@@ -604,6 +605,14 @@ function GitPanelView({
 
   const busy = mutating;
   const hasChanges = status.staged.length > 0 || status.changes.length > 0;
+  const canCommit = !busy && message.trim().length > 0;
+  const commitTitle = !message.trim()
+    ? "Write a commit message first"
+    : status.staged.length === 0
+      ? hasChanges
+        ? "Stage all changes and commit"
+        : "Nothing to commit"
+      : "Commit (Ctrl+Enter)";
   const upstream =
     status.upstream_ahead || status.upstream_behind
       ? ` ↑${status.upstream_ahead} ↓${status.upstream_behind}`
@@ -653,34 +662,36 @@ function GitPanelView({
         </div>
       )}
 
+      <div className="shrink-0 border-b border-(--_dk-line) p-2">
+        <div className="relative">
+          <textarea
+            value={message}
+            onChange={(e) => setMessage(e.target.value, wsId)}
+            placeholder="Message (Ctrl+Enter to commit)"
+            rows={3}
+            className="block w-full resize-none rounded border border-(--_dk-line-visible) bg-transparent px-2 py-1 pr-8 text-(--_dk-text-secondary) outline-none"
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                void commit(wsId);
+              }
+            }}
+          />
+          <button
+            type="button"
+            title={commitTitle}
+            aria-label="Commit"
+            disabled={!canCommit}
+            onClick={() => void commit(wsId)}
+            className="absolute right-1.5 bottom-1.5 flex h-6 w-6 items-center justify-center rounded-md bg-(--_dk-ix-bg-selected) text-(--_dk-text-muted) transition-[background-color,color,transform] hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary) active:scale-90 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-(--_dk-ix-bg-selected) disabled:hover:text-(--_dk-text-muted) disabled:active:scale-100"
+          >
+            <GitCommit size={14} />
+          </button>
+        </div>
+      </div>
+
       <div ref={paneRef} className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 overflow-auto" style={{ flex: split }}>
-          <div className="border-b border-(--_dk-line) p-2">
-            <textarea
-              value={message}
-              onChange={(e) => setMessage(e.target.value, wsId)}
-              placeholder="Message (Ctrl+Enter to commit)"
-              rows={3}
-              className="w-full resize-none rounded border border-(--_dk-line-visible) bg-(--_dk-surface-header) px-2 py-1 text-(--_dk-text-secondary) outline-none"
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  void commit(wsId);
-                }
-              }}
-            />
-            <div className="mt-1 flex justify-end">
-              <button
-                type="button"
-                disabled={busy || !message.trim() || status.staged.length === 0}
-                onClick={() => void commit(wsId)}
-                className="rounded bg-(--_dk-ix-bg-selected) px-2 py-0.5 text-(--_dk-text-secondary) disabled:opacity-40"
-              >
-                Commit
-              </button>
-            </div>
-          </div>
-
           <div className="px-1 py-1">
             {!hasChanges ? (
               <div className="px-2 py-3 text-(--_dk-text-muted)">

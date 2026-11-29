@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { gitLog, gitStatus } from "../api/workspace";
+import {
+  gitCommit,
+  gitLog,
+  gitStage,
+  gitStatus,
+  type GitFile,
+} from "../api/workspace";
 import {
   actionTargetPaths,
   gitRowId,
@@ -88,6 +94,90 @@ const repoStatus = {
   staged: [],
   changes: [],
 };
+
+describe("git commit", () => {
+  const stage = vi.mocked(gitStage);
+  const commit = vi.mocked(gitCommit);
+  const status = vi.mocked(gitStatus);
+  const log = vi.mocked(gitLog);
+  const WS = "ws-commit";
+  const file = (path: string): GitFile => ({
+    path,
+    status: "M",
+    untracked: false,
+  });
+
+  function seed(patch: {
+    message: string;
+    staged?: GitFile[];
+    changes?: GitFile[];
+  }): void {
+    useGitStore.setState({
+      byWorkspace: {
+        [WS]: {
+          status: {
+            ...repoStatus,
+            staged: patch.staged ?? [],
+            changes: patch.changes ?? [],
+          },
+          commits: [],
+          message: patch.message,
+          selected: new Set<string>(),
+          anchorId: null,
+          loading: false,
+          mutating: false,
+          error: null,
+        },
+      },
+    });
+  }
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    useGitStore.setState({ byWorkspace: {} });
+  });
+
+  it("stages every pending change when nothing is staged", async () => {
+    status.mockResolvedValue(repoStatus);
+    log.mockResolvedValue({ is_repo: true, commits: [] });
+    seed({ message: "feat: all", changes: [file("a.ts"), file("b.ts")] });
+
+    await useGitStore.getState().commit(WS);
+
+    expect(stage).toHaveBeenCalledWith(["a.ts", "b.ts"], WS);
+    expect(commit).toHaveBeenCalledWith("feat: all", WS);
+  });
+
+  it("commits the staged set as-is and leaves the rest alone", async () => {
+    status.mockResolvedValue(repoStatus);
+    log.mockResolvedValue({ is_repo: true, commits: [] });
+    seed({ message: "fix", staged: [file("a.ts")], changes: [file("b.ts")] });
+
+    await useGitStore.getState().commit(WS);
+
+    expect(stage).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledWith("fix", WS);
+  });
+
+  it("does nothing without a message", async () => {
+    seed({ message: "   ", changes: [file("a.ts")] });
+
+    await useGitStore.getState().commit(WS);
+
+    expect(stage).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the worktree is clean", async () => {
+    status.mockResolvedValue(repoStatus);
+    seed({ message: "noop" });
+
+    await useGitStore.getState().commit(WS);
+
+    expect(stage).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+});
 
 describe("git refresh timing", () => {
   const status = vi.mocked(gitStatus);
