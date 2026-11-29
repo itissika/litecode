@@ -12,9 +12,7 @@ import {
 
 import type { WorkspaceListEntry } from "../api/workspaces";
 import { openSessionPanel } from "../lib/sessionPanelNav";
-import { setActiveDockviewWorkspace } from "../dockview/workbench/host";
 import { useBotStore } from "../stores/botStore";
-import { useConnectionStore } from "../stores/connectionStore";
 import {
   useRemoteRailStore,
   type LocalWorkspaceSummary,
@@ -34,9 +32,6 @@ import { ListRow } from "./ui/ListRow";
 import { Popover } from "./ui/Popover";
 import { useConfirmDialog } from "./ui/useConfirmDialog";
 
-const SOCKET_WAIT_MS = 2500;
-const SOCKET_POLL_MS = 50;
-
 function baseName(root: string): string {
   const parts = root.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? root;
@@ -46,34 +41,10 @@ function titleOf(ws: WorkspaceListEntry): string {
   return ws.display_name || baseName(ws.root) || ws.workspace_id;
 }
 
-/** A switch re-handshakes the socket; the next RPC needs it routed again. */
-function waitForSocket(
-  wsId?: string,
-  limit: number = SOCKET_WAIT_MS,
-): Promise<void> {
-  const ready = () => {
-    const conn = useConnectionStore.getState();
-    if (conn.state !== "connected") return false;
-    return !wsId || conn.workspaceId === wsId;
-  };
-  if (ready()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const started = Date.now();
-    const timer = setInterval(() => {
-      if (ready() || Date.now() - started > limit) {
-        clearInterval(timer);
-        resolve();
-      }
-    }, SOCKET_POLL_MS);
-  });
-}
-
-/** Point the routed socket and the active dock at `wsId` before any RPC. */
-export async function routeToWorkspace(wsId: string): Promise<void> {
+/** Ensure `wsId` is mounted and active. Multiplexed WS never reconnects on switch. */
+export async function routeToWorkspace(wsId: string): Promise<boolean> {
   const store = useWorkspaceStore.getState();
   const row = store.workspaces.find((item) => item.workspace_id === wsId);
-  // A cold registry row has no live instance: mount it instead of routing a
-  // socket at it, which the server would reject with a 404 handshake (P1-2).
   if (row && !row.mounted) {
     await store.addWorkspace(row.root);
     const mounted = useWorkspaceStore
@@ -86,15 +57,14 @@ export async function routeToWorkspace(wsId: string): Promise<void> {
       useToastStore
         .getState()
         .showToast(error || `Cannot open workspace: ${titleOf(row)}`, "error");
-      return;
+      return false;
     }
-    setActiveDockviewWorkspace(wsId);
-  } else if (store.activeWorkspaceId !== wsId) {
-    store.switchTo(wsId);
-    setActiveDockviewWorkspace(wsId);
+    return true;
   }
-  // P1-9: an equal id does not prove a routed socket; always wait.
-  await waitForSocket(wsId);
+  if (store.activeWorkspaceId !== wsId) {
+    store.switchTo(wsId);
+  }
+  return true;
 }
 
 /** Folder picker → mount. Shared by the rail and the stage empty state. */
@@ -195,6 +165,7 @@ export function WorkspaceList() {
   const { confirm, dialog } = useConfirmDialog();
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
   const [botDialog, setBotDialog] = useState<BotDialogMode | null>(null);
+  const [botWorkspaceId, setBotWorkspaceId] = useState<string | null>(null);
   const [remoteOpen, setRemoteOpen] = useState(true);
 
   useEffect(() => {
@@ -206,11 +177,12 @@ export function WorkspaceList() {
 
   const newSession = async (wsId: string) => {
     await routeToWorkspace(wsId);
-    useSessionStore.getState().newSession();
+    useSessionStore.getState().newSession(wsId);
   };
 
   const newBot = async (wsId: string) => {
     await routeToWorkspace(wsId);
+    setBotWorkspaceId(wsId);
     setBotDialog({ kind: "create" });
   };
 
@@ -227,11 +199,14 @@ export function WorkspaceList() {
     await useWorkspaceStore.getState().removeWorkspace(ws.workspace_id, true);
   };
 
-  const closeBotDialog = () => setBotDialog(null);
+  const closeBotDialog = () => {
+    setBotDialog(null);
+    setBotWorkspaceId(null);
+  };
 
   const openCreatedBot = async (botId: string) => {
     const sessionId = await useBotStore.getState().openBot(botId);
-    if (sessionId) openSessionPanel(sessionId);
+    if (sessionId) openSessionPanel(sessionId, undefined, botWorkspaceId ?? undefined);
   };
 
   const connectRemote = (target: RemoteRailTarget) => {

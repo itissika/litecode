@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionInfo } from "../api/types";
 import { useConnectionStore } from "./connectionStore";
-import { resetListSessionsInFlight, useSessionStore } from "./sessionStore";
+import {
+  getSessionBucket,
+  resetListSessionsInFlight,
+  useSessionStore,
+} from "./sessionStore";
 
 function session(id: string): SessionInfo {
   return {
@@ -31,11 +35,12 @@ beforeEach(() => {
       }),
   );
   useConnectionStore.setState({ state: "connected", sendRpc } as never);
-  useSessionStore.setState({ sessions: [], sessionListError: null } as never);
+  useSessionStore.setState({ byWorkspace: {}, deletedSessionIds: {} });
 });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const list = () => useSessionStore.getState().listSessions();
+const bucket = () => getSessionBucket(useSessionStore.getState());
 
 describe("WP-093 listSessions 补拉一次", () => {
   it("L1 进行中再调 1 次 → 结束后恰好补 1 次", async () => {
@@ -67,7 +72,7 @@ describe("WP-093 listSessions 补拉一次", () => {
     calls[0]!.resolve({ sessions: [session("a")] });
     await flush();
     expect(sendRpc).toHaveBeenCalledTimes(1);
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["a"]);
+    expect(bucket().sessions.map((s) => s.id)).toEqual(["a"]);
   });
 
   it("L4 首次失败且期间有新请求 → 仍补 1 次，成功后错误清空", async () => {
@@ -78,8 +83,8 @@ describe("WP-093 listSessions 补拉一次", () => {
     expect(sendRpc).toHaveBeenCalledTimes(2);
     calls[1]!.resolve({ sessions: [session("a")] });
     await flush();
-    expect(useSessionStore.getState().sessionListError).toBeNull();
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["a"]);
+    expect(bucket().error).toBeNull();
+    expect(bucket().sessions.map((s) => s.id)).toEqual(["a"]);
     expect(sendRpc).toHaveBeenCalledTimes(2);
   });
 
@@ -88,9 +93,9 @@ describe("WP-093 listSessions 补拉一次", () => {
     list();
     calls[0]!.resolve({ sessions: [session("a"), session("gone")] });
     await flush();
-    expect(useSessionStore.getState().sessions.map((s) => s.id).sort()).toEqual(["a", "gone"]);
+    expect(bucket().sessions.map((s) => s.id).sort()).toEqual(["a", "gone"]);
     calls[1]!.resolve({ sessions: [session("a")] });
     await flush();
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["a"]);
+    expect(bucket().sessions.map((s) => s.id)).toEqual(["a"]);
   });
 });

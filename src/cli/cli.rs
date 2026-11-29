@@ -628,6 +628,7 @@ fn run_turn_streaming(
             jsonrpc: "2.0".into(),
             id: serde_json::Value::String("start".into()),
             method: "agent/run".into(),
+            workspace_id: None,
             params: serde_json::json!({
                 "input": prompt,
             }),

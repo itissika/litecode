@@ -31,8 +31,8 @@ import { Popover } from "./ui/Popover";
 import { useConfirmDialog } from "./ui/useConfirmDialog";
 import { useEditorStore } from "../stores/editorStore";
 import {
-  EMPTY_GIT_BUCKET,
   actionTargetPaths,
+  getGitBucket,
   gitRowId,
   useGitStore,
   type GitBucket,
@@ -71,15 +71,9 @@ function useGitScope(): string | undefined {
   return useContext(GitScope);
 }
 
-/** Bucket when the dock has a workspace, the top-level mirror otherwise. */
-function useScopedGit<T>(
-  pick: (bucket: GitBucket) => T,
-  pickTop: (state: ReturnType<typeof useGitStore.getState>) => T,
-): T {
+function useScopedGit<T>(pick: (bucket: GitBucket) => T): T {
   const wsId = useGitScope();
-  return useGitStore((state) =>
-    wsId ? pick(state.byWorkspace?.[wsId] ?? EMPTY_GIT_BUCKET) : pickTop(state),
-  );
+  return useGitStore((state) => pick(getGitBucket(state, wsId)));
 }
 
 function IconBtn({
@@ -234,10 +228,7 @@ function DirRow({
   toggleCollapsed: (path: string) => void;
   visible: string[];
 }) {
-  const mutating = useScopedGit(
-    (bucket) => bucket.mutating,
-    (state) => state.mutating,
-  );
+  const mutating = useScopedGit((bucket) => bucket.mutating);
   const open = !collapsed.has(node.path);
   const files = descendantFiles(node);
   const paths = files.map((f) => f.path);
@@ -284,19 +275,10 @@ function FileRow({
 }) {
   const id = gitRowId(section, file.path);
   const wsId = useGitScope();
-  const selected = useScopedGit(
-    (bucket) => bucket.selected.has(id),
-    (state) => state.selected.has(id),
-  );
-  const allSelected = useScopedGit(
-    (bucket) => bucket.selected,
-    (state) => state.selected,
-  );
+  const selected = useScopedGit((bucket) => bucket.selected.has(id));
+  const allSelected = useScopedGit((bucket) => bucket.selected);
   const select = useGitStore((s) => s.select);
-  const mutating = useScopedGit(
-    (bucket) => bucket.mutating,
-    (state) => state.mutating,
-  );
+  const mutating = useScopedGit((bucket) => bucket.mutating);
   const openFile = useEditorStore((s) => s.openFile);
   const Icon = getFileIcon(fileNameFromPath(file.path));
   const targets = actionTargetPaths(allSelected, section, file.path);
@@ -357,10 +339,7 @@ function ChangeGroup({
   collapsed: Set<string>;
   toggleCollapsed: (path: string) => void;
 }) {
-  const mutating = useScopedGit(
-    (bucket) => bucket.mutating,
-    (state) => state.mutating,
-  );
+  const mutating = useScopedGit((bucket) => bucket.mutating);
   const tree = useMemo(() => buildGitTree(files), [files]);
   const visible = useMemo(
     () => visibleFileIds(tree, section, collapsed, gitRowId),
@@ -558,30 +537,12 @@ function CommitsPane({
 export function GitPanel() {
   const workspaceId = useDockWorkspaceId();
   const wsId = workspaceId === "" ? undefined : workspaceId;
-  const status = useScopedGit(
-    (bucket) => bucket.status,
-    (state) => state.status,
-  );
-  const commits = useScopedGit(
-    (bucket) => bucket.commits,
-    (state) => state.commits,
-  );
-  const message = useScopedGit(
-    (bucket) => bucket.message,
-    (state) => state.message,
-  );
-  const loading = useScopedGit(
-    (bucket) => bucket.loading,
-    (state) => state.loading,
-  );
-  const mutating = useScopedGit(
-    (bucket) => bucket.mutating,
-    (state) => state.mutating,
-  );
-  const error = useScopedGit(
-    (bucket) => bucket.error,
-    (state) => state.error,
-  );
+  const status = useScopedGit((bucket) => bucket.status);
+  const commits = useScopedGit((bucket) => bucket.commits);
+  const message = useScopedGit((bucket) => bucket.message);
+  const loading = useScopedGit((bucket) => bucket.loading);
+  const mutating = useScopedGit((bucket) => bucket.mutating);
+  const error = useScopedGit((bucket) => bucket.error);
   const refresh = useGitStore((s) => s.refresh);
 
   useEffect(() => {

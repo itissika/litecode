@@ -7,7 +7,6 @@ import { keyboardKeymap } from "../config/keymap";
 import { useDockviewConfig } from "../hooks/useDockviewConfig";
 import { BrowserHeaderAction } from "./BrowserHeaderAction";
 import { WelcomeWatermark } from "../watermark/WelcomeWatermark";
-import { setActiveDockviewWorkspace } from "../workbench/host";
 import { stopWorkbench } from "../workbench/lifecycle";
 import { onPopoutCountChange } from "../workbench/windows";
 import type { WorkbenchTier } from "../../stores/workbenchTierStore";
@@ -84,7 +83,7 @@ export function WorkspaceStage({ theme }: { theme: DockviewTheme }) {
 
   useEffect(() => {
     if (!activeId) return;
-    setActiveDockviewWorkspace(activeId);
+    // Routing follows the workspace store (it publishes on every switch).
     useWorkbenchTierStore.getState().touch(activeId);
   }, [activeId]);
 

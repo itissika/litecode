@@ -912,7 +912,36 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
     );
     guard_a.end_turn();
 
-    // Unmount A while its socket is still open: the server must close it.
+    // Multiplexed RPC: send session/list targeting B over A's open socket.
+    ws_a.send(Message::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 701,
+            "method": "session/list",
+            "workspace_id": id_b,
+            "params": {}
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("send multiplexed session/list");
+    let mux_reply = loop {
+        let frame = next_frame(&mut ws_a, FRAME_TIMEOUT)
+            .await
+            .expect("multiplexed session/list reply");
+        if frame.get("id") == Some(&json!(701)) {
+            break frame;
+        }
+    };
+    assert_eq!(
+        mux_reply["workspace_id"],
+        json!(id_b),
+        "multiplexed RPC reply must carry target workspace_id: {mux_reply}"
+    );
+    assert!(mux_reply["result"]["sessions"].is_array(), "{mux_reply}");
+
+    // Unmount A while ws_a is open: A's lane tears down, but the multiplexed WS stays open.
     let removed = env.api.delete(&format!("/api/workspaces/{id_a}")).await;
     assert_eq!(removed.status, 200, "{:?}", removed.body);
     assert_eq!(removed.body["disk_untouched"], json!(true));
@@ -922,12 +951,59 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
     let unmounted = until_workspace_method(&mut ws_b, "workspace/unmounted", &id_a).await;
     assert_eq!(unmounted["workspace_id"], json!(id_a));
 
-    // A's own socket learns about it and then closes; no ghost connection.
+    // ws_a also sees A's unmount and remains open for sibling workspaces.
     let own_unmount = until_workspace_method(&mut ws_a, "workspace/unmounted", &id_a).await;
     assert_eq!(own_unmount["workspace_id"], json!(id_a));
-    assert!(
-        ws_closed(&mut ws_a, FRAME_TIMEOUT).await,
-        "a socket bound to an unmounted workspace must close"
+    ws_a.send(Message::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 702,
+            "method": "session/list",
+            "workspace_id": id_b,
+            "params": {}
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("ws_a stays alive for sibling B");
+    let still_alive = loop {
+        let frame = next_frame(&mut ws_a, FRAME_TIMEOUT)
+            .await
+            .expect("ws_a sibling reply after A unmount");
+        if frame.get("id") == Some(&json!(702)) {
+            break frame;
+        }
+    };
+    assert_eq!(still_alive["workspace_id"], json!(id_b));
+
+    // A write RPC aimed at cold A over ws_a returns structured workspace_not_mounted.
+    ws_a.send(Message::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 703,
+            "method": "session/new",
+            "workspace_id": id_a,
+            "params": {}
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("send rpc to unmounted A");
+    let cold_err = loop {
+        let frame = next_frame(&mut ws_a, FRAME_TIMEOUT)
+            .await
+            .expect("workspace_not_mounted reply");
+        if frame.get("id") == Some(&json!(703)) {
+            break frame;
+        }
+    };
+    assert_eq!(cold_err["workspace_id"], json!(id_a));
+    assert_eq!(
+        cold_err["error"]["data"]["code"],
+        json!("workspace_not_mounted"),
+        "{cold_err}"
     );
 
     // The lease is free the moment A unmounts, even with clone handles alive.
@@ -1114,16 +1190,78 @@ async fn daemon_cold_registry_boot_and_background_sessions_endpoint() {
         Some(1),
         "hello must carry the one mounted workspace: {hello}"
     );
+    // Seed one titled session via WS so it is listed even after A unmounts.
+    let seeded_sid = new_session(&mut ws).await;
+    ws.send(Message::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 901,
+            "method": "session/rename",
+            "workspace_id": id_a,
+            "params": { "id": seeded_sid, "title": "cold readable session" }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("rename seeded session");
+    loop {
+        let frame = next_frame(&mut ws, FRAME_TIMEOUT)
+            .await
+            .expect("rename reply");
+        if frame.get("id") == Some(&json!(901)) {
+            assert!(frame.get("error").is_none(), "rename failed: {frame}");
+            break;
+        }
+    }
     drop(ws);
 
-    // 4. Unmount keeps the registry row; a fresh base restores it.
+    // 4. Unmount keeps the registry row; cold sessions endpoint reads disk read-only.
     let unmounted = api.delete(&format!("/api/workspaces/{id_a}")).await;
     assert_eq!(unmounted.status, 200, "{:?}", unmounted.body);
     assert!(daemon.get_mounted(&id_a).is_none(), "A is unmounted");
     let cold = api.get(&format!("/api/workspaces/{id_a}/sessions")).await;
     assert_eq!(cold.status, 200, "{:?}", cold.body);
     assert_eq!(cold.body["mounted"], json!(false));
-    assert_eq!(cold.body["sessions"], json!([]));
+    let cold_ids: Vec<&str> = cold.body["sessions"]
+        .as_array()
+        .expect("cold sessions array")
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert!(
+        cold_ids.contains(&seeded_sid.as_str()),
+        "cold read must return real persisted sessions: {:?}",
+        cold.body
+    );
+    assert!(
+        daemon.get_mounted(&id_a).is_none(),
+        "cold read must not mount workspace A"
+    );
+
+    // Bulk sessions endpoint covers cold workspaces too.
+    let bulk = api.get("/api/workspaces/sessions").await;
+    assert_eq!(bulk.status, 200, "{:?}", bulk.body);
+    assert_eq!(bulk.body["ok"], json!(true));
+    let bulk_row = bulk.body["per_workspace"]
+        .as_array()
+        .expect("per_workspace")
+        .iter()
+        .find(|row| row["workspace_id"] == json!(id_a))
+        .expect("bulk includes cold A");
+    assert_eq!(bulk_row["mounted"], json!(false));
+    assert!(
+        bulk_row["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == json!(seeded_sid)),
+        "bulk includes seeded cold session: {bulk_row}"
+    );
+    // Cold reads must never acquire WorkspaceWriteLease.
+    let lease = WorkspaceWriteLease::acquire(&root_a.join(".litecode"))
+        .expect("cold read must leave write lease free");
+    drop(lease);
 
     drop(daemon);
     let rows = litecode::config::global_db::load_workspace_registry(&db_path).expect("registry");

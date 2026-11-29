@@ -1,7 +1,8 @@
 import type { IDockviewPanelProps } from "dockview-react";
 
-import { useSessionStore } from "../../stores/sessionStore";
+import { findSessionById, useSessionStore } from "../../stores/sessionStore";
 import { useTurnStore } from "../../stores/turnStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { fallbackSessionTitle } from "../../lib/sessionPanelNav";
 import {
   sessionDisplayTitle,
@@ -13,18 +14,14 @@ import {
 } from "../../components/SessionStatusDot";
 import { BaseTab, TabTitle } from "./BaseTab";
 
-/**
- * Tab for an open agent (session) panel. The panel header was removed because
- * the tab now carries the session identity + live status, so this tab shows a
- * status dot (vertical bar + pulse, same as SessionItem) followed by the title
- * and a hover close button.
- */
 export function AgentTab(
   props: IDockviewPanelProps<{ sessionId?: string; sessionKind?: string }>,
 ) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
   const sessionId = props.params.sessionId ?? "";
   const session = useSessionStore((s) =>
-    s.sessions.find((x) => x.id === sessionId),
+    findSessionById(s, sessionId, wsScope),
   );
   const pendingCount = useTurnStore(
     (s) => s.byId.get(sessionId)?.permissionQueue.length ?? 0,

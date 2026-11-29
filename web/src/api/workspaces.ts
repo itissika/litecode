@@ -1,5 +1,5 @@
 import { apiFetch } from "./auth";
-import type { SessionInfo } from "./types";
+import type { SessionFolder, SessionInfo } from "./types";
 
 /** One row of the daemon workspace registry (`GET /api/workspaces`). */
 export interface WorkspaceListEntry {
@@ -48,11 +48,17 @@ export interface AllWorkspacesUsageReport {
   errors: Array<{ workspace_id: string; error: string }>;
 }
 
-/** Per-workspace session roster the daemon answers over HTTP (P1-3). */
+/** Per-workspace session roster (mounted live or cold read-only). */
 export interface WorkspaceSessionsRoster {
   workspace_id: string;
   mounted: boolean;
   sessions: SessionInfo[];
+  folders?: SessionFolder[];
+}
+
+export interface AllWorkspacesSessionsRoster {
+  per_workspace: WorkspaceSessionsRoster[];
+  errors: Array<{ workspace_id: string; error: string }>;
 }
 
 export interface MountedWorkspace {
@@ -94,7 +100,7 @@ export async function listWorkspaces(): Promise<WorkspaceListEntry[]> {
   return body.workspaces ?? [];
 }
 
-/** Roster of one mounted workspace; caller need not be routed at it. */
+/** Roster of any registered workspace (mounted live or cold read-only). */
 export async function listWorkspaceSessions(
   workspaceId: string,
 ): Promise<WorkspaceSessionsRoster> {
@@ -108,6 +114,22 @@ export async function listWorkspaceSessions(
     workspace_id: body.workspace_id ?? workspaceId,
     mounted: body.mounted ?? true,
     sessions: body.sessions ?? [],
+    folders: body.folders ?? [],
+  };
+}
+
+/** Bulk session roster across all registered workspaces (mounted + cold). */
+export async function listAllWorkspaceSessions(): Promise<AllWorkspacesSessionsRoster> {
+  const res = await apiFetch("/api/workspaces/sessions", undefined, GLOBAL);
+  const body = await readJson<Partial<AllWorkspacesSessionsRoster>>(res);
+  return {
+    per_workspace: (body.per_workspace ?? []).map((row) => ({
+      workspace_id: row.workspace_id,
+      mounted: row.mounted ?? false,
+      sessions: row.sessions ?? [],
+      folders: row.folders ?? [],
+    })),
+    errors: body.errors ?? [],
   };
 }
 

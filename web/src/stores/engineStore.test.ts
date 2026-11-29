@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   catalogPollDelayMs,
+  getEngineBucket,
   resetCatalogPollState,
   setEngineDetailPolling,
   useEngineStore,
 } from "./engineStore";
+import { useWorkspaceStore } from "./workspaceStore";
 import { useToastStore } from "./toastStore";
 import type { EnginesDetail } from "../api/workspace";
 import type { EngineWarmupState } from "../api/settings";
@@ -59,12 +61,8 @@ function enginesDetail(state: EngineWarmupState): EnginesDetail {
 
 beforeEach(() => {
   resetCatalogPollState();
-  useEngineStore.setState({
-    engineStatuses: {},
-    lspServers: [],
-    byWorkspace: {},
-  });
-  useEngineStore.getState().syncActiveWorkspace(null);
+  useEngineStore.setState({ byWorkspace: {} });
+  useWorkspaceStore.setState({ activeWorkspaceId: null });
   useToastStore.setState({ toasts: [] });
   mockedGetEnginesDetail.mockReset();
 });
@@ -154,18 +152,18 @@ describe("ensureLoaded polls the workspace detail route", () => {
 });
 
 describe("engineStore workspace bucketing", () => {
-  it("keeps a warming engine in its own bucket and mirrors only the active one", async () => {
+  it("keeps a warming engine in its own bucket and isolates siblings", async () => {
     mockedGetEnginesDetail.mockResolvedValue(enginesDetail("warming"));
 
     await useEngineStore.getState().ensureLoaded("ws-a");
     expect(useEngineStore.getState().byWorkspace["ws-a"].engineStatuses.lsp.state).toBe("warming");
-    expect(useEngineStore.getState().engineStatuses.lsp).toBeUndefined();
+    expect(getEngineBucket(useEngineStore.getState()).engineStatuses.lsp).toBeUndefined();
 
-    useEngineStore.getState().syncActiveWorkspace("ws-a");
-    expect(useEngineStore.getState().engineStatuses.lsp.state).toBe("warming");
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
+    expect(getEngineBucket(useEngineStore.getState()).engineStatuses.lsp.state).toBe("warming");
 
-    useEngineStore.getState().syncActiveWorkspace("ws-b");
-    expect(useEngineStore.getState().engineStatuses).toEqual({});
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-b" });
+    expect(getEngineBucket(useEngineStore.getState()).engineStatuses).toEqual({});
     expect(useEngineStore.getState().byWorkspace["ws-a"].engineStatuses.lsp.state).toBe("warming");
   });
 });

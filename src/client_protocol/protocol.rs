@@ -782,7 +782,24 @@ pub struct JsonRpcRequestEnvelope {
     pub id: serde_json::Value,
     pub method: String,
     #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
     pub params: serde_json::Value,
+}
+
+impl JsonRpcRequestEnvelope {
+    /// Target workspace for a multiplexed daemon WS RPC (envelope root beats params).
+    pub fn target_workspace_id(&self) -> Option<&str> {
+        self.workspace_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| {
+                self.params
+                    .get("workspace_id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+            })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

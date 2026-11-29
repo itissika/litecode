@@ -21,11 +21,14 @@ import {
   mentionNodesSignature,
   parseMentionCandidates,
 } from "../lib/knowledge/flowProjection";
-import { useBotStore } from "../stores/botStore";
+import { getBotBucket, useBotStore } from "../stores/botStore";
 import { useBotForSession, useSessionBotIdentity } from "../lib/botIdentity";
 import { useConnectionStore } from "../stores/connectionStore";
-import { useKnowledgeStore } from "../stores/knowledgeStore";
-import { useSessionStore } from "../stores/sessionStore";
+import {
+  getKnowledgeBucket,
+  useKnowledgeStore,
+} from "../stores/knowledgeStore";
+import { findSessionById, useSessionStore } from "../stores/sessionStore";
 import { sessionBusy } from "../lib/subagentUi";
 import {
   noteComposerFocus,
@@ -102,7 +105,7 @@ export function AgentPicker({
   disabled: boolean;
   onChange: (id: string) => void;
 }) {
-  const botsLoading = useBotStore((s) => s.botsLoading);
+  const botsLoading = useBotStore((s) => getBotBucket(s).loading);
   const listBots = useBotStore((s) => s.listBots);
   const connected = useConnectionStore((s) => s.state === "connected");
   const directoryBot = useBotForSession(sessionId);
@@ -404,7 +407,7 @@ export function AgentChatInput({
   const primaryAgents = useSessionStore((s) => s.primaryAgents);
   const stopSubagent = useSessionStore((s) => s.stopSubagent);
   const childBusy = useSessionStore((s) =>
-    sessionBusy(s.sessions.find((x) => x.id === sessionId)),
+    sessionBusy(findSessionById(s, sessionId)),
   );
   const pendingPrimaryId = useSessionStore((s) => {
     const slice = s.byId.get(sessionId);
@@ -430,7 +433,10 @@ export function AgentChatInput({
 
   const boxRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<MentionEditorHandle>(null);
-  const mentionSig = useKnowledgeStore((s) => mentionNodesSignature(s.nodes, s.root));
+  const mentionSig = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s);
+    return mentionNodesSignature(kb.nodes, kb.root);
+  });
   const candidates = useMemo(() => parseMentionCandidates(mentionSig), [mentionSig]);
   const loadKnowledge = useKnowledgeStore((s) => s.load);
   const knowledgeAsked = useRef(false);
@@ -858,7 +864,7 @@ export function AgentChatInput({
               noteComposerFocus(sessionId);
               if (knowledgeAsked.current) return;
               knowledgeAsked.current = true;
-              if (useKnowledgeStore.getState().nodes.length === 0)
+              if (getKnowledgeBucket(useKnowledgeStore.getState()).nodes.length === 0)
                 void loadKnowledge();
             }}
           />

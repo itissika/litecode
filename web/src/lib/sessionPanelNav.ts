@@ -3,6 +3,12 @@ import { clearFoldCardOpen } from "../components/foldCardState";
 import { hasPanel } from "../dockview/workbench/queries";
 import { onPanelRemoved } from "../dockview/workbench/events";
 import { openPanel } from "../dockview/workbench/commands";
+import { activeDockviewWorkspace } from "../dockview/workbench/host";
+
+/** Panel routing scope: an explicit workspace wins over the canonical one. */
+function dockScope(workspaceId?: string): string | undefined {
+  return workspaceId ?? activeDockviewWorkspace() ?? undefined;
+}
 
 interface PendingSeqReveal {
   sessionId: string;
@@ -65,7 +71,9 @@ onPanelRemoved((event) => {
   if (!sid) return;
   clearFoldCardOpen(sid);
   if (event.component === "agent") {
-    useConnectionStore.getState().unsubscribeSession(sid);
+    useConnectionStore
+      .getState()
+      .unsubscribeSession(sid, event.workspaceId ?? undefined);
   }
 });
 
@@ -81,10 +89,10 @@ export function fallbackSessionTitle(
   return isRoot ? "NEW" : sessionId.slice(0, 8);
 }
 
-function subscribe(sessionId: string): void {
+function subscribe(sessionId: string, workspaceId?: string): void {
   void useConnectionStore
     .getState()
-    .ensureSubscribe(sessionId)
+    .ensureSubscribe(sessionId, workspaceId)
     .catch(() => {});
 }
 
@@ -106,6 +114,7 @@ export function openSessionPanel(
   workspaceId?: string,
 ): void {
   if (revealSeq != null) requestSeqReveal(sessionId, revealSeq);
+  const scope = dockScope(workspaceId);
   openPanel(
     {
       id: `agent-${sessionId}`,
@@ -115,9 +124,9 @@ export function openSessionPanel(
       params: { sessionId, sessionKind: "root" },
     },
     undefined,
-    workspaceId,
+    scope,
   );
-  subscribe(sessionId);
+  subscribe(sessionId, scope);
 }
 
 /**
@@ -130,26 +139,39 @@ export function openSessionPanel(
  * workbench activates that single host instead of adding a second one —
  * `AgentPanel` fail-closes a known child to the read-only transcript.
  */
-export function openSubagentPanel(childId: string, revealSeq?: number): void {
+export function openSubagentPanel(
+  childId: string,
+  revealSeq?: number,
+  workspaceId?: string,
+): void {
   if (revealSeq != null) requestSeqReveal(childId, revealSeq);
-  if (hasPanel(`agent-${childId}`)) {
-    openPanel({
-      id: `agent-${childId}`,
-      component: "agent",
-      title: fallbackSessionTitle(childId, false),
-      tabComponent: "agent",
-      params: { sessionId: childId },
-    });
+  const scope = dockScope(workspaceId);
+  if (hasPanel(`agent-${childId}`, scope)) {
+    openPanel(
+      {
+        id: `agent-${childId}`,
+        component: "agent",
+        title: fallbackSessionTitle(childId, false),
+        tabComponent: "agent",
+        params: { sessionId: childId },
+      },
+      undefined,
+      scope,
+    );
   } else {
-    openPanel({
-      id: `subagent-${childId}`,
-      component: "subagent",
-      title: fallbackSessionTitle(childId, false),
-      tabComponent: "agent",
-      params: { sessionId: childId },
-    });
+    openPanel(
+      {
+        id: `subagent-${childId}`,
+        component: "subagent",
+        title: fallbackSessionTitle(childId, false),
+        tabComponent: "agent",
+        params: { sessionId: childId },
+      },
+      undefined,
+      scope,
+    );
   }
-  subscribe(childId);
+  subscribe(childId, scope);
 }
 
 /** Minimal session metadata the classifier needs. */
@@ -185,10 +207,11 @@ export function openKnownSessionPanel(
   sessionId: string,
   sessions: readonly SessionMeta[],
   revealSeq?: number,
+  workspaceId?: string,
 ): void {
   if (classifySession(sessions, sessionId) === "root") {
-    openSessionPanel(sessionId, revealSeq);
+    openSessionPanel(sessionId, revealSeq, workspaceId);
   } else {
-    openSubagentPanel(sessionId, revealSeq);
+    openSubagentPanel(sessionId, revealSeq, workspaceId);
   }
 }

@@ -15,6 +15,7 @@ import {
   type SessionSearchPage,
 } from "../../api/workspace";
 import { useEditorStore } from "../../stores/editorStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import {
   fileBaseName,
   fileDir,
@@ -26,7 +27,7 @@ import type {
   SearchResultLine,
 } from "../../components/SearchResults";
 import { openKnownSessionPanel } from "../../lib/sessionPanelNav";
-import { useSessionStore } from "../../stores/sessionStore";
+import { getSessionBucket, useSessionStore } from "../../stores/sessionStore";
 import { useVerticalSplit } from "../../lib/useVerticalSplit";
 
 const TEXT_DEBOUNCE_MS = 280;
@@ -197,16 +198,15 @@ export function SearchPanel(_props: IDockviewPanelProps) {
     SPLIT_DEFAULT,
   );
 
-  // Search results carry no identity: route through the fail-closed classifier
-  // against the CURRENT session list (a child or an unknown id opens the
-  // read-only panel, only a confirmed root opens the writable one).
-  const routeOpen = useCallback((sessionId: string, revealSeq?: number) => {
-    openKnownSessionPanel(
-      sessionId,
-      useSessionStore.getState().sessions,
-      revealSeq,
-    );
-  }, []);
+  const dockWsId = useDockWorkspaceId();
+  const routeOpen = useCallback(
+    (sessionId: string, revealSeq?: number) => {
+      const state = useSessionStore.getState();
+      const rows = getSessionBucket(state, dockWsId || undefined).sessions;
+      openKnownSessionPanel(sessionId, rows, revealSeq, dockWsId || undefined);
+    },
+    [dockWsId],
+  );
 
   const clearTimers = () => {
     if (textDebounceRef.current) clearTimeout(textDebounceRef.current);

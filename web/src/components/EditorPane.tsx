@@ -17,10 +17,11 @@ import { fetchSymbolAt } from "../api/workspace";
 import { citationMarkdown, formatLineSpan } from "../lib/knowledge/markers";
 import { spanFromSelection, writeCodeSpan } from "../lib/dropPayload";
 import { appendComposerText, composerTarget } from "../stores/composerDraft";
-import { useEditorStore } from "../stores/editorStore";
+import { getEditorBucket, useEditorStore } from "../stores/editorStore";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useSessionStore } from "../stores/sessionStore";
-import { useEngineStore } from "../stores/engineStore";
+import { getEngineBucket, useEngineStore } from "../stores/engineStore";
 import { ConflictCard } from "./ConflictCard";
 import {
   bindEditorLsp,
@@ -103,19 +104,20 @@ export function EditorPane({
   filePath: string;
   api?: DockviewPanelApi;
 }) {
-  const tab = useEditorStore(
-    (s) => s.tabs.find((t) => t.path === filePath) ?? null,
-  );
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
+  const bucket = useEditorStore((s) => getEditorBucket(s, wsScope));
+  const tab = bucket.tabs.find((t) => t.path === filePath) ?? null;
   const project = useSessionStore((s) => s.project);
   const wsConnected = useConnectionStore((s) => s.state === "connected");
-  const lspDesired = useEngineStore((s) => {
-    return s.engineStatuses.lsp?.desired === true;
-  });
+  const lspDesired = useEngineStore(
+    (s) => getEngineBucket(s, wsScope).engineStatuses.lsp?.desired === true,
+  );
   const setContent = useEditorStore((s) => s.setContent);
   const setMdView = useEditorStore((s) => s.setMdView);
-  const mdViewOverride = useEditorStore((s) => s.mdViewByPath[filePath]);
-  const pendingReveal = useEditorStore((s) => s.pendingReveal);
-  const conflict = useEditorStore((s) => s.conflicts[filePath] ?? null);
+  const mdViewOverride = bucket.mdViewByPath[filePath];
+  const pendingReveal = bucket.pendingReveal;
+  const conflict = bucket.conflicts[filePath] ?? null;
   const clearConflict = useEditorStore((s) => s.clearConflict);
 
   const monacoRef = useRef<typeof import("monaco-editor") | null>(null);
@@ -222,12 +224,10 @@ export function EditorPane({
     [lspDesired, wsConnected, bindEditorToLsp],
   );
 
-  // The panel owns its read, the same way an agent panel owns its subscription.
-  // Every transition to connected (first connect and each reconnect) re-reads.
   useEffect(() => {
     if (!wsConnected || tab?.external) return;
-    void useEditorStore.getState().ensureReadable(filePath);
-  }, [wsConnected, filePath, tab?.external]);
+    void useEditorStore.getState().ensureReadable(filePath, wsScope);
+  }, [wsConnected, filePath, tab?.external, wsScope]);
 
   // Listen to dockview panel api events
   useEffect(() => {
@@ -240,9 +240,7 @@ export function EditorPane({
       }),
       api.onDidActiveChange((event) => {
         if (event.isActive) {
-          // Keep editorStore.activePath aligned with the visible Dockview tab
-          // so workbench-level Ctrl+S targets the file the user is looking at.
-          useEditorStore.setState({ activePath: filePath });
+          useEditorStore.getState().setActivePath(filePath, wsScope);
           editorRef.current?.focus();
         }
       }),
@@ -252,7 +250,7 @@ export function EditorPane({
     ];
     quickDiffRef.current?.setHostVisible(api.isVisible);
     return () => disposables.forEach((d) => d.dispose());
-  }, [api, filePath]);
+  }, [api, filePath, wsScope]);
 
   // React to theme changes (e.g. from menu toggle).
   // Redefine themes with fresh hex colors, then setTheme + layout — avoids a
@@ -296,14 +294,14 @@ export function EditorPane({
     const ed = editorRef.current;
     if (!ed || !tab || tab.loading) return;
     if (!pendingReveal || pendingReveal.path !== filePath) return;
-    const reveal = useEditorStore.getState().consumePendingReveal();
+    const reveal = useEditorStore.getState().consumePendingReveal(wsScope);
     if (!reveal) return;
     const line = Math.max(1, reveal.line);
     const column = Math.max(1, reveal.column ?? 1);
     ed.revealLineInCenter(line);
     ed.setPosition({ lineNumber: line, column });
     ed.focus();
-  }, [filePath, tab?.loading, tab?.content, pendingReveal]);
+  }, [filePath, tab?.loading, tab?.content, pendingReveal, wsScope]);
 
   return (
     <div className="flex h-full flex-col" data-drop-zone="editor">
@@ -314,7 +312,7 @@ export function EditorPane({
             className={`btn-xs inline-flex items-center gap-1 ${usePreview ? "btn-primary" : "btn-ghost"}`}
             title="Markdown"
             aria-pressed={usePreview}
-            onClick={() => setMdView(filePath, "preview")}
+            onClick={() => setMdView(filePath, "preview", wsScope)}
           >
             <MarkdownLogoIcon size={12} />
             Markdown
@@ -324,7 +322,7 @@ export function EditorPane({
             className={`btn-xs inline-flex items-center gap-1 ${!usePreview ? "btn-primary" : "btn-ghost"}`}
             title="Source"
             aria-pressed={!usePreview}
-            onClick={() => setMdView(filePath, "source")}
+            onClick={() => setMdView(filePath, "source", wsScope)}
           >
             <CodeIcon size={12} />
             Source
@@ -446,7 +444,7 @@ export function EditorPane({
                   bindEditorToLsp(monaco, _editor);
                   focusSubRef.current?.dispose();
                   focusSubRef.current = _editor.onDidFocusEditorText(() => {
-                    useEditorStore.setState({ activePath: pathRef.current });
+                    useEditorStore.getState().setActivePath(pathRef.current, wsScope);
                   });
                   addToChatRef.current?.dispose();
                   addToChatRef.current = _editor.addAction({
@@ -480,11 +478,14 @@ export function EditorPane({
                   } else {
                     spanDragCleanup.current = null;
                   }
-                  const pending = useEditorStore.getState().pendingReveal;
+                  const pending = getEditorBucket(
+                    useEditorStore.getState(),
+                    wsScope,
+                  ).pendingReveal;
                   if (pending && pending.path === filePath) {
                     const reveal = useEditorStore
                       .getState()
-                      .consumePendingReveal();
+                      .consumePendingReveal(wsScope);
                     if (reveal) {
                       const line = Math.max(1, reveal.line);
                       const column = Math.max(1, reveal.column ?? 1);
@@ -494,7 +495,7 @@ export function EditorPane({
                     }
                   }
                 }}
-                onChange={(value) => setContent(filePath, value ?? "")}
+                onChange={(value) => setContent(filePath, value ?? "", wsScope)}
                 options={{
                   padding: { top: 12, bottom: 12 },
                   minimap: { enabled: false },

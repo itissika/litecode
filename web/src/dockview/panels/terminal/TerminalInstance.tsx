@@ -153,24 +153,28 @@ export function TerminalInstance({
       // readline already has bracketed paste on. Arm it once after the first
       // parsed chunk; a later real report from the shell still wins.
       let armPaste = true;
-      unbindRef.current = bindTerminal(id, {
-        onData: (data) => {
-          term.write(data, () => {
-            if (!armPaste) return;
-            armPaste = false;
-            if (!term.modes.bracketedPasteMode) term.write("\x1b[?2004h");
-          });
+      unbindRef.current = bindTerminal(
+        id,
+        {
+          onData: (data) => {
+            term.write(data, () => {
+              if (!armPaste) return;
+              armPaste = false;
+              if (!term.modes.bracketedPasteMode) term.write("\x1b[?2004h");
+            });
+          },
+          onExit: () => {
+            if (idRef.current !== id) return;
+            detachLocal();
+            // Natural exit: the pty is gone, so release its ownership slot.
+            useTerminalSessionStore
+              .getState()
+              .clearPty(wsIdRef.current, tabKeyRef.current);
+            onExitedRef.current();
+          },
         },
-        onExit: () => {
-          if (idRef.current !== id) return;
-          detachLocal();
-          // Natural exit: the pty is gone, so release its ownership slot.
-          useTerminalSessionStore
-            .getState()
-            .clearPty(wsIdRef.current, tabKeyRef.current);
-          onExitedRef.current();
-        },
-      });
+        wsIdRef.current || undefined,
+      );
     },
     [detachLocal],
   );
@@ -181,7 +185,7 @@ export function TerminalInstance({
     lastColsRef.current = cols;
     lastRowsRef.current = rows;
     const id = idRef.current;
-    if (id) void terminalResize(id, cols, rows);
+    if (id) void terminalResize(id, cols, rows, wsIdRef.current || undefined);
   }, []);
 
   // Proposed grid size, or null when the host has no usable layout.
@@ -343,11 +347,12 @@ export function TerminalInstance({
         cols: dims.cols,
         rows: dims.rows,
         cwd: cwdRef.current,
+        workspaceId: wsIdRef.current || undefined,
       });
       const id = created.id;
       if (myReq !== reqRef.current) {
-        discardTerminal(id);
-        await terminalClose(id).catch(() => {});
+        discardTerminal(id, wsIdRef.current || undefined);
+        await terminalClose(id, wsIdRef.current || undefined).catch(() => {});
         return;
       }
       useTerminalSessionStore
@@ -434,7 +439,7 @@ export function TerminalInstance({
       }
       const id = idRef.current;
       if (!id) return;
-      void terminalWrite(id, data).catch((e) => {
+      void terminalWrite(id, data, wsIdRef.current || undefined).catch((e) => {
         term.writeln(
           `\r\n[write error] ${e instanceof Error ? e.message : String(e)}`,
         );

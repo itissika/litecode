@@ -54,13 +54,36 @@ interface WorkspaceLifecycleController {
 }
 
 const controllers = new Map<string, WorkspaceLifecycleController>();
+/**
+ * A host unmounts and remounts inside one commit under StrictMode, so the
+ * queue is only dropped once that tick has passed without a remount.
+ */
+const evictions = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelEviction(workspaceId: string): void {
+  const timer = evictions.get(workspaceId);
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  evictions.delete(workspaceId);
+}
+
+function scheduleEviction(workspaceId: string): void {
+  cancelEviction(workspaceId);
+  evictions.set(
+    workspaceId,
+    setTimeout(() => {
+      evictions.delete(workspaceId);
+      clearPendingOpens(workspaceId);
+    }, 0),
+  );
+}
 
 function startWindowShell(api: DockviewApi, workspaceId: string): () => void {
   const stopRegistry = bindWindowRegistry(api, workspaceId);
   const stopChrome = bindPopoutWindows();
   const stopActivity = bindWindowActivity();
   const stopKeys = bindWorkbenchKeys();
-  const stopDrag = bindTabDrag(api);
+  const stopDrag = bindTabDrag(api, workspaceId);
   const moveSub = api.onDidMovePanel(() => {
     releaseOrphanRenderOverlays(registeredDocuments());
   });
@@ -127,11 +150,12 @@ function finishChromeAndSettle(controller: WorkspaceLifecycleController): void {
   scheduleLayoutSettled(controller);
 }
 
-/** Stop one workspace. Other workspaces keep their slots and their popouts. */
-export function stopWorkbench(workspaceId: string): void {
+/**
+ * Stop one controller: listeners, timers and popouts. Queued opens survive,
+ * because startWorkbench replaces a controller on every (re)mount.
+ */
+function teardownController(workspaceId: string): void {
   const controller = controllers.get(workspaceId);
-  // Drop deferred opens first: the gate release below would replay them.
-  clearPendingOpens(workspaceId);
   if (!controller) return;
   controllers.delete(workspaceId);
   cancelScheduledSettle(controller);
@@ -147,9 +171,16 @@ export function stopWorkbench(workspaceId: string): void {
   controller.stopListeners = undefined;
   controller.stopLayoutRepair?.();
   controller.stopLayoutRepair = undefined;
-  clearLayoutRestoreGate(workspaceId);
   controller.suppressSave = false;
+}
+
+/** Stop one workspace for good. Other workspaces keep their slots and popouts. */
+export function stopWorkbench(workspaceId: string): void {
+  scheduleEviction(workspaceId);
+  teardownController(workspaceId);
+  // Unbind before the gate release: a flush with no dock keeps the queue.
   bindDockview(null, workspaceId);
+  clearLayoutRestoreGate(workspaceId);
 }
 
 /**
@@ -157,10 +188,13 @@ export function stopWorkbench(workspaceId: string): void {
  * Safe to call once per Dockview instance.
  */
 export function startWorkbench(api: DockviewApi, workspaceId: string): void {
-  bindDockview(api, workspaceId);
+  cancelEviction(workspaceId);
   const existing = controllers.get(workspaceId);
-  if (existing?.api === api) return;
-  stopWorkbench(workspaceId);
+  if (existing?.api === api) {
+    bindDockview(api, workspaceId);
+    return;
+  }
+  teardownController(workspaceId);
   bindDockview(api, workspaceId);
   const controller: WorkspaceLifecycleController = {
     workspaceId,

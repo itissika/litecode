@@ -12,9 +12,10 @@ import type { AgentRunState, HumanRow } from "../api/types";
 import { formatElapsed } from "../lib/terminalLive";
 import { sessionActivity } from "../lib/sessionDisplay";
 import { openSubagentPanel } from "../lib/sessionPanelNav";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useMessageStore } from "../stores/messageStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { getSessionBucket, useSessionStore } from "../stores/sessionStore";
 import { sessionBusy } from "../lib/subagentUi";
 import { useDeletedChildIds } from "../lib/useDeletedChildIds";
 import { SubagentStatusIcon } from "./SubagentStatusIcon";
@@ -126,11 +127,14 @@ function iconStatus(entry: RosterEntry): ToolStatus {
  * state — that surface lives entirely in `SubagentReadOnlyPanel`.
  */
 export function SubagentRosterPanel({ sessionId }: { sessionId: string }) {
+  const dockWsId = useDockWorkspaceId();
   const bindings = useMessageStore(
     (s) => s.bySession.get(sessionId)?.subagentBindings,
   );
   const rows = useMessageStore((s) => s.bySession.get(sessionId)?.display);
-  const sessions = useSessionStore((s) => s.sessions);
+  const sessions = useSessionStore(
+    (s) => getSessionBucket(s, dockWsId || undefined).sessions,
+  );
   const listSessions = useSessionStore((s) => s.listSessions);
   const connState = useConnectionStore((s) => s.state);
   const deletedIds = useDeletedChildIds(sessionId);
@@ -238,7 +242,9 @@ export function SubagentRosterPanel({ sessionId }: { sessionId: string }) {
             <SubagentRosterItem
               key={entry.childId}
               entry={entry}
-              onOpen={() => openSubagentPanel(entry.childId)}
+              onOpen={() =>
+                openSubagentPanel(entry.childId, undefined, dockWsId || undefined)
+              }
             />
           ))}
         </ul>

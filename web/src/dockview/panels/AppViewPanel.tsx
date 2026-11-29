@@ -14,8 +14,11 @@ import { AppIcon } from "../../components/apps/AppIcon";
 import { NativeViewSnapshot } from "../../components/NativeViewSnapshot";
 import type { AppViewState, BrowserBounds } from "../../../../desktop/src/bridge-contract";
 import i18n from "../../i18n";
-import { useWorkspaceVisible } from "../../lib/panelVisibility";
-import { useAppsStore } from "../../stores/appsStore";
+import {
+  useDockWorkspaceId,
+  useWorkspaceVisible,
+} from "../../lib/panelVisibility";
+import { getAppsBucket, useAppsStore } from "../../stores/appsStore";
 import { useToastStore } from "../../stores/toastStore";
 import { movePanelToMain } from "../workbench/commands";
 
@@ -64,14 +67,17 @@ function AppSurface({
   api,
   params,
 }: IDockviewPanelProps<{ appId: string; url?: string }>) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
   const appId = typeof params?.appId === "string" ? params.appId : "";
-  const app = useAppsStore((state) => state.apps.find((item) => item.id === appId));
+  const bucket = useAppsStore((state) => getAppsBucket(state, wsScope));
+  const app = bucket.apps.find((item) => item.id === appId);
   const running = app?.status === "running";
   const start = useAppsStore((state) => state.start);
   const stop = useAppsStore((state) => state.stop);
   const loadApps = useAppsStore((state) => state.load);
-  const appsLoading = useAppsStore((state) => state.loading);
-  const busy = useAppsStore((state) => state.busy[appId]);
+  const appsLoading = bucket.loading;
+  const busy = bucket.busy[appId];
   const showToast = useToastStore((state) => state.showToast);
   const wsVisible = useWorkspaceVisible();
   const wsVisibleRef = useRef(wsVisible);
@@ -267,7 +273,7 @@ function AppSurface({
   const onStart = async () => {
     if (!app) return;
     try {
-      await start(app.id);
+      await start(app.id, wsScope);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     }
@@ -276,7 +282,7 @@ function AppSurface({
   const onStop = async () => {
     if (!app) return;
     try {
-      await stop(app.id);
+      await stop(app.id, wsScope);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     }

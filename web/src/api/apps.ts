@@ -127,41 +127,58 @@ async function parse<T>(res: Response): Promise<T> {
   return body.data;
 }
 
-export async function fetchApps(): Promise<AppsSnapshot> {
-  // The panel polls this endpoint; never let a browser cache serve a stale
-  // install state after the server has moved on.
+export async function fetchApps(workspaceId?: string): Promise<AppsSnapshot> {
   return parse<AppsSnapshot>(
-    await apiFetch("/api/workspace/apps", { cache: "no-store" }),
+    await apiFetch(
+      "/api/workspace/apps",
+      { cache: "no-store" },
+      workspaceId ? { workspaceId } : undefined,
+    ),
   );
 }
 
-async function postApp(id: string, action: string, init?: RequestInit): Promise<void> {
+async function postApp(
+  id: string,
+  action: string,
+  init?: RequestInit,
+  workspaceId?: string,
+): Promise<void> {
   const res = await apiFetch(
     `/api/workspace/apps/${encodeURIComponent(id)}/${action}`,
     { method: "POST", ...init },
+    workspaceId ? { workspaceId } : undefined,
   );
   await parse<unknown>(res);
 }
 
-export async function installApp(id: string): Promise<void> {
-  await postApp(id, "install");
+export async function installApp(id: string, workspaceId?: string): Promise<void> {
+  await postApp(id, "install", undefined, workspaceId);
 }
 
-export async function startApp(id: string): Promise<void> {
-  await postApp(id, "start");
+export async function startApp(id: string, workspaceId?: string): Promise<void> {
+  await postApp(id, "start", undefined, workspaceId);
 }
 
-export async function stopApp(id: string): Promise<void> {
-  await postApp(id, "stop");
+export async function stopApp(id: string, workspaceId?: string): Promise<void> {
+  await postApp(id, "stop", undefined, workspaceId);
 }
 
-export async function uninstallApp(id: string): Promise<void> {
-  await postApp(id, "uninstall");
+export async function uninstallApp(id: string, workspaceId?: string): Promise<void> {
+  await postApp(id, "uninstall", undefined, workspaceId);
 }
 
-export async function trustApp(id: string, definitionHash: string): Promise<void> {
-  await postApp(id, "trust", {
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ definition_hash: definitionHash }),
-  });
+export async function trustApp(
+  id: string,
+  definitionHash: string,
+  workspaceId?: string,
+): Promise<void> {
+  await postApp(
+    id,
+    "trust",
+    {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ definition_hash: definitionHash }),
+    },
+    workspaceId,
+  );
 }

@@ -82,8 +82,6 @@ export class AgentWsClient {
   private activeProbeIds = new Set<string>();
   private nextProbeId = 0;
   private lineBuffer = "";
-  /** Workspace routed by `?workspace_id=`; unset = server default. */
-  private workspaceId?: string;
 
   /** In-flight JSON-RPC 2.0 promises keyed by request id. */
   private pendingRpc = new Map<
@@ -269,7 +267,11 @@ export class AgentWsClient {
     this.setConnectionState("disconnected");
   }
 
-  send(method: string, params?: Record<string, unknown>): void {
+  send(
+    method: string,
+    params?: Record<string, unknown>,
+    workspaceId?: string,
+  ): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.options.onError?.("WebSocket not connected");
       return;
@@ -279,6 +281,7 @@ export class AgentWsClient {
       jsonrpc: "2.0",
       id,
       method,
+      ...(workspaceId ? { workspace_id: workspaceId } : {}),
       params: params ?? {},
     });
     // Explicit error surface: a throw here (socket closing/closed mid-send)
@@ -307,6 +310,7 @@ export class AgentWsClient {
   sendJsonRpc<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
+    workspaceId?: string,
   ): Promise<T> {
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -334,6 +338,7 @@ export class AgentWsClient {
         jsonrpc: "2.0",
         id,
         method,
+        ...(workspaceId ? { workspace_id: workspaceId } : {}),
         params: params ?? {},
       });
       this.ws.send(payload);
@@ -344,32 +349,10 @@ export class AgentWsClient {
     return this.ws?.readyState === WebSocket.OPEN;
   }
 
-  /** Route the socket at one workspace (`?workspace_id=`). */
-  setWorkspaceId(id?: string): void {
-    this.workspaceId = id && id.length > 0 ? id : undefined;
-  }
-
-  /**
-   * Reconnect on another workspace. A deliberate switch, not a failure: the
-   * handshake state is reset so a fresh hello is expected and no stale error
-   * toast or backoff carries over.
-   */
-  reconnectForWorkspace(id?: string): void {
-    this.setWorkspaceId(id);
-    this.reconnectAttempt = 0;
-    this.hadHello = false;
-    this.connect();
-  }
-
   private buildConnectUrl(): string {
     let url = this.url;
-    if (this.workspaceId) {
-      url = appendQueryParam(url, "workspace_id", this.workspaceId);
-    }
     const token = this.options.authToken;
     if (token) {
-      // url already contains any caller-supplied query params (e.g. session);
-      // append the token param preserving existing query string.
       url = appendQueryParam(url, "token", token);
     }
     return url;

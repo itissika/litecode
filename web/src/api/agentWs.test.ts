@@ -72,6 +72,24 @@ describe("AgentWsClient buildConnectUrl (G3)", () => {
     const url = new URL(wsUrl!);
     expect(url.searchParams.get("token")).toBe("tok-123");
     expect(url.searchParams.get("session")).toBe("s1");
+    expect(url.searchParams.get("workspace_id")).toBeNull();
+  });
+
+  it("stamps top-level workspace_id on multiplexed JSON-RPC envelopes", () => {
+    const client = new AgentWsClient({
+      url: "ws://127.0.0.1:7483/ws",
+      authToken: "tok-123",
+      onEnvelope: () => {},
+    });
+    const ws = openAndHello(client);
+    const sent: string[] = [];
+    ws.send = (payload: string) => {
+      sent.push(payload);
+    };
+    void client.sendJsonRpc("bot/list", {}, "ws_b").catch(() => {});
+    const parsed = JSON.parse(sent[0]!);
+    expect(parsed.method).toBe("bot/list");
+    expect(parsed.workspace_id).toBe("ws_b");
   });
 });
 

@@ -1,8 +1,9 @@
 import { create } from "zustand";
 
 import type { BotBody, BotChanged, BotInfo } from "../api/types";
-import { attachSiblingStores, useConnectionStore } from "./connectionStore";
+import { useConnectionStore } from "./connectionStore";
 import { useToastStore } from "./toastStore";
+import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
 
 export interface BotUpdateInput {
   name?: string;
@@ -15,51 +16,34 @@ export interface BotUpdateInput {
   sort_order?: number;
 }
 
-/** One workspace's bot directory. The top-level fields mirror the active one. */
 export interface BotBucket {
   bots: BotInfo[];
   loading: boolean;
   error: string | null;
 }
 
-const EMPTY_BUCKET: BotBucket = { bots: [], loading: false, error: null };
+export const EMPTY_BOT_BUCKET: BotBucket = Object.freeze({
+  bots: [],
+  loading: false,
+  error: null,
+}) as BotBucket;
 
-/** Workspace whose directory the top-level fields hold (module scope). */
-let activeWorkspaceId: string | null = null;
-
-function bucketKey(wsId?: string | null): string | null {
-  return wsId && wsId.length > 0 ? wsId : null;
-}
-
-function scopeKey(wsId?: string | null): string | null {
-  return bucketKey(wsId) ?? activeWorkspaceId;
-}
-
-/** Invalidates in-flight directory reads per workspace. */
 const generations = new Map<string, number>();
 
-function generationOf(key: string | null): number {
-  return generations.get(key ?? "") ?? 0;
+function generationOf(key: string): number {
+  return generations.get(key) ?? 0;
 }
 
-function bumpGeneration(key: string | null): void {
-  generations.set(key ?? "", generationOf(key) + 1);
+function bumpGeneration(key: string): void {
+  generations.set(key, generationOf(key) + 1);
 }
 
-/** Test hook: module guards are not part of the store. */
 export function resetBotStoreForTests(): void {
   generations.clear();
-  activeWorkspaceId = null;
 }
 
 interface BotState {
-  bots: BotInfo[];
-  botsLoading: boolean;
-  botsError: string | null;
-  /** Per-workspace directories: WS A's bots never render under WS B. */
   byWorkspace: Record<string, BotBucket>;
-  /** Active workspace moved: expose its bucket through the top-level fields. */
-  syncActiveWorkspace: (wsId: string | null) => void;
   listBots: (wsId?: string) => void;
   createBot: (
     name: string,
@@ -72,12 +56,13 @@ interface BotState {
     update: BotUpdateInput,
     wsId?: string,
   ) => Promise<BotInfo | null>;
-  deleteBot: (id: string) => Promise<boolean>;
-  moveBot: (id: string, folderId: string | null) => Promise<boolean>;
-  moveBotUnder: (id: string, parentBotId: string) => Promise<boolean>;
-  unparentBot: (id: string) => Promise<boolean>;
-  openBot: (id: string) => Promise<string | null>;
+  deleteBot: (id: string, wsId?: string) => Promise<boolean>;
+  moveBot: (id: string, folderId: string | null, wsId?: string) => Promise<boolean>;
+  moveBotUnder: (id: string, parentBotId: string, wsId?: string) => Promise<boolean>;
+  unparentBot: (id: string, wsId?: string) => Promise<boolean>;
+  openBot: (id: string, wsId?: string) => Promise<string | null>;
   applyBotEvent: (event: BotChanged, wsId?: string) => void;
+  clearWorkspace: (wsId: string) => void;
 }
 
 function sortBots(bots: BotInfo[]): BotInfo[] {
@@ -97,59 +82,48 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function sendBotRpc<T>(
+  method: string,
+  params: Record<string, unknown>,
+  wsId?: string,
+): Promise<T> {
+  const conn = useConnectionStore.getState();
+  const wireWs = wireWorkspaceId(wsId);
+  return wireWs
+    ? conn.sendRpc<T>(method, params, wireWs)
+    : conn.sendRpc<T>(method, params);
+}
+
+export function getBotBucket(
+  state: Pick<BotState, "byWorkspace">,
+  wsId?: string | null,
+): BotBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_BOT_BUCKET);
+}
+
 export const useBotStore = create<BotState>((set, get) => {
-  function readScope(key: string | null): BotBucket {
-    if (!key) {
-      const { bots, botsLoading, botsError } = get();
-      return { bots, loading: botsLoading, error: botsError };
-    }
-    return get().byWorkspace[key] ?? EMPTY_BUCKET;
+  function readScope(key: string): BotBucket {
+    return get().byWorkspace[key] ?? EMPTY_BOT_BUCKET;
   }
 
-  function writeScope(key: string | null, next: Partial<BotBucket>): BotBucket {
+  function writeScope(key: string, next: Partial<BotBucket>): BotBucket {
     const bucket = { ...readScope(key), ...next };
-    const topLevel = { bots: bucket.bots, botsLoading: bucket.loading, botsError: bucket.error };
-    if (!key) {
-      set(topLevel);
-      return bucket;
-    }
-    const mirror = key === activeWorkspaceId;
     set((state) => ({
       byWorkspace: { ...state.byWorkspace, [key]: bucket },
-      ...(mirror ? topLevel : {}),
     }));
     return bucket;
   }
 
   return {
-    bots: [],
-    botsLoading: false,
-    botsError: null,
     byWorkspace: {},
 
-    syncActiveWorkspace: (wsId) => {
-      activeWorkspaceId = bucketKey(wsId);
-      const bucket = activeWorkspaceId
-        ? (get().byWorkspace[activeWorkspaceId] ?? EMPTY_BUCKET)
-        : EMPTY_BUCKET;
-      set({
-        bots: bucket.bots,
-        botsLoading: bucket.loading,
-        botsError: bucket.error,
-      });
-    },
-
     listBots: (wsId) => {
-      // The session list and every open chat composer can ask for the directory.
-      // One in-flight read is enough; the next mount re-checks after it settles.
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       if (readScope(key).loading) return;
       const generation = generationOf(key) + 1;
-      generations.set(key ?? "", generation);
+      generations.set(key, generation);
       writeScope(key, { loading: true });
-      useConnectionStore
-        .getState()
-        .sendRpc<{ bots?: BotInfo[] }>("bot/list")
+      sendBotRpc<{ bots?: BotInfo[] }>("bot/list", {}, wsId)
         .then((result) => {
           if (generation !== generationOf(key)) return;
           writeScope(key, {
@@ -165,15 +139,13 @@ export const useBotStore = create<BotState>((set, get) => {
     },
 
     createBot: async (name, description, body, wsId) => {
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       try {
-        const result = await useConnectionStore
-          .getState()
-          .sendRpc<{ bot: BotInfo }>("bot/create", {
-            name,
-            description,
-            body,
-          });
+        const result = await sendBotRpc<{ bot: BotInfo }>(
+          "bot/create",
+          { name, description, body },
+          wsId,
+        );
         bumpGeneration(key);
         writeScope(key, {
           bots: upsert(readScope(key).bots, result.bot),
@@ -188,11 +160,13 @@ export const useBotStore = create<BotState>((set, get) => {
     },
 
     updateBot: async (id, update, wsId) => {
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       try {
-        const result = await useConnectionStore
-          .getState()
-          .sendRpc<{ bot: BotInfo }>("bot/update", { id, ...update });
+        const result = await sendBotRpc<{ bot: BotInfo }>(
+          "bot/update",
+          { id, ...update },
+          wsId,
+        );
         bumpGeneration(key);
         writeScope(key, {
           bots: upsert(readScope(key).bots, result.bot),
@@ -206,12 +180,10 @@ export const useBotStore = create<BotState>((set, get) => {
       }
     },
 
-    deleteBot: async (id) => {
-      const key = scopeKey();
+    deleteBot: async (id, wsId) => {
+      const key = bucketId(wsId);
       try {
-        await useConnectionStore
-          .getState()
-          .sendRpc<{ bot: BotInfo }>("bot/delete", { id });
+        await sendBotRpc<{ bot: BotInfo }>("bot/delete", { id }, wsId);
         bumpGeneration(key);
         writeScope(key, {
           bots: readScope(key).bots.filter((bot) => bot.id !== id),
@@ -225,33 +197,41 @@ export const useBotStore = create<BotState>((set, get) => {
       }
     },
 
-    moveBot: async (id, folderId) => {
-      const bot = get().bots.find((item) => item.id === id);
+    moveBot: async (id, folderId, wsId) => {
+      const key = bucketId(wsId);
+      const bot = readScope(key).bots.find((item) => item.id === id);
       if (!bot) return false;
       const updated = await get().updateBot(
         id,
         folderId ? { folder_id: folderId } : { clear_folder: true },
+        wsId,
       );
       return updated !== null;
     },
 
-    moveBotUnder: async (id, parentBotId) => {
+    moveBotUnder: async (id, parentBotId, wsId) => {
       if (id === parentBotId) return false;
-      const updated = await get().updateBot(id, { parent_bot_id: parentBotId });
+      const updated = await get().updateBot(
+        id,
+        { parent_bot_id: parentBotId },
+        wsId,
+      );
       return updated !== null;
     },
 
-    unparentBot: async (id) => {
-      const updated = await get().updateBot(id, { clear_parent: true });
+    unparentBot: async (id, wsId) => {
+      const updated = await get().updateBot(id, { clear_parent: true }, wsId);
       return updated !== null;
     },
 
-    openBot: async (id) => {
-      const key = scopeKey();
+    openBot: async (id, wsId) => {
+      const key = bucketId(wsId);
       try {
-        const result = await useConnectionStore
-          .getState()
-          .sendRpc<{ session_id: string; bot: BotInfo }>("bot/open", { id });
+        const result = await sendBotRpc<{ session_id: string; bot: BotInfo }>(
+          "bot/open",
+          { id },
+          wsId,
+        );
         bumpGeneration(key);
         writeScope(key, {
           bots: upsert(readScope(key).bots, result.bot),
@@ -265,7 +245,7 @@ export const useBotStore = create<BotState>((set, get) => {
     },
 
     applyBotEvent: (event, wsId) => {
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       if (event.event === "deleted") {
         if (!event.bot_id) return;
         writeScope(key, {
@@ -276,7 +256,16 @@ export const useBotStore = create<BotState>((set, get) => {
       if (!event.bot) return;
       writeScope(key, { bots: upsert(readScope(key).bots, event.bot) });
     },
+
+    clearWorkspace: (wsId) => {
+      if (!wsId) return;
+      generations.delete(wsId);
+      set((state) => {
+        if (!(wsId in state.byWorkspace)) return state;
+        const next = { ...state.byWorkspace };
+        delete next[wsId];
+        return { byWorkspace: next };
+      });
+    },
   };
 });
-
-attachSiblingStores({ bot: useBotStore });

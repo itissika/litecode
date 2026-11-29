@@ -22,6 +22,8 @@ export interface OpenPanelRequest {
   params?: Record<string, unknown>;
   /** Hint from a header action. Adopted only when that group is a usable main document group. */
   preferredGroupId?: string;
+  /** Dock that owns this panel. Filled in when an open is deferred. */
+  workspaceId?: string;
 }
 
 interface PanelApiLike {
@@ -83,6 +85,16 @@ onLayoutRestoreSettled(flushPendingOpens);
 
 function panelApi(panel: PanelLike): PanelApiLike {
   return panel.api as PanelApiLike;
+}
+
+/** The window a tab belongs to: the api it came from, else the active dock. */
+function dockScope(
+  workspaceId?: string | null,
+  api?: DockviewApi | null,
+): DockviewApi | null {
+  if (api) return api;
+  const target = workspaceId ?? activeDockviewWorkspace();
+  return target ? dockviewOf(target) : dockview();
 }
 
 function onAnchor(panel: PanelLike): boolean {
@@ -214,10 +226,20 @@ export function openPanel(
   api?: DockviewApi | null,
   workspaceId?: string,
 ): void {
-  const live = api ?? (workspaceId ? dockviewOf(workspaceId) : dockview());
-  if (!live) {
-    // Cold workspace: its dock binds on a later commit, so keep the request.
-    if (workspaceId) queueOpen(workspaceId, request);
+  // Resolve the owning workspace once: lookup, gate and queue must agree.
+  const targetWorkspaceId =
+    workspaceId ??
+    request.workspaceId ??
+    workspaceIdOfApi(api) ??
+    activeDockviewWorkspace();
+  const live =
+    api ?? (targetWorkspaceId ? dockviewOf(targetWorkspaceId) : dockview());
+  // A cold workspace binds its dock on a later commit, and a restore wipes
+  // panels added mid-fromJSON: keep the request instead of dropping it.
+  if (!live || isLayoutRestoring(targetWorkspaceId)) {
+    if (targetWorkspaceId) {
+      queueOpen(targetWorkspaceId, { ...request, workspaceId: targetWorkspaceId });
+    }
     return;
   }
   const spec = kindForComponent(request.component);
@@ -244,16 +266,6 @@ export function openPanel(
     existing.api.setActive();
     return;
   }
-  // Edges recover via addPanel directly; business opens go through here and
-  // must not race fromJSON (a panel added mid-restore is wiped). The gate is
-  // per workspace: a sibling restoring never blocks this open.
-  const targetWorkspaceId =
-    workspaceId ?? workspaceIdOfApi(live) ?? activeDockviewWorkspace();
-  if (isLayoutRestoring(targetWorkspaceId)) {
-    // A restore wipes panels added mid-fromJSON: defer instead of dropping.
-    if (workspaceId) queueOpen(workspaceId, request);
-    return;
-  }
   const place = placementFor(
     request.component,
     live,
@@ -273,21 +285,25 @@ export function openPanel(
 }
 
 /** Focus a panel that already exists. Returns false when it does not. */
-export function revealPanel(panelId: string): boolean {
-  const live = dockview();
+export function revealPanel(panelId: string, workspaceId?: string): boolean {
+  const live = dockScope(workspaceId);
   const existing = live?.getPanel(panelId);
   if (!existing || !live) return false;
-  openPanel({
-    id: panelId,
-    component: existing.api.component ?? "editor",
-    title: existing.api.title ?? panelId,
-    tabComponent: existing.api.tabComponent,
-  });
+  openPanel(
+    {
+      id: panelId,
+      component: existing.api.component ?? "editor",
+      title: existing.api.title ?? panelId,
+      tabComponent: existing.api.tabComponent,
+    },
+    live,
+    workspaceId,
+  );
   return true;
 }
 
-export function closePanel(panelId: string): void {
-  dockview()?.getPanel(panelId)?.api.close();
+export function closePanel(panelId: string, workspaceId?: string): void {
+  dockScope(workspaceId)?.getPanel(panelId)?.api.close();
 }
 
 interface PopoutSource {
@@ -307,8 +323,9 @@ function sourceOf(panel: PanelLike): PopoutSource {
 export function popoutPanel(
   panelId: string,
   at?: { screenX: number; screenY: number },
+  api?: DockviewApi | null,
 ): void {
-  const live = dockview();
+  const live = dockScope(undefined, api);
   const panel = live?.getPanel(panelId);
   if (!live || !panel) return;
   const spec = kindForComponent(panel.api.component);
@@ -330,8 +347,8 @@ export function popoutPanel(
 }
 
 /** Bring a panel back to the main-center group its kind belongs in. */
-export function movePanelToMain(panelId: string): void {
-  const live = dockview();
+export function movePanelToMain(panelId: string, api?: DockviewApi | null): void {
+  const live = dockScope(undefined, api);
   const panel = live?.getPanel(panelId);
   if (!live || !panel) return;
   const place = placementFor(panel.api.component ?? "editor", live);
@@ -371,8 +388,12 @@ export function routePopoutReturnDrop(event: ReturnDropEvent, api?: DockviewApi 
  * Move a panel into a popout window.
  * `dockId` is the id in that window's `/popout.html?dock=` URL.
  */
-export function joinPopoutWindow(panelId: string, dockId: string): void {
-  const live = dockview();
+export function joinPopoutWindow(
+  panelId: string,
+  dockId: string,
+  api?: DockviewApi | null,
+): void {
+  const live = dockScope(undefined, api);
   const panel = live?.getPanel(panelId);
   if (!live || !panel || !dockIdFromPopoutUrl(popoutPageUrl(dockId))) return;
   const group = getWindows().find((entry) => entry.dockId === dockId)?.group;

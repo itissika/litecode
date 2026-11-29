@@ -20,7 +20,11 @@ import type {
   KnowledgeNode,
   KnowledgeUnknownFile,
 } from "../../lib/knowledge/types";
-import { useKnowledgeStore } from "../../stores/knowledgeStore";
+import {
+  getKnowledgeBucket,
+  useKnowledgeStore,
+} from "../../stores/knowledgeStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { getFileIcon, FolderIcon } from "../../utils/fileIcon";
 import { KnowledgeAttentionIcon } from "./KnowledgeAttentionIcon";
 
@@ -80,11 +84,16 @@ function KnowledgeCard({
   onDragHover: (folderId: string | null) => void;
   onDrop: (event: React.DragEvent, folderId: string | null) => void;
 }) {
-  const focused = useKnowledgeStore((s) => s.focusedId === node.id);
-  const flashId = useKnowledgeStore((s) => s.flashId);
+  const wsScope = useDockWorkspaceId() || undefined;
+  const focused = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).focusedId === node.id,
+  );
+  const flashId = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).flashId,
+  );
   const flashing = flashId === node.id && sideFlashPulse > 0;
   const issues = useKnowledgeStore(
-    (s) => s.issuesByNode.get(node.id) ?? NO_ISSUES,
+    (s) => getKnowledgeBucket(s, wsScope).issuesByNode.get(node.id) ?? NO_ISSUES,
   );
   const titleTone = knowledgeTitleTone(issues, node.status);
   const warnings = knowledgeAttentionWarnings(issues);
@@ -302,10 +311,17 @@ function KnowledgeFolderBranch({
   onDragHover: (folderId: string | null) => void;
   onDrop: (event: React.DragEvent, folderId: string | null) => void;
 }) {
-  const folders = useKnowledgeStore((s) => s.folders);
-  const nodes = useKnowledgeStore((s) => s.nodes);
-  const unknown = useKnowledgeStore((s) => s.unknown);
-  const expandedFolders = useKnowledgeStore((s) => s.expandedFolders);
+  const wsScope = useDockWorkspaceId() || undefined;
+  const folders = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).folders,
+  );
+  const nodes = useKnowledgeStore((s) => getKnowledgeBucket(s, wsScope).nodes);
+  const unknown = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).unknown,
+  );
+  const expandedFolders = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).expandedFolders,
+  );
   const toggleFolder = useKnowledgeStore((s) => s.toggleFolder);
   const known = useMemo(
     () => new Set(folders.map((folder) => folder.id)),
@@ -416,16 +432,25 @@ function KnowledgeFolderBranch({
 }
 
 export function KnowledgeBrowser() {
+  const wsScope = useDockWorkspaceId() || undefined;
   const { confirm, dialog } = useConfirmDialog();
   const load = useKnowledgeStore((s) => s.load);
-  const loading = useKnowledgeStore((s) => s.loading);
-  const error = useKnowledgeStore((s) => s.error);
-  const nodeCount = useKnowledgeStore((s) => s.nodes.length);
-  const flashId = useKnowledgeStore((s) => s.flashId);
-  const flashNonce = useKnowledgeStore((s) => s.flashNonce);
+  const loading = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).loading,
+  );
+  const error = useKnowledgeStore((s) => getKnowledgeBucket(s, wsScope).error);
+  const nodeCount = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).nodes.length,
+  );
+  const flashId = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).flashId,
+  );
+  const flashNonce = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).flashNonce,
+  );
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(wsScope);
+  }, [load, wsScope]);
   useEffect(() => {
     const clear = () => setDropId(null);
     window.addEventListener("dragend", clear);
@@ -439,12 +464,16 @@ export function KnowledgeBrowser() {
   >(null);
   const [dropId, setDropId] = useState<string | null>(null);
   const toggleFolder = useKnowledgeStore((s) => s.toggleFolder);
-  const expandedFolders = useKnowledgeStore((s) => s.expandedFolders);
+  const expandedFolders = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).expandedFolders,
+  );
   const deleteNode = useKnowledgeStore((s) => s.deleteNode);
   const deleteFolder = useKnowledgeStore((s) => s.deleteFolder);
   const moveNode = useKnowledgeStore((s) => s.moveNode);
   const moveFolder = useKnowledgeStore((s) => s.moveFolder);
-  const visibility = useKnowledgeStore((s) => s.visibility);
+  const visibility = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).visibility,
+  );
   const setVisibility = useKnowledgeStore((s) => s.setVisibility);
 
   function startCreate(kind: CreateDraft["kind"], parentId: string | null) {

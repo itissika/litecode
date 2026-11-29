@@ -12,7 +12,8 @@ import {
 } from "./lib/browserPanel";
 import { useConnectionStore } from "./stores/connectionStore";
 import { openKnownSessionPanel } from "./lib/sessionPanelNav";
-import { useSessionStore } from "./stores/sessionStore";
+import { getSessionBucket, useSessionStore } from "./stores/sessionStore";
+import { routeToWorkspace } from "./components/WorkspaceList";
 
 export default function App() {
   const init = useConnectionStore((s) => s.init);
@@ -28,12 +29,26 @@ export default function App() {
     };
   }, [init, destroy]);
 
-  // Notification click: bring the matching session forward. Unknown ids fail
-  // closed to the read-only panel inside openKnownSessionPanel.
   useEffect(() => {
     const unsubscribe = window.litecode?.onTurnNotificationClick?.(({ sessionId }) => {
       if (!sessionId) return;
-      openKnownSessionPanel(sessionId, useSessionStore.getState().sessions);
+      const state = useSessionStore.getState();
+      let ownerWs: string | undefined;
+      let ownerRows = getSessionBucket(state).sessions;
+      for (const [wsId, bucket] of Object.entries(state.byWorkspace)) {
+        if (bucket.sessions.some((row) => row.id === sessionId)) {
+          ownerWs = wsId;
+          ownerRows = bucket.sessions;
+          break;
+        }
+      }
+      if (ownerWs) {
+        void routeToWorkspace(ownerWs).then((ok) => {
+          if (ok) openKnownSessionPanel(sessionId, ownerRows, undefined, ownerWs);
+        });
+        return;
+      }
+      openKnownSessionPanel(sessionId, ownerRows);
     });
     return () => unsubscribe?.();
   }, []);

@@ -10,7 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import type { BotBody, BotInfo } from "../api/types";
+import type { BotBody, BotInfo, SessionInfo } from "../api/types";
 import {
   applyToolEnabled,
   getAgent,
@@ -23,7 +23,7 @@ import {
   type AvailableTool,
   type McpServerItem,
 } from "../api/settings";
-import { useSessionStore } from "../stores/sessionStore";
+import { getSessionBucket, useSessionStore } from "../stores/sessionStore";
 import { useBotStore } from "../stores/botStore";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useToastStore } from "../stores/toastStore";
@@ -155,7 +155,7 @@ function bodyFromDraft(
   };
 }
 
-function isBusy(bot: BotInfo, sessions: ReturnType<typeof useSessionStore.getState>["sessions"]) {
+function isBusy(bot: BotInfo, sessions: SessionInfo[]) {
   const session = sessions.find((item) => item.id === bot.session_id);
   return Boolean(
     session?.running ||
@@ -171,7 +171,7 @@ export function BotDialog({ mode, onClose, onCreated }: BotDialogProps) {
   const descriptionId = useId();
   const { anchorRef, target } = usePortalTarget<HTMLSpanElement>();
   const panelRef = useRef<HTMLDivElement>(null);
-  const sessions = useSessionStore((s) => s.sessions);
+  const sessions = useSessionStore((s) => getSessionBucket(s).sessions);
   const createBot = useBotStore((s) => s.createBot);
   const updateBot = useBotStore((s) => s.updateBot);
   const editing = mode.kind === "edit" ? mode.bot : null;

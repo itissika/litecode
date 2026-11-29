@@ -2,7 +2,10 @@ import { useEffect } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 
 import { SubagentReadOnlyContent } from "../../components/SubagentReadOnlyContent";
-import { PanelVisibilityProvider } from "../../lib/panelVisibility";
+import {
+  PanelVisibilityProvider,
+  useDockWorkspaceId,
+} from "../../lib/panelVisibility";
 import { openSessionPanel } from "../../lib/sessionPanelNav";
 import { usePanelVisible } from "../hooks/usePanelVisible";
 import { useSessionPanelBootstrap } from "./useSessionPanelBootstrap";
@@ -16,23 +19,19 @@ import { useSessionPanelBootstrap } from "./useSessionPanelBootstrap";
  */
 export function SubagentReadOnlyPanel(props: IDockviewPanelProps) {
   const sessionId = (props.params as { sessionId?: string }).sessionId ?? "";
+  const panelWsId = useDockWorkspaceId();
   const { isActive, session, title } = useSessionPanelBootstrap(
     props.api,
     sessionId,
   );
-  // Same gate as AgentPanel: a hidden child transcript must not animate.
   const panelVisible = usePanelVisible(props.api);
-  // If the id was opened before the session list classified it and the list
-  // later proves it is a ROOT, do not silently trap it in a read-only panel.
-  // We stay fail-closed (read-only) and offer an explicit escape hatch instead
-  // of auto-migrating, so a writable panel never co-exists with this one:
-  // close THIS panel first, then (once it has fully unmounted) open the
-  // writable one — otherwise the non-refcounted `ensureSubscribe` could be
-  // armed by the new panel and immediately torn down by this panel's unmount.
   const knownRoot = session !== undefined && !session.parent_session_id;
   const openWritable = () => {
     props.api.close();
-    window.setTimeout(() => openSessionPanel(sessionId), 0);
+    window.setTimeout(
+      () => openSessionPanel(sessionId, undefined, panelWsId || undefined),
+      0,
+    );
   };
   useEffect(() => {
     props.api.setTitle(title || sessionId.slice(0, 8));

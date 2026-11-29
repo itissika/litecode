@@ -11,9 +11,15 @@ import {
   type Citation,
   type CitationChipModel,
 } from "../lib/knowledge/refDisplay";
-import { externalPreviewId, useEditorStore } from "../stores/editorStore";
+import {
+  externalPreviewId,
+  getEditorBucket,
+  useEditorStore,
+} from "../stores/editorStore";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 import {
   ensureKnowledgeLoaded,
+  getKnowledgeBucket,
   knowledgeRefState,
   lookupKnowledgeNodeByPath,
   useKnowledgeStore,
@@ -73,27 +79,36 @@ export function CitationChip({
   onRemove?: () => void;
   nodrag?: boolean;
 }) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
   const barePath = isBarePathCitation(citation);
   const maybeKnowledge = barePath && looksLikeKnowledgePath(citation.path);
 
   useEffect(() => {
-    if (maybeKnowledge) ensureKnowledgeLoaded();
-  }, [maybeKnowledge]);
+    if (maybeKnowledge) ensureKnowledgeLoaded(wsScope);
+  }, [maybeKnowledge, wsScope]);
 
   const source = useKnowledgeStore((state) =>
-    sourceId ? state.byId.get(sourceId) : undefined,
+    sourceId ? getKnowledgeBucket(state, wsScope).byId.get(sourceId) : undefined,
   );
   const target = useKnowledgeStore((state) =>
-    barePath ? lookupKnowledgeNodeByPath(state, citation.path) : undefined,
+    barePath
+      ? lookupKnowledgeNodeByPath(getKnowledgeBucket(state, wsScope), citation.path)
+      : undefined,
   );
-  // Backend verdict for this citation, aligned by `ref_key` (KR-KEY-1).
   const refKey = useMemo(() => citationRefKey(citation), [citation]);
-  const ref = useKnowledgeStore((state) => knowledgeRefState(state, sourceId, refKey));
-  const ready = useKnowledgeStore((state) => state.ready);
+  const ref = useKnowledgeStore((state) =>
+    knowledgeRefState(getKnowledgeBucket(state, wsScope), sourceId, refKey),
+  );
+  const ready = useKnowledgeStore(
+    (state) => getKnowledgeBucket(state, wsScope).ready,
+  );
   const externalOpen = useEditorStore((state) => {
     if (target) return false;
     const id = externalPreviewId(citation.path);
-    return state.tabs.some((tab) => tab.external && tab.path === id);
+    return getEditorBucket(state, wsScope).tabs.some(
+      (tab) => tab.external && tab.path === id,
+    );
   });
   const model = useMemo(
     () =>

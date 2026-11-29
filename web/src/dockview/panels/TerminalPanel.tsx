@@ -61,8 +61,8 @@ export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
     const ptyId = sessions.getPtyId(wsId, tabKey);
     sessions.clearPty(wsId, tabKey);
     if (ptyId) {
-      discardTerminal(ptyId);
-      void terminalClose(ptyId).catch(() => {});
+      discardTerminal(ptyId, wsId);
+      void terminalClose(ptyId, wsId).catch(() => {});
     }
     close(tabKey);
   };

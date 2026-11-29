@@ -199,7 +199,7 @@ export interface WireServerHello {
   models?: ModelInfo[];
   /** OS of the machine that holds the workspace files (`windows`, `linux`, `macos`). */
   host_os?: string;
-  /** Mounted workspace roster; absent on single-workspace servers. */
+  /** Daemon workspace registry roster. */
   workspaces?: WorkspaceListEntry[];
 }
 

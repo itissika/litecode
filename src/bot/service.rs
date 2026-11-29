@@ -35,6 +35,19 @@ fn bot_owner(record: &BotRecord) -> SessionBotOwner {
     }
 }
 
+/// Read-only bot owner index for unmounted workspaces (never writes).
+pub fn read_bot_owners_readonly(path: &Path) -> HashMap<String, SessionBotOwner> {
+    let Ok(loaded) = load_registry(path) else {
+        return HashMap::new();
+    };
+    loaded
+        .bots
+        .iter()
+        .filter(|record| !record.session_id.is_empty())
+        .map(|record| (record.session_id.clone(), bot_owner(record)))
+        .collect()
+}
+
 /// D5/D2: the one normalization applied to every bot body that reaches disk —
 /// boot load, create, and update.
 ///

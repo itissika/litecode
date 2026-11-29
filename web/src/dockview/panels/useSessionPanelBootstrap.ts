@@ -7,27 +7,29 @@ import {
   sessionDisplayTitle,
   useSessionBotIdentity,
 } from "../../lib/botIdentity";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { useConnectionStore } from "../../stores/connectionStore";
-import { useSessionStore } from "../../stores/sessionStore";
+import { findSessionById, useSessionStore } from "../../stores/sessionStore";
 import { useToastStore } from "../../stores/toastStore";
 import { useUnreadStore } from "../../stores/unreadStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore";
 
 /**
- * Connection lifecycle shared by the session dock panels (writable
- * `AgentPanel` and read-only `SubagentReadOnlyPanel`):
- * - tracks the dockview active state;
- * - (re)subscribes on every transition to "connected", including reconnects,
- *   so a dropped subscription self-heals;
- * - closes the panel with a toast when the session no longer exists (any
- *   other failure waits for the next "connected" transition);
- * - releases the subscription and local projection only on real unmount.
- * Returns the active flag plus the session's list entry and display name.
+ * Shared session dock panel lifecycle: tracks active state, subscribes on the
+ * owning workspace lane, closes only when that workspace confirms the session
+ * is gone, and releases the subscription on real unmount.
  */
 export function useSessionPanelBootstrap(
   api: DockviewPanelApi,
   sessionId: string,
 ): { isActive: boolean; session: SessionInfo | undefined; title: string } {
+  const panelWsId = useDockWorkspaceId();
   const connState = useConnectionStore((s) => s.state);
+  const wsMounted = useWorkspaceStore((s) => {
+    if (!panelWsId) return true;
+    const row = s.workspaces.find((w) => w.workspace_id === panelWsId);
+    return row ? row.mounted : true;
+  });
   const [isActive, setIsActive] = useState(api.isActive);
 
   useEffect(() => {
@@ -35,19 +37,17 @@ export function useSessionPanelBootstrap(
     return () => d.dispose();
   }, [api]);
 
-  // Seeing the transcript is what reads the session: the sidebar dot clears
-  // only when this panel is focused, not merely rendered behind another tab.
   useEffect(() => {
     if (!isActive || !sessionId) return;
     useUnreadStore.getState().consume(sessionId);
   }, [isActive, sessionId]);
 
   useEffect(() => {
-    if (!sessionId || connState !== "connected") return;
+    if (!sessionId || connState !== "connected" || !wsMounted) return;
     let disposed = false;
     useConnectionStore
       .getState()
-      .ensureSubscribe(sessionId)
+      .ensureSubscribe(sessionId, panelWsId || undefined)
       .catch((error: unknown) => {
         if (disposed) return;
         const message =
@@ -62,17 +62,17 @@ export function useSessionPanelBootstrap(
     return () => {
       disposed = true;
     };
-  }, [api, sessionId, connState]);
+  }, [api, sessionId, connState, panelWsId, wsMounted]);
 
   useEffect(() => {
     if (!sessionId) return;
     return () => {
-      releaseSessionTab(sessionId);
+      releaseSessionTab(sessionId, panelWsId || undefined);
     };
-  }, [sessionId]);
+  }, [sessionId, panelWsId]);
 
   const session = useSessionStore((s) =>
-    s.sessions.find((x) => x.id === sessionId),
+    findSessionById(s, sessionId, panelWsId || undefined),
   );
   const bot = useSessionBotIdentity(sessionId);
   return { isActive, session, title: sessionDisplayTitle(session, bot) };

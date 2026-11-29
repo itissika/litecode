@@ -52,7 +52,7 @@ export function getAuthToken(): string | undefined {
 /** Ambient workspace for `/api/{workspace,apps,settings,media}/*` routing. */
 let activeWorkspaceId: string | undefined;
 
-/** Point HTTP requests at a workspace; `undefined` means "any / single mode". */
+/** Point HTTP requests at the active workspace; `undefined` when none is mounted yet. */
 export function setActiveWorkspaceId(id?: string): void {
   activeWorkspaceId = id && id.length > 0 ? id : undefined;
 }

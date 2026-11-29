@@ -11,11 +11,11 @@ import { revealInFileManager, type TreeEntry } from "../api/workspace";
 import { revealEdgePanel } from "../dockview/workbench/edges";
 import i18n from "../i18n";
 import { useConnectionStore } from "../stores/connectionStore";
-import { useEditorStore } from "../stores/editorStore";
-import { useExplorerStore } from "../stores/explorerStore";
+import { getEditorBucket, useEditorStore } from "../stores/editorStore";
+import { getExplorerBucket, useExplorerStore } from "../stores/explorerStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useTreeStore } from "../stores/treeStore";
-import { useGitStore, EMPTY_GIT_STATUS } from "../stores/gitStore";
+import { getGitBucket, useGitStore, EMPTY_GIT_STATUS } from "../stores/gitStore";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import {
   gitChangedDirs,
@@ -224,13 +224,15 @@ function TreeNode({
   );
   const toggleExpand = useTreeStore((s) => s.toggleExpand);
   const openFile = useEditorStore((s) => s.openFile);
-  const activePath = useEditorStore((s) => s.activePath);
-  const selected = useExplorerStore((s) => s.selected.has(entry.path));
-  const focusPath = useExplorerStore((s) => s.focusPath);
-  const clipboard = useExplorerStore((s) => s.clipboard);
-  const inline = useExplorerStore((s) => s.inline);
-  const dropTarget = useExplorerStore((s) => s.dropTarget);
-  const busy = useExplorerStore((s) => s.busy.has(entry.path));
+  const wsScope = workspaceId || undefined;
+  const activePath = useEditorStore((s) => getEditorBucket(s, wsScope).activePath);
+  const explorer = useExplorerStore((s) => getExplorerBucket(s, wsScope));
+  const selected = explorer.selected.has(entry.path);
+  const focusPath = explorer.focusPath;
+  const clipboard = explorer.clipboard;
+  const inline = explorer.inline;
+  const dropTarget = explorer.dropTarget;
+  const busy = explorer.busy.has(entry.path);
   const select = useExplorerStore((s) => s.select);
   const setMenu = useExplorerStore((s) => s.setMenu);
   const setDropTarget = useExplorerStore((s) => s.setDropTarget);
@@ -251,15 +253,16 @@ function TreeNode({
       additive: e.ctrlKey || e.metaKey,
       range: e.shiftKey,
       visible,
+      workspaceId: wsScope,
     });
     if (e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (isDir) {
-      void toggleExpand(entry.path, entry.kind, workspaceId || undefined);
-    } else void openFile(entry.path);
+      void toggleExpand(entry.path, entry.kind, wsScope);
+    } else void openFile(entry.path, wsScope);
   };
 
   const onDragStart = (e: React.DragEvent) => {
-    const sel = useExplorerStore.getState().selected;
+    const sel = getExplorerBucket(useExplorerStore.getState(), wsScope).selected;
     const paths = sel.has(entry.path) && sel.size > 0 ? [...sel] : [entry.path];
     e.dataTransfer.effectAllowed = "copyMove";
     e.dataTransfer.setData(LITECODE_PATHS_MIME, JSON.stringify(paths));
@@ -278,7 +281,7 @@ function TreeNode({
     } else {
       e.dataTransfer.dropEffect = "copy";
     }
-    setDropTarget(target);
+    setDropTarget(target, wsScope);
   };
 
   const highlight =
@@ -300,10 +303,10 @@ function TreeNode({
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (!useExplorerStore.getState().selected.has(entry.path)) {
-          select(entry.path);
+        if (!getExplorerBucket(useExplorerStore.getState(), wsScope).selected.has(entry.path)) {
+          select(entry.path, { workspaceId: wsScope });
         }
-        setMenu({ x: e.clientX, y: e.clientY, path: entry.path });
+        setMenu({ x: e.clientX, y: e.clientY, path: entry.path }, wsScope);
       }}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
@@ -316,7 +319,7 @@ function TreeNode({
           target,
           useTreeStore.getState().byWorkspace?.[workspaceId]?.children ?? {},
         );
-        useExplorerStore.getState().setDropTarget(null);
+        useExplorerStore.getState().setDropTarget(null, wsScope);
       }}
       onDragLeave={() => {
         if (
@@ -418,20 +421,22 @@ export function FileTree() {
   );
   const rootPath = workspaceId ? scopedRoot : project;
   const hostOs = useConnectionStore((s) => s.hostOs);
-  const menu = useExplorerStore((s) => s.menu);
-  const inline = useExplorerStore((s) => s.inline);
-  const clipboard = useExplorerStore((s) => s.clipboard);
-  const selected = useExplorerStore((s) => s.selected);
-  const focusPath = useExplorerStore((s) => s.focusPath);
+  const wsScope = workspaceId || undefined;
+  const explorer = useExplorerStore((s) => getExplorerBucket(s, wsScope));
+  const menu = explorer.menu;
+  const inline = explorer.inline;
+  const clipboard = explorer.clipboard;
+  const selected = explorer.selected;
+  const focusPath = explorer.focusPath;
   const setMenu = useExplorerStore((s) => s.setMenu);
   const setInline = useExplorerStore((s) => s.setInline);
   const setClipboard = useExplorerStore((s) => s.setClipboard);
   const setDropTarget = useExplorerStore((s) => s.setDropTarget);
-  const dropTarget = useExplorerStore((s) => s.dropTarget);
+  const dropTarget = explorer.dropTarget;
   const select = useExplorerStore((s) => s.select);
   const setFocus = useExplorerStore((s) => s.setFocus);
   const clearSelection = useExplorerStore((s) => s.clearSelection);
-  const activePath = useEditorStore((s) => s.activePath);
+  const activePath = useEditorStore((s) => getEditorBucket(s, wsScope).activePath);
   const { confirm, dialog } = useConfirmDialog();
   const confirmDelete = (message: string) =>
     confirm({
@@ -450,9 +455,7 @@ export function FileTree() {
   // expansion / refresh), never fighting the user's own browsing.
   const revealedRef = useRef<string | null>(null);
 
-  const gitStatus = useGitStore(
-    (s) => (workspaceId ? s.byWorkspace?.[workspaceId]?.status : s.status),
-  );
+  const gitStatus = useGitStore((s) => getGitBucket(s, wsScope).status);
   const gitLetters = useMemo(
     () => gitFileLetters(gitStatus ?? EMPTY_GIT_STATUS),
     [gitStatus],

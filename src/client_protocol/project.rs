@@ -304,7 +304,7 @@ mod workspace_envelope_tests {
         );
         let params = &hello["params"];
         for field in ["version", "project", "workspace_id", "settings_revision"] {
-            assert!(params.get(field).is_some(), "missing legacy field {field}");
+            assert!(params.get(field).is_some(), "missing handshake field {field}");
         }
         assert_eq!(params["settings_revision"], 9);
         let ids: Vec<&str> = params["workspaces"]

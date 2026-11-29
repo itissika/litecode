@@ -3389,6 +3389,7 @@ mod ask_loop_tests {
                 jsonrpc: "2.0".into(),
                 id: serde_json::json!(1),
                 method: methods::SESSION_SUBSCRIBE.into(),
+                workspace_id: None,
                 params: serde_json::json!({"session_id": session_id}),
             }))
             .unwrap();
@@ -3459,6 +3460,7 @@ mod ask_loop_tests {
             jsonrpc: "2.0".into(),
             id: serde_json::json!(91),
             method: method.into(),
+            workspace_id: None,
             params,
         };
         handle_jsonrpc(controller, &tx, &perm_tx, &rpc, &hub).await;

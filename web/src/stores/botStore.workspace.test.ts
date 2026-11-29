@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BotInfo } from "../api/types";
-import { resetBotStoreForTests, useBotStore } from "./botStore";
+import { getBotBucket, resetBotStoreForTests, useBotStore } from "./botStore";
 import { useConnectionStore } from "./connectionStore";
+import { useWorkspaceStore } from "./workspaceStore";
 
 function bot(id: string, patch: Partial<BotInfo> = {}): BotInfo {
   return {
@@ -20,19 +21,15 @@ function bot(id: string, patch: Partial<BotInfo> = {}): BotInfo {
 
 beforeEach(() => {
   resetBotStoreForTests();
-  useBotStore.setState({
-    bots: [],
-    botsLoading: false,
-    botsError: null,
-    byWorkspace: {},
-  });
-  useBotStore.getState().syncActiveWorkspace(null);
+  useBotStore.setState({ byWorkspace: {} });
+  useWorkspaceStore.setState({ activeWorkspaceId: null });
   useConnectionStore.setState({ state: "connected" } as never);
   vi.restoreAllMocks();
 });
 
 afterEach(() => {
   resetBotStoreForTests();
+  useWorkspaceStore.setState({ activeWorkspaceId: null });
 });
 
 describe("botStore workspace bucketing", () => {
@@ -40,7 +37,7 @@ describe("botStore workspace bucketing", () => {
     useConnectionStore.setState({
       sendRpc: vi.fn(async () => ({ bots: [bot("a")] })),
     } as never);
-    useBotStore.getState().syncActiveWorkspace("ws-a");
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
     useBotStore.getState().listBots();
     await vi.waitFor(() =>
       expect(useBotStore.getState().byWorkspace["ws-a"].bots).toHaveLength(1),
@@ -54,16 +51,21 @@ describe("botStore workspace bucketing", () => {
       expect(useBotStore.getState().byWorkspace["ws-b"].bots).toHaveLength(2),
     );
 
-    // A's directory is untouched and B's silent write never hits the top level.
-    expect(useBotStore.getState().byWorkspace["ws-a"].bots.map((b) => b.id)).toEqual(["a"]);
-    expect(useBotStore.getState().bots.map((b) => b.id)).toEqual(["a"]);
+    expect(
+      useBotStore.getState().byWorkspace["ws-a"].bots.map((b) => b.id),
+    ).toEqual(["a"]);
+    expect(
+      getBotBucket(useBotStore.getState()).bots.map((b) => b.id),
+    ).toEqual(["a"]);
 
-    useBotStore.getState().syncActiveWorkspace("ws-b");
-    expect(useBotStore.getState().bots.map((b) => b.id)).toEqual(["x", "y"]);
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-b" });
+    expect(
+      getBotBucket(useBotStore.getState()).bots.map((b) => b.id),
+    ).toEqual(["x", "y"]);
   });
 
   it("routes a sibling's bot event to its own bucket", () => {
-    useBotStore.getState().syncActiveWorkspace("ws-a");
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
     useBotStore.getState().applyBotEvent({
       event: "created",
       bot: bot("a"),
@@ -74,22 +76,24 @@ describe("botStore workspace bucketing", () => {
       "ws-b",
     );
 
-    expect(useBotStore.getState().bots.map((b) => b.id)).toEqual(["a"]);
-    expect(useBotStore.getState().byWorkspace["ws-b"].bots.map((b) => b.id)).toEqual([
-      "b",
-    ]);
+    expect(
+      getBotBucket(useBotStore.getState()).bots.map((b) => b.id),
+    ).toEqual(["a"]);
+    expect(
+      useBotStore.getState().byWorkspace["ws-b"].bots.map((b) => b.id),
+    ).toEqual(["b"]);
   });
 
-  it("opens a bot on the workspace that owns it (self repair)", async () => {
+  it("opens a bot on the workspace that owns it", async () => {
     const sendRpc = vi.fn(async () => ({ session_id: "s-1", bot: bot("a") }));
     useConnectionStore.setState({ sendRpc } as never);
-    useBotStore.getState().syncActiveWorkspace("ws-a");
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
 
     const sessionId = await useBotStore.getState().openBot("a");
 
     expect(sessionId).toBe("s-1");
-    expect(useBotStore.getState().byWorkspace["ws-a"].bots.map((b) => b.id)).toEqual([
-      "a",
-    ]);
+    expect(
+      useBotStore.getState().byWorkspace["ws-a"].bots.map((b) => b.id),
+    ).toEqual(["a"]);
   });
 });

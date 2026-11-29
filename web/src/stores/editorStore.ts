@@ -21,12 +21,20 @@ import {
   type MdEditorView,
 } from "../utils/markdownView";
 import { remapPathPrefix } from "../utils/path";
-import { closePanel, openPanel, revealPanel } from "../dockview/workbench/commands";
+import {
+  closePanel,
+  openPanel,
+  revealPanel,
+} from "../dockview/workbench/commands";
+import { activeDockviewWorkspace } from "../dockview/workbench/host";
 import { onPanelRemoved } from "../dockview/workbench/events";
 import { hasPanel } from "../dockview/workbench/queries";
-import { attachSiblingStores } from "./connectionStore";
+import {
+  FALLBACK_WORKSPACE_BUCKET,
+  bucketId,
+  readBucket,
+} from "./workspaceScope";
 
-/** Tab id for an external preview. The chip stores the path; the bytes live on the tab. */
 export function externalPreviewId(path: string): string {
   return `external:${path}`;
 }
@@ -39,71 +47,103 @@ export interface EditorTab {
   language: string;
   loading: boolean;
   error: string | null;
-  /** Network or connection failure. Display errors are not retried. */
   errorRetryable: boolean;
   kind: FileKind;
-  /** Bumped when a non-text file changes on disk so its preview refetches. */
   diskRevision: number;
-  /** Dropped from outside the workspace. Not read or written through the workspace API. */
   external?: boolean;
-  /** Object URL for an external image, pdf, or media preview. */
   previewUrl?: string;
 }
 
-/** A file the user has open that was overwritten on disk (by the agent).
- *  Kept for transitional UI; agent-first policy reloads from disk instead of
- *  retaining dirty human edits. */
 export interface EditorConflict {
   path: string;
   source: string;
 }
 
-/** One editor caret location on the browse jump stack. */
 export interface JumpLocation {
   path: string;
   line: number;
   column: number;
 }
 
-interface EditorStore {
+export interface EditorWorkspaceBucket {
   tabs: EditorTab[];
   conflicts: Record<string, EditorConflict>;
   activePath: string | null;
   saving: boolean;
   pendingReveal: { path: string; line: number; column?: number } | null;
-  /** Per-tab Markdown view. Missing means default (preview for `.md`). */
   mdViewByPath: Record<string, MdEditorView>;
   jumpBack: JumpLocation[];
   jumpForward: JumpLocation[];
+}
 
-  openFile: (path: string) => Promise<void>;
-  /** Load or refresh a tab. Safe to call on every connect, including reconnects. */
-  ensureReadable: (path: string) => Promise<void>;
-  /** Open file and reveal a 1-based line (workspace search / go-to). */
-  openFileAt: (path: string, line: number, column?: number) => Promise<void>;
-  consumePendingReveal: () => {
+const emptyEditorBucket = (): EditorWorkspaceBucket => ({
+  tabs: [],
+  conflicts: {},
+  activePath: null,
+  saving: false,
+  pendingReveal: null,
+  mdViewByPath: {},
+  jumpBack: [],
+  jumpForward: [],
+});
+
+export const EMPTY_EDITOR_BUCKET: EditorWorkspaceBucket = Object.freeze(
+  emptyEditorBucket(),
+) as EditorWorkspaceBucket;
+
+interface EditorStore {
+  byWorkspace: Record<string, EditorWorkspaceBucket>;
+
+  openFile: (path: string, workspaceId?: string) => Promise<void>;
+  ensureReadable: (path: string, workspaceId?: string) => Promise<void>;
+  openFileAt: (
+    path: string,
+    line: number,
+    column?: number,
+    workspaceId?: string,
+  ) => Promise<void>;
+  consumePendingReveal: (workspaceId?: string) => {
     path: string;
     line: number;
     column?: number;
   } | null;
-  pushJump: (from: JumpLocation) => void;
-  goJumpBack: (current?: JumpLocation) => JumpLocation | null;
-  goJumpForward: (current?: JumpLocation) => JumpLocation | null;
-  closeTab: (path: string) => void;
-  setActive: (path: string) => void;
-  setContent: (path: string, content: string) => void;
-  save: (path?: string) => Promise<void>;
-  reloadFromDisk: (path: string) => Promise<void>;
+  pushJump: (from: JumpLocation, workspaceId?: string) => void;
+  goJumpBack: (
+    current?: JumpLocation,
+    workspaceId?: string,
+  ) => JumpLocation | null;
+  goJumpForward: (
+    current?: JumpLocation,
+    workspaceId?: string,
+  ) => JumpLocation | null;
+  closeTab: (path: string, workspaceId?: string) => void;
+  setActive: (path: string, workspaceId?: string) => void;
+  setActivePath: (path: string | null, workspaceId?: string) => void;
+  setContent: (path: string, content: string, workspaceId?: string) => void;
+  save: (path?: string, workspaceId?: string) => Promise<void>;
+  reloadFromDisk: (path: string, workspaceId?: string) => Promise<void>;
   handleWorkspaceChange: (
     paths: string[],
     kind: WorkspaceChangeKind,
+    workspaceId?: string,
   ) => Promise<void>;
-  remapTabs: (from: string, to: string) => void;
-  closeDeleted: (path: string) => void;
-  clearConflict: (path: string) => void;
-  setMdView: (path: string, view: MdEditorView) => void;
-  /** Temporary preview of a file dropped from outside the workspace. */
-  openExternalPreview: (file: File, chip: string) => Promise<void>;
+  remapTabs: (from: string, to: string, workspaceId?: string) => void;
+  closeDeleted: (path: string, workspaceId?: string) => void;
+  clearConflict: (path: string, workspaceId?: string) => void;
+  setMdView: (path: string, view: MdEditorView, workspaceId?: string) => void;
+  openExternalPreview: (
+    file: File,
+    chip: string,
+    workspaceId?: string,
+  ) => Promise<void>;
+  clearWorkspace: (workspaceId: string) => void;
+}
+
+export function getEditorBucket(
+  state: Pick<EditorStore, "byWorkspace">,
+  wsId?: string | null,
+): EditorWorkspaceBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_EDITOR_BUCKET);
 }
 
 function makeTab(path: string, content: string, diskRevision = 0): EditorTab {
@@ -136,9 +176,16 @@ function shellTab(path: string, kind: FileKind, diskRevision = 0): EditorTab {
   };
 }
 
-function failureTab(path: string, error: unknown, diskRevision: number): EditorTab {
+function failureTab(
+  path: string,
+  error: unknown,
+  diskRevision: number,
+): EditorTab {
   const message = error instanceof Error ? error.message : String(error);
-  if (error instanceof WorkspaceRequestError && undisplayableStatus(error.status)) {
+  if (
+    error instanceof WorkspaceRequestError &&
+    undisplayableStatus(error.status)
+  ) {
     return {
       ...shellTab(path, "binary", diskRevision),
       loading: false,
@@ -157,334 +204,186 @@ function failureTab(path: string, error: unknown, diskRevision: number): EditorT
 
 const readableInflight = new Map<string, Promise<void>>();
 
-async function loadReadable(
-  path: string,
-  get: () => EditorStore,
-  set: (
-    partial:
-      | Partial<EditorStore>
-      | ((state: EditorStore) => Partial<EditorStore>),
-  ) => void,
-): Promise<void> {
-  const existing = get().tabs.find((t) => t.path === path);
-  if (existing?.dirty) return;
-  if (existing?.kind === "binary" && existing.error && !existing.errorRetryable) {
-    return;
+function dockScope(workspaceId?: string): string | undefined {
+  if (workspaceId && workspaceId !== FALLBACK_WORKSPACE_BUCKET) {
+    return workspaceId;
   }
+  return activeDockviewWorkspace() ?? undefined;
+}
 
-  const kind = fileKindFromPath(path);
-  if (!isTextKind(kind)) {
-    if (!existing) {
-      set((s) => ({ tabs: [...s.tabs, shellTab(path, kind)] }));
-      return;
-    }
-    if (existing.kind !== kind) {
-      set((s) => ({
-        tabs: s.tabs.map((t) =>
-          t.path === path
-            ? {
-                ...shellTab(path, kind, t.diskRevision),
-                diskRevision: t.diskRevision + 1,
-              }
-            : t,
-        ),
-      }));
-      return;
-    }
-    if (existing.errorRetryable) {
-      set((s) => ({
-        tabs: s.tabs.map((t) =>
-          t.path === path
-            ? {
-                ...t,
-                error: null,
-                errorRetryable: false,
-                diskRevision: t.diskRevision + 1,
-              }
-            : t,
-        ),
-      }));
-    }
-    return;
-  }
+function openEditorPanel(path: string, workspaceId?: string): void {
+  const scope = dockScope(workspaceId);
+  openPanel(
+    {
+      id: path,
+      component: "editor",
+      title: fileNameFromPath(path),
+      tabComponent: "editor",
+      params: { filePath: path },
+    },
+    undefined,
+    scope,
+  );
+}
 
-  // A permanent text failure (missing file, and so on) has no buffer to keep.
-  if (
-    existing?.kind === "text" &&
-    existing.error &&
-    !existing.errorRetryable &&
-    existing.content === ""
-  ) {
-    return;
-  }
+function forgetEditorContent(path: string, workspaceId?: string): void {
+  const key = bucketId(workspaceId);
+  const bucket = useEditorStore.getState().byWorkspace[key];
+  const leaving = bucket?.tabs.find((tab) => tab.path === path);
+  if (!leaving) return;
+  if (leaving.previewUrl) URL.revokeObjectURL(leaving.previewUrl);
+  useEditorStore.setState((s) => {
+    const prev = s.byWorkspace[key];
+    if (!prev) return s;
+    const idx = prev.tabs.findIndex((t) => t.path === path);
+    if (idx < 0) return s;
+    const nextTabs = prev.tabs.filter((t) => t.path !== path);
+    let nextActive = prev.activePath;
+    if (prev.activePath === path) {
+      const neighbor = nextTabs[idx] ?? nextTabs[idx - 1];
+      nextActive = neighbor?.path ?? null;
+    }
+    const mdViewByPath = { ...prev.mdViewByPath };
+    delete mdViewByPath[path];
+    return {
+      byWorkspace: {
+        ...s.byWorkspace,
+        [key]: {
+          ...prev,
+          tabs: nextTabs,
+          activePath: nextActive,
+          mdViewByPath,
+        },
+      },
+    };
+  });
+}
 
-  const loaded =
-    !!existing &&
-    existing.kind === "text" &&
-    !existing.error &&
-    !existing.loading;
-  if (!loaded) {
+export const useEditorStore = create<EditorStore>((set, get) => {
+  const read = (wsId?: string): EditorWorkspaceBucket =>
+    getEditorBucket(get(), wsId);
+
+  const patch = (
+    wsId: string | undefined,
+    mutate: (prev: EditorWorkspaceBucket) => EditorWorkspaceBucket,
+  ) => {
+    const key = bucketId(wsId);
     set((s) => {
-      const current = s.tabs.find((t) => t.path === path);
-      if (current?.dirty) return s;
-      if (!current) return { tabs: [...s.tabs, shellTab(path, "text")] };
+      const prev = s.byWorkspace[key] ?? emptyEditorBucket();
       return {
-        tabs: s.tabs.map((t) =>
-          t.path === path ? { ...t, loading: true, error: null } : t,
-        ),
+        byWorkspace: {
+          ...s.byWorkspace,
+          [key]: mutate(prev),
+        },
       };
     });
-  }
+  };
 
-  if (get().tabs.find((t) => t.path === path)?.dirty) return;
+  async function loadReadable(
+    path: string,
+    wsId: string | undefined,
+  ): Promise<void> {
+    const existing = read(wsId).tabs.find((t) => t.path === path);
+    if (existing?.dirty) return;
+    if (
+      existing?.kind === "binary" &&
+      existing.error &&
+      !existing.errorRetryable
+    ) {
+      return;
+    }
 
-  try {
-    const content = await readFile(path);
-    const current = get().tabs.find((t) => t.path === path);
-    if (!current || current.dirty) {
-      if (current?.loading) {
-        set((s) => ({
-          tabs: s.tabs.map((t) =>
-            t.path === path ? { ...t, loading: false } : t,
+    const kind = fileKindFromPath(path);
+    if (!isTextKind(kind)) {
+      if (!existing) {
+        patch(wsId, (prev) => ({
+          ...prev,
+          tabs: [...prev.tabs, shellTab(path, kind)],
+        }));
+        return;
+      }
+      if (existing.kind !== kind) {
+        patch(wsId, (prev) => ({
+          ...prev,
+          tabs: prev.tabs.map((t) =>
+            t.path === path
+              ? {
+                  ...shellTab(path, kind, t.diskRevision),
+                  diskRevision: t.diskRevision + 1,
+                }
+              : t,
+          ),
+        }));
+        return;
+      }
+      if (existing.errorRetryable) {
+        patch(wsId, (prev) => ({
+          ...prev,
+          tabs: prev.tabs.map((t) =>
+            t.path === path
+              ? {
+                  ...t,
+                  error: null,
+                  errorRetryable: false,
+                  diskRevision: t.diskRevision + 1,
+                }
+              : t,
           ),
         }));
       }
       return;
     }
+
     if (
-      current.kind === "text" &&
-      !current.loading &&
-      !current.error &&
-      current.content === content &&
-      current.savedContent === content
+      existing?.kind === "text" &&
+      existing.error &&
+      !existing.errorRetryable &&
+      existing.content === ""
     ) {
       return;
     }
-    const revision = current.diskRevision;
-    set((s) => ({
-      tabs: s.tabs.map((t) =>
-        t.path === path ? makeTab(path, content, revision) : t,
-      ),
-    }));
-  } catch (error) {
-    const current = get().tabs.find((t) => t.path === path);
-    if (!current || current.dirty) return;
-    const failed = failureTab(path, error, current.diskRevision);
-    set((s) => ({
-      tabs: s.tabs.map((t) => (t.path === path ? failed : t)),
-    }));
-  }
-}
 
-/**
- * Drop editor content for a panel that is already gone from Dockview.
- * Never calls closePanel — layout close is Dockview-only; this only follows.
- */
-function forgetEditorContent(path: string): void {
-  const leaving = useEditorStore.getState().tabs.find((tab) => tab.path === path);
-  if (!leaving) return;
-  if (leaving.previewUrl) URL.revokeObjectURL(leaving.previewUrl);
-  useEditorStore.setState((s) => {
-    const idx = s.tabs.findIndex((t) => t.path === path);
-    if (idx < 0) return s;
-    const nextTabs = s.tabs.filter((t) => t.path !== path);
-    let nextActive = s.activePath;
-    if (s.activePath === path) {
-      const neighbor = nextTabs[idx] ?? nextTabs[idx - 1];
-      nextActive = neighbor?.path ?? null;
-    }
-    const mdViewByPath = { ...s.mdViewByPath };
-    delete mdViewByPath[path];
-    return { tabs: nextTabs, activePath: nextActive, mdViewByPath };
-  });
-}
-
-function openEditorPanel(path: string): void {
-  openPanel({
-    id: path,
-    component: "editor",
-    title: fileNameFromPath(path),
-    tabComponent: "editor",
-    params: { filePath: path },
-  });
-}
-
-export const useEditorStore = create<EditorStore>((set, get) => ({
-  tabs: [],
-  conflicts: {},
-  activePath: null,
-  saving: false,
-  pendingReveal: null,
-  mdViewByPath: {},
-  jumpBack: [],
-  jumpForward: [],
-
-  setMdView: (path, view) => {
-    set((s) => ({
-      mdViewByPath: { ...s.mdViewByPath, [path]: view },
-    }));
-  },
-
-  pushJump: (from) => {
-    set((s) => ({
-      jumpBack: [...s.jumpBack.slice(-99), from],
-      jumpForward: [],
-    }));
-  },
-
-  goJumpBack: (current) => {
-    const s = get();
-    if (s.jumpBack.length === 0) return null;
-    const loc = s.jumpBack[s.jumpBack.length - 1];
-    set({
-      jumpBack: s.jumpBack.slice(0, -1),
-      jumpForward: current ? [...s.jumpForward, current] : s.jumpForward,
-    });
-    return loc;
-  },
-
-  goJumpForward: (current) => {
-    const s = get();
-    if (s.jumpForward.length === 0) return null;
-    const loc = s.jumpForward[s.jumpForward.length - 1];
-    set({
-      jumpForward: s.jumpForward.slice(0, -1),
-      jumpBack: current ? [...s.jumpBack, current] : s.jumpBack,
-    });
-    return loc;
-  },
-
-  openFileAt: async (path, line, column) => {
-    set((s) => ({
-      pendingReveal: {
-        path,
-        line: Math.max(1, Math.floor(line)),
-        column: column != null ? Math.max(1, Math.floor(column)) : undefined,
-      },
-      mdViewByPath: isPreviewMarkdownPath(path)
-        ? { ...s.mdViewByPath, [path]: "source" }
-        : s.mdViewByPath,
-    }));
-    await get().openFile(path);
-  },
-
-  consumePendingReveal: () => {
-    const reveal = get().pendingReveal;
-    if (!reveal) return null;
-    set({ pendingReveal: null });
-    return reveal;
-  },
-
-  openFile: async (path) => {
-    openEditorPanel(path);
-    const existing = get().tabs.find((t) => t.path === path);
-    set({ activePath: path });
-    if (existing && (existing.dirty || !existing.errorRetryable)) return;
-    await get().ensureReadable(path);
-  },
-
-  ensureReadable: (path) => {
-    if (get().tabs.find((tab) => tab.path === path)?.external) {
-      return Promise.resolve();
-    }
-    const pending = readableInflight.get(path);
-    if (pending) return pending;
-    const job = loadReadable(path, get, set).finally(() => {
-      if (readableInflight.get(path) === job) readableInflight.delete(path);
-    });
-    readableInflight.set(path, job);
-    return job;
-  },
-
-  closeTab: (path) => {
-    // Layout truth is Dockview. Close the panel; onPanelRemoved drops content.
-    // Orphan content (no panel) is dropped here so callers still clear the store.
-    if (hasPanel(path)) {
-      closePanel(path);
-      return;
-    }
-    forgetEditorContent(path);
-  },
-
-  setActive: (path) => {
-    revealPanel(path);
-    set({ activePath: path });
-  },
-
-  setContent: (path, content) => {
-    set((s) => ({
-      tabs: s.tabs.map((t) =>
-        t.path === path
-          ? {
-              ...t,
-              content,
-              dirty: content !== t.savedContent,
-            }
-          : t,
-      ),
-    }));
-  },
-
-  save: async (pathArg) => {
-    const path = pathArg ?? get().activePath;
-    if (!path) return;
-
-    const tab = get().tabs.find((t) => t.path === path);
-    if (!tab || tab.external || tab.loading || !isTextKind(tab.kind)) return;
-
-    // Freeze the bytes we actually send. Completing a save must never claim
-    // later edits (content B) were written when only snapshot A hit disk.
-    const sentContent = tab.content;
-
-    set({ saving: true });
-    try {
-      await writeFile(path, sentContent);
-      set((s) => {
-        const conflicts = { ...s.conflicts };
-        delete conflicts[path];
+    const loaded =
+      !!existing &&
+      existing.kind === "text" &&
+      !existing.error &&
+      !existing.loading;
+    if (!loaded) {
+      patch(wsId, (prev) => {
+        const current = prev.tabs.find((t) => t.path === path);
+        if (current?.dirty) return prev;
+        if (!current) {
+          return { ...prev, tabs: [...prev.tabs, shellTab(path, "text")] };
+        }
         return {
-          saving: false,
-          conflicts,
-          tabs: s.tabs.map((t) =>
-            t.path === path
-              ? {
-                  ...t,
-                  savedContent: sentContent,
-                  dirty: t.content !== sentContent,
-                  error: null,
-                  errorRetryable: false,
-                }
-              : t,
+          ...prev,
+          tabs: prev.tabs.map((t) =>
+            t.path === path ? { ...t, loading: true, error: null } : t,
           ),
         };
       });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      set((s) => ({
-        saving: false,
-        tabs: s.tabs.map((t) => (t.path === path ? { ...t, error: msg } : t)),
-      }));
     }
-  },
 
-  reloadFromDisk: async (path) => {
-    const tab = get().tabs.find((t) => t.path === path);
-    if (!tab || tab.external) return;
-    if (!isTextKind(tab.kind)) {
-      set((s) => ({
-        tabs: s.tabs.map((t) =>
-          t.path === path ? { ...t, diskRevision: t.diskRevision + 1 } : t,
-        ),
-      }));
-      return;
-    }
+    if (read(wsId).tabs.find((t) => t.path === path)?.dirty) return;
+
+    const apiWs = dockScope(wsId);
     try {
-      const content = await readFile(path);
-      const current = get().tabs.find((t) => t.path === path);
-      if (!current) return;
+      const content = await readFile(path, apiWs);
+      const current = read(wsId).tabs.find((t) => t.path === path);
+      if (!current || current.dirty) {
+        if (current?.loading) {
+          patch(wsId, (prev) => ({
+            ...prev,
+            tabs: prev.tabs.map((t) =>
+              t.path === path ? { ...t, loading: false } : t,
+            ),
+          }));
+        }
+        return;
+      }
       if (
         current.kind === "text" &&
-        !current.dirty &&
+        !current.loading &&
         !current.error &&
         current.content === content &&
         current.savedContent === content
@@ -492,196 +391,427 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         return;
       }
       const revision = current.diskRevision;
-      set((s) => ({
-        tabs: s.tabs.map((t) =>
+      patch(wsId, (prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) =>
           t.path === path ? makeTab(path, content, revision) : t,
         ),
       }));
     } catch (error) {
-      const current = get().tabs.find((t) => t.path === path);
-      const revision = current?.diskRevision ?? 0;
-      const failed = failureTab(path, error, revision);
-      set((s) => ({
-        tabs: s.tabs.map((t) => (t.path === path ? failed : t)),
+      const current = read(wsId).tabs.find((t) => t.path === path);
+      if (!current || current.dirty) return;
+      const failed = failureTab(path, error, current.diskRevision);
+      patch(wsId, (prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) => (t.path === path ? failed : t)),
       }));
     }
-  },
+  }
 
-  handleWorkspaceChange: async (paths, kind) => {
-    if (kind === "renamed" && paths.length >= 2) {
-      const [from, to] = paths;
-      if (from && to) get().remapTabs(from, to);
-      return;
-    }
+  return {
+    byWorkspace: {},
 
-    if (kind === "deleted") {
-      for (const p of paths) {
-        get().closeDeleted(p);
+    setMdView: (path, view, wsId) =>
+      patch(wsId, (prev) => ({
+        ...prev,
+        mdViewByPath: { ...prev.mdViewByPath, [path]: view },
+      })),
+
+    pushJump: (from, wsId) =>
+      patch(wsId, (prev) => ({
+        ...prev,
+        jumpBack: [...prev.jumpBack.slice(-99), from],
+        jumpForward: [],
+      })),
+
+    goJumpBack: (current, wsId) => {
+      const bucket = read(wsId);
+      if (bucket.jumpBack.length === 0) return null;
+      const loc = bucket.jumpBack[bucket.jumpBack.length - 1];
+      patch(wsId, (prev) => ({
+        ...prev,
+        jumpBack: prev.jumpBack.slice(0, -1),
+        jumpForward: current
+          ? [...prev.jumpForward.slice(-99), current]
+          : prev.jumpForward,
+      }));
+      return loc;
+    },
+
+    goJumpForward: (current, wsId) => {
+      const bucket = read(wsId);
+      if (bucket.jumpForward.length === 0) return null;
+      const loc = bucket.jumpForward[bucket.jumpForward.length - 1];
+      patch(wsId, (prev) => ({
+        ...prev,
+        jumpForward: prev.jumpForward.slice(0, -1),
+        jumpBack: current
+          ? [...prev.jumpBack.slice(-99), current]
+          : prev.jumpBack,
+      }));
+      return loc;
+    },
+
+    openFileAt: async (path, line, column, workspaceId) => {
+      patch(workspaceId, (prev) => ({
+        ...prev,
+        pendingReveal: {
+          path,
+          line: Math.max(1, Math.floor(line)),
+          column: column != null ? Math.max(1, Math.floor(column)) : undefined,
+        },
+        mdViewByPath: isPreviewMarkdownPath(path)
+          ? { ...prev.mdViewByPath, [path]: "source" }
+          : prev.mdViewByPath,
+      }));
+      await get().openFile(path, workspaceId);
+    },
+
+    consumePendingReveal: (wsId) => {
+      const reveal = read(wsId).pendingReveal;
+      if (!reveal) return null;
+      patch(wsId, (prev) => ({ ...prev, pendingReveal: null }));
+      return reveal;
+    },
+
+    openFile: async (path, workspaceId) => {
+      openEditorPanel(path, workspaceId);
+      const existing = read(workspaceId).tabs.find((t) => t.path === path);
+      patch(workspaceId, (prev) => ({ ...prev, activePath: path }));
+      if (existing && (existing.dirty || !existing.errorRetryable)) return;
+      await get().ensureReadable(path, workspaceId);
+    },
+
+    ensureReadable: (path, workspaceId) => {
+      if (read(workspaceId).tabs.find((tab) => tab.path === path)?.external) {
+        return Promise.resolve();
       }
-      return;
-    }
-
-    for (const p of paths) {
-      const tab = get().tabs.find((t) => t.path === p);
-      if (!tab || tab.external) continue;
-
-      // Agent-first: disk is the authority. Discard unsaved human edits and
-      // reload. Conflict cards are intentionally not used.
-      set((s) => {
-        if (!(p in s.conflicts)) return s;
-        const conflicts = { ...s.conflicts };
-        delete conflicts[p];
-        return { conflicts };
+      const inflightKey = `${bucketId(workspaceId)}::${path}`;
+      const pending = readableInflight.get(inflightKey);
+      if (pending) return pending;
+      const job = loadReadable(path, workspaceId).finally(() => {
+        if (readableInflight.get(inflightKey) === job) {
+          readableInflight.delete(inflightKey);
+        }
       });
-      await get().reloadFromDisk(p);
-    }
-  },
+      readableInflight.set(inflightKey, job);
+      return job;
+    },
 
-  remapTabs: (from, to) => {
-    const { tabs } = get();
-    const affected = tabs.filter(
-      (t) =>
-        !t.external &&
-        (t.path === from || (from !== "" && t.path.startsWith(`${from}/`))),
-    );
-    if (affected.length === 0) return;
-
-    const becameText = affected
-      .filter((t) => {
-        const next = remapPathPrefix(t.path, from, to);
-        return (
-          next !== t.path &&
-          isTextKind(fileKindFromPath(next)) &&
-          !isTextKind(t.kind)
-        );
-      })
-      .map((t) => remapPathPrefix(t.path, from, to));
-
-    set((s) => {
-      const nextConflicts: Record<string, EditorConflict> = {};
-      for (const [key, value] of Object.entries(s.conflicts)) {
-        const nextKey = remapPathPrefix(key, from, to);
-        nextConflicts[nextKey] = { ...value, path: nextKey };
+    closeTab: (path, workspaceId) => {
+      const scope = dockScope(workspaceId);
+      if (hasPanel(path, scope)) {
+        closePanel(path, scope);
+        return;
       }
-      const mdViewByPath: Record<string, MdEditorView> = {};
-      for (const [key, value] of Object.entries(s.mdViewByPath)) {
-        mdViewByPath[remapPathPrefix(key, from, to)] = value;
-      }
-      return {
-        tabs: s.tabs.map((t) => {
-          const path = remapPathPrefix(t.path, from, to);
-          if (path === t.path) return t;
-          const kind = fileKindFromPath(path);
-          const next = { ...t, path, language: languageFromPath(path), kind };
-          if (kind === t.kind) return next;
-          if (!isTextKind(kind)) {
-            return {
-              ...shellTab(path, kind, t.diskRevision),
-              diskRevision: t.diskRevision + 1,
-            };
-          }
+      forgetEditorContent(path, workspaceId);
+    },
+
+    setActive: (path, workspaceId) => {
+      revealPanel(path, dockScope(workspaceId));
+      patch(workspaceId, (prev) => ({ ...prev, activePath: path }));
+    },
+
+    setActivePath: (path, workspaceId) =>
+      patch(workspaceId, (prev) => ({ ...prev, activePath: path })),
+
+    setContent: (path, content, workspaceId) =>
+      patch(workspaceId, (prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) =>
+          t.path === path
+            ? {
+                ...t,
+                content,
+                dirty: content !== t.savedContent,
+              }
+            : t,
+        ),
+      })),
+
+    save: async (pathArg, workspaceId) => {
+      const bucket = read(workspaceId);
+      const path = pathArg ?? bucket.activePath;
+      if (!path) return;
+      const tab = bucket.tabs.find((t) => t.path === path);
+      if (!tab || tab.external || tab.loading || !isTextKind(tab.kind)) return;
+
+      const sentContent = tab.content;
+      patch(workspaceId, (prev) => ({ ...prev, saving: true }));
+      try {
+        await writeFile(path, sentContent, dockScope(workspaceId));
+        patch(workspaceId, (prev) => {
+          const conflicts = { ...prev.conflicts };
+          delete conflicts[path];
           return {
-            ...next,
-            loading: true,
-            error: null,
-            errorRetryable: false,
-            content: "",
-            savedContent: "",
-            dirty: false,
+            ...prev,
+            saving: false,
+            conflicts,
+            tabs: prev.tabs.map((t) =>
+              t.path === path
+                ? {
+                    ...t,
+                    savedContent: sentContent,
+                    dirty: t.content !== sentContent,
+                    error: null,
+                    errorRetryable: false,
+                  }
+                : t,
+            ),
           };
-        }),
-        activePath: s.activePath
-          ? remapPathPrefix(s.activePath, from, to)
-          : null,
-        conflicts: nextConflicts,
-        mdViewByPath,
-      };
-    });
+        });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        patch(workspaceId, (prev) => ({
+          ...prev,
+          saving: false,
+          tabs: prev.tabs.map((t) =>
+            t.path === path ? { ...t, error: msg } : t,
+          ),
+        }));
+      }
+    },
 
-    for (const path of becameText) {
-      void get().reloadFromDisk(path);
-    }
+    reloadFromDisk: async (path, workspaceId) => {
+      const tab = read(workspaceId).tabs.find((t) => t.path === path);
+      if (!tab || tab.external) return;
+      if (!isTextKind(tab.kind)) {
+        patch(workspaceId, (prev) => ({
+          ...prev,
+          tabs: prev.tabs.map((t) =>
+            t.path === path ? { ...t, diskRevision: t.diskRevision + 1 } : t,
+          ),
+        }));
+        return;
+      }
+      try {
+        const content = await readFile(path, dockScope(workspaceId));
+        const current = read(workspaceId).tabs.find((t) => t.path === path);
+        if (!current) return;
+        if (
+          current.kind === "text" &&
+          !current.dirty &&
+          !current.error &&
+          current.content === content &&
+          current.savedContent === content
+        ) {
+          return;
+        }
+        const revision = current.diskRevision;
+        patch(workspaceId, (prev) => ({
+          ...prev,
+          tabs: prev.tabs.map((t) =>
+            t.path === path ? makeTab(path, content, revision) : t,
+          ),
+        }));
+      } catch (error) {
+        const current = read(workspaceId).tabs.find((t) => t.path === path);
+        const revision = current?.diskRevision ?? 0;
+        const failed = failureTab(path, error, revision);
+        patch(workspaceId, (prev) => ({
+          ...prev,
+          tabs: prev.tabs.map((t) => (t.path === path ? failed : t)),
+        }));
+      }
+    },
 
-    for (const tab of affected) {
-      const oldPath = tab.path;
-      const newPath = remapPathPrefix(oldPath, from, to);
-      if (oldPath === newPath) continue;
-      // Remap already rewrote store paths. Closing the old panel must not
-      // wipe content (forgetEditorContent keys on the old id and finds nothing).
-      closePanel(oldPath);
-      openEditorPanel(newPath);
-    }
-  },
+    handleWorkspaceChange: async (paths, kind, workspaceId) => {
+      if (kind === "renamed" && paths.length >= 2) {
+        const [from, to] = paths;
+        if (from && to) get().remapTabs(from, to, workspaceId);
+        return;
+      }
+      if (kind === "deleted") {
+        for (const p of paths) {
+          get().closeDeleted(p, workspaceId);
+        }
+        return;
+      }
+      for (const p of paths) {
+        const tab = read(workspaceId).tabs.find((t) => t.path === p);
+        if (!tab || tab.external) continue;
+        patch(workspaceId, (prev) => {
+          if (!(p in prev.conflicts)) return prev;
+          const conflicts = { ...prev.conflicts };
+          delete conflicts[p];
+          return { ...prev, conflicts };
+        });
+        await get().reloadFromDisk(p, workspaceId);
+      }
+    },
 
-  closeDeleted: (path) => {
-    const victims = get().tabs.filter(
-      (t) => t.path === path || (path !== "" && t.path.startsWith(`${path}/`)),
-    );
-    for (const tab of victims) {
-      get().closeTab(tab.path);
-    }
-  },
+    remapTabs: (from, to, workspaceId) => {
+      const { tabs } = read(workspaceId);
+      const affected = tabs.filter(
+        (t) =>
+          !t.external &&
+          (t.path === from || (from !== "" && t.path.startsWith(`${from}/`))),
+      );
+      if (affected.length === 0) return;
 
-  clearConflict: (path) => {
-    set((s) => {
-      if (!(path in s.conflicts)) return s;
-      const next = { ...s.conflicts };
-      delete next[path];
-      return { conflicts: next };
-    });
-  },
+      const becameText = affected
+        .filter((t) => {
+          const next = remapPathPrefix(t.path, from, to);
+          return (
+            next !== t.path &&
+            isTextKind(fileKindFromPath(next)) &&
+            !isTextKind(t.kind)
+          );
+        })
+        .map((t) => remapPathPrefix(t.path, from, to));
 
-  openExternalPreview: async (file, chip) => {
-    const id = externalPreviewId(chip);
-    const named = file.name || fileNameFromPath(chip);
-    const kind = fileKindFromPath(named);
-    const previous = get().tabs.find((tab) => tab.path === id);
-    if (previous?.previewUrl) URL.revokeObjectURL(previous.previewUrl);
+      patch(workspaceId, (prev) => {
+        const nextConflicts: Record<string, EditorConflict> = {};
+        for (const [key, value] of Object.entries(prev.conflicts)) {
+          const nextKey = remapPathPrefix(key, from, to);
+          nextConflicts[nextKey] = { ...value, path: nextKey };
+        }
+        const mdViewByPath: Record<string, MdEditorView> = {};
+        for (const [key, value] of Object.entries(prev.mdViewByPath)) {
+          mdViewByPath[remapPathPrefix(key, from, to)] = value;
+        }
+        return {
+          ...prev,
+          tabs: prev.tabs.map((t) => {
+            const path = remapPathPrefix(t.path, from, to);
+            if (path === t.path) return t;
+            const kind = fileKindFromPath(path);
+            const next = {
+              ...t,
+              path,
+              language: languageFromPath(path),
+              kind,
+            };
+            if (kind === t.kind) return next;
+            if (!isTextKind(kind)) {
+              return {
+                ...shellTab(path, kind, t.diskRevision),
+                diskRevision: t.diskRevision + 1,
+              };
+            }
+            return {
+              ...next,
+              loading: true,
+              error: null,
+              errorRetryable: false,
+              content: "",
+              savedContent: "",
+              dirty: false,
+            };
+          }),
+          activePath: prev.activePath
+            ? remapPathPrefix(prev.activePath, from, to)
+            : null,
+          conflicts: nextConflicts,
+          mdViewByPath,
+        };
+      });
 
-    let next: EditorTab;
-    if (isTextKind(kind)) {
-      const content = await file.text();
-      next = { ...makeTab(id, content), external: true };
-    } else if (
-      kind === "image" ||
-      kind === "pdf" ||
-      kind === "audio" ||
-      kind === "video"
-    ) {
-      next = {
-        ...shellTab(id, kind),
-        loading: false,
-        error: null,
-        external: true,
-        previewUrl: URL.createObjectURL(file),
-      };
-    } else {
-      next = { ...shellTab(id, "binary"), external: true };
-    }
+      for (const path of becameText) {
+        void get().reloadFromDisk(path, workspaceId);
+      }
+      for (const tab of affected) {
+        const oldPath = tab.path;
+        const newPath = remapPathPrefix(oldPath, from, to);
+        if (oldPath === newPath) continue;
+        closePanel(oldPath, dockScope(workspaceId));
+        openEditorPanel(newPath, workspaceId);
+      }
+    },
 
-    set((state) => {
-      const exists = state.tabs.some((tab) => tab.path === id);
-      return {
-        activePath: id,
-        tabs: exists
-          ? state.tabs.map((tab) => (tab.path === id ? next : tab))
-          : [...state.tabs, next],
-      };
-    });
+    closeDeleted: (path, workspaceId) => {
+      const victims = read(workspaceId).tabs.filter(
+        (t) =>
+          t.path === path || (path !== "" && t.path.startsWith(`${path}/`)),
+      );
+      for (const tab of victims) {
+        get().closeTab(tab.path, workspaceId);
+      }
+    },
 
-    openPanel({
-      id,
-      component: "editor",
-      title: fileNameFromPath(named),
-      tabComponent: "editor",
-      params: { filePath: id },
-    });
-  },
-}));
+    clearConflict: (path, workspaceId) =>
+      patch(workspaceId, (prev) => {
+        if (!(path in prev.conflicts)) return prev;
+        const conflicts = { ...prev.conflicts };
+        delete conflicts[path];
+        return { ...prev, conflicts };
+      }),
+
+    openExternalPreview: async (file, chip, workspaceId) => {
+      const id = externalPreviewId(chip);
+      const named = file.name || fileNameFromPath(chip);
+      const kind = fileKindFromPath(named);
+      const previous = read(workspaceId).tabs.find((tab) => tab.path === id);
+      if (previous?.previewUrl) URL.revokeObjectURL(previous.previewUrl);
+
+      let next: EditorTab;
+      if (isTextKind(kind)) {
+        const content = await file.text();
+        next = {
+          ...makeTab(id, content),
+          language: languageFromPath(named),
+          external: true,
+        };
+      } else if (
+        kind === "image" ||
+        kind === "pdf" ||
+        kind === "video" ||
+        kind === "audio"
+      ) {
+        next = {
+          ...shellTab(id, kind),
+          loading: false,
+          error: null,
+          external: true,
+          previewUrl: URL.createObjectURL(file),
+        };
+      } else {
+        next = { ...shellTab(id, "binary"), external: true };
+      }
+
+      patch(workspaceId, (prev) => {
+        const exists = prev.tabs.some((tab) => tab.path === id);
+        return {
+          ...prev,
+          activePath: id,
+          tabs: exists
+            ? prev.tabs.map((tab) => (tab.path === id ? next : tab))
+            : [...prev.tabs, next],
+        };
+      });
+
+      openPanel(
+        {
+          id,
+          component: "editor",
+          title: fileNameFromPath(named),
+          tabComponent: "editor",
+          params: { filePath: id },
+        },
+        undefined,
+        dockScope(workspaceId),
+      );
+    },
+
+    clearWorkspace: (workspaceId) => {
+      if (!workspaceId) return;
+      const existing = get().byWorkspace[workspaceId];
+      if (existing) {
+        for (const tab of existing.tabs) {
+          if (tab.previewUrl) URL.revokeObjectURL(tab.previewUrl);
+        }
+      }
+      set((s) => {
+        if (!(workspaceId in s.byWorkspace)) return s;
+        const byWorkspace = { ...s.byWorkspace };
+        delete byWorkspace[workspaceId];
+        return { byWorkspace };
+      });
+    },
+  };
+});
 
 onPanelRemoved((event) => {
   if (event.component !== "editor") return;
-  forgetEditorContent(event.id);
+  forgetEditorContent(event.id, event.workspaceId ?? undefined);
 });
-
-attachSiblingStores({ editor: useEditorStore });

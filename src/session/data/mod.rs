@@ -956,6 +956,13 @@ impl SessionDataReader {
         }
     }
 
+    pub async fn list_folders(&self) -> Result<Vec<SessionFolderRow>> {
+        match self.read(SessionRead::ListFolders).await? {
+            ReadValue::Folders(v) => Ok(v),
+            _ => Err(LitecodeError::SessionStorage("unexpected folders".into())),
+        }
+    }
+
     pub fn list_sessions_blocking(
         &self,
     ) -> Result<Vec<crate::session::data::command::SessionListRow>> {
@@ -963,6 +970,50 @@ impl SessionDataReader {
             ReadValue::List(v) => Ok(v),
             _ => Err(LitecodeError::SessionStorage("unexpected list".into())),
         }
+    }
+
+    pub async fn list_sessions(
+        &self,
+    ) -> Result<Vec<crate::session::data::command::SessionListRow>> {
+        match self.read(SessionRead::ListSessions).await? {
+            ReadValue::List(v) => Ok(v),
+            _ => Err(LitecodeError::SessionStorage("unexpected list".into())),
+        }
+    }
+
+    pub async fn has_conversation_rows(&self, session_id: &str) -> Result<bool> {
+        match self
+            .read(SessionRead::HasConversationRows {
+                session_id: session_id.to_string(),
+            })
+            .await?
+        {
+            ReadValue::Count(v) => Ok(v > 0),
+            _ => Err(LitecodeError::SessionStorage(
+                "unexpected has_conversation_rows".into(),
+            )),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub async fn latest_turn_end(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, String, Option<crate::types::StopOrigin>)>> {
+        let ev = match self
+            .read(SessionRead::LatestTurnEnd {
+                session_id: session_id.to_string(),
+            })
+            .await?
+        {
+            ReadValue::LatestTurnEnd(v) => v,
+            _ => {
+                return Err(LitecodeError::SessionStorage(
+                    "unexpected latest turn end".into(),
+                ));
+            }
+        };
+        Ok(latest_turn_end_fields(ev))
     }
 
     pub fn meta_blocking(&self, session_id: &str) -> Result<crate::session::model::SessionMeta> {

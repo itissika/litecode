@@ -232,8 +232,7 @@ impl DaemonState {
         }
     }
 
-    /// Zero-friction adoption of one already-built instance (single-workspace
-    /// serve, integration tests).
+    /// Adopt one already-built workspace instance into a DaemonState (used by tests and CLI serve).
     pub fn from_single_workspace(state: ServeState, turn_guards: Arc<TurnGuardRegistry>) -> Self {
         let (lifecycle_tx, _) = broadcast::channel(256);
         let (stats_tx, _) = watch::channel(None);
@@ -298,7 +297,7 @@ impl DaemonState {
         {
             return Some(mounted.state.clone());
         }
-        // A single-workspace serve has no registry row: any mount beats a 400.
+        // Fall back to any mounted workspace when default is absent (e.g. test harnesses).
         self.mounted_workspaces()
             .first()
             .map(|mounted| mounted.state.clone())
@@ -461,7 +460,7 @@ impl DaemonState {
         }
     }
 
-    fn find_by_root(&self, root: &Path) -> Option<Arc<MountedWorkspace>> {
+    pub fn find_by_root(&self, root: &Path) -> Option<Arc<MountedWorkspace>> {
         let instances = self.instances.read().unwrap_or_else(|e| e.into_inner());
         instances
             .values()

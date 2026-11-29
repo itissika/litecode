@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useTreeStore } from "./treeStore";
+import { getTreeBucket, useTreeStore } from "./treeStore";
+import { useWorkspaceStore } from "./workspaceStore";
 import { fetchTree, fetchTreeReveal, type TreeEntry } from "../api/workspace";
 
 vi.mock("../api/workspace", () => ({
@@ -23,14 +24,8 @@ const file = (path: string, name: string): TreeEntry => ({
 });
 
 beforeEach(() => {
-  useTreeStore.setState({
-    children: {},
-    expanded: new Set<string>(),
-    loading: new Set<string>(),
-    error: null,
-    byWorkspace: {},
-  });
-  useTreeStore.getState().syncActiveWorkspace(null);
+  useTreeStore.setState({ byWorkspace: {} });
+  useWorkspaceStore.setState({ activeWorkspaceId: null });
   mockedFetchTree.mockReset();
   mockedFetchTreeReveal.mockReset();
 });
@@ -42,12 +37,13 @@ describe("revealPath", () => {
       src: [],
       "src/components": [],
     });
-    await useTreeStore.getState().revealPath("src/components/FileTree.tsx", "ws-a");
+    await useTreeStore
+      .getState()
+      .revealPath("src/components/FileTree.tsx", "ws-a");
 
     const bucket = useTreeStore.getState().byWorkspace["ws-a"];
     expect(bucket.expanded.has("src")).toBe(true);
     expect(bucket.expanded.has("src/components")).toBe(true);
-    // The file itself and the workspace root are not dirs to expand.
     expect(bucket.expanded.has("")).toBe(false);
     expect(bucket.expanded.has("src/components/FileTree.tsx")).toBe(false);
     expect(mockedFetchTreeReveal).toHaveBeenCalledWith(
@@ -71,9 +67,9 @@ describe("revealPath", () => {
       "ws-a",
     );
     expect(mockedFetchTree).not.toHaveBeenCalled();
-    expect(useTreeStore.getState().byWorkspace["ws-a"].children["src"]).toEqual([
-      dir("src/components", "components"),
-    ]);
+    expect(
+      useTreeStore.getState().byWorkspace["ws-a"].children["src"],
+    ).toEqual([dir("src/components", "components")]);
   });
 
   it("does nothing for the workspace root or empty paths", async () => {
@@ -103,18 +99,24 @@ describe("treeStore workspace bucketing", () => {
     expect(mockedFetchTree).toHaveBeenCalledWith("src/broken", 1, "ws-b");
   });
 
-  it("expands only the bucket being asked, and mirrors the active one", async () => {
+  it("expands only the bucket being asked and isolates sibling buckets", async () => {
     mockedFetchTree.mockResolvedValue([]);
 
     await useTreeStore.getState().toggleExpand("src", "dir", "ws-a");
-    expect(useTreeStore.getState().byWorkspace["ws-a"].expanded.has("src")).toBe(true);
-    expect(useTreeStore.getState().expanded.has("src")).toBe(false);
+    expect(
+      useTreeStore.getState().byWorkspace["ws-a"].expanded.has("src"),
+    ).toBe(true);
+    expect(getTreeBucket(useTreeStore.getState()).expanded.has("src")).toBe(
+      false,
+    );
 
-    useTreeStore.getState().syncActiveWorkspace("ws-a");
-    expect(useTreeStore.getState().expanded.has("src")).toBe(true);
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
+    expect(getTreeBucket(useTreeStore.getState()).expanded.has("src")).toBe(
+      true,
+    );
 
-    useTreeStore.getState().syncActiveWorkspace("ws-b");
-    expect(useTreeStore.getState().expanded.size).toBe(0);
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-b" });
+    expect(getTreeBucket(useTreeStore.getState()).expanded.size).toBe(0);
     expect(
       useTreeStore.getState().byWorkspace["ws-a"].expanded.has("src"),
     ).toBe(true);

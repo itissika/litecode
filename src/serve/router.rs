@@ -44,7 +44,7 @@ fn instance_api_router() -> Router<ServeState> {
         .nest("/api/media", crate::serve::media::router())
 }
 
-/// Single-workspace compatibility entry: same routes, one implicit instance.
+/// Convenience entry wrapping one workspace instance into a DaemonState router.
 pub fn router(state: ServeState, web_dist: PathBuf) -> Router {
     let turn_guard = Arc::clone(&state.turn_guard);
     daemon_router(
@@ -114,8 +114,7 @@ async fn health(State(daemon): State<DaemonState>) -> Response {
             })
         })
         .collect();
-    // Legacy single-workspace health checks read these two keys: they name the
-    // default mount, which every daemon and single-workspace serve has.
+    // Default mount metadata surfaced for health probes.
     let preferred = daemon
         .default_workspace_id
         .as_deref()
@@ -388,7 +387,7 @@ pub(crate) async fn spawn_workspace_upkeep(
     Ok(handles)
 }
 
-/// Single-workspace convenience: one implicit instance, then the daemon listener.
+/// Convenience listener wrapping one workspace instance into a DaemonState.
 pub async fn listen(
     state: ServeState,
     addr: SocketAddr,

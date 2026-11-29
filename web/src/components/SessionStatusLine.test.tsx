@@ -141,7 +141,7 @@ beforeEach(() => {
     byId: new Map(),
   } as never);
   useEditorStore.setState({ openFile: originalOpenFile } as never);
-  useWorkspaceChangeStore.setState({ last: null });
+  useWorkspaceChangeStore.setState({ byWorkspace: {} });
   vi.mocked(readFile).mockReset().mockResolvedValue("# plan");
 });
 
@@ -157,7 +157,7 @@ afterEach(() => {
     byId: new Map(),
   } as never);
   useEditorStore.setState({ openFile: originalOpenFile } as never);
-  useWorkspaceChangeStore.setState({ last: null });
+  useWorkspaceChangeStore.setState({ byWorkspace: {} });
 });
 
 describe("SessionStatusLine — resident capsules", () => {

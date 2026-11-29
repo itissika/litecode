@@ -2,8 +2,13 @@ import { openPanel, revealPanel } from "../../dockview/workbench/commands";
 import { activePanelComponent, activePanelId, hasPanel } from "../../dockview/workbench/queries";
 import { isWorkspaceFileRef, normalizeRefPath } from "./markers";
 import { citationRefKey, resolveCitation, type Citation } from "./refDisplay";
-import { externalPreviewId, useEditorStore } from "../../stores/editorStore";
 import {
+  externalPreviewId,
+  getEditorBucket,
+  useEditorStore,
+} from "../../stores/editorStore";
+import {
+  getKnowledgeBucket,
   knowledgeRefState,
   lookupKnowledgeNodeByPath,
   resolveKnowledgeDiskPath,
@@ -12,20 +17,22 @@ import {
 
 const KNOWLEDGE_GRAPH_PANEL_ID = "knowledge-graph";
 
-/** Show the knowledge graph on the main center. */
-export function openKnowledgeGraphPanel(): void {
-  openPanel({
-    id: KNOWLEDGE_GRAPH_PANEL_ID,
-    component: "knowledgeGraph",
-    title: "Knowledge",
-    tabComponent: "knowledgeGraph",
-  });
+export function openKnowledgeGraphPanel(workspaceId?: string): void {
+  openPanel(
+    {
+      id: KNOWLEDGE_GRAPH_PANEL_ID,
+      component: "knowledgeGraph",
+      title: "Knowledge",
+      tabComponent: "knowledgeGraph",
+    },
+    undefined,
+    workspaceId,
+  );
 }
 
-/** Focus one node and make sure the graph panel is on screen. */
-export function revealKnowledgeNode(id: string): void {
-  useKnowledgeStore.getState().focusCanvas(id);
-  openKnowledgeGraphPanel();
+export function revealKnowledgeNode(id: string, workspaceId?: string): void {
+  useKnowledgeStore.getState().focusCanvas(id, workspaceId);
+  openKnowledgeGraphPanel(workspaceId);
 }
 
 function viewingKnowledgeGraph(): boolean {
@@ -35,8 +42,15 @@ function viewingKnowledgeGraph(): boolean {
   );
 }
 
-function citationInput(citation: Citation, sourceId?: string) {
-  const knowledge = useKnowledgeStore.getState();
+function citationInput(
+  citation: Citation,
+  sourceId?: string,
+  workspaceId?: string,
+) {
+  const knowledge = getKnowledgeBucket(
+    useKnowledgeStore.getState(),
+    workspaceId,
+  );
   const source = sourceId ? (knowledge.byId.get(sourceId) ?? null) : null;
   const isBare =
     !citation.symbol?.trim() &&
@@ -46,35 +60,51 @@ function citationInput(citation: Citation, sourceId?: string) {
   const target = isBare
     ? (lookupKnowledgeNodeByPath(knowledge, citation.path) ?? null)
     : null;
-  const ref = knowledgeRefState(knowledge, sourceId, citationRefKey(citation)) ?? null;
-  const externalOpen = useEditorStore
-    .getState()
-    .tabs.some((tab) => tab.external && tab.path === externalPreviewId(citation.path));
+  const ref =
+    knowledgeRefState(knowledge, sourceId, citationRefKey(citation)) ?? null;
+  const externalOpen = getEditorBucket(
+    useEditorStore.getState(),
+    workspaceId,
+  ).tabs.some(
+    (tab) => tab.external && tab.path === externalPreviewId(citation.path),
+  );
   return { source, target, ref, ready: knowledge.ready, externalOpen };
 }
 
-/**
- * Follow one citation.
- * Knowledge chips already on the graph only focus the card. Every other
- * resolvable citation asks the target panel to show itself.
- */
-export function followCitation(citation: Citation, sourceId?: string): void {
-  const model = resolveCitation(citation, citationInput(citation, sourceId));
+export function followCitation(
+  citation: Citation,
+  sourceId?: string,
+  workspaceId?: string,
+): void {
+  const model = resolveCitation(
+    citation,
+    citationInput(citation, sourceId, workspaceId),
+  );
   if (!model.resolvable) return;
   if (!model.file && model.targetId) {
-    if (!viewingKnowledgeGraph()) openKnowledgeGraphPanel();
-    useKnowledgeStore.getState().focusCanvas(model.targetId);
+    if (!viewingKnowledgeGraph()) openKnowledgeGraphPanel(workspaceId);
+    useKnowledgeStore.getState().focusCanvas(model.targetId, workspaceId);
     return;
   }
   const previewId = externalPreviewId(citation.path);
-  if (hasPanel(previewId)) {
-    revealPanel(previewId);
+  if (hasPanel(previewId, workspaceId)) {
+    revealPanel(previewId, workspaceId);
     return;
   }
   const norm = normalizeRefPath(citation.path);
   if (!isWorkspaceFileRef(norm)) return;
-  const diskPath = resolveKnowledgeDiskPath(useKnowledgeStore.getState(), norm);
+  const diskPath = resolveKnowledgeDiskPath(
+    getKnowledgeBucket(useKnowledgeStore.getState(), workspaceId),
+    norm,
+  );
   const editor = useEditorStore.getState();
-  if (citation.line != null) void editor.openFileAt(diskPath, citation.line);
-  else void editor.openFile(diskPath);
+  if (citation.line != null) {
+    void (workspaceId
+      ? editor.openFileAt(diskPath, citation.line, undefined, workspaceId)
+      : editor.openFileAt(diskPath, citation.line));
+  } else {
+    void (workspaceId
+      ? editor.openFile(diskPath, workspaceId)
+      : editor.openFile(diskPath));
+  }
 }

@@ -25,24 +25,22 @@ export function workspaceIdOfApi(
   return null;
 }
 
-function targetOf(
-  api: DockviewApi | null,
-  workspaceId?: string | null,
-): string | null {
-  return workspaceId ?? workspaceIdOfApi(api) ?? activeWorkspaceId;
-}
-
-/** Bind or unbind one workspace slot; other workspaces are never touched. */
+/**
+ * Bind or unbind one workspace slot; other workspaces are never touched.
+ * A call without a workspace id only owns an api that is already bound, so a
+ * background dock can never overwrite the active workspace's slot.
+ */
 export function bindDockview(
   api: DockviewApi | null,
   workspaceId?: string | null,
 ): void {
-  const target = targetOf(api, workspaceId);
   if (!api) {
+    unscopedApi = null;
+    const target = workspaceId ?? activeWorkspaceId;
     if (target) instances.delete(target);
-    else unscopedApi = null;
     return;
   }
+  const target = workspaceId ?? workspaceIdOfApi(api);
   if (!target) {
     unscopedApi = api;
     return;
@@ -52,8 +50,11 @@ export function bindDockview(
   for (const listener of attached) listener();
 }
 
-/** Review calls on `dockview()` follow the switched workspace. */
-export function setActiveDockviewWorkspace(workspaceId: string): void {
+/**
+ * Review calls on `dockview()` follow the switched workspace. The workspace
+ * store is the only production caller, so this never lags a store commit.
+ */
+export function setActiveDockviewWorkspace(workspaceId: string | null): void {
   activeWorkspaceId = workspaceId;
 }
 

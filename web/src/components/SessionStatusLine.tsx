@@ -27,9 +27,13 @@ import { killBashJob } from "../lib/litecodeBash";
 import { useBashStore } from "../stores/bashStore";
 import { useEditorStore } from "../stores/editorStore";
 import { useMessageStore } from "../stores/messageStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { getSessionBucket, useSessionStore } from "../stores/sessionStore";
 import { useTurnStore } from "../stores/turnStore";
-import { useWorkspaceChangeStore } from "../stores/workspaceChangeStore";
+import {
+  getWorkspaceChangeBucket,
+  useWorkspaceChangeStore,
+} from "../stores/workspaceChangeStore";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 import { composerCardClass } from "./composerCard";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { SubagentRosterPanel } from "./SubagentRosterPanel";
@@ -166,7 +170,7 @@ export function SessionStatusLine({
   const subagentBindings = useMessageStore(
     (s) => s.bySession.get(sessionId)?.subagentBindings,
   );
-  const sessions = useSessionStore((s) => s.sessions);
+  const sessions = useSessionStore((s) => getSessionBucket(s).sessions);
   const deletedChildIds = useDeletedChildIds(sessionId);
   const childSessions = useMemo(
     () =>
@@ -214,8 +218,11 @@ export function SessionStatusLine({
   const running = useTurnStore(
     (s) => (s.byId.get(sessionId)?.runState ?? "idle") !== "idle",
   );
+  const dockWsId = useDockWorkspaceId();
   const projectRoot = useSessionStore((s) => s.project);
-  const planChangeTick = useWorkspaceChangeStore((s) => s.last);
+  const planChangeTick = useWorkspaceChangeStore(
+    (s) => getWorkspaceChangeBucket(s, dockWsId || undefined).last,
+  );
   const openFile = useEditorStore((s) => s.openFile);
 
   const [openId, setOpenId] = useState<CapsuleId | null>(null);
@@ -1085,8 +1092,11 @@ function PlanPanel({
   path: string | null;
   projectRoot: string | null;
 }) {
+  const dockWsId = useDockWorkspaceId();
   const [doc, setDoc] = useState<PlanDoc>({ status: "loading" });
-  const lastChange = useWorkspaceChangeStore((s) => s.last);
+  const lastChange = useWorkspaceChangeStore(
+    (s) => getWorkspaceChangeBucket(s, dockWsId || undefined).last,
+  );
   // One loader owns the plan document. Each request gets a generation; only the
   // newest generation may write state, so a slow initial read cannot overwrite
   // a watcher-triggered re-read (or resurrect a deleted plan).

@@ -7,7 +7,8 @@ import { appsAvailable } from "../../lib/appsAvailability";
 import { builtinAppName, openAppPanel, openBuiltinAppView } from "../../lib/appPanel";
 import { appDescription } from "../../lib/appText";
 import { Popover } from "../../components/ui/Popover";
-import { useAppsStore } from "../../stores/appsStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
+import { getAppsBucket, useAppsStore } from "../../stores/appsStore";
 import { useToastStore } from "../../stores/toastStore";
 import i18n from "../../i18n";
 import { AppDetail } from "../../components/apps/AppDetail";
@@ -209,24 +210,25 @@ function itemName(item: AvailableItem): string {
 }
 
 export function AppsPanel(_props: IDockviewPanelProps) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
   const [available] = useState(() => appsAvailable());
-  const apps = useAppsStore((state) => state.apps);
-  const recommendations = useAppsStore(
-    (state) => state.snapshot?.recommendations ?? NO_RECOMMENDATIONS,
-  );
-  const loading = useAppsStore((state) => state.loading);
-  const error = useAppsStore((state) => state.error);
-  const busy = useAppsStore((state) => state.busy);
-  const snapshot = useAppsStore((state) => state.snapshot);
+  const bucket = useAppsStore((state) => getAppsBucket(state, wsScope));
+  const apps = bucket.apps;
+  const recommendations = bucket.snapshot?.recommendations ?? NO_RECOMMENDATIONS;
+  const loading = bucket.loading;
+  const error = bucket.error;
+  const busy = bucket.busy;
+  const snapshot = bucket.snapshot;
   const load = useAppsStore((state) => state.load);
   const start = useAppsStore((state) => state.start);
   const showToast = useToastStore((state) => state.showToast);
 
   useEffect(() => {
     if (!available) return;
-    void load();
+    void load(wsScope);
     const refresh = () => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") void load(wsScope);
     };
     const timer = window.setInterval(refresh, 2500);
     window.addEventListener("focus", refresh);
@@ -236,7 +238,7 @@ export function AppsPanel(_props: IDockviewPanelProps) {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [available, load]);
+  }, [available, load, wsScope]);
 
   // Installed is a flat list: bundled apps that LiteCode installed, plus
   // external apps the user has registered.
@@ -297,8 +299,10 @@ export function AppsPanel(_props: IDockviewPanelProps) {
       return;
     }
     try {
-      await start(app.id);
-      const next = useAppsStore.getState().apps.find((item) => item.id === app.id);
+      await start(app.id, wsScope);
+      const next = getAppsBucket(useAppsStore.getState(), wsScope).apps.find(
+        (item) => item.id === app.id,
+      );
       if (next?.running) openAppPanel(next);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");

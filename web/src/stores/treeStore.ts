@@ -7,9 +7,8 @@ import {
   type WorkspaceChangeKind,
 } from "../api/workspace";
 import { parentPath, remapPathPrefix } from "../utils/path";
-import { attachSiblingStores } from "./connectionStore";
+import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
 
-/** One workspace's file tree. The top-level fields mirror the active workspace. */
 export interface TreeBucket {
   children: Record<string, TreeEntry[]>;
   expanded: Set<string>;
@@ -17,11 +16,15 @@ export interface TreeBucket {
   error: string | null;
 }
 
-interface TreeStore extends TreeBucket {
-  /** Per-workspace trees: expanding in A never expands B. */
+export const EMPTY_TREE_BUCKET: TreeBucket = Object.freeze({
+  children: {},
+  expanded: new Set<string>(),
+  loading: new Set<string>(),
+  error: null,
+}) as TreeBucket;
+
+interface TreeStore {
   byWorkspace: Record<string, TreeBucket>;
-  /** Active workspace moved: expose its bucket through the top-level fields. */
-  syncActiveWorkspace: (wsId: string | null) => void;
 
   loadRoot: (wsId?: string) => Promise<void>;
   loadChildren: (path: string, wsId?: string) => Promise<void>;
@@ -34,26 +37,16 @@ interface TreeStore extends TreeBucket {
   collapseAll: (wsId?: string) => void;
   refreshAll: (wsId?: string) => Promise<void>;
   expandDir: (path: string, wsId?: string) => Promise<void>;
-  /** Expand every ancestor of `path` so the file becomes visible in the tree. */
   revealPath: (path: string, wsId?: string) => Promise<void>;
   handleWorkspaceChange: (
     paths: string[],
     kind: WorkspaceChangeKind,
     wsId?: string,
   ) => Promise<void>;
+  clearWorkspace: (wsId: string) => void;
 }
 
 const WORKSPACE_DEBOUNCE_MS = 200;
-
-/** Workspace whose tree the top-level fields hold (module scope: no cycle). */
-let activeWorkspaceId: string | null = null;
-
-const EMPTY_BUCKET: TreeBucket = {
-  children: {},
-  expanded: new Set<string>(),
-  loading: new Set<string>(),
-  error: null,
-};
 
 interface PendingChange {
   paths: string[];
@@ -62,15 +55,6 @@ interface PendingChange {
 
 const pendingChanges = new Map<string, PendingChange>();
 const changeTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-function bucketKey(wsId?: string | null): string | null {
-  return wsId && wsId.length > 0 ? wsId : null;
-}
-
-/** Caller-supplied workspace wins; otherwise the routed (active) one. */
-function scopeKey(wsId?: string | null): string | null {
-  return bucketKey(wsId) ?? activeWorkspaceId;
-}
 
 function cloneSet(s: Set<string>): Set<string> {
   return new Set(s);
@@ -102,50 +86,30 @@ function collectRefreshKeys(
   return toRefresh;
 }
 
+export function getTreeBucket(
+  state: Pick<TreeStore, "byWorkspace">,
+  wsId?: string | null,
+): TreeBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_TREE_BUCKET);
+}
+
 export const useTreeStore = create<TreeStore>((set, get) => {
-  /** Read the scope's tree (top-level when no workspace is known yet). */
-  function readScope(key: string | null): TreeBucket {
-    if (!key) {
-      const { children, expanded, loading, error } = get();
-      return { children, expanded, loading, error };
-    }
-    return get().byWorkspace[key] ?? EMPTY_BUCKET;
+  function readScope(key: string): TreeBucket {
+    return get().byWorkspace[key] ?? EMPTY_TREE_BUCKET;
   }
 
-  /** Write one scope's tree and mirror it when that scope is the active one. */
   function writeScope(
-    key: string | null,
+    key: string,
     mutate: (prev: TreeBucket) => TreeBucket,
   ): TreeBucket {
     const next = mutate(readScope(key));
-    if (!key) {
-      set({
-        children: next.children,
-        expanded: next.expanded,
-        loading: next.loading,
-        error: next.error,
-      });
-      return next;
-    }
-    const mirror = key === activeWorkspaceId;
     set((state) => ({
       byWorkspace: { ...state.byWorkspace, [key]: next },
-      ...(mirror
-        ? {
-            children: next.children,
-            expanded: next.expanded,
-            loading: next.loading,
-            error: next.error,
-          }
-        : {}),
     }));
     return next;
   }
 
-  async function loadChildrenIn(
-    key: string | null,
-    path: string,
-  ): Promise<void> {
+  async function loadChildrenIn(key: string, path: string): Promise<void> {
     if (readScope(key).loading.has(path)) return;
     writeScope(key, (prev) => ({
       ...prev,
@@ -153,12 +117,15 @@ export const useTreeStore = create<TreeStore>((set, get) => {
       error: null,
     }));
     try {
-      // Explicit routing: a background panel may ask for its own workspace.
-      const entries = await fetchTree(path, 1, key ?? undefined);
+      const entries = await fetchTree(path, 1, wireWorkspaceId(key));
       writeScope(key, (prev) => {
         const loading = cloneSet(prev.loading);
         loading.delete(path);
-        return { ...prev, children: { ...prev.children, [path]: entries }, loading };
+        return {
+          ...prev,
+          children: { ...prev.children, [path]: entries },
+          loading,
+        };
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -171,7 +138,7 @@ export const useTreeStore = create<TreeStore>((set, get) => {
   }
 
   async function refreshWorkspaceKeys(
-    key: string | null,
+    key: string,
     keys: Set<string>,
   ): Promise<void> {
     const { expanded, children } = readScope(key);
@@ -200,30 +167,28 @@ export const useTreeStore = create<TreeStore>((set, get) => {
   }
 
   function queueWorkspaceChange(
-    key: string | null,
+    key: string,
     paths: string[],
     kind: WorkspaceChangeKind,
   ): void {
-    const id = key ?? "";
-    const pending = pendingChanges.get(id);
+    const pending = pendingChanges.get(key);
     if (pending) {
       pending.paths.push(...paths);
       pending.kind = kind;
     } else {
-      pendingChanges.set(id, { paths: [...paths], kind });
+      pendingChanges.set(key, { paths: [...paths], kind });
     }
-    const timer = changeTimers.get(id);
+    const timer = changeTimers.get(key);
     if (timer) clearTimeout(timer);
     changeTimers.set(
-      id,
+      key,
       setTimeout(() => {
-        changeTimers.delete(id);
-        const change = pendingChanges.get(id);
-        pendingChanges.delete(id);
+        changeTimers.delete(key);
+        const change = pendingChanges.get(key);
+        pendingChanges.delete(key);
         if (!change || change.paths.length === 0) return;
-        const flushKey = key ?? activeWorkspaceId;
         void refreshWorkspaceKeys(
-          flushKey,
+          key,
           collectRefreshKeys(change.paths, change.kind),
         );
       }, WORKSPACE_DEBOUNCE_MS),
@@ -231,36 +196,19 @@ export const useTreeStore = create<TreeStore>((set, get) => {
   }
 
   return {
-    children: {},
-    expanded: new Set<string>(),
-    loading: new Set<string>(),
-    error: null,
     byWorkspace: {},
-
-    syncActiveWorkspace: (wsId) => {
-      activeWorkspaceId = bucketKey(wsId);
-      const bucket = activeWorkspaceId
-        ? (get().byWorkspace[activeWorkspaceId] ?? EMPTY_BUCKET)
-        : EMPTY_BUCKET;
-      set({
-        children: bucket.children,
-        expanded: bucket.expanded,
-        loading: bucket.loading,
-        error: bucket.error,
-      });
-    },
 
     loadRoot: async (wsId) => {
       await get().loadChildren("", wsId);
     },
 
     loadChildren: async (path, wsId) => {
-      await loadChildrenIn(scopeKey(wsId), path);
+      await loadChildrenIn(bucketId(wsId), path);
     },
 
     toggleExpand: async (path, kind, wsId) => {
       if (kind === "file") return;
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       const scope = readScope(key);
       if (scope.expanded.has(path)) {
         writeScope(key, (prev) => {
@@ -280,7 +228,7 @@ export const useTreeStore = create<TreeStore>((set, get) => {
     },
 
     invalidate: (path, wsId) => {
-      writeScope(scopeKey(wsId), (prev) => {
+      writeScope(bucketId(wsId), (prev) => {
         const children = { ...prev.children };
         delete children[path];
         return { ...prev, children };
@@ -288,14 +236,14 @@ export const useTreeStore = create<TreeStore>((set, get) => {
     },
 
     collapseAll: (wsId) => {
-      writeScope(scopeKey(wsId), (prev) => ({
+      writeScope(bucketId(wsId), (prev) => ({
         ...prev,
         expanded: new Set<string>(),
       }));
     },
 
     refreshAll: async (wsId) => {
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       const { expanded } = readScope(key);
       const dirs = ["", ...Array.from(expanded)];
       await Promise.all(dirs.map((dir) => loadChildrenIn(key, dir)));
@@ -303,7 +251,7 @@ export const useTreeStore = create<TreeStore>((set, get) => {
 
     expandDir: async (path, wsId) => {
       if (!path) return;
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       const loaded = readScope(key).children[path];
       writeScope(key, (prev) => ({
         ...prev,
@@ -316,9 +264,9 @@ export const useTreeStore = create<TreeStore>((set, get) => {
 
     revealPath: async (path, wsId) => {
       if (!path) return;
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       try {
-        const byDir = await fetchTreeReveal(path, key ?? undefined);
+        const byDir = await fetchTreeReveal(path, wireWorkspaceId(key));
         writeScope(key, (prev) => {
           const children = { ...prev.children };
           const expanded = cloneSet(prev.expanded);
@@ -335,7 +283,7 @@ export const useTreeStore = create<TreeStore>((set, get) => {
     },
 
     handleWorkspaceChange: async (paths, kind, wsId) => {
-      const key = scopeKey(wsId);
+      const key = bucketId(wsId);
       if (kind === "renamed" && paths.length >= 2) {
         const [from, to] = paths;
         if (from && to) {
@@ -361,7 +309,21 @@ export const useTreeStore = create<TreeStore>((set, get) => {
       }
       queueWorkspaceChange(key, paths, kind);
     },
+
+    clearWorkspace: (wsId) => {
+      if (!wsId) return;
+      const timer = changeTimers.get(wsId);
+      if (timer) {
+        clearTimeout(timer);
+        changeTimers.delete(wsId);
+      }
+      pendingChanges.delete(wsId);
+      set((state) => {
+        if (!(wsId in state.byWorkspace)) return state;
+        const next = { ...state.byWorkspace };
+        delete next[wsId];
+        return { byWorkspace: next };
+      });
+    },
   };
 });
-
-attachSiblingStores({ tree: useTreeStore });

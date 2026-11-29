@@ -3,10 +3,7 @@
 import { create } from "zustand";
 
 import type { WireEnvelope } from "../api/agentWs";
-import {
-  attachSiblingStores,
-  useConnectionStore,
-} from "../stores/connectionStore";
+import { useConnectionStore } from "../stores/connectionStore";
 
 type DataHandler = (data: string) => void;
 type ExitHandler = (code: number | null) => void;
@@ -16,43 +13,75 @@ interface BoundTerminal {
   onExit: ExitHandler;
 }
 
-/** Per-id handlers. Early output lands in `early` until `bindTerminal`. */
+/** Per-(workspace, id) handlers. Early output lands in `early` until `bindTerminal`. */
 const bound = new Map<string, BoundTerminal>();
 const early = new Map<string, string>();
+const owners = new Map<string, { id: string; workspaceId?: string }>();
+
+function termKey(id: string, workspaceId?: string): string {
+  return workspaceId ? `${workspaceId}::${id}` : id;
+}
 
 /** Cap on bytes stashed before a terminal instance binds its id. */
 const EARLY_LIMIT = 65536;
 
-function remember(id: string, data: string): void {
-  const next = (early.get(id) ?? "") + data;
-  early.set(id, next.length > EARLY_LIMIT ? next.slice(-EARLY_LIMIT) : next);
+function remember(key: string, data: string): void {
+  const next = (early.get(key) ?? "") + data;
+  early.set(key, next.length > EARLY_LIMIT ? next.slice(-EARLY_LIMIT) : next);
 }
 
-export function bindTerminal(id: string, handlers: BoundTerminal): () => void {
-  bound.set(id, handlers);
-  const pending = early.get(id);
+export function bindTerminal(
+  id: string,
+  handlers: BoundTerminal,
+  workspaceId?: string,
+): () => void {
+  const key = termKey(id, workspaceId);
+  bound.set(key, handlers);
+  owners.set(key, { id, workspaceId });
+  const pending = early.get(key) ?? (workspaceId ? early.get(id) : undefined);
   if (pending) {
-    early.delete(id);
+    early.delete(key);
+    if (workspaceId) early.delete(id);
     handlers.onData(pending);
   }
   return () => {
-    if (bound.get(id) === handlers) bound.delete(id);
+    if (bound.get(key) === handlers) {
+      bound.delete(key);
+      owners.delete(key);
+    }
   };
 }
 
 /** Drop a pty id this client will not attach (superseded create). */
-export function discardTerminal(id: string): void {
-  bound.delete(id);
-  early.delete(id);
+export function discardTerminal(id: string, workspaceId?: string): void {
+  const key = termKey(id, workspaceId);
+  bound.delete(key);
+  early.delete(key);
+  owners.delete(key);
 }
 
 /** Best-effort kill of every live terminal (called on app teardown). */
 export function closeAllTerminals(): Promise<void> {
-  const ids = new Set<string>([...bound.keys(), ...early.keys()]);
+  const targets = new Map<string, { id: string; workspaceId?: string }>();
+  for (const [key, info] of owners) targets.set(key, info);
+  for (const key of early.keys()) {
+    if (!targets.has(key)) {
+      const idx = key.indexOf("::");
+      targets.set(
+        key,
+        idx > 0
+          ? { workspaceId: key.slice(0, idx), id: key.slice(idx + 2) }
+          : { id: key },
+      );
+    }
+  }
   bound.clear();
   early.clear();
+  owners.clear();
   return Promise.all(
-    [...ids].map((id) => terminalClose(id).catch(() => {})),
+    [...targets.values()].map(({ id, workspaceId }) =>
+      terminalClose(id, workspaceId).catch(() => {}),
+    ),
   ).then(() => {});
 }
 
@@ -60,14 +89,19 @@ export function handleTerminalWireEnvelope(env: WireEnvelope): boolean {
   if (!("method" in env) || !env.method) return false;
   const params = env.params as Record<string, unknown> | undefined;
   if (!params) return false;
+  const wsId =
+    typeof env.workspace_id === "string" && env.workspace_id.length > 0
+      ? env.workspace_id
+      : undefined;
 
   if (env.method === "terminal/data") {
     const id = typeof params.id === "string" ? params.id : null;
     const data = typeof params.data === "string" ? params.data : null;
     if (!id || data === null) return true;
-    const handlers = bound.get(id);
+    const key = termKey(id, wsId);
+    const handlers = bound.get(key) ?? (wsId ? bound.get(id) : undefined);
     if (handlers) handlers.onData(data);
-    else remember(id, data);
+    else remember(key, data);
     return true;
   }
 
@@ -75,22 +109,22 @@ export function handleTerminalWireEnvelope(env: WireEnvelope): boolean {
     const id = typeof params.id === "string" ? params.id : null;
     if (!id) return true;
     const code = typeof params.code === "number" ? params.code : null;
-    const handlers = bound.get(id);
-    bound.delete(id);
-    early.delete(id);
+    const key = termKey(id, wsId);
+    const handlers = bound.get(key) ?? (wsId ? bound.get(id) : undefined);
+    bound.delete(key);
+    early.delete(key);
+    owners.delete(key);
+    if (wsId) {
+      bound.delete(id);
+      early.delete(id);
+      owners.delete(id);
+    }
     handlers?.onExit(code);
     return true;
   }
 
   return false;
 }
-
-attachSiblingStores({
-  terminal: handleTerminalWireEnvelope,
-  terminalCloseAll: () => {
-    void closeAllTerminals();
-  },
-});
 
 export interface CreatedTerminal {
   id: string;
@@ -102,36 +136,51 @@ export async function terminalCreate(opts?: {
   cols?: number;
   rows?: number;
   cwd?: string;
+  workspaceId?: string;
 }): Promise<CreatedTerminal> {
   const result = await useConnectionStore
     .getState()
-    .sendRpc<CreatedTerminal>("terminal/create", {
-      cols: opts?.cols ?? 80,
-      rows: opts?.rows ?? 24,
-      ...(opts?.cwd ? { cwd: opts.cwd } : {}),
-    });
+    .sendRpc<CreatedTerminal>(
+      "terminal/create",
+      {
+        cols: opts?.cols ?? 80,
+        rows: opts?.rows ?? 24,
+        ...(opts?.cwd ? { cwd: opts.cwd } : {}),
+      },
+      opts?.workspaceId,
+    );
   if (!result?.id) throw new Error("terminal/create missing id");
   return { id: result.id, shell: result.shell };
 }
 
-export async function terminalWrite(id: string, data: string): Promise<void> {
-  await useConnectionStore.getState().sendRpc("terminal/write", { id, data });
+export async function terminalWrite(
+  id: string,
+  data: string,
+  workspaceId?: string,
+): Promise<void> {
+  await useConnectionStore
+    .getState()
+    .sendRpc("terminal/write", { id, data }, workspaceId);
 }
 
 export async function terminalResize(
   id: string,
   cols: number,
   rows: number,
+  workspaceId?: string,
 ): Promise<void> {
-  await useConnectionStore.getState().sendRpc("terminal/resize", {
-    id,
-    cols,
-    rows,
-  });
+  await useConnectionStore
+    .getState()
+    .sendRpc("terminal/resize", { id, cols, rows }, workspaceId);
 }
 
-export async function terminalClose(id: string): Promise<void> {
-  await useConnectionStore.getState().sendRpc("terminal/close", { id });
+export async function terminalClose(
+  id: string,
+  workspaceId?: string,
+): Promise<void> {
+  await useConnectionStore
+    .getState()
+    .sendRpc("terminal/close", { id }, workspaceId);
 }
 
 /** Cap on a tracked command line — a row label, not a transcript. */

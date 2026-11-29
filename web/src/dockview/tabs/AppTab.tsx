@@ -3,11 +3,13 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { BaseTab, TabIcon, TabTitle } from "./BaseTab";
 import { getPanelIcon } from "./icons";
 import { AppIcon } from "../../components/apps/AppIcon";
-import { useAppsStore } from "../../stores/appsStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
+import { getAppsBucket, useAppsStore } from "../../stores/appsStore";
 
 export function AppTab(
   props: IDockviewPanelProps<{ appId?: string }>,
 ) {
+  const dockWsId = useDockWorkspaceId();
   const appId =
     typeof props.params?.appId === "string"
       ? props.params.appId
@@ -15,7 +17,9 @@ export function AppTab(
         ? props.api.id.slice(4)
         : "";
   const app = useAppsStore((state) =>
-    state.apps.find((item) => item.id === appId),
+    getAppsBucket(state, dockWsId || undefined).apps.find(
+      (item) => item.id === appId,
+    ),
   );
   const title = props.api.title || app?.name || props.api.id;
   const Icon = getPanelIcon("appview");

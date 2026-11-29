@@ -2,19 +2,30 @@ import { create } from "zustand";
 
 import { setActiveWorkspaceId } from "../api/auth";
 import type { WorkspaceListEntry } from "../api/workspaces";
+import { setActiveDockviewWorkspace } from "../dockview/workbench/host";
 import {
+  listAllWorkspaceSessions,
   listWorkspaces,
   mountWorkspace,
   reorderWorkspaces,
   unmountWorkspace,
 } from "../api/workspaces";
-import { useConnectionStore } from "./connectionStore";
+import { discardTerminal, terminalClose } from "../lib/litecodeTerminal";
+import { useAppsStore } from "./appsStore";
+import { useBotStore } from "./botStore";
+import { useEditorStore } from "./editorStore";
+import { useEngineStore } from "./engineStore";
+import { useExplorerStore } from "./explorerStore";
+import { useGitStore } from "./gitStore";
+import { useKnowledgeStore } from "./knowledgeStore";
+import { useSessionStore } from "./sessionStore";
 import { useTerminalSessionStore } from "./terminalSessionStore";
+import { useTreeStore } from "./treeStore";
 import { useWorkbenchTierStore } from "./workbenchTierStore";
+import { useWorkspaceChangeStore } from "./workspaceChangeStore";
 
 const ACTIVE_KEY = "litecode-active-workspace-v1";
 
-/** Registry push payloads may be partial; fill the rest from defaults. */
 export type WorkspacePartial = Partial<WorkspaceListEntry> & {
   workspace_id: string;
 };
@@ -24,11 +35,8 @@ interface WorkspaceStore {
   activeWorkspaceId: string | null;
   loading: boolean;
   error: string | null;
-  /** HTTP roster settled at least once (not the pre-hello loading state). */
   booted: boolean;
-  /** HTTP-first boot: roster before the first socket connect (P0-4/5). */
   bootstrap: () => Promise<string>;
-  /** Pull sibling mounted workspaces' session rosters into their buckets (P1-3). */
   hydrateBackgroundSessions: () => Promise<void>;
   applyHello: (
     workspaces?: WorkspaceListEntry[],
@@ -39,7 +47,6 @@ interface WorkspaceStore {
   refreshWorkspaces: () => Promise<void>;
   switchTo: (id: string) => void;
   addWorkspace: (root: string) => Promise<void>;
-  /** Mount a cold workspace without making it the active one (Settings P5-3). */
   mountOnly: (root: string) => Promise<string | null>;
   removeWorkspace: (id: string, remove?: boolean) => Promise<void>;
   reorder: (ids: string[]) => Promise<void>;
@@ -59,12 +66,16 @@ function persist(wsId: string | null): void {
     if (wsId) window.localStorage.setItem(ACTIVE_KEY, wsId);
     else window.localStorage.removeItem(ACTIVE_KEY);
   } catch {
-    // private mode / quota: the in-memory selection still works
+    // private mode / quota
   }
 }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function publishActiveWorkspace(wsId: string | null): void {
+  setActiveDockviewWorkspace(wsId);
 }
 
 function normalize(entry: WorkspacePartial): WorkspaceListEntry {
@@ -85,7 +96,6 @@ function firstMounted(list: WorkspaceListEntry[]): string | null {
   return list.find((entry) => entry.mounted)?.workspace_id ?? null;
 }
 
-/** The permanent default workspace is the daemon's own fallback. */
 function defaultMounted(list: WorkspaceListEntry[]): string | null {
   return (
     list.find((entry) => entry.is_default === true && entry.mounted)
@@ -93,7 +103,6 @@ function defaultMounted(list: WorkspaceListEntry[]): string | null {
   );
 }
 
-/** A registered but unmounted row must never become active. */
 function mountedOrNull(
   list: WorkspaceListEntry[],
   id: string | null | undefined,
@@ -104,7 +113,6 @@ function mountedOrNull(
     : null;
 }
 
-/** Persisted → default → first mounted: always a live workspace. */
 function pickActive(
   list: WorkspaceListEntry[],
   preferred: string | null | undefined,
@@ -116,85 +124,36 @@ function pickActive(
   );
 }
 
-/** P1-1: never orphan a backend PTY when its workspace goes away. */
 function closeWorkspacePtys(wsId: string): void {
   const ids = useTerminalSessionStore.getState().listPtyIdsForWorkspace(wsId);
-  if (ids.length === 0) return;
-  // Lazy: the terminal module imports this graph back.
-  void import("../lib/litecodeTerminal")
-    .then((terminal) => {
-      for (const ptyId of ids) {
-        try {
-          terminal.discardTerminal(ptyId);
-          void terminal.terminalClose(ptyId).catch(() => {});
-        } catch {
-          // Already closed: unmount must still proceed.
-        }
-      }
-    })
-    .catch(() => {});
-}
-
-/**
- * Hand a workspace switch to the bucketed stores: each one exposes its own
- * bucket through the top-level fields, so nothing from the previous workspace
- * survives on screen. Loaded once at boot (dynamic: they import this graph
- * back), then every switch is synchronous — an await here would let one frame
- * render the previous workspace's rows.
- */
-interface ScopedStores {
-  session: typeof import("./sessionStore").useSessionStore;
-  tree: typeof import("./treeStore").useTreeStore;
-  git: typeof import("./gitStore").useGitStore;
-  engine: typeof import("./engineStore").useEngineStore;
-  knowledge: typeof import("./knowledgeStore").useKnowledgeStore;
-  bot: typeof import("./botStore").useBotStore;
-}
-
-let scopedStores: ScopedStores | null = null;
-let scopedStoresLoading: Promise<ScopedStores> | null = null;
-
-function loadScopedStores(): Promise<ScopedStores> {
-  if (scopedStores) return Promise.resolve(scopedStores);
-  if (!scopedStoresLoading) {
-    scopedStoresLoading = Promise.all([
-      import("./sessionStore"),
-      import("./treeStore"),
-      import("./gitStore"),
-      import("./engineStore"),
-      import("./knowledgeStore"),
-      import("./botStore"),
-    ]).then(([session, tree, git, engine, knowledge, bot]) => {
-      scopedStores = {
-        session: session.useSessionStore,
-        tree: tree.useTreeStore,
-        git: git.useGitStore,
-        engine: engine.useEngineStore,
-        knowledge: knowledge.useKnowledgeStore,
-        bot: bot.useBotStore,
-      };
-      scopedStoresLoading = null;
-      return scopedStores;
-    });
+  for (const ptyId of ids) {
+    try {
+      discardTerminal(ptyId, wsId);
+      void terminalClose(ptyId, wsId).catch(() => {});
+    } catch {
+      // Already closed.
+    }
   }
-  return scopedStoresLoading;
 }
 
-function syncActiveWorkspaceStores(wsId: string): void {
-  if (!scopedStores) {
-    void loadScopedStores().then((stores) => applyActiveWorkspace(stores, wsId));
-    return;
+/** Tear down all per-workspace buckets when a workspace is unmounted/removed. */
+export function disposeWorkspaceState(wsId: string, dropSessions = false): void {
+  if (!wsId) return;
+  closeWorkspacePtys(wsId);
+  useTerminalSessionStore.getState().clearWorkspace(wsId);
+  useWorkbenchTierStore.getState().forget(wsId);
+  useTreeStore.getState().clearWorkspace(wsId);
+  useGitStore.getState().clearWorkspace(wsId);
+  useEngineStore.getState().clearWorkspace(wsId);
+  useBotStore.getState().clearWorkspace(wsId);
+  useEditorStore.getState().clearWorkspace(wsId);
+  useExplorerStore.getState().clearWorkspace(wsId);
+  useAppsStore.getState().clearWorkspace(wsId);
+  useWorkspaceChangeStore.getState().clearWorkspace(wsId);
+  useKnowledgeStore.getState().clearWorkspace(wsId);
+  if (dropSessions) {
+    useSessionStore.getState().clearWorkspace(wsId);
   }
-  applyActiveWorkspace(scopedStores, wsId);
-}
-
-function applyActiveWorkspace(stores: ScopedStores, wsId: string): void {
-  stores.session.getState().syncActiveWorkspace(wsId);
-  stores.tree.getState().syncActiveWorkspace(wsId);
-  stores.git.getState().syncActiveWorkspace(wsId);
-  stores.engine.getState().syncActiveWorkspace(wsId);
-  stores.knowledge.getState().syncActiveWorkspace(wsId);
-  stores.bot.getState().syncActiveWorkspace(wsId);
 }
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
@@ -207,27 +166,23 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   applyHello: (workspaces, activeId) => {
     const list = workspaces ?? [];
     if (list.length === 0) {
-      // The daemon always mounts a default workspace: an empty roster is a
-      // broken payload, so keep the last known one instead of going blank.
       console.error("[workspace] server/hello carried an empty roster");
       return;
     }
     const previous = get().activeWorkspaceId;
-    // The socket is already routed at hello.workspace_id: trust it first.
     const next =
-      mountedOrNull(list, activeId) ??
       mountedOrNull(list, previous) ??
+      mountedOrNull(list, activeId) ??
       defaultMounted(list) ??
       firstMounted(list);
     if (!next) {
-      // Every registered row is cold: the daemon's default workspace is not
-      // mounted yet, so keep the roster and wait for `workspace/mounted`.
       set({ workspaces: list, loading: false });
       return;
     }
 
     persist(next);
     setActiveWorkspaceId(next);
+    publishActiveWorkspace(next);
     set({
       workspaces: list,
       activeWorkspaceId: next,
@@ -236,7 +191,6 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       booted: true,
     });
     useWorkbenchTierStore.getState().touch(next);
-    if (previous !== next) syncActiveWorkspaceStores(next);
     void get().hydrateBackgroundSessions();
   },
 
@@ -260,12 +214,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         (item) => item.workspace_id !== workspaceId,
       ),
     });
-    useTerminalSessionStore.getState().clearWorkspace(workspaceId);
-    closeWorkspacePtys(workspaceId);
-    useWorkbenchTierStore.getState().forget(workspaceId);
+    disposeWorkspaceState(workspaceId, false);
     if (wasActive) {
-      // The daemon keeps its default workspace mounted, so a live replacement
-      // always exists; `refreshWorkspaces` falls back to it when this is stale.
       const next = defaultMounted(get().workspaces) ?? firstMounted(get().workspaces);
       if (next) get().switchTo(next);
     }
@@ -277,17 +227,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     const persisted = get().activeWorkspaceId ?? readPersisted();
     const next = pickActive(list, persisted);
     if (!next) {
-      // No mounted workspace at all: the backend guarantee is broken.
       throw new Error("daemon reported no mounted workspace");
     }
     persist(next);
-    // Ambient HTTP routing first: the bucketed stores' own loads (knowledge)
-    // must already point at the new workspace when they start.
     setActiveWorkspaceId(next);
-    // Then hand the switch to the bucketed stores, before `booted` lets any
-    // panel mount: a tree/roster load must never land in the unrouted scope.
-    await loadScopedStores();
-    syncActiveWorkspaceStores(next);
+    publishActiveWorkspace(next);
     useWorkbenchTierStore.getState().touch(next);
     set({
       workspaces: list,
@@ -301,20 +245,30 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   hydrateBackgroundSessions: async () => {
-    const { workspaces, activeWorkspaceId } = get();
-    const siblings = workspaces.filter(
-      (entry) => entry.mounted && entry.workspace_id !== activeWorkspaceId,
-    );
-    if (siblings.length === 0) return;
-    const stores = await loadScopedStores();
-    const session = stores.session.getState();
+    const { workspaces } = get();
+    if (workspaces.length === 0) return;
+    const session = useSessionStore.getState();
+    try {
+      const bulk = await listAllWorkspaceSessions();
+      if (bulk.per_workspace.length > 0) {
+        for (const row of bulk.per_workspace) {
+          session.onWorkspaceSessionList(
+            row.workspace_id,
+            row.sessions,
+            row.folders ?? [],
+          );
+        }
+        return;
+      }
+    } catch {
+      // Fallback to per-workspace reads when bulk endpoint is unmocked.
+    }
     await Promise.all(
-      siblings.map(async (entry) => {
+      workspaces.map(async (entry) => {
         try {
-          // HTTP roster → its own bucket, never the active roster.
           await session.listSessionsFor(entry.workspace_id);
         } catch {
-          // Best-effort sibling roster; lifecycle badges still work.
+          // Best-effort roster read.
         }
       }),
     );
@@ -337,6 +291,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       }
       persist(keep);
       setActiveWorkspaceId(keep);
+      publishActiveWorkspace(keep);
       set({
         workspaces: list,
         activeWorkspaceId: keep,
@@ -345,12 +300,6 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         booted: true,
       });
       useWorkbenchTierStore.getState().touch(keep);
-      if (keep !== previous) {
-        // The socket follows the active workspace; the bucketed stores follow
-        // with it or keep their own rows untouched.
-        useConnectionStore.getState().switchWorkspace(keep);
-        syncActiveWorkspaceStores(keep);
-      }
     } catch (error) {
       set({ loading: false, error: messageOf(error) });
     }
@@ -358,17 +307,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   switchTo: (id) => {
     if (!id || get().activeWorkspaceId === id) return;
-    // Only a live instance can be routed: a cold row must be mounted first.
     const target = get().workspaces.find((row) => row.workspace_id === id);
     if (!target?.mounted) return;
     persist(id);
     setActiveWorkspaceId(id);
+    publishActiveWorkspace(id);
     useWorkbenchTierStore.getState().touch(id);
     set({ activeWorkspaceId: id });
-    // Expose the target's bucket first, then re-route the socket: a consumer
-    // must never read the previous workspace's rows for one frame.
-    syncActiveWorkspaceStores(id);
-    useConnectionStore.getState().switchWorkspace(id);
   },
 
   addWorkspace: async (root) => {
@@ -391,8 +336,6 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ loading: true });
     try {
       const mounted = await mountWorkspace(target);
-      // Refresh the roster (so the row turns `mounted`) without switching the
-      // active workspace or touching any Dockview instance.
       await get().refreshWorkspaces();
       set({ loading: false, error: null });
       return mounted.workspace_id ?? null;
@@ -407,9 +350,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ loading: true });
     try {
       await unmountWorkspace(id, remove);
-      closeWorkspacePtys(id);
-      useTerminalSessionStore.getState().clearWorkspace(id);
-      useWorkbenchTierStore.getState().forget(id);
+      disposeWorkspaceState(id, Boolean(remove));
       const wasActive = get().activeWorkspaceId === id;
       await get().refreshWorkspaces();
       if (wasActive && get().activeWorkspaceId === id) get().applyUnmounted(id);
@@ -430,7 +371,6 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ workspaces: sorted });
     try {
       await reorderWorkspaces(ids);
-      set({ error: null });
     } catch (error) {
       set({ error: messageOf(error) });
       void get().refreshWorkspaces();

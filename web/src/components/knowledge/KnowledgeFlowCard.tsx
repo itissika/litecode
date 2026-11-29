@@ -31,9 +31,11 @@ import {
 } from "../../lib/knowledge/validate";
 import type { KnowledgeIssue } from "../../lib/knowledge/types";
 import {
+  getKnowledgeBucket,
   lookupKnowledgeNodeByPath,
   useKnowledgeStore,
 } from "../../stores/knowledgeStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { AgentMarkdown } from "../AgentMarkdown";
 import { KnowledgeAttentionIcon } from "./KnowledgeAttentionIcon";
 import { KnowledgeBodyEditor } from "./KnowledgeBodyEditor";
@@ -51,7 +53,10 @@ type KnowledgeNodeData = { nodeId: string; arrive?: boolean };
 export function KnowledgeFlowCard({
   data,
 }: NodeProps<Node<KnowledgeNodeData, "knowledge">>) {
-  const stored = useKnowledgeStore((s) => s.byId.get(data.nodeId));
+  const wsScope = useDockWorkspaceId() || undefined;
+  const stored = useKnowledgeStore((s) =>
+    getKnowledgeBucket(s, wsScope).byId.get(data.nodeId),
+  );
   const nodeCache = useRef(stored);
   if (stored) nodeCache.current = stored;
   const node = stored ?? nodeCache.current;
@@ -61,16 +66,27 @@ export function KnowledgeFlowCard({
   );
   const [contentWave, setContentWave] = useState(0);
   const contentSeen = useRef<string | null>(null);
-  const contentSummary = useKnowledgeStore((s) => s.byId.get(data.nodeId)?.summary ?? null);
-  const contentValue = useKnowledgeStore((s) => s.byId.get(data.nodeId)?.value ?? null);
-  const mentionSig = useKnowledgeStore((s) => mentionNodesSignature(s.nodes, s.root));
-  const focusedId = useKnowledgeStore((s) => s.focusedId);
-  const graphOpen = useKnowledgeStore((s) => s.graphExpanded.has(data.nodeId));
+  const contentSummary = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).byId.get(data.nodeId)?.summary ?? null,
+  );
+  const contentValue = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).byId.get(data.nodeId)?.value ?? null,
+  );
+  const mentionSig = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s, wsScope);
+    return mentionNodesSignature(kb.nodes, kb.root);
+  });
+  const focusedId = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).focusedId,
+  );
+  const graphOpen = useKnowledgeStore((s) =>
+    getKnowledgeBucket(s, wsScope).graphExpanded.has(data.nodeId),
+  );
   const toggleGraph = useKnowledgeStore((s) => s.toggleGraph);
   const saveNode = useKnowledgeStore((s) => s.saveNode);
   const renameNode = useKnowledgeStore((s) => s.renameNode);
   const issues = useKnowledgeStore(
-    (s) => s.issuesByNode.get(data.nodeId) ?? NO_ISSUES,
+    (s) => getKnowledgeBucket(s, wsScope).issuesByNode.get(data.nodeId) ?? NO_ISSUES,
   );
   const [editingKey, setEditingKey] = useState(false);
   const [keyDraft, setKeyDraft] = useState("");
@@ -166,26 +182,31 @@ export function KnowledgeFlowCard({
     return () => {
       mounted.current = false;
       if (hideTimer.current != null) window.clearTimeout(hideTimer.current);
-      const state = useKnowledgeStore.getState();
-      const current = state.byId.get(nodeIdRef.current);
+      const store = useKnowledgeStore.getState();
+      const kb = getKnowledgeBucket(store, wsScope);
+      const current = kb.byId.get(nodeIdRef.current);
       if (!current) return;
       if (summaryDirtyRef.current) {
         const text = summaryDraftRef.current.trim();
         if (text !== current.summary) {
-          void state.saveNode(current.id, { summary: text });
+          void store.saveNode(current.id, { summary: text }, wsScope);
         }
       }
       if (bodyDirtyRef.current) {
         const text = bodyDraftRef.current;
         if (text !== current.value.replace(/\s+$/, "")) {
-          void state.saveNode(current.id, {
-            value: text,
-            relations: extractNodeRelations(
-              text,
-              (normPath) => lookupKnowledgeNodeByPath(state, normPath),
-              current.path,
-            ),
-          });
+          void store.saveNode(
+            current.id,
+            {
+              value: text,
+              relations: extractNodeRelations(
+                text,
+                (normPath) => lookupKnowledgeNodeByPath(kb, normPath),
+                current.path,
+              ),
+            },
+            wsScope,
+          );
         }
       }
     };
@@ -271,7 +292,10 @@ export function KnowledgeFlowCard({
   async function commitSummary() {
     const gen = summaryGen.current;
     const text = summaryDraftRef.current.trim();
-    const current = useKnowledgeStore.getState().byId.get(nodeIdRef.current);
+    const current = getKnowledgeBucket(
+      useKnowledgeStore.getState(),
+      wsScope,
+    ).byId.get(nodeIdRef.current);
     if (!current) return;
     if (text === current.summary) {
       summaryDirtyRef.current = false;
@@ -282,7 +306,7 @@ export function KnowledgeFlowCard({
     inflight.current += 1;
     clearSavedLater();
     setSaveMark("saving");
-    const ok = await saveNode(current.id, { summary: text });
+    const ok = await saveNode(current.id, { summary: text }, wsScope);
     inflight.current = Math.max(0, inflight.current - 1);
     if (!mounted.current) return;
     if (summaryGen.current !== gen) {
@@ -301,7 +325,10 @@ export function KnowledgeFlowCard({
   async function commitBody() {
     const gen = bodyGen.current;
     const text = bodyDraftRef.current;
-    const current = useKnowledgeStore.getState().byId.get(nodeIdRef.current);
+    const current = getKnowledgeBucket(
+      useKnowledgeStore.getState(),
+      wsScope,
+    ).byId.get(nodeIdRef.current);
     if (!current) return;
     if (text === current.value.replace(/\s+$/, "")) {
       bodyDirtyRef.current = false;
@@ -312,15 +339,19 @@ export function KnowledgeFlowCard({
     inflight.current += 1;
     clearSavedLater();
     setSaveMark("saving");
-    const store = useKnowledgeStore.getState();
-    const ok = await saveNode(current.id, {
-      value: text,
-      relations: extractNodeRelations(
-        text,
-        (normPath) => lookupKnowledgeNodeByPath(store, normPath),
-        current.path,
-      ),
-    });
+    const kb = getKnowledgeBucket(useKnowledgeStore.getState(), wsScope);
+    const ok = await saveNode(
+      current.id,
+      {
+        value: text,
+        relations: extractNodeRelations(
+          text,
+          (normPath) => lookupKnowledgeNodeByPath(kb, normPath),
+          current.path,
+        ),
+      },
+      wsScope,
+    );
     inflight.current = Math.max(0, inflight.current - 1);
     if (!mounted.current) return;
     if (bodyGen.current !== gen) {

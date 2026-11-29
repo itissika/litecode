@@ -14,18 +14,29 @@ vi.mock("../api/knowledge", () => ({
   fetchKnowledgeSnapshot: vi.fn(),
 }));
 
-import { fetchKnowledgeSnapshot, type WireKnowledgeNode, type WireKnowledgeSnapshot } from "../api/knowledge";
+import {
+  fetchKnowledgeSnapshot,
+  type WireKnowledgeNode,
+  type WireKnowledgeSnapshot,
+} from "../api/knowledge";
 import { fetchTree, readFile, writeFile } from "../api/workspace";
-import { knowledgeRefState, resetKnowledgeSyncForTests, useKnowledgeStore } from "./knowledgeStore";
+import {
+  getKnowledgeBucket,
+  knowledgeRefState,
+  resetKnowledgeSyncForTests,
+  useKnowledgeStore,
+} from "./knowledgeStore";
 
 const fetchSnapshot = vi.mocked(fetchKnowledgeSnapshot);
 const tree = vi.mocked(fetchTree);
 const read = vi.mocked(readFile);
 const write = vi.mocked(writeFile);
 
-const initial = useKnowledgeStore.getState();
+const kb = (wsId?: string) => getKnowledgeBucket(useKnowledgeStore.getState(), wsId);
 
-function wireNode(partial: Partial<WireKnowledgeNode> & Pick<WireKnowledgeNode, "path" | "key">): WireKnowledgeNode {
+function wireNode(
+  partial: Partial<WireKnowledgeNode> & Pick<WireKnowledgeNode, "path" | "key">,
+): WireKnowledgeNode {
   return {
     id: partial.key,
     status: "enabled",
@@ -104,7 +115,7 @@ function sleep(ms: number) {
 
 beforeEach(() => {
   resetKnowledgeSyncForTests();
-  useKnowledgeStore.setState(initial, true);
+  useKnowledgeStore.setState({ byWorkspace: {} });
   fetchSnapshot.mockReset();
   write.mockClear();
   tree.mockClear();
@@ -118,27 +129,46 @@ afterEach(() => {
 describe("knowledgeStore backend snapshot", () => {
   it("loads the corpus and every verdict in one request, without scanning or writing", async () => {
     fetchSnapshot.mockResolvedValue(
-      snapshot(3, [seq, wireNode({ path: "dup/a.md", key: "dup" }), wireNode({ path: "dup/b.md", key: "dup" })], {
-        folders: [{ id: "内核", name: "内核", parent_id: null }],
-        unknown: [{ path: "readme.md", name: "readme.md", folder_id: null }],
-      }),
+      snapshot(
+        3,
+        [
+          seq,
+          wireNode({ path: "dup/a.md", key: "dup" }),
+          wireNode({ path: "dup/b.md", key: "dup" }),
+        ],
+        {
+          folders: [{ id: "内核", name: "内核", parent_id: null }],
+          unknown: [{ path: "readme.md", name: "readme.md", folder_id: null }],
+        },
+      ),
     );
     await useKnowledgeStore.getState().load();
-    const state = useKnowledgeStore.getState();
+    const state = kb();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
     expect(tree).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
-    // ids: unique key → key; duplicate key → path (the old knowledgeFromFiles rule).
-    expect(state.nodes.map((node) => node.id)).toEqual(["seq", "dup/a.md", "dup/b.md"]);
+    expect(state.nodes.map((node) => node.id)).toEqual([
+      "seq",
+      "dup/a.md",
+      "dup/b.md",
+    ]);
     expect(state.byId.get("seq")?.folderId).toBe("内核");
     expect(state.root).toBe("knowledge");
     expect(state.visibility).toBe("public");
-    expect(state.unknown).toEqual([{ path: "readme.md", name: "readme.md", folderId: null }]);
-    expect(state.issuesByNode.get("seq")?.map((issue) => issue.code)).toEqual(["missing_symbol"]);
+    expect(state.unknown).toEqual([
+      { path: "readme.md", name: "readme.md", folderId: null },
+    ]);
+    expect(state.issuesByNode.get("seq")?.map((issue) => issue.code)).toEqual([
+      "missing_symbol",
+    ]);
     expect(state.issuesByNode.get("seq")?.[0]?.refKey).toBe(missingRef.ref_key);
-    expect(knowledgeRefState(state, "seq", missingRef.ref_key)?.status).toBe("missing_symbol");
-    expect(knowledgeRefState(state, "seq", "sym:src/b.rs\u0000fn save")).toBeUndefined();
+    expect(knowledgeRefState(state, "seq", missingRef.ref_key)?.status).toBe(
+      "missing_symbol",
+    );
+    expect(
+      knowledgeRefState(state, "seq", "sym:src/b.rs\u0000fn save"),
+    ).toBeUndefined();
     expect(state.version).toBe(3);
     expect(state.ready).toBe(true);
   });
@@ -148,24 +178,35 @@ describe("knowledgeStore backend snapshot", () => {
     await useKnowledgeStore.getState().load();
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    useKnowledgeStore.getState().onKnowledgeChanged({ version: 5, epoch: "e1", paths: [] });
-    useKnowledgeStore.getState().onKnowledgeChanged({ version: 4, epoch: "e1", paths: [] });
+    useKnowledgeStore
+      .getState()
+      .onKnowledgeChanged({ version: 5, epoch: "e1", paths: [] });
+    useKnowledgeStore
+      .getState()
+      .onKnowledgeChanged({ version: 4, epoch: "e1", paths: [] });
     await sleep(120);
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    fetchSnapshot.mockResolvedValue(snapshot(7, [seq, wireNode({ path: "order.md", key: "order" })]));
-    useKnowledgeStore.getState().onKnowledgeChanged({ version: 6, epoch: "e1", paths: ["order.md"] });
-    useKnowledgeStore.getState().onKnowledgeChanged({ version: 7, epoch: "e1", paths: ["order.md"] });
+    fetchSnapshot.mockResolvedValue(
+      snapshot(7, [seq, wireNode({ path: "order.md", key: "order" })]),
+    );
+    useKnowledgeStore
+      .getState()
+      .onKnowledgeChanged({ version: 6, epoch: "e1", paths: ["order.md"] });
+    useKnowledgeStore
+      .getState()
+      .onKnowledgeChanged({ version: 7, epoch: "e1", paths: ["order.md"] });
     await vi.waitFor(() => expect(fetchSnapshot).toHaveBeenCalledTimes(2));
     await vi.waitFor(() =>
-      expect(useKnowledgeStore.getState().nodes.map((node) => node.key)).toEqual(["seq", "order"]),
+      expect(kb().nodes.map((node) => node.key)).toEqual(["seq", "order"]),
     );
 
-    // A restarted server counts from 1 again: a new epoch is always accepted.
     fetchSnapshot.mockResolvedValue({ ...snapshot(1, [seq]), epoch: "e2" });
-    useKnowledgeStore.getState().onKnowledgeChanged({ version: 1, epoch: "e2", paths: [] });
-    await vi.waitFor(() => expect(useKnowledgeStore.getState().epoch).toBe("e2"));
-    expect(useKnowledgeStore.getState().nodes.map((node) => node.key)).toEqual(["seq"]);
+    useKnowledgeStore
+      .getState()
+      .onKnowledgeChanged({ version: 1, epoch: "e2", paths: [] });
+    await vi.waitFor(() => expect(kb().epoch).toBe("e2"));
+    expect(kb().nodes.map((node) => node.key)).toEqual(["seq"]);
   });
 
   it("does not apply an older snapshot of the same epoch", async () => {
@@ -173,8 +214,8 @@ describe("knowledgeStore backend snapshot", () => {
     await useKnowledgeStore.getState().load();
     fetchSnapshot.mockResolvedValue(snapshot(8, []));
     await useKnowledgeStore.getState().refreshFromDisk();
-    expect(useKnowledgeStore.getState().nodes.map((node) => node.key)).toEqual(["seq"]);
-    expect(useKnowledgeStore.getState().version).toBe(9);
+    expect(kb().nodes.map((node) => node.key)).toEqual(["seq"]);
+    expect(kb().version).toBe(9);
   });
 
   it("pulls a full snapshot after a reconnect and keeps the last one when a request fails", async () => {
@@ -183,49 +224,98 @@ describe("knowledgeStore backend snapshot", () => {
     fetchSnapshot.mockRejectedValue(new Error("HTTP 502"));
     useKnowledgeStore.getState().onReconnect();
     await vi.waitFor(() => expect(fetchSnapshot).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(useKnowledgeStore.getState().error).toBe("HTTP 502"));
-    expect(useKnowledgeStore.getState().issues.map((issue) => issue.code)).toEqual(["missing_symbol"]);
+    await vi.waitFor(() => expect(kb().error).toBe("HTTP 502"));
+    expect(kb().issues.map((issue) => issue.code)).toEqual(["missing_symbol"]);
   });
 
   it("marks a cold-start snapshot as not ready", async () => {
     fetchSnapshot.mockResolvedValue({
-      ...snapshot(1, [{ ...seq, issues: [], severity: null, refs: [{ ...missingRef, status: "checking", severity: null, message: "" }] }]),
+      ...snapshot(1, [
+        {
+          ...seq,
+          issues: [],
+          severity: null,
+          refs: [
+            {
+              ...missingRef,
+              status: "checking",
+              severity: null,
+              message: "",
+            },
+          ],
+        },
+      ]),
       ready: false,
     });
     await useKnowledgeStore.getState().load();
-    const state = useKnowledgeStore.getState();
+    const state = kb();
     expect(state.ready).toBe(false);
     expect(state.issues).toEqual([]);
-    expect(knowledgeRefState(state, "seq", missingRef.ref_key)?.status).toBe("checking");
+    expect(knowledgeRefState(state, "seq", missingRef.ref_key)?.status).toBe(
+      "checking",
+    );
   });
 
   it("keeps a saved edit on screen until a snapshot carries it", async () => {
     fetchSnapshot.mockResolvedValue(snapshot(1, [seq]));
     await useKnowledgeStore.getState().load();
 
-    const saved = await useKnowledgeStore.getState().saveNode("seq", { summary: "保住", value: "no citation" });
+    const saved = await useKnowledgeStore
+      .getState()
+      .saveNode("seq", { summary: "保住", value: "no citation" });
     expect(saved).toBe(true);
     expect(write).toHaveBeenCalledTimes(1);
-    // The removed citation loses its issue at once.
-    expect(useKnowledgeStore.getState().issuesByNode.get("seq")).toBeUndefined();
+    expect(kb().issuesByNode.get("seq")).toBeUndefined();
 
-    // A push for another change: the snapshot predates the save.
     fetchSnapshot.mockResolvedValue(snapshot(2, [seq]));
     await useKnowledgeStore.getState().refreshFromDisk();
-    expect(useKnowledgeStore.getState().byId.get("seq")?.summary).toBe("保住");
-    expect(useKnowledgeStore.getState().byId.get("seq")?.value).toBe("no citation");
-    expect(useKnowledgeStore.getState().issuesByNode.get("seq")).toBeUndefined();
+    expect(kb().byId.get("seq")?.summary).toBe("保住");
+    expect(kb().byId.get("seq")?.value).toBe("no citation");
+    expect(kb().issuesByNode.get("seq")).toBeUndefined();
 
-    // The backend has seen the write: its snapshot wins from here on.
     fetchSnapshot.mockResolvedValue(
-      snapshot(3, [{ ...seq, summary: "保住", body: "no citation", issues: [], refs: [], severity: null }]),
+      snapshot(3, [
+        {
+          ...seq,
+          summary: "保住",
+          body: "no citation",
+          issues: [],
+          refs: [],
+          severity: null,
+        },
+      ]),
     );
     await useKnowledgeStore.getState().refreshFromDisk();
     fetchSnapshot.mockResolvedValue(
-      snapshot(4, [{ ...seq, summary: "外部改了", body: "no citation", issues: [], refs: [], severity: null }]),
+      snapshot(4, [
+        {
+          ...seq,
+          summary: "外部改了",
+          body: "no citation",
+          issues: [],
+          refs: [],
+          severity: null,
+        },
+      ]),
     );
     await useKnowledgeStore.getState().refreshFromDisk();
-    expect(useKnowledgeStore.getState().byId.get("seq")?.summary).toBe("外部改了");
+    expect(kb().byId.get("seq")?.summary).toBe("外部改了");
+  });
+
+  it("isolates corpora across workspaces without wiping on switch", async () => {
+    fetchSnapshot
+      .mockResolvedValueOnce(snapshot(1, [wireNode({ path: "a.md", key: "alpha" })]))
+      .mockResolvedValueOnce(snapshot(1, [wireNode({ path: "b.md", key: "beta" })]));
+
+    await useKnowledgeStore.getState().load("ws-a");
+    await useKnowledgeStore.getState().load("ws-b");
+
+    expect(kb("ws-a").nodes.map((n) => n.key)).toEqual(["alpha"]);
+    expect(kb("ws-b").nodes.map((n) => n.key)).toEqual(["beta"]);
+
+    useKnowledgeStore.getState().clearWorkspace("ws-a");
+    expect(kb("ws-a").nodes).toEqual([]);
+    expect(kb("ws-b").nodes.map((n) => n.key)).toEqual(["beta"]);
   });
 });
 
@@ -245,17 +335,16 @@ describe("knowledgeStore panel history", () => {
     store().focusCanvas("seq");
     store().focusCanvas("order");
     store().focusCanvas("third");
-    expect(store().history).toEqual(["seq", "order", "third"]);
-    expect(store().historyIndex).toBe(2);
+    expect(kb().history).toEqual(["seq", "order", "third"]);
+    expect(kb().historyIndex).toBe(2);
 
     store().goBack();
     store().goBack();
-    expect(store().focusedId).toBe("seq");
+    expect(kb().focusedId).toBe("seq");
 
-    // Stepping somewhere new drops the two entries the reader stepped past.
     store().focusCanvas("alt");
-    expect(store().history).toEqual(["seq", "alt"]);
-    expect(store().historyIndex).toBe(1);
+    expect(kb().history).toEqual(["seq", "alt"]);
+    expect(kb().historyIndex).toBe(1);
   });
 
   it("drops nodes that leave the corpus from the history", async () => {
@@ -270,7 +359,7 @@ describe("knowledgeStore panel history", () => {
     fetchSnapshot.mockResolvedValue(snapshot(2, [seq]));
     await store().refreshFromDisk();
 
-    expect(store().history).toEqual(["seq"]);
-    expect(store().historyIndex).toBe(0);
+    expect(kb().history).toEqual(["seq"]);
+    expect(kb().historyIndex).toBe(0);
   });
 });

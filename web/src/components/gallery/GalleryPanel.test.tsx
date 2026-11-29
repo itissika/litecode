@@ -77,7 +77,7 @@ beforeEach(async () => {
   localStorage.removeItem("litecode.gallery.view");
   vi.mocked(fetchMedia).mockReset();
   vi.mocked(fetchMedia).mockResolvedValue({ entries, truncated: false });
-  useWorkspaceChangeStore.setState({ last: null, headSeq: 0 });
+  useWorkspaceChangeStore.setState({ byWorkspace: {} });
   useConnectionStore.setState({ state: "connected", hostOs: "windows" });
   vi.mocked(revealInFileManager).mockReset();
   vi.mocked(revealInFileManager).mockResolvedValue(undefined);

@@ -1,6 +1,5 @@
 import { create } from "zustand";
 
-import { attachSiblingStores } from "./connectionStore";
 import type { ConnectionState, ServerStats } from "../api/types";
 
 export function formatRssMb(rssKb: number): string {
@@ -94,4 +93,3 @@ export const useTelemetryStore = create<TelemetryStore>((set) => ({
   },
 }));
 
-attachSiblingStores({ telemetry: useTelemetryStore });

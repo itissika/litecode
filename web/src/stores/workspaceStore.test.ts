@@ -180,8 +180,6 @@ describe("workspaceStore bootstrap", () => {
       activeWorkspaceId: "w1",
       booted: true,
     });
-    // Production keeps the bucketed stores in step with the active workspace.
-    useSessionStore.getState().syncActiveWorkspace("w1");
     stubApi({
       "/api/workspaces/w2/sessions": roster("w2", [session("s2")]),
       "/api/workspaces/w1/sessions": roster("w1", [session("s1")]),
@@ -189,28 +187,38 @@ describe("workspaceStore bootstrap", () => {
 
     await ws().hydrateBackgroundSessions();
 
-    const badges = useWorkspaceBadgesStore.getState();
-    expect(badges.byWorkspace.w2.sessions.map((row) => row.id)).toEqual(["s2"]);
-    expect(badges.byWorkspace.w1).toBeUndefined();
+    const sessions = useSessionStore.getState();
+    expect(sessions.byWorkspace.w2?.sessions.map((row) => row.id)).toEqual(["s2"]);
+    expect(sessions.byWorkspace.w1?.sessions.map((row) => row.id)).toEqual(["s1"]);
+  });
+
+  it("hydrates cold (unmounted) workspaces alongside mounted ones", async () => {
+    useWorkspaceStore.setState({
+      workspaces: [entry("w1"), entry("w2", { mounted: false })],
+      activeWorkspaceId: "w1",
+      booted: true,
+    });
+    stubApi({
+      "/api/workspaces/sessions": {
+        ok: true,
+        per_workspace: [
+          { workspace_id: "w1", mounted: true, sessions: [session("s1")], folders: [] },
+          { workspace_id: "w2", mounted: false, sessions: [session("s2")], folders: [] },
+        ],
+        errors: [],
+      },
+    });
+
+    await ws().hydrateBackgroundSessions();
+
+    const sessions = useSessionStore.getState();
+    expect(sessions.byWorkspace.w2?.sessions.map((row) => row.id)).toEqual(["s2"]);
+    expect(sessions.byWorkspace.w1?.sessions.map((row) => row.id)).toEqual(["s1"]);
   });
 });
 
-describe("workspaceStore refreshWorkspaces socket routing", () => {
-  const originals = {
-    switchWorkspace: useConnectionStore.getState().switchWorkspace,
-  };
-  const switchSpy = vi.fn();
-
-  beforeEach(() => {
-    switchSpy.mockClear();
-    useConnectionStore.setState({ switchWorkspace: switchSpy });
-  });
-
-  afterEach(() => {
-    useConnectionStore.setState(originals);
-  });
-
-  it("routes the socket when the active workspace moves A -> B", async () => {
+describe("workspaceStore refreshWorkspaces", () => {
+  it("moves activeWorkspaceId A -> B without reconnecting WS", async () => {
     useWorkspaceStore.setState({
       workspaces: [entry("w1"), entry("w2")],
       activeWorkspaceId: "w1",
@@ -228,10 +236,9 @@ describe("workspaceStore refreshWorkspaces socket routing", () => {
     await ws().refreshWorkspaces();
 
     expect(ws().activeWorkspaceId).toBe("w2");
-    expect(switchSpy).toHaveBeenCalledWith("w2");
   });
 
-  it("keeps the socket routed when every roster row goes cold (1 -> 0)", async () => {
+  it("keeps activeWorkspaceId when every roster row goes cold (1 -> 0)", async () => {
     useWorkspaceStore.setState({
       workspaces: [entry("w1")],
       activeWorkspaceId: "w1",
@@ -244,7 +251,6 @@ describe("workspaceStore refreshWorkspaces socket routing", () => {
     await ws().refreshWorkspaces();
 
     expect(ws().activeWorkspaceId).toBe("w1");
-    expect(switchSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -340,7 +346,7 @@ describe("sibling workspace events", () => {
   it("updates badges without clobbering the active session store", () => {
     ws().applyHello([entry("w1"), entry("w2")], "w1");
     const active = [session("s-active")];
-    useSessionStore.setState({ sessions: active } as never);
+    useSessionStore.getState().onWorkspaceSessionList("w1", active, []);
 
     useConnectionStore
       .getState()
@@ -352,7 +358,7 @@ describe("sibling workspace events", () => {
         }),
       );
 
-    expect(useSessionStore.getState().sessions).toEqual(active);
+    expect(useSessionStore.getState().byWorkspace.w1?.sessions).toEqual(active);
     const badge = useWorkspaceBadgesStore.getState().byWorkspace.w2;
     expect(badge.running).toEqual(["s2"]);
     expect(useWorkspaceBadgesStore.getState().getSummary("w2").runningCount).toBe(1);

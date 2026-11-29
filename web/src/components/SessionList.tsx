@@ -11,8 +11,8 @@ import { Info, Robot, StackSimple } from "@phosphor-icons/react";
 
 import type { BotInfo, SessionFolder, SessionInfo } from "../api/types";
 import { useConnectionStore } from "../stores/connectionStore";
-import { useBotStore } from "../stores/botStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { getBotBucket, useBotStore } from "../stores/botStore";
+import { getSessionBucket, useSessionStore } from "../stores/sessionStore";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { useToastStore } from "../stores/toastStore";
 import { useUnreadStore } from "../stores/unreadStore";
@@ -110,25 +110,20 @@ export function SessionList({
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const effectiveWsId = workspaceId ?? activeWorkspaceId ?? "";
 
-  // Per-workspace bucket; the unscoped fields stay only for callers that pass no
-  // `workspaceId` (legacy unit tests).
-  const bucket = useSessionStore((s) => s.byWorkspace?.[effectiveWsId]);
-  const legacySessions = useSessionStore((s) => s.sessions);
-  const legacyFolders = useSessionStore((s) => s.folders);
-  const legacyLoading = useSessionStore((s) => s.sessionsLoading);
-  const legacyError = useSessionStore((s) => s.sessionListError);
-  const legacy = workspaceId === undefined && !bucket;
-  const sessions = legacy ? legacySessions : (bucket?.sessions ?? []);
-  const folders = legacy ? legacyFolders : (bucket?.folders ?? []);
-  const loading = legacy ? legacyLoading : (bucket?.loading ?? false);
-  const error = legacy ? legacyError : (bucket?.error ?? null);
-  const botsBucket = useBotStore((s) => s.byWorkspace?.[effectiveWsId]);
-  const legacyBots = useBotStore((s) => s.bots);
-  const legacyBotsError = useBotStore((s) => s.botsError);
-  const botsLegacy = workspaceId === undefined && !botsBucket;
-  // A background directory that has not loaded yet renders empty, never A's.
-  const bots = botsLegacy ? legacyBots : (botsBucket?.bots ?? []);
-  const botsError = botsLegacy ? legacyBotsError : (botsBucket?.error ?? null);
+  const bucket = useSessionStore((s) =>
+    workspaceId
+      ? s.byWorkspace[effectiveWsId]
+      : getSessionBucket(s, effectiveWsId || undefined),
+  );
+  const sessions = bucket?.sessions ?? [];
+  const folders = bucket?.folders ?? [];
+  const loading = bucket?.loading ?? false;
+  const error = bucket?.error ?? null;
+  const botsBucket = useBotStore((s) =>
+    workspaceId ? s.byWorkspace[effectiveWsId] : getBotBucket(s, effectiveWsId || undefined),
+  );
+  const bots = botsBucket?.bots ?? [];
+  const botsError = botsBucket?.error ?? null;
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const newSession = useSessionStore((s) => s.newSession);
   const listSessions = useSessionStore((s) => s.listSessions);
@@ -248,7 +243,14 @@ export function SessionList({
     }
   }, [collapsed, workspaceId]);
 
-  useEffect(() => watchActiveCenterSessionIds(setActiveSessionIds), []);
+  useEffect(
+    () =>
+      watchActiveCenterSessionIds(
+        setActiveSessionIds,
+        effectiveWsId || undefined,
+      ),
+    [effectiveWsId],
+  );
 
   // Shared wall-clock tick (1min) so each row's relative "time since update"
   // stays live at minute granularity without spawning a timer per SessionItem.
@@ -285,33 +287,31 @@ export function SessionList({
 
   const connecting = connState === "connecting" || connState === "reconnecting";
 
-  /** The dock's workspace and the routed socket disagree → switch first. */
+  /** Switch or mount target workspace before opening or mutating it. */
   const routePending = () =>
     Boolean(effectiveWsId) && effectiveWsId !== activeWorkspaceId;
 
-  /** Route only when needed: an active dock's mutation stays synchronous. */
-  const routeIfBackground = async (): Promise<void> => {
-    if (routePending()) await routeToWorkspace(effectiveWsId);
+  const routeIfBackground = async (): Promise<boolean> => {
+    if (!routePending()) return true;
+    return routeToWorkspace(effectiveWsId);
   };
 
-  /** A background workspace has no routed socket: switch, let the dock show,
-   *  then open the panel under its own workspace id. */
   const openScoped = async (sessionId: string) => {
     const switched = routePending();
-    await routeIfBackground();
-    // The dock needs one paint before a panel is added to the new workspace.
+    const ok = await routeIfBackground();
+    if (!ok) return;
     if (switched) await nextFrame();
-    openSessionPanel(sessionId, undefined, workspaceId);
+    openSessionPanel(sessionId, undefined, effectiveWsId || undefined);
   };
 
-  /** Every mutation is an RPC on the routed socket: route first, then write
-   *  that workspace's own store bucket. */
   const runScoped = (action: () => void) => {
     if (!routePending()) {
       action();
       return;
     }
-    void routeToWorkspace(effectiveWsId).then(action);
+    void routeToWorkspace(effectiveWsId).then((ok) => {
+      if (ok) action();
+    });
   };
 
   const handleSessionClick = (sessionId: string) => {
@@ -896,10 +896,12 @@ export function SessionList({
               type="button"
               onClick={() => {
                 if (workspaceId !== undefined) {
-                  void routeToWorkspace(workspaceId).then(() => newSession());
+                  void routeToWorkspace(workspaceId).then(() =>
+                    newSession(workspaceId),
+                  );
                   return;
                 }
-                newSession();
+                newSession(effectiveWsId || undefined);
               }}
               className="btn-ghost btn-sm"
             >

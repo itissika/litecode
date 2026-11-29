@@ -4,7 +4,7 @@ import type {
   ReactContextMenuItemConfig,
 } from "dockview-react";
 
-import { bindDockview } from "../workbench/host";
+import { bindDockview, workspaceIdOfApi } from "../workbench/host";
 import { kindForComponent } from "../workbench/kinds";
 import { movePanelToMain, popoutPanel } from "../workbench/commands";
 
@@ -22,7 +22,10 @@ export function buildTabContextMenuItems(
   params: GetTabContextMenuItemsParams,
 ): TabMenuItem[] {
   const { panel, api } = params;
-  bindDockview(api);
+  // Register the origin dock only: a bare bind would claim the active slot
+  // from a hidden background dock.
+  const workspaceId = workspaceIdOfApi(api) ?? undefined;
+  bindDockview(api, workspaceId);
 
   const spec = kindForComponent(panel.api.component);
   if (panel.api.tabComponent === "edge" || spec?.zone === "edge") {
@@ -48,9 +51,8 @@ export function buildTabContextMenuItems(
       {
         label: "Return to Main Window",
         action: () => {
-        bindDockview(api);
-        movePanelToMain(panel.id);
-      },
+          movePanelToMain(panel.id, api);
+        },
       },
       "separator",
       ...items,
@@ -62,8 +64,7 @@ export function buildTabContextMenuItems(
     {
       label: "Popout Window",
       action: () => {
-        bindDockview(api);
-        popoutPanel(panel.id);
+        popoutPanel(panel.id, undefined, api);
       },
     },
     "separator",

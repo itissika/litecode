@@ -1,7 +1,5 @@
 import { create } from "zustand";
 
-import { attachSiblingStores } from "./connectionStore";
-
 import {
   deleteGlobalCustomSuite,
   deleteGlobalCustomTool,
@@ -1067,5 +1065,3 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       }),
   };
 });
-
-attachSiblingStores({ settings: useSettingsStore });

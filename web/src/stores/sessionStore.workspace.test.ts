@@ -3,9 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../api/types";
 import { useConnectionStore } from "./connectionStore";
 import {
+  EMPTY_SESSION_BUCKET,
+  getSessionBucket,
   resetListSessionsInFlight,
   useSessionStore,
 } from "./sessionStore";
+import { useWorkspaceStore } from "./workspaceStore";
 
 function session(id: string, patch: Partial<SessionInfo> = {}): SessionInfo {
   return {
@@ -48,61 +51,69 @@ beforeEach(() => {
     text: async () => JSON.stringify(roster("ws-b", [session("s-b")])),
   }));
   vi.stubGlobal("fetch", fetchMock);
+  useWorkspaceStore.setState({ activeWorkspaceId: null });
   useSessionStore.setState({
-    sessions: [],
-    folders: [],
-    sessionsLoading: false,
-    sessionListError: null,
     byWorkspace: {},
     deletedSessionIds: {},
-  } as never);
+  });
 });
 
 describe("sessionStore workspace bucketing", () => {
   it("routes an in-flight session/list reply to the workspace that asked", async () => {
-    useSessionStore.getState().syncActiveWorkspace("ws-a");
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
     useSessionStore.getState().listSessions();
-    expect(sendRpc).toHaveBeenCalledWith("session/list");
+    expect(sendRpc).toHaveBeenCalledWith("session/list", undefined, "ws-a");
 
-    // The user switches while the reply is still in flight.
-    useSessionStore.getState().syncActiveWorkspace("ws-b");
-    const bRows = [session("already-b")];
-    useSessionStore.setState({ sessions: bRows } as never);
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-b" });
+    useSessionStore.setState((s) => ({
+      byWorkspace: {
+        ...s.byWorkspace,
+        "ws-b": { ...EMPTY_SESSION_BUCKET, sessions: [session("already-b")] },
+      },
+    }));
 
     calls[0]!.resolve({ sessions: [session("s-a")], folders: [] });
     await flush();
 
     const state = useSessionStore.getState();
     expect(state.byWorkspace["ws-a"].sessions.map((s) => s.id)).toEqual(["s-a"]);
-    // B is never clobbered by A's late reply.
-    expect(state.sessions.map((s) => s.id)).toEqual(["already-b"]);
+    expect(getSessionBucket(state).sessions.map((s) => s.id)).toEqual([
+      "already-b",
+    ]);
     expect(state.byWorkspace["ws-b"].sessions.map((s) => s.id)).toEqual([
       "already-b",
     ]);
   });
 
-  it("mirrors the active bucket and hides a sibling's rows on a switch", () => {
-    useSessionStore.getState().syncActiveWorkspace("ws-a");
+  it("isolates buckets across workspace switches", () => {
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
     useSessionStore
       .getState()
       .onWorkspaceSessionList("ws-a", [session("s-a")], []);
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-a"]);
+    expect(
+      getSessionBucket(useSessionStore.getState()).sessions.map((s) => s.id),
+    ).toEqual(["s-a"]);
 
     useSessionStore
       .getState()
       .onWorkspaceSessionList("ws-b", [session("s-b")], []);
-    // A silent background write never touches the visible roster.
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-a"]);
+    expect(
+      getSessionBucket(useSessionStore.getState()).sessions.map((s) => s.id),
+    ).toEqual(["s-a"]);
 
-    useSessionStore.getState().syncActiveWorkspace("ws-b");
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-b"]);
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-b" });
+    expect(
+      getSessionBucket(useSessionStore.getState()).sessions.map((s) => s.id),
+    ).toEqual(["s-b"]);
 
-    useSessionStore.getState().syncActiveWorkspace("ws-a");
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-a"]);
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
+    expect(
+      getSessionBucket(useSessionStore.getState()).sessions.map((s) => s.id),
+    ).toEqual(["s-a"]);
   });
 
   it("keeps a background lifecycle event in its own bucket", () => {
-    useSessionStore.getState().syncActiveWorkspace("ws-a");
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
     useSessionStore
       .getState()
       .onWorkspaceSessionList("ws-a", [session("s-a")], []);
@@ -117,18 +128,22 @@ describe("sessionStore workspace bucketing", () => {
       turn: null,
     });
 
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-a"]);
+    expect(
+      getSessionBucket(useSessionStore.getState()).sessions.map((s) => s.id),
+    ).toEqual(["s-a"]);
     expect(
       useSessionStore.getState().byWorkspace["ws-b"].sessions[0].preview,
     ).toBe("in b");
-    expect(useSessionStore.getState().byWorkspace["ws-a"].sessions[0].preview).toBe(
-      "s-a",
-    );
+    expect(
+      useSessionStore.getState().byWorkspace["ws-a"].sessions[0].preview,
+    ).toBe("s-a");
   });
 
   it("pulls a sibling roster over HTTP without touching the active one", async () => {
-    useSessionStore.getState().syncActiveWorkspace("ws-a");
-    useSessionStore.getState().onWorkspaceSessionList("ws-a", [session("s-a")], []);
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionList("ws-a", [session("s-a")], []);
 
     await useSessionStore.getState().listSessionsFor("ws-b");
 
@@ -136,20 +151,26 @@ describe("sessionStore workspace bucketing", () => {
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
       "/api/workspaces/ws-b/sessions",
     );
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-a"]);
-    expect(useSessionStore.getState().byWorkspace["ws-b"].sessions.map((s) => s.id)).toEqual([
-      "s-b",
-    ]);
+    expect(
+      getSessionBucket(useSessionStore.getState()).sessions.map((s) => s.id),
+    ).toEqual(["s-a"]);
+    expect(
+      useSessionStore.getState().byWorkspace["ws-b"].sessions.map((s) => s.id),
+    ).toEqual(["s-b"]);
   });
 
   it("keeps rows when session/list replies without a roster (no wipe)", async () => {
-    useSessionStore.getState().syncActiveWorkspace("ws-a");
-    useSessionStore.getState().onWorkspaceSessionList("ws-a", [session("s-a")], []);
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionList("ws-a", [session("s-a")], []);
 
     useSessionStore.getState().listSessions();
     calls[0]!.resolve({} as never);
     await flush();
 
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-a"]);
+    expect(
+      getSessionBucket(useSessionStore.getState()).sessions.map((s) => s.id),
+    ).toEqual(["s-a"]);
   });
 });

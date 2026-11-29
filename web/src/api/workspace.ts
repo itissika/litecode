@@ -247,13 +247,21 @@ export async function revealInFileManager(path: string): Promise<void> {
   await parseJson<{ revealed: boolean }>(res);
 }
 
-export async function writeFile(path: string, content: string): Promise<void> {
+export async function writeFile(
+  path: string,
+  content: string,
+  workspaceId?: string,
+): Promise<void> {
   const params = new URLSearchParams({ path });
-  const res = await apiFetch(`/api/workspace/file?${params}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content }),
-  });
+  const res = await apiFetch(
+    `/api/workspace/file?${params}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
