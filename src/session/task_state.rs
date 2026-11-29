@@ -124,9 +124,7 @@ impl TaskReminders {
 
 /// Clear active plan overlay when the plan file is missing on disk.
 ///
-/// Callers pass the workspace-owned plan directory explicitly: this runs on
-/// shared worker threads where the thread-local `active_paths()` fallback would
-/// point at the process launch directory.
+/// Callers pass the workspace-owned plan dir explicitly; shared workers have no context.
 pub fn prune_stale_active_plan(state: &mut TaskReminders, plan_dir: &Path) -> bool {
     let Some(plan) = state.active_plan.as_ref() else {
         return false;

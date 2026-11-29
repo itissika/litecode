@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -332,10 +332,16 @@ thread_local! {
     static DIAG: RefCell<Option<DiagState>> = const { RefCell::new(None) };
 }
 
-/// Process-wide fallback data_root for panic hook when TLS has no session.
+/// 进程级全局数据根：仅首次写入生效，避免被后续工作区静默覆盖。
 static FALLBACK_DATA_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
 
 pub struct DiagContext;
+
+#[cfg(test)]
+fn fallback_data_root_for_test() -> Option<PathBuf> {
+    FALLBACK_DATA_ROOT.lock().ok().and_then(|g| g.clone())
+}
 
 /// RAII guard: clears TLS on drop.
 pub struct DiagGuard {
@@ -407,10 +413,15 @@ impl DiagContext {
 // Panic hook + crash log
 // ---------------------------------------------------------------------------
 
-/// Install a chaining panic hook. Prefer TLS session dir; else `diagnostics/_process/`.
+/// 安装链式 panic hook；fallback 数据根首调生效，重复调用不重装。
 pub fn install_panic_hook(fallback_data_root: PathBuf) {
     if let Ok(mut slot) = FALLBACK_DATA_ROOT.lock() {
-        *slot = Some(fallback_data_root);
+        if slot.is_none() {
+            *slot = Some(fallback_data_root);
+        }
+    }
+    if PANIC_HOOK_INSTALLED.set(()).is_err() {
+        return;
     }
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -447,7 +458,7 @@ pub fn install_panic_hook(fallback_data_root: PathBuf) {
     }));
 }
 
-/// Write `crash-<unix_secs>.log`. Testable without actually panicking the process.
+/// 写 `crash-<unix_secs>.log`；可脱离 panic 流程测试。
 pub fn write_crash_log(
     data_root: &Path,
     session_id: Option<&str>,
@@ -621,5 +632,14 @@ mod tests {
         assert_eq!(decoded.caller, None);
         assert_eq!(decoded.input_keys, None);
         assert_eq!(decoded.output_fields, None);
+    }
+
+    #[test]
+    fn panic_fallback_data_root_is_first_writer_wins() {
+        install_panic_hook(PathBuf::from("/tmp/p05-first"));
+        let first = fallback_data_root_for_test();
+        assert!(first.is_some(), "first install must record the root");
+        install_panic_hook(PathBuf::from("/tmp/p05-second"));
+        assert_eq!(fallback_data_root_for_test(), first);
     }
 }

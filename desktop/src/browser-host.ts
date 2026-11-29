@@ -154,6 +154,8 @@ export class BrowserHost {
   private readonly idPattern: RegExp;
   private readonly agentOwned = new Set<string>();
   private activePanelId: string | null = null;
+  /** The whole main window is hidden, e.g. parked in the tray. */
+  private mainWindowOccluded = false;
   private snapshotInFlight = false;
   private snapshotTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -352,6 +354,16 @@ export class BrowserHost {
     this.apply(entry);
   }
 
+  /** Hide every view still docked on the main window (tray, minimize). */
+  setMainWindowOccluded(occluded: boolean): void {
+    if (this.mainWindowOccluded === occluded) return;
+    this.mainWindowOccluded = occluded;
+    for (const entry of this.pages.values()) {
+      if (entry.place !== "main") continue;
+      this.apply(entry);
+    }
+  }
+
   /** Latest still frame, captured on demand when the cache is still empty. */
   getSnapshot(id: unknown): Promise<string> {
     const panelId = this.readId(id);
@@ -501,8 +513,9 @@ export class BrowserHost {
 
   /** Show only a visible, unoccluded page that has a real rectangle. */
   private apply(entry: Entry): void {
-    const show =
-      entry.wantsVisible && !entry.occluded && entry.bounds !== null;
+    const occluded =
+      entry.occluded || (this.mainWindowOccluded && entry.place === "main");
+    const show = entry.wantsVisible && !occluded && entry.bounds !== null;
     if (show && entry.bounds) {
       entry.view.setBounds(entry.bounds);
       if (!entry.shown) {

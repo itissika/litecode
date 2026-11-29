@@ -1,13 +1,14 @@
 import type {
   AgentProfile,
   AvailableTool,
+  CustomSuiteDefinition,
+  CustomToolsDoc,
   CustomToolDefinition,
-  LayeredList,
   LlmSettings,
   LogSettings,
+  McpRunState,
   McpServerDefinition,
   McpServerItem,
-  McpRunState,
   McpToolInfo,
   SettingsSummary,
   ToolOrigin,
@@ -16,17 +17,36 @@ import type {
   WorkspaceEnginesDoc,
 } from "../api/settings";
 
-export type SettingsSection =
+/** Pages of the install-wide block. Every one of them writes daemon state. */
+export type GlobalSettingsSection =
   | "connection"
   | "models"
-  | "engines"
+  | "agents"
   | "custom-tools"
   | "mcp"
-  | "agents"
-  | "files"
+  | "engines"
   | "advanced";
 
-/** Fetchable settings documents. `mcp` is one GET split into defs + runtime. */
+/** The workspace block is one page per workspace, selected by id. */
+export type SettingsSection = GlobalSettingsSection | "workspace";
+
+export const GLOBAL_SECTIONS: readonly GlobalSettingsSection[] = [
+  "connection",
+  "models",
+  "agents",
+  "custom-tools",
+  "mcp",
+  "engines",
+  "advanced",
+];
+
+export function isGlobalSection(
+  section: SettingsSection,
+): section is GlobalSettingsSection {
+  return section !== "workspace";
+}
+
+/** Install-wide documents. `mcp` is one GET split into defs + runtime. */
 export type SettingsDocument =
   | "summary"
   /** The single LLM document: catalog providers + credentials + active models. */
@@ -36,12 +56,17 @@ export type SettingsDocument =
   | "customTools"
   | "mcp"
   | "log"
-  | "websearch"
+  | "websearch";
+
+/** One workspace's `.litecode` documents. Never read from the global scope. */
+export type WorkspaceSettingsDocument =
+  | "engines"
   | "excludes"
-  | "engines";
+  | "customTools"
+  | "mcp";
 
 export const SECTION_DOCUMENTS: Record<
-  SettingsSection,
+  GlobalSettingsSection,
   readonly SettingsDocument[]
 > = {
   // Both LLM pages read the same document: Provider edits credentials, Models
@@ -51,33 +76,47 @@ export const SECTION_DOCUMENTS: Record<
   agents: ["llm", "availableTools", "agents", "mcp"],
   "custom-tools": ["customTools"],
   mcp: ["mcp"],
-  files: ["excludes"],
+  // Global Engines is the shared substrate (`GET /api/daemon/engines`), not a
+  // settings document.
+  engines: [],
   advanced: ["log", "websearch"],
-  engines: ["engines"],
 };
+
+export const WORKSPACE_DOCUMENTS: readonly WorkspaceSettingsDocument[] = [
+  "engines",
+  "excludes",
+  "mcp",
+  "customTools",
+];
 
 export type McpDefItem = McpServerDefinition & {
   id: string;
   origin?: ToolOrigin;
+  workspace_id?: string;
+  workspace_name?: string;
 };
 
-type McpRuntimeItem = {
+export type McpRuntimeItem = {
   status?: McpRunState;
   tools?: McpToolInfo[];
   error?: string | null;
 };
 
-export type LayeredMcpRuntime = {
-  global: Record<string, McpRuntimeItem>;
-  workspace: Record<string, McpRuntimeItem>;
-};
+export type McpRuntimeMap = Record<string, McpRuntimeItem>;
 
-export type PersistDocKey = Exclude<
-  SettingsDocument,
-  "summary" | "availableTools"
+export type PersistDocKey =
+  | "llm"
+  | "agents"
+  | "customTools"
+  | "mcp"
+  | "log"
+  | "websearch"
+  | "excludes"
+  | "engines";
+
+export type SettingsDocClock = Partial<
+  Record<SettingsDocument | WorkspaceSettingsDocument, number>
 >;
-
-export type SettingsDocClock = Partial<Record<SettingsDocument, number>>;
 
 const EVENT_DOC_TO_SETTINGS: Record<string, SettingsDocument[]> = {
   // One LLM document id: catalog + providers + credentials + models.
@@ -89,8 +128,8 @@ const EVENT_DOC_TO_SETTINGS: Record<string, SettingsDocument[]> = {
   "custom_tools.workspace": ["customTools"],
   "mcp.global": ["mcp"],
   "mcp.workspace": ["mcp"],
-  engines: ["engines", "availableTools"],
-  excludes: ["excludes"],
+  engines: ["availableTools"],
+  excludes: [],
 };
 
 export function settingsDocsForEvent(
@@ -109,24 +148,69 @@ export function settingsDocsForEvent(
   return out;
 }
 
+/** Workspace documents an install-wide commit invalidates for every workspace. */
+export function workspaceDocsForEvent(
+  docs: string[] | undefined,
+): WorkspaceSettingsDocument[] {
+  if (!docs?.length) return [];
+  const out: WorkspaceSettingsDocument[] = [];
+  if (docs.includes("engines")) out.push("engines");
+  if (docs.includes("excludes")) out.push("excludes");
+  if (docs.some((d) => d.startsWith("custom_tools."))) out.push("customTools");
+  if (docs.some((d) => d.startsWith("mcp."))) out.push("mcp");
+  return out;
+}
+
+/** `.litecode/excludes.json` is watcher-owned, so its clock is a constant. */
 export const EXCLUDES_CLOCK = 1;
 
 export interface SettingsDataProbe {
   summary: SettingsSummary | null;
   llm: LlmSettings | null;
   availableTools: AvailableTool[] | null;
-  customTools: LayeredList<CustomToolDefinition> | null;
-  mcpDefs: LayeredList<McpDefItem> | null;
-  mcpRuntime: LayeredMcpRuntime | null;
+  globalCustomTools: CustomToolsDoc | null;
+  globalCustomSuites: Record<string, CustomSuiteDefinition> | null;
+  globalMcpDefs: McpDefItem[];
+  globalMcpRuntime: McpRuntimeMap;
   agents: Record<string, AgentProfile>;
   log: LogSettings | null;
   websearch: WebSearchView | null;
-  excludes: WorkspaceExcludes | null;
-  engines: WorkspaceEnginesDoc | null;
   docClock: SettingsDocClock;
 }
 
-function documentHasData(
+/** One workspace's slice. Buckets are never shared between workspaces. */
+export interface WorkspaceSettingsBucket {
+  engines: WorkspaceEnginesDoc | null;
+  excludes: WorkspaceExcludes | null;
+  customTools: CustomToolsDoc | null;
+  customSuites: Record<string, CustomSuiteDefinition> | null;
+  mcpDefs: McpDefItem[];
+  mcpRuntime: McpRuntimeMap;
+  docClock: SettingsDocClock;
+  loading: boolean;
+  error: string | null;
+}
+
+export interface SettingsSkeletonProbe extends SettingsDataProbe {
+  selectedWorkspaceId: string | null;
+  byWorkspace: Record<string, WorkspaceSettingsBucket>;
+}
+
+export function emptyWorkspaceBucket(): WorkspaceSettingsBucket {
+  return {
+    engines: null,
+    excludes: null,
+    customTools: null,
+    customSuites: null,
+    mcpDefs: [],
+    mcpRuntime: {},
+    docClock: {},
+    loading: false,
+    error: null,
+  };
+}
+
+function globalDocumentHasData(
   doc: SettingsDocument,
   state: SettingsDataProbe,
 ): boolean {
@@ -140,33 +224,46 @@ function documentHasData(
     case "availableTools":
       return state.availableTools !== null;
     case "customTools":
-      return state.customTools !== null;
+      return state.globalCustomTools !== null;
     case "mcp":
-      return state.mcpDefs !== null && state.mcpRuntime !== null;
+      return state.docClock.mcp != null;
     case "log":
       return state.log !== null;
     case "websearch":
       return state.websearch !== null;
-    case "excludes":
-      return state.excludes !== null;
-    case "engines":
-      return state.engines !== null;
   }
 }
 
-/** Page body is ready when every render-blocking doc for the tab has data. */
+/** The workspace page is one body: every document it renders must be present. */
+export function workspaceBucketReady(
+  bucket: WorkspaceSettingsBucket | undefined,
+): boolean {
+  if (!bucket) return false;
+  return (
+    bucket.engines !== null &&
+    bucket.excludes !== null &&
+    bucket.customTools !== null
+  );
+}
+
+/** Page body is ready when every render-blocking doc for that page has data. */
 export function sectionNeedsSkeleton(
   section: SettingsSection,
-  state: SettingsDataProbe,
+  state: SettingsSkeletonProbe,
 ): boolean {
+  if (!isGlobalSection(section)) {
+    const workspaceId = state.selectedWorkspaceId;
+    if (!workspaceId) return true;
+    return !workspaceBucketReady(state.byWorkspace[workspaceId]);
+  }
   return SECTION_DOCUMENTS[section].some((doc) => {
     if (doc === "summary") return false;
-    return !documentHasData(doc, state);
+    return !globalDocumentHasData(doc, state);
   });
 }
 
 export function documentIsFresh(
-  doc: SettingsDocument,
+  doc: SettingsDocument | WorkspaceSettingsDocument,
   state: { revision: number; docClock: SettingsDocClock },
 ): boolean {
   const clock = state.docClock[doc];
@@ -193,43 +290,38 @@ function isWorkspaceLitecodeJson(path: string, file: string): boolean {
   return n === suffix || n.endsWith(`/${suffix}`);
 }
 
-function splitLayer(items: McpServerItem[]): {
-  defs: McpDefItem[];
-  runtime: Record<string, McpRuntimeItem>;
+/** Split one scope's listing into definitions (persisted) and runtime (probed). */
+export function splitMcpListing(items: McpServerItem[]): {
+  mcpDefs: McpDefItem[];
+  mcpRuntime: McpRuntimeMap;
 } {
-  const defs: McpDefItem[] = [];
-  const runtime: Record<string, McpRuntimeItem> = {};
+  const mcpDefs: McpDefItem[] = [];
+  const mcpRuntime: McpRuntimeMap = {};
   for (const item of items) {
     const { status, tools, error, ...def } = item;
-    defs.push(def);
-    runtime[item.id] = { status, tools, error };
+    mcpDefs.push(def);
+    mcpRuntime[item.id] = { status, tools, error };
   }
-  return { defs, runtime };
+  return { mcpDefs, mcpRuntime };
 }
 
-export function splitMcpListing(list: LayeredList<McpServerItem>): {
-  mcpDefs: LayeredList<McpDefItem>;
-  mcpRuntime: LayeredMcpRuntime;
-} {
-  const global = splitLayer(list.global ?? []);
-  const workspace = splitLayer(list.workspace ?? []);
-  return {
-    mcpDefs: { global: global.defs, workspace: workspace.defs },
-    mcpRuntime: { global: global.runtime, workspace: workspace.runtime },
-  };
+export function mergeMcpItems(
+  defs: readonly McpDefItem[],
+  runtime: McpRuntimeMap | null,
+): McpServerItem[] {
+  const rt = runtime ?? {};
+  return defs.map((def) => ({ ...def, ...(rt[def.id] ?? {}) }));
 }
 
-export function mergeLayeredMcp(
-  defs: LayeredList<McpDefItem> | null,
-  runtime: LayeredMcpRuntime | null,
-): LayeredList<McpServerItem> {
-  if (!defs) return { global: [], workspace: [] };
-  const rt = runtime ?? { global: {}, workspace: {} };
-  return {
-    global: defs.global.map((d) => ({ ...d, ...(rt.global[d.id] ?? {}) })),
-    workspace: defs.workspace.map((d) => ({
-      ...d,
-      ...(rt.workspace[d.id] ?? {}),
-    })),
-  };
+/** A custom-tool document's suites are also exposed as their own projection. */
+export function suitesOf(
+  doc: CustomToolsDoc | null,
+): Record<string, CustomSuiteDefinition> | null {
+  return doc ? doc.suites : null;
+}
+
+/** Definition rows of one scope, in stable id order. */
+export function customToolRows(doc: CustomToolsDoc | null): CustomToolDefinition[] {
+  if (!doc) return [];
+  return [...doc.tools].sort((a, b) => a.name.localeCompare(b.name));
 }

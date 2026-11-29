@@ -158,6 +158,16 @@ pub struct AvailableTool {
     /// Runtime status projection. Absent for definitions with no engine (builtin/custom).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<AvailableStatus>,
+    /// Owning layer of this card: `core`, `global` or `workspace`. Always set, so
+    /// the aggregated Settings view never has to guess from other fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_scope: Option<String>,
+    /// Set only for `origin_scope == "workspace"` rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// Folder basename of the owning workspace (`global_db::default_display_name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
 }
 
 /// Workspace-engine configured intent (from engines.json).

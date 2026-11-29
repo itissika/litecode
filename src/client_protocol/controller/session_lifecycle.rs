@@ -1076,3 +1076,94 @@ pub(crate) async fn build_session_list(
         folders,
     })
 }
+
+/// Read-only session roster for an unmounted (cold) workspace from disk.
+pub(crate) async fn build_session_list_cold(
+    root: &std::path::Path,
+    catalog: Option<&crate::provider_catalog::ProviderCatalog>,
+) -> anyhow::Result<SessionList> {
+    let litecode_dir = root.join(".litecode");
+    let db_path = litecode_dir.join("sessions.db");
+    if !db_path.is_file() {
+        return Ok(SessionList {
+            sessions: Vec::new(),
+            folders: Vec::new(),
+        });
+    }
+    let reader = crate::session::SessionDataReader::open(&db_path);
+    let folders = reader
+        .list_folders()
+        .await?
+        .into_iter()
+        .map(|folder| SessionFolder {
+            id: folder.id,
+            name: folder.name,
+            sort_order: folder.sort_order,
+        })
+        .collect();
+    let db_sessions = reader.list_sessions().await?;
+    let bot_owners = crate::bot::read_bot_owners_readonly(&litecode_dir.join("bots.json"));
+    let mut result = Vec::with_capacity(db_sessions.len());
+    for row in db_sessions {
+        let has_conversation = if row.is_listed_by_projection(false, false) {
+            false
+        } else {
+            reader.has_conversation_rows(&row.id).await?
+        };
+        if !row.is_listed(false, false, has_conversation) {
+            continue;
+        }
+        let model_id = row.model_id.filter(|id| !id.is_empty());
+        let (api_model_id, label) = match (model_id.as_deref(), catalog) {
+            (Some(id), Some(cat)) => match cat.model(id) {
+                Some(m) => (m.id.clone(), m.label.clone()),
+                None => (String::new(), String::new()),
+            },
+            _ => (String::new(), String::new()),
+        };
+        let (last_turn_reason, last_turn_cancelled_by) = if row.parent_session_id.is_none() {
+            (String::new(), None)
+        } else {
+            match reader.latest_turn_end(&row.id).await.ok().flatten() {
+                Some((_, reason, by)) => {
+                    let cancelled_by = (reason == "cancelled")
+                        .then(|| by.map(|b| b.as_str().to_string()))
+                        .flatten();
+                    (reason, cancelled_by)
+                }
+                None => (String::new(), None),
+            }
+        };
+        let bot = bot_owners.get(&row.id).map(|owner| SessionBotIdentity {
+            id: owner.bot_id.clone(),
+            name: owner.name.clone(),
+            description: owner.description.clone(),
+        });
+        result.push(SessionInfo {
+            id: row.id,
+            project: row.project,
+            updated_at: row.updated_at,
+            preview: row.preview,
+            title: row.title,
+            folder_id: row.folder_id,
+            assistant_preview: row.assistant_preview,
+            running: false,
+            status: "idle".to_string(),
+            turn: None,
+            agent_id: row.agent_id,
+            bot,
+            model_id,
+            api_model_id,
+            label,
+            parent_session_id: row.parent_session_id,
+            parent_call_id: row.parent_call_id,
+            responsibility: row.responsibility,
+            last_turn_reason,
+            last_turn_cancelled_by,
+        });
+    }
+    Ok(SessionList {
+        sessions: result,
+        folders,
+    })
+}

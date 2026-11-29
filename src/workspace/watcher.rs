@@ -201,7 +201,7 @@ fn classify_event(event: &Event, root: &Path) -> Option<(Vec<String>, bool)> {
         .paths
         .iter()
         .filter_map(|p| rel_path_under(root, p))
-        .filter(|p| event_rel_is_broadcast(p))
+        .filter(|p| event_rel_is_broadcast(root, p))
         .collect();
 
     if paths.is_empty() {
@@ -214,20 +214,23 @@ fn classify_event(event: &Event, root: &Path) -> Option<(Vec<String>, bool)> {
 /// Keep editable `.litecode/*.json`, plan markdown, and the private knowledge
 /// corpus; drop other product-internal trees (index writes); otherwise
 /// `watcher_exclude` is a hard cut — no Search-line rescue.
-fn event_rel_is_broadcast(rel: &str) -> bool {
+fn event_rel_is_broadcast(root: &Path, rel: &str) -> bool {
     if is_editable_litecode_json(rel) || is_plan_file_rel(rel) || is_knowledge_corpus_rel(rel) {
         return true;
     }
     if path_has_product_internal_dir(rel) {
         return false;
     }
-    !path_excluded(rel, FilterPreset::Watcher)
+    !path_excluded(root, rel, FilterPreset::Watcher)
 }
 
 /// Paths the explorer / editor should hear. Same bus as engines; Explorer
 /// (`files.exclude`) is the UI face. Source already applied Watcher.
-pub fn filter_change_for_ui(mut change: WorkspaceChange) -> Option<WorkspaceChange> {
-    change.paths.retain(|rel| ui_rel_is_noteworthy(rel));
+pub fn filter_change_for_ui(
+    workspace_root: &Path,
+    mut change: WorkspaceChange,
+) -> Option<WorkspaceChange> {
+    change.paths.retain(|rel| ui_rel_is_noteworthy(workspace_root, rel));
     if change.paths.is_empty() {
         None
     } else {
@@ -235,14 +238,14 @@ pub fn filter_change_for_ui(mut change: WorkspaceChange) -> Option<WorkspaceChan
     }
 }
 
-fn ui_rel_is_noteworthy(rel: &str) -> bool {
+fn ui_rel_is_noteworthy(workspace_root: &Path, rel: &str) -> bool {
     if is_editable_litecode_json(rel) || is_plan_file_rel(rel) || is_knowledge_corpus_rel(rel) {
         return true;
     }
     if path_has_product_internal_dir(rel) {
         return false;
     }
-    !path_excluded(rel, FilterPreset::Explorer)
+    !path_excluded(workspace_root, rel, FilterPreset::Explorer)
 }
 
 /// Coalesce the pending modify/delete sets into the changes to broadcast.

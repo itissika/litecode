@@ -8,7 +8,10 @@ import { useMessageStore } from "./messageStore";
 import { useSessionStore } from "./sessionStore";
 import { useTurnStore } from "./turnStore";
 import { useGitStore } from "./gitStore";
-import { useWorkspaceChangeStore } from "./workspaceChangeStore";
+import {
+  getWorkspaceChangeBucket,
+  useWorkspaceChangeStore,
+} from "./workspaceChangeStore";
 
 describe("sessionTitleBot", () => {
   const directory = { name: "Stale directory" };
@@ -67,7 +70,7 @@ describe("agent/subagent_bound → session/list refresh", () => {
 
 describe("workspace/changed → workspace change store", () => {
   afterEach(() => {
-    useWorkspaceChangeStore.setState({ last: null, headSeq: 0 });
+    useWorkspaceChangeStore.setState({ byWorkspace: {} });
   });
 
   it("records every change for panels that re-read files", () => {
@@ -79,7 +82,9 @@ describe("workspace/changed → workspace change store", () => {
       },
     });
 
-    expect(useWorkspaceChangeStore.getState().last).toMatchObject({
+    expect(
+      getWorkspaceChangeBucket(useWorkspaceChangeStore.getState()).last,
+    ).toMatchObject({
       paths: [".litecode/plan/calm-river.md"],
       kind: "modified",
     });
@@ -90,11 +95,17 @@ describe("workspace/changed → workspace change store", () => {
     useGitStore.setState({ scheduleRefresh });
     useConnectionStore.getState().dispatchEnvelope({
       method: "git/head",
+      workspace_id: "ws-a",
       params: {},
     });
-    expect(useWorkspaceChangeStore.getState().headSeq).toBe(1);
-    expect(useWorkspaceChangeStore.getState().last).toBeNull();
-    expect(scheduleRefresh).toHaveBeenCalledWith(undefined, { history: true });
+    expect(
+      getWorkspaceChangeBucket(useWorkspaceChangeStore.getState(), "ws-a")
+        .headSeq,
+    ).toBe(1);
+    expect(
+      getWorkspaceChangeBucket(useWorkspaceChangeStore.getState(), "ws-a").last,
+    ).toBeNull();
+    expect(scheduleRefresh).toHaveBeenCalledWith(undefined, { history: true }, "ws-a");
   });
 
   it("refreshes status without moving HEAD when history is false", () => {
@@ -102,12 +113,16 @@ describe("workspace/changed → workspace change store", () => {
     useGitStore.setState({ scheduleRefresh });
     useConnectionStore.getState().dispatchEnvelope({
       method: "git/head",
+      workspace_id: "ws-a",
       params: { history: false },
     });
-    expect(useWorkspaceChangeStore.getState().headSeq).toBe(0);
+    expect(
+      getWorkspaceChangeBucket(useWorkspaceChangeStore.getState(), "ws-a")
+        .headSeq,
+    ).toBe(0);
     expect(scheduleRefresh).toHaveBeenCalledWith(undefined, {
       history: false,
-    });
+    }, "ws-a");
   });
 });
 

@@ -14,7 +14,7 @@ use super::dirs::path_has_product_internal_dir;
 use super::exclude::path_excluded;
 use super::gitignore::path_gitignored;
 use super::preset::FilterPreset;
-use super::workspace_excludes::active_workspace_excludes;
+use super::workspace_excludes::workspace_excludes_for;
 
 pub const MAX_INDEX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -41,13 +41,13 @@ pub fn file_suffix(rel: &str) -> Option<&str> {
     Some(ext)
 }
 
-/// Whether `rel` is on the active code-index suffix allowlist.
+/// Whether `rel` is on `workspace_root`'s code-index suffix allowlist.
 /// An empty list allows nothing.
-pub fn code_index_extension_allowed(rel: &str) -> bool {
+pub fn code_index_extension_allowed(rel: &str, workspace_root: &Path) -> bool {
     let Some(ext) = file_suffix(rel) else {
         return false;
     };
-    active_workspace_excludes()
+    workspace_excludes_for(workspace_root)
         .code_index_extensions
         .iter()
         .any(|e| e.eq_ignore_ascii_case(ext))
@@ -55,7 +55,7 @@ pub fn code_index_extension_allowed(rel: &str) -> bool {
 
 /// Full indexability check including the suffix allowlist, size, and binary sniff.
 pub fn is_indexable_rel_path(rel: &str, workspace_root: &Path) -> bool {
-    if !is_scannable_rel_path(rel) || !code_index_extension_allowed(rel) {
+    if !is_scannable_rel_path(rel) || !code_index_extension_allowed(rel, workspace_root) {
         return false;
     }
     let abs = workspace_root.join(rel);
@@ -85,12 +85,12 @@ pub fn should_queue_index_update(workspace_root: &Path, rel: &str, deleted: bool
     if path_has_product_internal_dir(rel) {
         return false;
     }
-    if path_excluded(rel, FilterPreset::CodeIndex)
+    if path_excluded(workspace_root, rel, FilterPreset::CodeIndex)
         || path_gitignored(workspace_root, rel, FilterPreset::CodeIndex)
     {
         return deleted;
     }
-    if !code_index_extension_allowed(rel) {
+    if !code_index_extension_allowed(rel, workspace_root) {
         return deleted;
     }
     true
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn search_exclude_does_not_gate_code_index_queue() {
-        use crate::workspace::filter::{WorkspaceExcludesFile, with_excludes_cache_for_test};
+        use crate::workspace::filter::{WorkspaceExcludesFile, with_workspace_excludes_for_test};
 
         let dir = TempDir::new().unwrap();
         let root = dir.path();
@@ -112,7 +112,7 @@ mod tests {
         cfg.search_exclude.push("**/*.rs".into());
         cfg.search_exclude.push("src/write_lock.rs".into());
 
-        with_excludes_cache_for_test(cfg, || {
+        with_workspace_excludes_for_test(root, cfg, || {
             assert!(should_queue_index_update(root, "src/write_lock.rs", false));
             assert!(!should_queue_index_update(root, "notes.md", false));
             assert!(should_queue_index_update(root, "notes.md", true));

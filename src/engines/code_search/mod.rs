@@ -42,7 +42,7 @@ pub use atomic::{
 pub use build::scannable_files;
 pub use embed::{
     EMBEDDER_ID_GRANITE97Q, EMBEDDER_ID_HASH, EMBEDDER_ID_PASS, Embedder, EmbeddingModelStatus,
-    HashEmbedder, model_dir, open_production_embedder, probe_embedding_model,
+    HashEmbedder, model_dir, open_local_embedder, open_production_embedder, probe_embedding_model,
     production_embedder_id,
 };
 pub use enclosing::{
@@ -828,6 +828,15 @@ impl CodeSearchRuntime {
             }
         }
         crate::telemetry::release_heap_to_os();
+    }
+
+    /// L2 IndexCold on demand: refused while updates are pending.
+    pub fn cool_index_now(&self) -> bool {
+        if self.has_pending_updates() {
+            return false;
+        }
+        self.drop_index_for_cool();
+        !self.index_is_loaded() && !self.session_index_is_loaded()
     }
 
     /// Periodic two-tier cool (worker poll). Pending updates block both tiers.

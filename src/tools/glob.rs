@@ -55,19 +55,8 @@ impl Tool for GlobTool {
         })
     }
 
-    fn call_inner(&self, input: Value) -> ToolCallResult {
-        self.call_for_execution(
-            input,
-            ToolExecutionContext {
-                path_mode: crate::workspace::ToolPathMode::All,
-                workspace_root: crate::config::workspace::workspace_root_lap(),
-                call_id: String::new(),
-                cancel: tokio_util::sync::CancellationToken::new(),
-                output_limit: self.max_result_size(),
-                session_id: String::new(),
-                session: None,
-            },
-        )
+    fn call_inner(&self, _input: Value) -> ToolCallResult {
+        ToolCallResult::error("glob requires an execution context with an explicit workspace_root")
     }
 
     fn timeout(&self) -> Option<Duration> {

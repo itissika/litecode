@@ -31,9 +31,11 @@ import { writeHubPage } from "./hub";
 import { initDesktopI18n, resolveLocale, t } from "./i18n";
 import {
   assertIpcSurface,
+  allowedSurfaceForChannel,
   exactHttpOrigin,
   isAllowedNavigation,
   isPopoutDockId,
+  OPEN_WORKSPACE_CHANNEL,
   resolveWindowOpen,
   workbenchPopoutDockId,
   type AllowedSurface,
@@ -76,16 +78,25 @@ import {
 } from "./bundle-paths";
 import { sidecarRoot } from "./paths";
 import {
+  APP_QUIT_CHANNEL,
   BROWSER_AGENT_ACTIVITY_CHANNEL,
   BROWSER_CLOSE_CHANNEL,
   CLOSE_REQUEST_CHANNEL,
   COMPONENT_PROGRESS_CHANNEL,
   NATIVE_VIEW_GET_SNAPSHOT_CHANNEL,
   NATIVE_VIEW_SET_OCCLUDED_CHANNEL,
+  PICK_WORKSPACE_FOLDER_CHANNEL,
+  LIST_LOCAL_WORKSPACES_CHANNEL,
+  LIST_REMOTE_HISTORY_CHANNEL,
+  RECONNECT_REMOTE_CHANNEL,
   REMOTE_DISCONNECTED_CHANNEL,
   REMOTE_PROGRESS_CHANNEL,
+  TRAY_STATUS_CHANNEL,
   TURN_NOTIFICATION_CLICK_CHANNEL,
+  WORKSPACE_MOUNTED_CHANNEL,
+  type LocalWorkspaceSummary,
   type RemoteHistoryItem,
+  type WorkspaceMountedEvent,
 } from "./bridge-contract";
 import {
   ComponentManager,
@@ -110,6 +121,8 @@ import {
 } from "./ssh-session";
 import { SshTargets, type SavedSshTarget } from "./ssh-targets";
 import { readUiTheme, writeUiTheme, type UiThemeName } from "./ui-theme";
+import { createAppTray, quitNeedsConfirm, trayCloseAction, type AppTray } from "./tray";
+import { readTraySettings, writeTraySettings } from "./tray-settings";
 import { httpOrigin, isAllowedExternalUrl, isAllowedLoadUrl, isLoopbackHttpUrl, sameAppHttpOrigin } from "./url-policy";
 import { senderOwnedWindow } from "./window-guard";
 import { BrowserHost } from "./browser-host";
@@ -122,6 +135,14 @@ import {
 } from "./browser-bridge";
 
 type SessionMode = "local" | "remote";
+
+/** One aggregate window: a second launch raises the running one instead. */
+const singleInstanceLock = app.requestSingleInstanceLock();
+if (!singleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => showFromTray());
+}
 
 let mainWindow: BrowserWindow | null = null;
 /** Must match `build.appId`: the NSIS Start Menu shortcut carries this AUMID. */
@@ -173,6 +194,15 @@ let closeConfirmed = false;
 let closePromptOpen = false;
 /** Fallback to the native prompt if the renderer never answers the close. */
 let closeRequestTimer: NodeJS.Timeout | null = null;
+let tray: AppTray | null = null;
+/** No tray (missing icon, headless): close and quit keep their old behaviour. */
+let trayReady = false;
+let closeToTray = true;
+/** The person accepted the quit warning; the next quit goes through. */
+let quitConfirmed = false;
+/** One quit prompt at a time. */
+let quitPromptOpen = false;
+let mainWindowHiddenByTray = false;
 let currentWorkspace: string | null = null;
 let trustContext: IpcTrustContext | null = null;
 
@@ -418,6 +448,15 @@ async function loadHub(win: BrowserWindow): Promise<void> {
   await win.loadFile(filePath);
 }
 
+/** The workbench surface for `url`: the only one that may hold the daemon token. */
+function localTrustContext(url: string): IpcTrustContext {
+  return {
+    activeSurface: "workbench" as const,
+    hubFileUrl: pathToFileURL(hubPagePath()).toString(),
+    workbenchOrigin: exactHttpOrigin(url),
+  };
+}
+
 /** G5: loadURL may only reach http(s); refuse anything else. */
 async function safeLoadURL(win: BrowserWindow, url: string): Promise<void> {
   if (!isAllowedLoadUrl(url)) {
@@ -428,11 +467,7 @@ async function safeLoadURL(win: BrowserWindow, url: string): Promise<void> {
     throw new Error(`Refusing to load an untrusted workbench URL: ${url}`);
   }
   disposeBrowserHost();
-  trustContext = {
-    activeSurface: "workbench",
-    hubFileUrl: pathToFileURL(hubPagePath()).toString(),
-    workbenchOrigin,
-  };
+  trustContext = localTrustContext(url);
   await win.loadURL(url);
 }
 
@@ -470,6 +505,102 @@ function clearCloseRequest(): void {
   if (closeRequestTimer) {
     clearTimeout(closeRequestTimer);
     closeRequestTimer = null;
+  }
+}
+
+/** Hide every native view the main window owns; popouts stay painted. */
+function setNativeViewsOccluded(occluded: boolean): void {
+  browserHost?.setMainWindowOccluded(occluded);
+  appViewHost?.setMainWindowOccluded(occluded);
+}
+
+function sendTrayStatus(): void {
+  const payload = { visible: !mainWindowHiddenByTray, closeToTray };
+  for (const win of [mainWindow, ...popoutWindows.values()]) {
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) continue;
+    win.webContents.send(TRAY_STATUS_CHANNEL, payload);
+  }
+}
+
+/** Hide, never destroy: daemon, remote tunnel, popouts and turns keep running. */
+function hideToTray(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  mainWindowHiddenByTray = true;
+  setNativeViewsOccluded(true);
+  win.hide();
+  sendTrayStatus();
+}
+
+function showFromTray(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  mainWindowHiddenByTray = false;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  setNativeViewsOccluded(false);
+  sendTrayStatus();
+}
+
+function startTray(): void {
+  try {
+    tray = createAppTray({
+      iconPath: path.join(__dirname, "..", "build", "icon.ico"),
+      activeSessions: sessionsActive ? 1 : 0,
+      closeToTray,
+      onShow: showFromTray,
+      onToggleCloseToTray: (next) => {
+        closeToTray = next;
+        try {
+          writeTraySettings({ closeToTray: next });
+        } catch (error) {
+          console.error("Unable to persist tray settings", error);
+        }
+        sendTrayStatus();
+      },
+      onQuit: requestAppQuit,
+    });
+    trayReady = true;
+  } catch (error) {
+    tray = null;
+    trayReady = false;
+    console.error("[litecode] system tray unavailable:", error);
+  }
+}
+
+/** The tray "Quit" item and `litecode:app-quit` share this guarded path. */
+function requestAppQuit(): void {
+  if (quitNeedsConfirm({ quitConfirmed, sessionsActive })) {
+    void confirmQuitWhileRunning().catch(() => undefined);
+    return;
+  }
+  quitConfirmed = true;
+  app.quit();
+}
+
+async function confirmQuitWhileRunning(): Promise<void> {
+  if (quitPromptOpen) return;
+  quitPromptOpen = true;
+  try {
+    showFromTray();
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    const options: MessageBoxOptions = {
+      type: "warning",
+      buttons: ["Quit anyway", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      message: "A session is still running.",
+      detail: "Quitting stops the local daemon and ends every running turn.",
+    };
+    const { response } = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+    if (response !== 0) return;
+    quitConfirmed = true;
+    app.quit();
+  } finally {
+    quitPromptOpen = false;
   }
 }
 
@@ -546,6 +677,14 @@ async function createWindow(content: BootContent): Promise<BrowserWindow> {
   win.webContents.on("will-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
   win.on("close", (event) => {
+    // Close hides to the tray: the daemon, remote tunnel, popouts and every
+    // running turn survive. Quitting is the only path that tears them down.
+    const action = trayCloseAction({ quitting, trayReady, closeToTray, sessionsActive });
+    if (action === "hide-to-tray") {
+      event.preventDefault();
+      hideToTray();
+      return;
+    }
     const decision = closeDecision({
       sessionsActive,
       confirmed: closeConfirmed,
@@ -569,7 +708,11 @@ async function createWindow(content: BootContent): Promise<BrowserWindow> {
       void confirmCloseWhileRunning(win).catch(() => undefined);
     }, CLOSE_REQUEST_TIMEOUT_MS);
   });
-  win.on("closed", clearCloseRequest);
+  win.on("closed", () => {
+    mainWindowHiddenByTray = false;
+    tray?.setActiveSessions(sessionsActive ? 1 : 0);
+    clearCloseRequest();
+  });
 
   if (content.kind === "hub") {
     await loadHub(win);
@@ -582,7 +725,7 @@ async function createWindow(content: BootContent): Promise<BrowserWindow> {
   return win;
 }
 
-/** Resolve a CLI/env workspace. Absence deliberately starts the local hub. */
+/** Resolve a CLI/env workspace. Absence still boots the daemon roster. */
 function resolveBootWorkspace(): string | null {
   const fromEnv =
     process.env.LITECODE_WORKSPACE?.trim() ||
@@ -819,7 +962,8 @@ function healthUrlFromBase(baseUrl: string): string {
 
 /**
  * Wait until /health reports a bound workspace identity (WorkspaceVerified).
- * When `expectedRoot` is set, the reported root must match (LAP compare).
+ * Every daemon reports one (its permanent default workspace); when
+ * `expectedRoot` is set, the reported root must match (LAP compare).
  */
 async function waitForWorkspaceHealth(
   healthUrl: string,
@@ -834,16 +978,14 @@ async function waitForWorkspaceHealth(
         lastError = `Health check returned HTTP ${response.status}.`;
       } else {
         const body = (await response.json()) as HealthPayload;
+        const reportedRoot = body.workspace_root;
         if (!body.ok) {
           lastError = "Health reported ok=false.";
-        } else if (!body.workspace_id || !body.workspace_root) {
+        } else if (!reportedRoot) {
           lastError =
             "Health missing workspace_id/workspace_root (not WorkspaceVerified).";
-        } else if (
-          expectedRoot &&
-          !healthRootsMatch(body.workspace_root, expectedRoot)
-        ) {
-          lastError = `Workspace root mismatch: expected ${expectedRoot}, got ${body.workspace_root}.`;
+        } else if (expectedRoot && !healthRootsMatch(reportedRoot, expectedRoot)) {
+          lastError = `Workspace root mismatch: expected ${expectedRoot}, got ${reportedRoot}.`;
         } else {
           return body;
         }
@@ -856,8 +998,14 @@ async function waitForWorkspaceHealth(
   throw new Error(`Runtime did not become ready: ${lastError}`);
 }
 
-async function waitForRemoteHealth(port: number, expectedRoot?: string): Promise<HealthPayload> {
-  return waitForWorkspaceHealth(`http://127.0.0.1:${port}/health`, expectedRoot);
+async function waitForRemoteHealth(
+  port: number,
+  expectedRoot?: string,
+): Promise<HealthPayload> {
+  return waitForWorkspaceHealth(
+    `http://127.0.0.1:${port}/health`,
+    expectedRoot,
+  );
 }
 
 async function verifySidecarAttached(handle: SidecarHandle): Promise<HealthPayload> {
@@ -968,7 +1116,12 @@ function attachSidecarWatch(handle: SidecarHandle): void {
     );
     sidecar = null;
     syncDevUpstream(null);
-    if (sessionMode !== "local" || !currentWorkspace) {
+    // A local daemon exit says nothing about a healthy remote session.
+    if (sessionMode === "remote") {
+      console.error("[litecode] local daemon exited while a remote session is attached");
+      return;
+    }
+    if (!currentWorkspace) {
       emitRemoteDisconnected("Local sidecar crashed.");
       return;
     }
@@ -998,6 +1151,7 @@ function attachSidecarWatch(handle: SidecarHandle): void {
             token: authToken,
             parentPid: process.pid,
             workspace,
+            daemon: true,
           });
           await verifySidecarAttached(next);
           sidecar = next;
@@ -1372,11 +1526,18 @@ async function cancelRemoteSession(sessionId: string): Promise<void> {
   removeMaterializedKey(pending.keyDirectory);
 }
 
-async function reconnectRemote(targetId: string): Promise<{ ok: true; mode: "remote" }> {
+/** Resolve a saved SSH target, throwing before any teardown of a live one. */
+function requireRemoteTarget(targetId: string): { id: string; lastWorkspace: string } {
   const target = sshTargets?.get(String(targetId));
-  if (!target?.lastWorkspace) {
+  const lastWorkspace = target?.lastWorkspace;
+  if (!target || !lastWorkspace) {
     throw new Error(t("desktop.error.remoteNeverConnected"));
   }
+  return { id: target.id, lastWorkspace };
+}
+
+async function reconnectRemote(targetId: string): Promise<{ ok: true; mode: "remote" }> {
+  const target = requireRemoteTarget(targetId);
   return connectManagedSsh(target.id, target.lastWorkspace);
 }
 
@@ -1427,6 +1588,8 @@ async function loadLocalWorkbench(win: BrowserWindow, readyUrl: string): Promise
     current = "";
   }
   if (sameWorkbenchDocument(current, target)) {
+    // A reload keeps the document; re-arm the surface so the token stays local.
+    trustContext = localTrustContext(target);
     await reloadWorkbench(win);
     return;
   }
@@ -1491,6 +1654,8 @@ async function relaunchSidecar(workspacePath: string): Promise<{ ok: true; proje
       token: authToken,
       parentPid: process.pid,
       workspace,
+      // One shared daemon: mounting a folder never kills other workspaces.
+      daemon: true,
     });
     await verifySidecarAttached(next);
     sidecar = next;
@@ -1506,15 +1671,42 @@ async function relaunchSidecar(workspacePath: string): Promise<{ ok: true; proje
   });
 }
 
+/**
+ * Start the shared daemon for an existing window and load the aggregated
+ * workbench. `null` keeps the daemon on its permanent default workspace.
+ */
+async function bootLocalDaemon(win: BrowserWindow, workspace: string | null): Promise<void> {
+  await sidecarLifecycle.run(async () => {
+    cancelSidecarRestart();
+    sidecarRecovery.reset();
+    const next = await startSidecar({
+      token: authToken,
+      parentPid: process.pid,
+      workspace: workspace ?? undefined,
+      daemon: true,
+    });
+    await verifySidecarAttached(next);
+    sidecar = next;
+    attachSidecarWatch(next);
+    sessionMode = "local";
+    currentWorkspace = workspace;
+    registry?.setWorkspace(workspace);
+    await loadLocalWorkbench(win, next.readyUrl);
+  });
+}
+
 async function connectRemote(baseUrl: string, token: string): Promise<{ ok: true; mode: "remote" }> {
   const url = handshakeUrl(baseUrl, token);
   await waitForWorkspaceHealth(healthUrlFromBase(baseUrl));
   return sidecarLifecycle.run(async () => {
     cancelSidecarRestart();
     sidecarRecovery.reset();
-    await stopSidecar(sidecar);
-    sidecar = null;
-    syncDevUpstream(null);
+    // A live daemon keeps its turns running while we view a remote.
+    if (!sidecar?.isDaemon) {
+      await stopSidecar(sidecar);
+      sidecar = null;
+      syncDevUpstream(null);
+    }
     sessionMode = "remote";
     authToken = token;
     currentWorkspace = null;
@@ -1525,6 +1717,54 @@ async function connectRemote(baseUrl: string, token: string): Promise<{ ok: true
     }
     return { ok: true, mode: "remote" } as const;
   });
+}
+
+/** Drop the remote attach and keep a surviving local daemon handle. */
+async function detachManagedRemote(): Promise<SidecarHandle | null> {
+  await sidecarLifecycle.run(async () => {
+    cancelSidecarRestart();
+    sidecarRecovery.reset();
+    await stopManagedRemote();
+    sessionMode = "local";
+    currentWorkspace = null;
+    registry?.setWorkspace(null);
+  });
+  return sidecar?.isDaemon ? sidecar : null;
+}
+
+/** Local daemon roster for the rail; empty without a live local daemon. */
+async function listLocalWorkbenchSummaries(): Promise<LocalWorkspaceSummary[]> {
+  const handle = sidecar?.isDaemon ? sidecar : null;
+  if (!handle) return [];
+  const headers: Record<string, string> = handle.token
+    ? { authorization: `Bearer ${handle.token}` }
+    : {};
+  const res = await fetch(new URL("/api/workspaces", handle.readyUrl), { headers });
+  if (!res.ok) {
+    throw new Error(`Listing local workspaces failed (HTTP ${res.status})`);
+  }
+  const body = (await res.json()) as {
+    workspaces?: Array<{
+      workspace_id?: unknown;
+      root?: unknown;
+      display_name?: unknown;
+      mounted?: unknown;
+      active_turns?: unknown;
+    }>;
+  };
+  const rows = Array.isArray(body.workspaces) ? body.workspaces : [];
+  const summaries: LocalWorkspaceSummary[] = [];
+  for (const row of rows) {
+    if (typeof row.workspace_id !== "string" || typeof row.root !== "string") continue;
+    summaries.push({
+      workspaceId: row.workspace_id,
+      root: row.root,
+      displayName: typeof row.display_name === "string" ? row.display_name : "",
+      mounted: row.mounted === true,
+      activeTurns: row.active_turns === true,
+    });
+  }
+  return summaries;
 }
 
 async function connectSavedRemote(targetId: string): Promise<{ ok: true; mode: "remote" }> {
@@ -1577,15 +1817,7 @@ async function boot(): Promise<void> {
   sessionMode = "local";
   authToken = createToken();
   const workspace = resolveBootWorkspace();
-  if (!workspace) {
-    const hubWindow = await createWindow({ kind: "hub" });
-    mainWindow = hubWindow;
-    hubWindow.on("closed", () => {
-      if (mainWindow === hubWindow) mainWindow = null;
-    });
-    await startRegistry(hubWindow, null);
-    return;
-  }
+  // No workspace always boots the shared daemon: one aggregated window, no hub.
   // Skeleton window in parallel with the sidecar; READY + attach check +
   // /health only gate the workbench loadURL into the same window.
   await runBootSequence<BrowserWindow, SidecarHandle>({
@@ -1593,7 +1825,10 @@ async function boot(): Promise<void> {
       startSidecar({
         token: authToken,
         parentPid: process.pid,
-        workspace,
+        // Absent = the daemon boots its permanent default workspace.
+        workspace: workspace ?? undefined,
+        // One shared daemon so more workspaces mount without a restart.
+        daemon: true,
         // Window closed during the skeleton: kill the child now, not at READY.
         signal,
       }),
@@ -1604,7 +1839,8 @@ async function boot(): Promise<void> {
     prepare: async (handle) => {
       await verifySidecarAttached(handle);
       attachSidecarWatch(handle);
-      currentWorkspace = workspace;
+      if (workspace) currentWorkspace = workspace;
+      // Publishes the daemon port so the Vite dev proxy has a live upstream.
       return localWorkbenchUrl(handle.readyUrl);
     },
     loadWorkbench: (win, url) => safeLoadURL(win, url),
@@ -1617,7 +1853,9 @@ async function boot(): Promise<void> {
     },
     closeSkeleton: closeFailedBootSkeleton,
     // Boot-time recents write only after the workbench loaded.
-    recordRecent: () => recordRecent(workspace),
+    recordRecent: () => {
+      if (workspace) recordRecent(workspace);
+    },
     onAbort: (cleanup) => {
       bootAbortCleanup = cleanup;
     },
@@ -1700,6 +1938,27 @@ function handleTrusted(
     requireTrustedIpc(event, allowed);
     return listener(event, ...args);
   });
+}
+
+/** Layout key: sanitized `workspaceId`, else the current workspace path. */
+function layoutKey(workspaceId?: unknown): string | null {
+  const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
+  if (!id) return currentWorkspace;
+  // Absolute identity: layout-file hashes it, so cwd must not leak in.
+  const safe = id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+  return path.join(app.getPath("userData"), "workspace-ids", `ws-${safe}`);
+}
+
+async function pickDirectory(
+  event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
+): Promise<string | null> {
+  const parent = targetWindow(event);
+  const opts = { properties: ["openDirectory" as const] };
+  const result = parent
+    ? await dialog.showOpenDialog(parent, opts)
+    : await dialog.showOpenDialog(opts);
+  if (result.canceled || result.filePaths.length === 0) return null;
+  return result.filePaths[0] ?? null;
 }
 
 function registerNativeViewIpc(): void {
@@ -1863,6 +2122,34 @@ function registerAppViewIpc(): void {
   });
 }
 
+/**
+ * Mount `root` on the shared daemon. Existing workspaces keep their live
+ * turns: nothing restarts, the renderer just learns the new workspace id.
+ */
+async function mountWorkspaceOnDaemon(
+  handle: SidecarHandle,
+  root: string,
+): Promise<{ workspaceId: string; displayName?: string }> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  const token = handle.token || authToken;
+  if (token) headers.authorization = `Bearer ${token}`;
+  const res = await fetch(new URL("/api/workspaces", handle.readyUrl), {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ root }),
+  });
+  if (!res.ok) throw new Error(`Mounting ${root} failed (HTTP ${res.status})`);
+  const body = (await res.json()) as {
+    workspace_id?: unknown;
+    display_name?: unknown;
+  };
+  const workspaceId = typeof body.workspace_id === "string" ? body.workspace_id : "";
+  if (!workspaceId) throw new Error(`Mounting ${root} returned no workspace id`);
+  const displayName =
+    typeof body.display_name === "string" ? body.display_name : undefined;
+  return { workspaceId, displayName };
+}
+
 function registerIpc(): void {
   registerBrowserIpc();
   registerAppViewIpc();
@@ -1903,25 +2190,28 @@ function registerIpc(): void {
 
   // Dockview snapshots: browser storage in a local workbench is keyed by the
   // sidecar's ephemeral port, so only the host can keep them across launches.
-  // Keyed by `currentWorkspace`; null (hub, remote) means no host storage.
-  onTrusted("litecode:load-layout", "workbench", (event) => {
+  // Keyed by `workspaceId` when given, else `currentWorkspace`; null (hub,
+  // remote) means no host storage.
+  onTrusted("litecode:load-layout", "workbench", (event, workspaceId?: unknown) => {
     event.returnValue =
-      readWorkspaceLayout(app.getPath("userData"), currentWorkspace) ?? undefined;
+      readWorkspaceLayout(app.getPath("userData"), layoutKey(workspaceId)) ?? undefined;
   });
 
-  handleTrusted("litecode:save-layout", "workbench", (_e, payload: unknown) => {
-    writeWorkspaceLayout(app.getPath("userData"), currentWorkspace, payload);
-  });
+  handleTrusted(
+    "litecode:save-layout",
+    "workbench",
+    (_e, payload: unknown, workspaceId?: unknown) => {
+      writeWorkspaceLayout(app.getPath("userData"), layoutKey(workspaceId), payload);
+    },
+  );
 
-  handleTrusted("litecode:pick-folder", "hub", async (event) => {
-    const parent = targetWindow(event);
-    const opts = { properties: ["openDirectory" as const] };
-    const result = parent
-      ? await dialog.showOpenDialog(parent, opts)
-      : await dialog.showOpenDialog(opts);
-    if (result.canceled || result.filePaths.length === 0) return null;
-    return result.filePaths[0] ?? null;
-  });
+  handleTrusted("litecode:pick-folder", "hub", (event) => pickDirectory(event));
+  // Both surfaces: add-workspace starts at the hub, and at the workbench too.
+  handleTrusted(
+    PICK_WORKSPACE_FOLDER_CHANNEL,
+    allowedSurfaceForChannel(PICK_WORKSPACE_FOLDER_CHANNEL),
+    (event) => pickDirectory(event),
+  );
 
   handleTrusted("litecode:list-recents", "hub", (): RecentWorkspace[] => {
     try {
@@ -1940,8 +2230,17 @@ function registerIpc(): void {
     return recents?.remove(String(workspacePath)) ?? [];
   });
 
-  handleTrusted("litecode:list-remote-history", "hub", (): RemoteHistoryItem[] =>
-    (sshTargets?.listConnected() ?? []).map(remoteHistoryItem),
+  handleTrusted(
+    LIST_REMOTE_HISTORY_CHANNEL,
+    allowedSurfaceForChannel(LIST_REMOTE_HISTORY_CHANNEL),
+    (): RemoteHistoryItem[] => (sshTargets?.listConnected() ?? []).map(remoteHistoryItem),
+  );
+
+  // Rail roster of local daemon workspaces; also readable on a remote origin.
+  handleTrusted(
+    LIST_LOCAL_WORKSPACES_CHANNEL,
+    allowedSurfaceForChannel(LIST_LOCAL_WORKSPACES_CHANNEL),
+    (): Promise<LocalWorkspaceSummary[]> => listLocalWorkbenchSummaries(),
   );
 
   handleTrusted("litecode:start-remote-session", "hub", async (_e, input: StartRemoteInput) => {
@@ -1975,10 +2274,16 @@ function registerIpc(): void {
     await cancelRemoteSession(String(sessionId ?? ""));
   });
 
-  handleTrusted("litecode:reconnect-remote", "hub", async (_e, targetId: string) => {
-    await stopManagedRemote();
-    return reconnectRemote(String(targetId ?? ""));
-  });
+  handleTrusted(
+    RECONNECT_REMOTE_CHANNEL,
+    allowedSurfaceForChannel(RECONNECT_REMOTE_CHANNEL),
+    async (_e, targetId: string) => {
+      // Resolve first: an unknown id must never kill a healthy remote.
+      const target = requireRemoteTarget(String(targetId ?? ""));
+      await stopManagedRemote();
+      return connectManagedSsh(target.id, target.lastWorkspace);
+    },
+  );
 
   handleTrusted("litecode:set-remote-history-pinned", "hub", (_e, id: string, pinned: boolean) => {
     sshTargets?.setPinned(String(id), Boolean(pinned));
@@ -2068,21 +2373,38 @@ function registerIpc(): void {
     toast.show();
   });
 
-  /** Real process restart: kill sidecar, spawn with --workspace, reload window. */
-  handleTrusted("litecode:open-workspace", "hub", async (_e, workspacePath: string) => {
-    if (sessionMode === "remote") {
-      throw new Error(t("desktop.error.remoteModeOneWorkspace"));
-    }
-    const target = normalizeWorkspace(String(workspacePath));
-    if (await InstanceRegistry.tryFocusWorkspace(target)) {
-      recordRecent(target);
-      return { ok: true, focused: true, project: target };
-    }
-    if (currentWorkspace && normalizeWorkspace(currentWorkspace) === target && sidecar) {
-      return { ok: true, focused: false, project: target };
-    }
-    return relaunchSidecar(target);
-  });
+  // Daemon alive: mount in place so other workspaces' turns keep running.
+  handleTrusted(
+    OPEN_WORKSPACE_CHANNEL,
+    allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL),
+    async (_e, workspacePath: string) => {
+      if (sessionMode === "remote") {
+        throw new Error(t("desktop.error.remoteModeOneWorkspace"));
+      }
+      const target = normalizeWorkspace(String(workspacePath));
+      if (await InstanceRegistry.tryFocusWorkspace(target)) {
+        recordRecent(target);
+        return { ok: true, focused: true, project: target };
+      }
+      if (currentWorkspace && normalizeWorkspace(currentWorkspace) === target && sidecar) {
+        return { ok: true, focused: false, project: target };
+      }
+      if (sidecar?.isDaemon) {
+        const mounted = await mountWorkspaceOnDaemon(sidecar, target);
+        recordRecent(target);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          const mountedEvent: WorkspaceMountedEvent = {
+            workspaceId: mounted.workspaceId,
+            root: target,
+            ...(mounted.displayName ? { displayName: mounted.displayName } : {}),
+          };
+          mainWindow.webContents.send(WORKSPACE_MOUNTED_CHANNEL, mountedEvent);
+        }
+        return { ok: true, mounted: true, project: target };
+      }
+      return relaunchSidecar(target);
+    },
+  );
 
   handleTrusted(
     "litecode:connect-remote",
@@ -2108,15 +2430,53 @@ function registerIpc(): void {
     },
   );
 
-  /** Leave remote and spawn a local sidecar for the given workspace. */
-  handleTrusted("litecode:return-to-local", "workbench", async (_e, workspacePath: string) => {
-    const target = normalizeWorkspace(String(workspacePath));
-    if (await InstanceRegistry.tryFocusWorkspace(target)) {
+  /** Leave remote for a local workspace; a live daemon is kept, not relaunched. */
+  handleTrusted("litecode:return-to-local", "workbench", async (_e, workspacePath: unknown) => {
+    const requested = typeof workspacePath === "string" ? workspacePath.trim() : "";
+    // Validate before recents or any session mutation; empty means "just reload".
+    const target = requested ? requireWorkspaceDirectory(requested) : "";
+    if (target && (await InstanceRegistry.tryFocusWorkspace(target))) {
       recordRecent(target);
       return { ok: true, focused: true, project: target };
     }
-    authToken = createToken();
-    return relaunchSidecar(target);
+    const daemon = await detachManagedRemote();
+    if (!daemon) {
+      authToken = createToken();
+      if (target) return relaunchSidecar(target);
+      sessionMode = "local";
+      currentWorkspace = null;
+      registry?.setWorkspace(null);
+      // No surviving daemon: boot one and load the rail, never the hub.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        await bootLocalDaemon(mainWindow, null);
+      }
+      return { ok: true, project: "" };
+    }
+    // Mount before claiming local mode: a failure must not rewrite state.
+    const mounted = target ? await mountWorkspaceOnDaemon(daemon, target) : null;
+    if (target) {
+      currentWorkspace = target;
+      registry?.setWorkspace(target);
+      recordRecent(target);
+    }
+    sessionMode = "local";
+    // Drop the remote document's surface before the daemon token exists (P1-2).
+    if (trustContext) {
+      trustContext = { ...trustContext, activeSurface: "hub", workbenchOrigin: null };
+    }
+    authToken = daemon.token;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mounted) {
+        const mountedEvent: WorkspaceMountedEvent = {
+          workspaceId: mounted.workspaceId,
+          root: target,
+          ...(mounted.displayName ? { displayName: mounted.displayName } : {}),
+        };
+        mainWindow.webContents.send(WORKSPACE_MOUNTED_CHANNEL, mountedEvent);
+      }
+      await loadLocalWorkbench(mainWindow, daemon.readyUrl);
+    }
+    return { ok: true, mounted: mounted !== null, project: target };
   });
 
   handleTrusted("litecode:return-to-hub", "workbench", async () => {
@@ -2134,13 +2494,19 @@ function registerIpc(): void {
       authToken = createToken();
       currentWorkspace = null;
       registry?.setWorkspace(null);
-      // The sidecar (and every session in it) is gone: the hub window has no
-      // running work left to warn about.
+      // This path killed the daemon: no mounted work is left to warn about.
       sessionsActive = false;
       closeConfirmed = false;
     });
     if (mainWindow && mainWindow.isDestroyed() === false) {
-      await loadHub(mainWindow);
+      const win = mainWindow;
+      // Never paint the legacy hub: restart the shared daemon in place.
+      try {
+        await bootLocalDaemon(win, null);
+      } catch (error) {
+        console.error("[litecode] daemon restart after return-to-hub failed", error);
+        await loadHub(win);
+      }
     }
   });
 
@@ -2169,6 +2535,11 @@ function registerIpc(): void {
 
   handleTrusted("litecode:sessions-active", "workbench", (_event, active: unknown) => {
     sessionsActive = active === true;
+    tray?.setActiveSessions(sessionsActive ? 1 : 0);
+  });
+
+  handleTrusted(APP_QUIT_CHANNEL, "both", () => {
+    requestAppQuit();
   });
 
   handleTrusted("litecode:close-response", "workbench", (event, answer: unknown) => {
@@ -2243,11 +2614,18 @@ app.whenReady().then(async () => {
   // Only the installed exe may own it: in dev Electron writes its notification
   // shortcut for this AUMID pointing at electron.exe, and Windows then paints the
   // generic Electron icon for both the dev shell and the installed app.
+  if (!singleInstanceLock) return;
   if (process.platform === "win32") {
     app.setAppUserModelId(app.isPackaged ? DESKTOP_APP_ID : DESKTOP_DEV_APP_ID);
   }
   initDesktopI18n(resolveLocale(app.getLocale()));
   registerIpc();
+  try {
+    closeToTray = readTraySettings().closeToTray;
+  } catch {
+    closeToTray = true;
+  }
+  startTray();
   await startBrowserAutomationBridge();
   recents = new RecentWorkspaces(path.join(app.getPath("userData"), "recent-workspaces.json"));
   remoteTargets = new RemoteTargets(path.join(app.getPath("userData"), "remote-targets.json"));
@@ -2271,6 +2649,8 @@ app.whenReady().then(async () => {
 app.on("window-all-closed", () => {
   // A failed boot shows its error dialog and exits itself.
   if (closingFailedBoot) return;
+  // The tray is the app's remaining lifeline: no window is not a quit.
+  if (trayReady) return;
   if (process.platform !== "darwin") {
     app.quit();
   }
@@ -2278,9 +2658,18 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", (e) => {
   if (quitting) return;
+  // A running turn dies with the daemon: ask before throwing it away.
+  if (quitNeedsConfirm({ quitConfirmed, sessionsActive })) {
+    e.preventDefault();
+    void confirmQuitWhileRunning().catch(() => undefined);
+    return;
+  }
   quitting = true;
   e.preventDefault();
   void (async () => {
+    tray?.destroy();
+    tray = null;
+    trayReady = false;
     cancelTunnelReconnect();
     cancelSidecarRestart();
     try {

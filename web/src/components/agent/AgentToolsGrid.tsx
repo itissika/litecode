@@ -11,12 +11,24 @@ import {
 } from "../../api/settings";
 import { FoldCard } from "../FoldCard";
 import { Dropdown } from "../ui/Dropdown";
-import { groupToolCards } from "../../dockview/panels/settings/toolGroups";
+import {
+  cardHeading,
+  cardKey,
+  groupHeading,
+  groupTitleKey,
+  groupToolCards,
+} from "./toolGroups";
 
-/** One MCP server as the tool grid needs it: its id and discovered tools. */
+/**
+ * One MCP server as the tool grid needs it: its id, discovered tools and the
+ * layer that owns the definition. Ids are unique per layer, not per install.
+ */
 export interface AgentToolServer {
   id: string;
   tools?: { name: string; description: string }[];
+  origin_scope?: "global" | "workspace";
+  workspace_id?: string;
+  workspace_name?: string;
 }
 
 export function bindingFor(
@@ -175,12 +187,14 @@ function ToolBindingCard({
   draftTools,
   mcpServers,
   saveBlocked,
+  showOriginSuffix,
   onBindingChange,
 }: {
   entry: AvailableTool;
   draftTools: Record<string, AgentToolBinding>;
   mcpServers: AgentToolServer[];
   saveBlocked: boolean;
+  showOriginSuffix: boolean;
   onBindingChange: (toolId: string, patch: Partial<AgentToolBinding>) => void;
 }) {
   const { t } = useTranslation();
@@ -192,10 +206,17 @@ function ToolBindingCard({
   // card still reports what is bound, but nothing here can change it.
   const locked = Boolean(entry.locked);
   const serverId = entry.id.slice("mcp_".length);
+  // Two workspaces may each define `mcp_filesystem`; the card only ever reads
+  // the server of its own layer, never the first id match.
   const mcpTools =
     entry.kind === "mcp"
-      ? (mcpServers.find((server) => server.id === serverId)?.tools ??
-        [])
+      ? (mcpServers.find(
+          (server) =>
+            server.id === serverId &&
+            (entry.origin_scope !== "workspace" ||
+              server.workspace_id == null ||
+              server.workspace_id === entry.workspace_id),
+        )?.tools ?? [])
       : [];
 
   const toggleEnabled = () => {
@@ -209,6 +230,7 @@ function ToolBindingCard({
   const seriesDetail = entry.overridden
     ? `${memberLine} · ${t("settings.agents.workspaceOverride")}`
     : memberLine;
+  const detailLine = cardHeading(seriesDetail, entry, showOriginSuffix);
   const status = entry.status && entry.status !== "ready" ? entry.status : null;
   const statusTone =
     status === "failed" || status === "down"
@@ -242,9 +264,9 @@ function ToolBindingCard({
             </div>
             <p
               className="mt-0.5 truncate text-dk-xs text-(--_dk-text-disabled)"
-              title={seriesDetail}
+              title={detailLine}
             >
-              {seriesDetail}
+              {detailLine}
             </p>
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1">
@@ -335,6 +357,7 @@ export function AgentToolsGrid({
   bindableTools,
   mcpServers,
   saveBlocked,
+  showOriginSuffix = true,
   onBindingChange,
   gridStyle,
 }: {
@@ -342,6 +365,11 @@ export function AgentToolsGrid({
   bindableTools: AvailableTool[];
   mcpServers: AgentToolServer[];
   saveBlocked: boolean;
+  /**
+   * Render `-- global` / `-- <workspace folder>` on custom & MCP groups and
+   * cards. On by default (Settings → Agents); the bot editor turns it off.
+   */
+  showOriginSuffix?: boolean;
   onBindingChange: (toolId: string, patch: Partial<AgentToolBinding>) => void;
   /** Inline style for the card grid (e.g. force columns below sm breakpoint). */
   gridStyle?: CSSProperties;
@@ -382,12 +410,16 @@ export function AgentToolsGrid({
           if (cards.length === 0) return null;
           return (
             <FoldCard
-              key={group.kind}
+              key={group.key}
               defaultOpen
               label={
                 <span className="flex min-w-0 flex-1 items-baseline justify-between gap-2">
                   <span className="text-dk-xs font-medium text-(--_dk-text-muted)">
-                    {t(`settings.agents.toolGroup.${group.kind}`)}
+                    {groupHeading(
+                      t(groupTitleKey(group.kind)),
+                      group,
+                      showOriginSuffix,
+                    )}
                   </span>{" "}
                   <span className="settings-header-meta">
                     {t("settings.agents.toolGroupCount", {
@@ -405,11 +437,12 @@ export function AgentToolsGrid({
               >
                 {cards.map((entry) => (
                   <ToolBindingCard
-                    key={entry.id}
+                    key={cardKey(entry)}
                     entry={entry}
                     draftTools={draft.tools}
                     mcpServers={mcpServers}
                     saveBlocked={saveBlocked}
+                    showOriginSuffix={showOriginSuffix}
                     onBindingChange={onBindingChange}
                   />
                 ))}

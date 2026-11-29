@@ -1,15 +1,16 @@
 //! Composed directory basename sets — single ownership for shared consumers.
 //!
-//! Discovery segments come from VS Code files∪search globs; product internal and
-//! snapshot-only lists are declared in [`super::defaults`]. Callers compose via
-//! these helpers instead of hand-copying denylists.
+//! Discovery segments come from the owning workspace's files∪search globs;
+//! product internal and snapshot-only lists are declared in [`super::defaults`].
+//! Callers compose via these helpers instead of hand-copying denylists.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use super::defaults::{FILES_EXCLUDE, PRODUCT_INTERNAL_DIRS, SEARCH_EXCLUDE, SNAPSHOT_ONLY_DIRS};
 use super::exclude::segment_name_from_exclude_glob;
-use super::workspace_excludes::active_workspace_excludes;
+use super::workspace_excludes::workspace_excludes_for;
 
 fn discovery_basenames_from_static() -> HashSet<String> {
     let mut out = HashSet::new();
@@ -34,9 +35,9 @@ static SNAPSHOT_DIR_BASENAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
     v
 });
 
-/// Segment-class directory basenames from the active workspace files∪search lists.
-pub fn discovery_exclude_dir_basenames() -> HashSet<String> {
-    let cfg = active_workspace_excludes();
+/// Segment-class directory basenames from `workspace_root`'s files∪search lists.
+pub fn discovery_exclude_dir_basenames(workspace_root: &Path) -> HashSet<String> {
+    let cfg = workspace_excludes_for(workspace_root);
     let mut out = HashSet::new();
     for g in cfg.files_exclude.iter().chain(cfg.search_exclude.iter()) {
         if let Some(name) = segment_name_from_exclude_glob(g) {
@@ -47,9 +48,14 @@ pub fn discovery_exclude_dir_basenames() -> HashSet<String> {
 }
 
 /// Sorted basenames for snapshot `$GIT_DIR/info/exclude` and path filters:
-/// discovery ∪ [`PRODUCT_INTERNAL_DIRS`] ∪ [`SNAPSHOT_ONLY_DIRS`].
-pub fn snapshot_exclude_dir_basenames() -> &'static [String] {
-    &SNAPSHOT_DIR_BASENAMES
+/// built-in discovery ∪ [`PRODUCT_INTERNAL_DIRS`] ∪ [`SNAPSHOT_ONLY_DIRS`] ∪
+/// `workspace_root`'s own files∪search segments.
+pub fn snapshot_exclude_dir_basenames(workspace_root: &Path) -> Vec<String> {
+    let mut set: HashSet<String> = SNAPSHOT_DIR_BASENAMES.iter().cloned().collect();
+    set.extend(discovery_exclude_dir_basenames(workspace_root));
+    let mut v: Vec<String> = set.into_iter().collect();
+    v.sort_unstable();
+    v
 }
 
 pub fn is_product_internal_dir_name(name: &str) -> bool {
@@ -68,9 +74,11 @@ pub fn is_agent_knowledge_rel(rel: &str) -> bool {
     rel == ".litecode" || rel == ".litecode/knowledge" || rel.starts_with(".litecode/knowledge/")
 }
 
-/// True when `name` is a discovery segment or product-internal dir (LSP / shallow walks).
-pub fn is_discovery_or_product_dir_name(name: &str) -> bool {
-    is_product_internal_dir_name(name) || discovery_exclude_dir_basenames().contains(name)
+/// True when `name` is a discovery segment of `workspace_root` or a product dir
+/// (LSP / shallow walks).
+pub fn is_discovery_or_product_dir_name(workspace_root: &Path, name: &str) -> bool {
+    is_product_internal_dir_name(name)
+        || discovery_exclude_dir_basenames(workspace_root).contains(name)
 }
 
 #[cfg(test)]

@@ -4,11 +4,33 @@
 use std::collections::HashMap;
 
 use crate::config::resolved::ResolvedConfig;
-use crate::config::schema::{AvailableStatus, AvailableTool};
+use crate::config::schema::{AvailableStatus, AvailableTool, ToolOrigin};
 use crate::tool::capability::{Capability, CapabilityKind, capability_catalog, member_owner};
 use crate::tool::custom_spec::custom_function_name;
 use crate::tool::project::RejectedTool;
 use serde::Serialize;
+
+/// `AvailableTool::origin_scope` values: which layer owns the card.
+pub const SCOPE_CORE: &str = "core";
+pub const SCOPE_GLOBAL: &str = "global";
+pub const SCOPE_WORKSPACE: &str = "workspace";
+
+/// Identity stamped on every workspace-scoped card of the aggregated view.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkspaceTag<'a> {
+    pub workspace_id: &'a str,
+    pub workspace_name: &'a str,
+}
+
+fn capability_scope(capability: &Capability) -> &'static str {
+    match capability.kind {
+        CapabilityKind::Core => SCOPE_CORE,
+        _ => match capability.origin {
+            ToolOrigin::Workspace => SCOPE_WORKSPACE,
+            _ => SCOPE_GLOBAL,
+        },
+    }
+}
 
 fn project_capability(capability: &Capability) -> AvailableTool {
     AvailableTool {
@@ -22,6 +44,9 @@ fn project_capability(capability: &Capability) -> AvailableTool {
         members: capability.member_ids().map(str::to_string).collect(),
         label: capability.label.clone(),
         status: None,
+        origin_scope: Some(capability_scope(capability).to_string()),
+        workspace_id: None,
+        workspace_name: None,
     }
 }
 
@@ -53,10 +78,25 @@ pub fn available_tools_payload(
     resolved: &ResolvedConfig,
     statuses: HashMap<String, AvailableStatus>,
 ) -> AvailableToolsPayload {
+    available_tools_payload_in(resolved, statuses, None)
+}
+
+/// Same payload, with every workspace-scoped card stamped with `tag`.
+pub fn available_tools_payload_in(
+    resolved: &ResolvedConfig,
+    statuses: HashMap<String, AvailableStatus>,
+    tag: Option<WorkspaceTag<'_>>,
+) -> AvailableToolsPayload {
     let catalog = capability_catalog(resolved);
     let mut tools = project_catalog(&catalog);
     for tool in &mut tools {
         tool.status = statuses.get(&tool.id).copied();
+        if tool.origin_scope.as_deref() == Some(SCOPE_WORKSPACE)
+            && let Some(tag) = tag
+        {
+            tool.workspace_id = Some(tag.workspace_id.to_string());
+            tool.workspace_name = Some(tag.workspace_name.to_string());
+        }
     }
     AvailableToolsPayload {
         tools,
@@ -64,6 +104,21 @@ pub fn available_tools_payload(
         catalog_errors: catalog.errors,
         custom_diagnostics: custom_tool_diagnostics(resolved),
     }
+}
+
+/// Keep only the cards one layer owns (the aggregated view builds one payload
+/// per layer and concatenates them).
+pub fn retain_scope(payload: &mut AvailableToolsPayload, scope: &str) {
+    payload
+        .tools
+        .retain(|tool| tool.origin_scope.as_deref() == Some(scope));
+}
+
+/// Drop the diagnostics of layers this payload does not speak for.
+pub fn retain_diagnostic_source(payload: &mut AvailableToolsPayload, source: &str) {
+    payload
+        .custom_diagnostics
+        .retain(|diagnostic| diagnostic.source == source);
 }
 
 /// Settings-only code admission. Built-in contracts are fixed at build time;

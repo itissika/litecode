@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindDockview } from "../../dockview/workbench/host";
 import { useKnowledgeStore } from "../../stores/knowledgeStore";
 import { followCitation, openKnowledgeGraphPanel, revealKnowledgeNode } from "./panel";
-import { useEditorStore } from "../../stores/editorStore";
+import { EMPTY_EDITOR_BUCKET, useEditorStore } from "../../stores/editorStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
 
 afterEach(() => {
   bindDockview(null);
@@ -108,13 +109,13 @@ describe("revealKnowledgeNode", () => {
 describe("followCitation", () => {
   const originalOpenFile = useEditorStore.getState().openFile;
   const originalOpenFileAt = useEditorStore.getState().openFileAt;
-  const originalTabs = useEditorStore.getState().tabs;
+  const originalByWorkspace = useEditorStore.getState().byWorkspace;
 
   afterEach(() => {
     useEditorStore.setState({
       openFile: originalOpenFile,
       openFileAt: originalOpenFileAt,
-      tabs: originalTabs,
+      byWorkspace: originalByWorkspace,
     });
   });
 
@@ -142,7 +143,7 @@ describe("followCitation", () => {
   it("asks the editor to open a workspace file", () => {
     const openFile = vi.fn(async () => {});
     const openFileAt = vi.fn(async () => {});
-    useEditorStore.setState({ openFile, openFileAt, tabs: [] } as never);
+    useEditorStore.setState({ openFile, openFileAt, byWorkspace: {} });
     const addPanel = vi.fn();
     bindDockview({
       activePanel: { id: "agent-1", api: { component: "agent" } },
@@ -161,8 +162,13 @@ describe("followCitation", () => {
     const openFile = vi.fn(async () => {});
     useEditorStore.setState({
       openFile,
-      tabs: [{ path: "external:C:/outside/a.ts", external: true }],
-    } as never);
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_EDITOR_BUCKET,
+          tabs: [{ path: "external:C:/outside/a.ts", external: true } as never],
+        },
+      },
+    });
     const setActive = vi.fn();
     const addPanel = vi.fn();
     bindDockview({
@@ -182,7 +188,7 @@ describe("followCitation", () => {
 
   it("does not open an external path that has no preview", () => {
     const openFile = vi.fn(async () => {});
-    useEditorStore.setState({ openFile, tabs: [] } as never);
+    useEditorStore.setState({ openFile, byWorkspace: {} });
     const addPanel = vi.fn();
     bindDockview({
       getPanel: () => undefined,

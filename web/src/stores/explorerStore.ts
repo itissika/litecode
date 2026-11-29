@@ -2,25 +2,26 @@ import { create } from "zustand";
 
 import { applyListSelection } from "../lib/listSelection";
 import { remapPathPrefix } from "../utils/path";
+import { bucketId, readBucket } from "./workspaceScope";
 
-type ExplorerClipboard = {
+export type ExplorerClipboard = {
   mode: "cut" | "copy";
   paths: string[];
 };
 
-type InlineEdit =
+export type InlineEdit =
   | { kind: "rename"; path: string }
   | { kind: "newFile"; parent: string }
   | { kind: "newFolder"; parent: string };
 
-type ExplorerMenu = {
+export type ExplorerMenu = {
   x: number;
   y: number;
   /** Workspace path, or `null` for blank/root area. */
   path: string | null;
 };
 
-interface ExplorerStore {
+export interface ExplorerBucket {
   selected: Set<string>;
   anchorPath: string | null;
   focusPath: string | null;
@@ -29,20 +30,52 @@ interface ExplorerStore {
   menu: ExplorerMenu | null;
   dropTarget: string | null;
   busy: Set<string>;
+}
+
+const emptyExplorerBucket = (): ExplorerBucket => ({
+  selected: new Set<string>(),
+  anchorPath: null,
+  focusPath: null,
+  clipboard: null,
+  inline: null,
+  menu: null,
+  dropTarget: null,
+  busy: new Set<string>(),
+});
+
+export const EMPTY_EXPLORER_BUCKET: ExplorerBucket = Object.freeze(
+  emptyExplorerBucket(),
+) as ExplorerBucket;
+
+interface ExplorerStore {
+  byWorkspace: Record<string, ExplorerBucket>;
 
   select: (
     path: string,
-    opts?: { additive?: boolean; range?: boolean; visible?: string[] },
+    opts?: {
+      additive?: boolean;
+      range?: boolean;
+      visible?: string[];
+      workspaceId?: string;
+    },
   ) => void;
-  clearSelection: () => void;
-  setFocus: (path: string | null) => void;
-  setClipboard: (clip: ExplorerClipboard | null) => void;
-  setInline: (inline: InlineEdit | null) => void;
-  setMenu: (menu: ExplorerMenu | null) => void;
-  setDropTarget: (path: string | null) => void;
-  markBusy: (paths: string[]) => void;
-  unmarkBusy: (paths: string[]) => void;
-  remapPaths: (from: string, to: string) => void;
+  clearSelection: (wsId?: string) => void;
+  setFocus: (path: string | null, wsId?: string) => void;
+  setClipboard: (clip: ExplorerClipboard | null, wsId?: string) => void;
+  setInline: (inline: InlineEdit | null, wsId?: string) => void;
+  setMenu: (menu: ExplorerMenu | null, wsId?: string) => void;
+  setDropTarget: (path: string | null, wsId?: string) => void;
+  markBusy: (paths: string[], wsId?: string) => void;
+  unmarkBusy: (paths: string[], wsId?: string) => void;
+  remapPaths: (from: string, to: string, wsId?: string) => void;
+  clearWorkspace: (wsId: string) => void;
+}
+
+export function getExplorerBucket(
+  state: Pick<ExplorerStore, "byWorkspace">,
+  wsId?: string | null,
+): ExplorerBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_EXPLORER_BUCKET);
 }
 
 function cloneSet(s: Set<string>): Set<string> {
@@ -53,64 +86,101 @@ function remapSet(s: Set<string>, from: string, to: string): Set<string> {
   return new Set(Array.from(s).map((p) => remapPathPrefix(p, from, to)));
 }
 
-export const useExplorerStore = create<ExplorerStore>((set, get) => ({
-  selected: new Set<string>(),
-  anchorPath: null,
-  focusPath: null,
-  clipboard: null,
-  inline: null,
-  menu: null,
-  dropTarget: null,
-  busy: new Set<string>(),
-
-  select: (path, opts) => {
-    const { selected, anchor } = applyListSelection(
-      get().selected,
-      path,
-      get().anchorPath,
-      opts,
-    );
-    set({ selected, anchorPath: anchor, focusPath: path });
-  },
-
-  clearSelection: () =>
-    set({ selected: new Set<string>(), anchorPath: null, focusPath: null }),
-
-  setFocus: (path) => set({ focusPath: path }),
-
-  setClipboard: (clipboard) => set({ clipboard }),
-
-  setInline: (inline) => set({ inline, menu: null }),
-
-  setMenu: (menu) => set({ menu }),
-
-  setDropTarget: (dropTarget) => set({ dropTarget }),
-
-  markBusy: (paths) =>
+export const useExplorerStore = create<ExplorerStore>((set) => {
+  const patch = (
+    wsId: string | undefined,
+    mutate: (prev: ExplorerBucket) => ExplorerBucket,
+  ) => {
+    const key = bucketId(wsId);
     set((s) => {
-      const busy = cloneSet(s.busy);
-      for (const p of paths) busy.add(p);
-      return { busy };
-    }),
+      const prev = s.byWorkspace[key] ?? emptyExplorerBucket();
+      return {
+        byWorkspace: {
+          ...s.byWorkspace,
+          [key]: mutate(prev),
+        },
+      };
+    });
+  };
 
-  unmarkBusy: (paths) =>
-    set((s) => {
-      const busy = cloneSet(s.busy);
-      for (const p of paths) busy.delete(p);
-      return { busy };
-    }),
+  return {
+    byWorkspace: {},
 
-  remapPaths: (from, to) =>
-    set((s) => ({
-      selected: remapSet(s.selected, from, to),
-      busy: remapSet(s.busy, from, to),
-      anchorPath: s.anchorPath ? remapPathPrefix(s.anchorPath, from, to) : null,
-      focusPath: s.focusPath ? remapPathPrefix(s.focusPath, from, to) : null,
-      clipboard: s.clipboard
-        ? {
-            ...s.clipboard,
-            paths: s.clipboard.paths.map((p) => remapPathPrefix(p, from, to)),
-          }
-        : null,
-    })),
-}));
+    select: (path, opts) =>
+      patch(opts?.workspaceId, (prev) => {
+        const { selected, anchor } = applyListSelection(
+          prev.selected,
+          path,
+          prev.anchorPath,
+          opts,
+        );
+        return { ...prev, selected, anchorPath: anchor, focusPath: path };
+      }),
+
+    clearSelection: (wsId) =>
+      patch(wsId, (prev) => ({
+        ...prev,
+        selected: new Set<string>(),
+        anchorPath: null,
+        focusPath: null,
+      })),
+
+    setFocus: (focusPath, wsId) => patch(wsId, (prev) => ({ ...prev, focusPath })),
+
+    setClipboard: (clipboard, wsId) =>
+      patch(wsId, (prev) => ({ ...prev, clipboard })),
+
+    setInline: (inline, wsId) =>
+      patch(wsId, (prev) => ({ ...prev, inline, menu: null })),
+
+    setMenu: (menu, wsId) => patch(wsId, (prev) => ({ ...prev, menu })),
+
+    setDropTarget: (dropTarget, wsId) =>
+      patch(wsId, (prev) => ({ ...prev, dropTarget })),
+
+    markBusy: (paths, wsId) =>
+      patch(wsId, (prev) => {
+        const busy = cloneSet(prev.busy);
+        for (const p of paths) busy.add(p);
+        return { ...prev, busy };
+      }),
+
+    unmarkBusy: (paths, wsId) =>
+      patch(wsId, (prev) => {
+        const busy = cloneSet(prev.busy);
+        for (const p of paths) busy.delete(p);
+        return { ...prev, busy };
+      }),
+
+    remapPaths: (from, to, wsId) =>
+      patch(wsId, (prev) => ({
+        ...prev,
+        selected: remapSet(prev.selected, from, to),
+        busy: remapSet(prev.busy, from, to),
+        anchorPath: prev.anchorPath
+          ? remapPathPrefix(prev.anchorPath, from, to)
+          : null,
+        focusPath: prev.focusPath
+          ? remapPathPrefix(prev.focusPath, from, to)
+          : null,
+        clipboard: prev.clipboard
+          ? {
+              ...prev.clipboard,
+              paths: prev.clipboard.paths.map((p) =>
+                remapPathPrefix(p, from, to),
+              ),
+            }
+          : null,
+      })),
+
+    clearWorkspace: (wsId) => {
+      if (!wsId) return;
+      set((s) => {
+        if (!(wsId in s.byWorkspace)) return s;
+        const byWorkspace = { ...s.byWorkspace };
+        delete byWorkspace[wsId];
+        return { byWorkspace };
+      });
+    },
+  };
+});

@@ -80,6 +80,11 @@ impl PermissionEngine {
         self.view == PermissionView::Subagent
     }
 
+    /// Workspace this turn's policy belongs to (runtime-grant namespace).
+    pub fn workspace_root(&self) -> &std::path::Path {
+        self.resolved.workspace_root()
+    }
+
     pub fn binding(&self, tool_name: &str) -> Option<&AgentToolBinding> {
         let bind_name = self
             .member_owner

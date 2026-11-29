@@ -7,7 +7,13 @@ import {
 import type { IDockviewPanelProps } from "dockview-react";
 import { TerminalWindow, Trash } from "@phosphor-icons/react";
 
-import { useTerminalTabs } from "../../lib/litecodeTerminal";
+import {
+  discardTerminal,
+  terminalClose,
+  useTerminalTabs,
+} from "../../lib/litecodeTerminal";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
+import { useTerminalSessionStore } from "../../stores/terminalSessionStore";
 import { TerminalInstance } from "./terminal/TerminalInstance";
 
 type GroupApi = IDockviewPanelProps["api"]["group"]["api"];
@@ -42,6 +48,24 @@ export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
   const close = useTerminalTabs((s) => s.close);
   const activate = useTerminalTabs((s) => s.activate);
   const collapsed = useCollapsed(props.api.group.api);
+  const dockWsId = useDockWorkspaceId();
+  const paramsWsId = (
+    props.params as { cwd?: string; workspaceId?: string } | undefined
+  )?.workspaceId;
+  // Ownership comes from the owning dock, never the live active workspace.
+  const wsId = paramsWsId ?? dockWsId;
+
+  // Explicit tab close is the only path that kills a pty.
+  const closeTab = (tabKey: string) => {
+    const sessions = useTerminalSessionStore.getState();
+    const ptyId = sessions.getPtyId(wsId, tabKey);
+    sessions.clearPty(wsId, tabKey);
+    if (ptyId) {
+      discardTerminal(ptyId, wsId);
+      void terminalClose(ptyId, wsId).catch(() => {});
+    }
+    close(tabKey);
+  };
 
   const rootRef = useRef<HTMLDivElement>(null);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
@@ -121,6 +145,7 @@ export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
                 cwd={tab.cwd}
                 active={isActive}
                 expanded={!collapsed}
+                workspaceId={wsId}
                 onExited={() => close(tab.key)}
               />
             </div>
@@ -210,7 +235,7 @@ export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
                     title="Close terminal"
                     onClick={(e) => {
                       e.stopPropagation();
-                      close(tab.key);
+                      closeTab(tab.key);
                     }}
                   >
                     <Trash size={14} />

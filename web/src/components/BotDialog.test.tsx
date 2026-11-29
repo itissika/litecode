@@ -25,11 +25,11 @@ vi.mock("../api/settings", async (importOriginal) => {
     ...actual,
     getAgent: vi.fn(),
     getAvailableTools: vi.fn(),
-    getMcpServers: vi.fn(),
+    getGlobalMcpServers: vi.fn(),
   };
 });
 
-import { getAgent, getAvailableTools, getMcpServers } from "../api/settings";
+import { getAgent, getAvailableTools, getGlobalMcpServers } from "../api/settings";
 
 function bot(patch: Partial<BotInfo> = {}): BotInfo {
   return {
@@ -162,10 +162,10 @@ beforeEach(() => {
   } as never);
   vi.mocked(getAgent).mockReset();
   vi.mocked(getAvailableTools).mockReset();
-  vi.mocked(getMcpServers).mockReset();
+  vi.mocked(getGlobalMcpServers).mockReset();
   vi.mocked(getAgent).mockResolvedValue(defaultAgent());
   vi.mocked(getAvailableTools).mockResolvedValue(toolCatalog);
-  vi.mocked(getMcpServers).mockResolvedValue({ global: [], workspace: [] });
+  vi.mocked(getGlobalMcpServers).mockResolvedValue([]);
 });
 
 afterEach(() => {

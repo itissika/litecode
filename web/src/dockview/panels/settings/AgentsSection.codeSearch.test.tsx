@@ -63,8 +63,8 @@ describe("AgentsSection code_search binding (WP-150)", () => {
     useSettingsStore.setState({
       llm: llmDoc,
       availableTools: available,
-      mcpDefs: { global: [], workspace: [] },
-      mcpRuntime: { global: {}, workspace: {} },
+      globalMcpDefs: [],
+      globalMcpRuntime: {},
       agentIds: ["a"],
       selectedAgentId: "a",
       agents: { a: agent },

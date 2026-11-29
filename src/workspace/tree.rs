@@ -58,7 +58,7 @@ pub fn list_tree(
 
     let root = sandbox.root();
     // Explorer is lazy one-level listing (VS Code readdir). `depth > 1` is ignored.
-    if FilterPreset::Explorer.layers().git_ignore {
+    if FilterPreset::Explorer.layers(root).git_ignore {
         list_tree_gitignore_layer(root, &dir)
     } else {
         list_tree_read_dir(root, &dir)
@@ -88,7 +88,7 @@ fn tree_entry(name: String, rel: String, is_dir: bool) -> TreeEntry {
 
 /// Default explorer path: `read_dir` + `files.exclude`. No canonicalize, no size stat.
 fn list_tree_read_dir(root: &Path, dir: &Path) -> Result<Vec<TreeEntry>, TreeError> {
-    let matcher = ExcludeMatcher::for_preset(FilterPreset::Explorer);
+    let matcher = ExcludeMatcher::for_preset(root, FilterPreset::Explorer);
     let mut entries = Vec::new();
     for dent in std::fs::read_dir(dir)? {
         let dent = dent?;

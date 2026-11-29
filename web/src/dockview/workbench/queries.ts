@@ -1,7 +1,7 @@
 import type { DockviewApi } from "dockview-react";
 
 import { dockIdFromPopoutUrl } from "../config/popoutUrl";
-import { dockview, onDockviewAttached } from "./host";
+import { activeDockviewWorkspace, dockview, dockviewOf, onDockviewAttached } from "./host";
 import { getWindows } from "./windows";
 import { kindForComponent } from "./kinds";
 import {
@@ -26,6 +26,12 @@ export interface PopoutWindowInfo {
 
 function apiOr(api?: DockviewApi | null): DockviewApi | null {
   return api ?? dockview();
+}
+
+/** Dock for an explicit workspace, else the canonical active one. */
+function scopedOr(workspaceId?: string | null): DockviewApi | null {
+  const target = workspaceId ?? activeDockviewWorkspace();
+  return target ? dockviewOf(target) : dockview();
 }
 
 function dockIdOf(group: GroupLike): string | null {
@@ -115,12 +121,12 @@ export function popoutWindows(): PopoutWindowInfo[] {
   return listed;
 }
 
-export function hasPanel(panelId: string): boolean {
-  return !!dockview()?.getPanel(panelId);
+export function hasPanel(panelId: string, workspaceId?: string): boolean {
+  return !!scopedOr(workspaceId)?.getPanel(panelId);
 }
 
-export function panelVisible(panelId: string): boolean {
-  return dockview()?.getPanel(panelId)?.api.isVisible ?? false;
+export function panelVisible(panelId: string, workspaceId?: string): boolean {
+  return scopedOr(workspaceId)?.getPanel(panelId)?.api.isVisible ?? false;
 }
 
 function disposeSub(sub: unknown): void {
@@ -212,13 +218,16 @@ export function activeCenterSessionIds(api?: DockviewApi | null): string[] {
 /** Subscribe to {@link activeCenterSessionIds}; fires only when it changes. */
 export function watchActiveCenterSessionIds(
   onChange: (ids: readonly string[]) => void,
+  workspaceId?: string,
 ): () => void {
   let stopLayout: (() => void) | undefined;
   let stopResync: (() => void) | undefined;
   let last: readonly string[] = [];
 
+  const targetApi = () => (workspaceId ? dockviewOf(workspaceId) : dockview());
+
   const sync = () => {
-    const next = activeCenterSessionIds();
+    const next = activeCenterSessionIds(targetApi());
     if (
       next.length === last.length &&
       next.every((id, index) => id === last[index])
@@ -234,17 +243,13 @@ export function watchActiveCenterSessionIds(
     stopLayout = undefined;
     stopResync?.();
     stopResync = undefined;
-    const api = dockview();
+    const api = targetApi();
     if (!api) {
       sync();
       return;
     }
     const layout = api.onDidLayoutChange?.(sync);
     if (layout) stopLayout = () => disposeSub(layout);
-    // The sidebar can mount while a saved layout is still being restored, and
-    // that restore's layout change is not replayed to a listener that attached
-    // mid-restore. Re-read after the current frame so a cold start does not
-    // leave the marker empty until the next user-driven activation.
     const frame = requestAnimationFrame(sync);
     stopResync = () => cancelAnimationFrame(frame);
     sync();

@@ -1,4 +1,5 @@
 import type { AgentToolBinding } from "./settings";
+import type { WorkspaceListEntry } from "./workspaces";
 
 // --- ErrorCode (snake_case) ---
 
@@ -198,8 +199,15 @@ export interface WireServerHello {
   models?: ModelInfo[];
   /** OS of the machine that holds the workspace files (`windows`, `linux`, `macos`). */
   host_os?: string;
+  /** Daemon workspace registry roster. */
+  workspaces?: WorkspaceListEntry[];
 }
 
+/** Sibling pushes (`session/list`, `session/lifecycle`) name their origin ws
+ *  at the envelope top level, beside `params`. */
+export interface WorkspaceEnvelopeTag {
+  workspace_id?: string;
+}
 /** Persisted SessionEvent rows. `kind` is the only projection discriminator. */
 type ItemLogKind =
   | "item/user"
@@ -405,13 +413,6 @@ export interface ServerStats {
   embed_rss_kb?: number | null;
   lsp_rss_kb?: number | null;
   ts_ms: number;
-}
-
-export interface LogLine {
-  ts_ms: number;
-  level: string;
-  target: string;
-  message: string;
 }
 
 /** WP-095: initiator of a cancelled turn (stop_and_send internal stop = parent). */

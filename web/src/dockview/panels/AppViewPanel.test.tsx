@@ -3,7 +3,8 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppView } from "../../api/apps";
-import { useAppsStore } from "../../stores/appsStore";
+import { EMPTY_APPS_BUCKET, useAppsStore } from "../../stores/appsStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
 import { useNativeViewOcclusionStore } from "../../stores/nativeViewOcclusionStore";
 import { stubDesktopBridge } from "../../test/desktopBridge";
 import { AppViewPanel } from "./AppViewPanel";
@@ -72,7 +73,15 @@ describe("AppViewPanel — native host contract", () => {
       appViewSetVisible: vi.fn(),
       onAppViewState: () => () => {},
     });
-    useAppsStore.setState({ apps: [APP], loading: false });
+    useAppsStore.setState({
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_APPS_BUCKET,
+          apps: [APP],
+          loading: false,
+        },
+      },
+    });
     window.ResizeObserver = class {
       observe() {}
       unobserve() {}
@@ -83,7 +92,7 @@ describe("AppViewPanel — native host contract", () => {
   afterEach(() => {
     cleanup();
     useNativeViewOcclusionStore.getState().clearAll();
-    useAppsStore.setState({ apps: [], loading: false });
+    useAppsStore.setState({ byWorkspace: {} });
     delete (window as Window & { litecode?: unknown }).litecode;
     delete (window as Window & { ResizeObserver?: unknown }).ResizeObserver;
   });

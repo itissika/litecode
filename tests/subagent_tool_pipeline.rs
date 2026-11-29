@@ -14,7 +14,7 @@ use common::{
 };
 use litecode::config::resolved::resolve;
 use litecode::config::schema::{AgentProfile, AgentRole};
-use litecode::config::{TurnGuard, workspace::set_runtime_paths};
+use litecode::config::TurnGuard;
 use litecode::context_pipeline::Context;
 use litecode::engines::WorkspaceEngines;
 use litecode::llm::{LlmProvider, ModelRequest};
@@ -36,7 +36,6 @@ use tokio_util::sync::CancellationToken;
 
 fn reviewer_resolved(cwd: &std::path::Path) -> litecode::config::ResolvedConfig {
     let workspace = test_workspace(cwd);
-    set_runtime_paths(workspace.paths.clone());
     let base = test_resolved("default", &["subagent_tools".into()]);
     let mut global = base.global().clone();
     if let Some(default) = global.agents.get_mut("default") {

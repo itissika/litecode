@@ -1,6 +1,5 @@
 //! Workspace root resolution, InitWorkspace, and runtime path accessors.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use crate::session::snapshot;
@@ -16,9 +15,6 @@ use super::schema::{
 
 const CLAUDE_MD_SHELL: &str =
     "# Litecode workspace contract\n\n<!-- Add project instructions here -->\n";
-thread_local! {
-    static RUNTIME_PATHS: RefCell<Option<WorkspacePaths>> = const { RefCell::new(None) };
-}
 
 const WORKSPACE_ENGINES_VERSION: u32 = 1;
 
@@ -599,9 +595,8 @@ pub fn read_contract_result(workspace_root: &Path) -> ContractRead {
 /// Process contract: one serve/CLI process owns one workspace for life.
 /// Instruction files are read here and not again, so a later disk edit does not
 /// move the prompt-cache prefix until the process restarts.
-/// The process cwd is left untouched (no global `chdir` side effect); all
-/// downstream consumers resolve workspace paths through `active_paths()`,
-/// which this function initializes explicitly below.
+/// The process cwd is left untouched (no global `chdir` side effect); consumers
+/// take `WorkspacePaths` from the returned state, never from a thread-local.
 pub fn load_workspace_state(override_path: Option<&Path>) -> Result<WorkspaceState> {
     load_workspace_state_with(override_path, WarmSnapshot::Now)
 }
@@ -623,9 +618,6 @@ pub fn load_workspace_state_with(
     init_workspace(&workspace_root)?;
     let workspace_id = super::workspace_identity::ensure_workspace_identity(&workspace_root)?;
     let paths = WorkspacePaths::for_workspace(&workspace_root, &workspace_id);
-    // Explicitly initialize the runtime paths (RUNTIME_PATHS) so consumers do
-    // not fall back to the process cwd, which no longer mirrors the workspace.
-    set_runtime_paths(paths.clone());
     std::fs::create_dir_all(&paths.snapshots_dir)
         .map_err(|e| LitecodeError::Config(format!("create snapshots dir: {e}")))?;
     let workspace_tool_readiness = workspace_readiness_from_engines(&workspace_root);
@@ -661,33 +653,6 @@ pub fn workspace_root_from_paths(paths: &WorkspacePaths) -> PathBuf {
         .and_then(|p| p.parent())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."))
-}
-
-/// Install resolved workspace paths for tool execution on the current thread.
-pub fn set_runtime_paths(paths: WorkspacePaths) {
-    RUNTIME_PATHS.with(|slot| *slot.borrow_mut() = Some(paths));
-}
-
-/// Clear thread-local paths (tests / fallback exercise).
-pub fn clear_runtime_paths() {
-    RUNTIME_PATHS.with(|slot| *slot.borrow_mut() = None);
-}
-
-/// Active workspace paths (from `ResolvedConfig`); falls back to LAP cwd layout.
-pub fn active_paths() -> WorkspacePaths {
-    RUNTIME_PATHS.with(|slot| {
-        if let Some(paths) = slot.borrow().clone() {
-            return paths;
-        }
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let lap = crate::config::path::canon_abs_lossy(&cwd);
-        WorkspacePaths::for_legacy_root(&lap)
-    })
-}
-
-/// Tool default workspace root in LAP form (identity/compare safe).
-pub fn workspace_root_lap() -> PathBuf {
-    crate::config::path::canon_abs_lossy(workspace_root_from_paths(&active_paths()))
 }
 
 #[cfg(test)]

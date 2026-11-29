@@ -33,7 +33,11 @@ import { fileKindFromPath, type FileKind } from "../../lib/fileKind";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useEditorStore } from "../../stores/editorStore";
 import { useToastStore } from "../../stores/toastStore";
-import { useWorkspaceChangeStore } from "../../stores/workspaceChangeStore";
+import {
+  getWorkspaceChangeBucket,
+  useWorkspaceChangeStore,
+} from "../../stores/workspaceChangeStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import i18n from "../../i18n";
 import { deleteEntries, renameEntry } from "../../lib/fileTreeOps";
 import { validateFileName } from "../../lib/fileTreeNames";
@@ -197,7 +201,10 @@ export function GalleryPanel(_props: IDockviewPanelProps) {
 
   // Any workspace change may add or drop media. The burst is coalesced here and
   // the server answers from its snapshot, so one request per burst is enough.
-  const workspaceChange = useWorkspaceChangeStore((state) => state.last);
+  const dockWsId = useDockWorkspaceId();
+  const workspaceChange = useWorkspaceChangeStore(
+    (state) => getWorkspaceChangeBucket(state, dockWsId || undefined).last,
+  );
   useEffect(() => {
     if (!workspaceChange) return;
     const timer = setTimeout(() => {

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { layoutStore } from "../workbench/lifecycle";
 import { preventCrossZoneDrop } from "./useDockviewConfig";
 
-const KEY = "litecode-dockview-layout-v2";
+const KEY = "litecode-dockview-layout-v2:ws-a";
 
 function stubHost(host: unknown): void {
   Object.defineProperty(window, "litecode", { value: host, configurable: true });
@@ -23,7 +23,7 @@ describe("layoutStore", () => {
       saveLayout: (payload: string) => saved.push(payload),
     });
 
-    const store = layoutStore();
+    const store = layoutStore("ws-a");
     expect(store.load()).toBe('{"schemaVersion":3}');
     store.save("payload");
     expect(saved).toEqual(["payload"]);
@@ -31,7 +31,7 @@ describe("layoutStore", () => {
   });
 
   it("keeps browser storage in a browser and in a remote workbench", () => {
-    expect(layoutStore().load()).toBeNull();
+    expect(layoutStore("ws-a").load()).toBeNull();
 
     // Remote workbenches have a stable origin of their own, and a stale host
     // (no layout bridge yet) must not silently lose snapshots either.
@@ -41,7 +41,7 @@ describe("layoutStore", () => {
     ]) {
       localStorage.setItem(KEY, "from-storage");
       stubHost(host);
-      const store = layoutStore();
+      const store = layoutStore("ws-a");
       expect(store.load()).toBe("from-storage");
       store.save("next");
       expect(localStorage.getItem(KEY)).toBe("next");

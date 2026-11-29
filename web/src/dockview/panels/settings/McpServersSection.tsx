@@ -1,17 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { type McpProbeResult, type ToolScope } from "../../../api/settings";
+import { type McpProbeResult, type McpServerItem } from "../../../api/settings";
 import { useSettingsStore } from "../../../stores/settingsStore";
-import type { McpDefItem } from "../../../stores/settingsDocuments";
-import { mergeLayeredMcp } from "../../../stores/settingsDocuments";
-import {
-  FieldLabel,
-  TextArea,
-  useSettingsSaveBlocked,
-} from "./shared";
+import { FieldLabel, TextArea, useSettingsSaveBlocked } from "./shared";
 import { parseMcpJson } from "./jsonDefinitions";
-import { ScopeHint, ScopedDefinitionEditor } from "./ScopedDefinitionEditor";
+import { mergeMcpServers, readScopeMcpDefs, scopeId, useScopeData, type ScopeProps } from "./scope";
+import { DefinitionListEditor } from "./DefinitionListEditor";
 import {
   flushRegisteredSettings,
   isPersistBusy,
@@ -29,7 +24,7 @@ const EMPTY_MCP_JSON = `{
   "timeout": 60
 }`;
 
-function prettyServer(item: McpDefItem): string {
+function prettyServer(item: McpServerItem): string {
   return JSON.stringify(
     {
       id: item.id,
@@ -44,15 +39,22 @@ function prettyServer(item: McpDefItem): string {
   );
 }
 
-export function McpServersSection() {
+/**
+ * MCP servers of one layer. The page is the scope: the global page edits the
+ * daemon document, a workspace page edits that workspace's `.litecode/mcp.json`
+ * (which shadows global ids of the same name).
+ */
+export function McpServersSection(
+  props: ScopeProps & { embedded?: boolean },
+) {
   const { t } = useTranslation();
-  const mcpDefs = useSettingsStore((s) => s.mcpDefs);
-  const mcpRuntime = useSettingsStore((s) => s.mcpRuntime);
-  const mcpServers = useMemo(
-    () => mergeLayeredMcp(mcpDefs, mcpRuntime),
-    [mcpDefs, mcpRuntime],
+  const workspaceId = scopeId(props);
+  const data = useScopeData(props);
+  const servers = useMemo(
+    () => mergeMcpServers(data.mcpDefs, data.mcpRuntime),
+    [data.mcpDefs, data.mcpRuntime],
   );
-  const saveBlocked = useSettingsSaveBlocked();
+  const saveBlocked = useSettingsSaveBlocked(workspaceId);
   const { persistStatus, setPersistStatus } = useDocPersist("mcp");
   const saveMcpServer = useSettingsStore((s) => s.saveMcpServer);
   const removeMcpServer = useSettingsStore((s) => s.removeMcpServer);
@@ -60,56 +62,43 @@ export function McpServersSection() {
   const restartMcp = useSettingsStore((s) => s.restartMcpServer);
   const stopMcp = useSettingsStore((s) => s.stopMcpServer);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [selectedScope, setSelectedScope] = useState<ToolScope>("global");
   const [jsonText, setJsonText] = useState(EMPTY_MCP_JSON);
   const [formError, setFormError] = useState<string | null>(null);
   const [isNew, setIsNew] = useState(false);
-  const [createScope, setCreateScope] = useState<ToolScope>("global");
   const [probe, setProbe] = useState<McpProbeResult | null>(null);
   const [busy, setBusy] = useState<"start" | "restart" | "stop" | null>(null);
-
-  const globalServers = mcpServers?.global ?? [];
-  const workspaceServers = mcpServers?.workspace ?? [];
-
-  const defSource =
-    selectedScope === "workspace" ? mcpDefs?.workspace : mcpDefs?.global;
 
   useEffect(() => {
     if (isNew) return;
     if (!shouldHydrateDraftFromStore(persistStatus)) return;
-    const list = defSource ?? [];
     if (selectedId) {
-      const found = list.find((s) => s.id === selectedId);
+      const found = servers.find((s) => s.id === selectedId);
       if (found) {
         setJsonText(prettyServer(found));
         setFormError(null);
         return;
       }
     }
-    if (list.length === 0) {
+    if (servers.length === 0) {
       setSelectedId(null);
       setJsonText(EMPTY_MCP_JSON);
     }
-  }, [defSource, selectedId, isNew, persistStatus]);
+  }, [servers, selectedId, isNew, persistStatus]);
 
   useSettingsPersist(jsonText, {
     enabled: !isNew && !!selectedId,
     debounceMs: 400,
     setStatus: setPersistStatus,
     serialize: (text) => parseMcpJson(text, selectedId),
-    commit: (p) => saveMcpServer(p.id, p.def, selectedScope),
+    commit: (p) => saveMcpServer(p.id, p.def, workspaceId),
     revert: () => {
-      const defs = useSettingsStore.getState().mcpDefs;
-      const found = (
-        selectedScope === "workspace" ? defs?.workspace : defs?.global
-      )?.find((s) => s.id === selectedId);
+      const defs = readScopeMcpDefs(workspaceId) ?? [];
+      const found = defs.find((s) => s.id === selectedId);
       if (found) setJsonText(prettyServer(found));
     },
   });
 
-  const startCreate = (scope: ToolScope) => {
-    setCreateScope(scope);
-    setSelectedScope(scope);
+  const startCreate = () => {
     setIsNew(true);
     setSelectedId(null);
     setJsonText(EMPTY_MCP_JSON);
@@ -126,9 +115,8 @@ export function McpServersSection() {
     }
     void (async () => {
       try {
-        await saveMcpServer(parsed.ok.id, parsed.ok.def, createScope);
+        await saveMcpServer(parsed.ok.id, parsed.ok.def, workspaceId);
         setIsNew(false);
-        setSelectedScope(createScope);
         setSelectedId(parsed.ok.id);
         setPersistStatus("saved");
       } catch {
@@ -137,11 +125,11 @@ export function McpServersSection() {
     })();
   };
 
-  const onDelete = (id: string, scope: ToolScope) => {
+  const onDelete = (id: string) => {
     if (!id || isNew || saveBlocked) return;
     void (async () => {
       try {
-        await removeMcpServer(id, scope);
+        await removeMcpServer(id, workspaceId);
         setIsNew(false);
         setSelectedId(null);
         setProbe(null);
@@ -189,7 +177,7 @@ export function McpServersSection() {
       setFormError(t("settings.mcp.fixJsonStart"));
       return;
     }
-    runLifecycle("start", () => startMcp(parsed.ok.id, selectedScope));
+    runLifecycle("start", () => startMcp(parsed.ok.id, workspaceId));
   };
 
   const onRestart = () => {
@@ -198,12 +186,12 @@ export function McpServersSection() {
       setFormError(t("settings.mcp.fixJsonRestart"));
       return;
     }
-    runLifecycle("restart", () => restartMcp(parsed.ok.id, selectedScope));
+    runLifecycle("restart", () => restartMcp(parsed.ok.id, workspaceId));
   };
 
   const onStop = () => {
     if (!selectedId) return;
-    runLifecycle("stop", () => stopMcp(selectedId, selectedScope));
+    runLifecycle("stop", () => stopMcp(selectedId, workspaceId));
   };
 
   const editorForm = (
@@ -270,28 +258,31 @@ export function McpServersSection() {
   );
 
   return (
-    <ScopedDefinitionEditor
+    <DefinitionListEditor
       title={t("settings.mcp.title")}
       newLabel={t("settings.mcp.newServer")}
-      hint={<ScopeHint />}
-      global={globalServers}
-      workspace={workspaceServers}
+      hint={
+        <p className="text-xs text-(--_dk-text-muted)">
+          {workspaceId
+            ? t("settings.mcp.workspaceHint")
+            : t("settings.mcp.globalHint")}
+        </p>
+      }
+      items={servers}
       itemId={(server) => server.id}
       itemSummary={(server) =>
         `${server.status ?? t("settings.mcp.stopped")}${server.command ? ` · ${server.command}` : ""}`
       }
       actionsDisabled={saveBlocked || isPersistBusy(persistStatus)}
+      embedded={props.embedded}
       isNew={isNew}
-      createScope={createScope}
-      selectedScope={selectedScope}
       selectedId={selectedId}
       onCreate={onCreate}
       onStartCreate={startCreate}
       onCancelNew={() => setIsNew(false)}
-      onOpen={(scope, id) => {
+      onOpen={(id) => {
         void flushRegisteredSettings().then(() => {
           setIsNew(false);
-          setSelectedScope(scope);
           setSelectedId(id);
           setProbe(null);
         });

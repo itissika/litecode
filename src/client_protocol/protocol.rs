@@ -71,8 +71,6 @@ pub mod methods {
     pub const BASH_JOBS: &str = "bash/jobs";
     pub const BASH_TAIL: &str = "bash/tail";
     pub const BASH_KILL: &str = "bash/kill";
-    pub const SUBSCRIBE_LOGS: &str = "subscribe_logs";
-    pub const UNSUBSCRIBE_LOGS: &str = "unsubscribe_logs";
     /// Lightweight zero-lock liveness probe answered immediately on the WS control lane.
     pub const SERVER_PING: &str = "server/ping";
 }
@@ -199,15 +197,6 @@ pub struct ServerStats {
     pub embed_rss_kb: Option<u64>,
     pub lsp_rss_kb: Option<u64>,
     pub ts_ms: i64,
-}
-
-/// Live tracing event forwarded to subscribed Web clients.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LogLine {
-    pub ts_ms: i64,
-    pub level: String,
-    pub target: String,
-    pub message: String,
 }
 
 /// Wire projection of one workspace bot.
@@ -793,7 +782,24 @@ pub struct JsonRpcRequestEnvelope {
     pub id: serde_json::Value,
     pub method: String,
     #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
     pub params: serde_json::Value,
+}
+
+impl JsonRpcRequestEnvelope {
+    /// Target workspace for a multiplexed daemon WS RPC (envelope root beats params).
+    pub fn target_workspace_id(&self) -> Option<&str> {
+        self.workspace_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| {
+                self.params
+                    .get("workspace_id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+            })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -820,8 +826,8 @@ pub struct JsonRpcErrorBody {
 ///
 /// Only `Quit` remains here: it is a connection-control operation with no
 /// JSON-RPC method equivalent. All data-subscription operations
-/// (`subscribe_logs`, `unsubscribe_logs`, `session/subscribe`,
-/// `session/unsubscribe`) are handled as unified JSON-RPC methods.
+/// (`session/subscribe`, `session/unsubscribe`) are handled as unified
+/// JSON-RPC methods.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransportRequest {

@@ -65,9 +65,14 @@ export interface KnowledgeChanged {
   paths?: string[];
 }
 
-/** One request, the whole corpus with every verdict. Throws on HTTP / network failure. */
-export async function fetchKnowledgeSnapshot(): Promise<WireKnowledgeSnapshot> {
-  const res = await apiFetch("/api/workspace/knowledge");
+export async function fetchKnowledgeSnapshot(
+  workspaceId?: string,
+): Promise<WireKnowledgeSnapshot> {
+  const res = await apiFetch(
+    "/api/workspace/knowledge",
+    undefined,
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(text || `HTTP ${res.status}`);

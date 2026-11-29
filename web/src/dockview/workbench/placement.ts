@@ -1,24 +1,42 @@
 ﻿import type { DockviewApi, DockviewGroupPanel } from "dockview-react";
 
-import { dockview } from "./host";
+import { dockview, activeDockviewWorkspace, workspaceIdOfApi } from "./host";
 import { kindForComponent, type CenterPlacement } from "./kinds";
 import { groupRole, isUsableCenter } from "./model";
 import { groupId, normalizeGroup, readGroup, type GroupLike } from "./readGroup";
-import { getWindows } from "./windows";
+import { getWindows, ownerOfDockId } from "./windows";
 
-const recentMainGroups: string[] = [];
+/** Recent main-center groups per workspace; a sibling's ids never leak in. */
+const recentByWorkspace = new Map<string, string[]>();
 
-export function noteActiveGroup(group: GroupLike | undefined): void {
+/** Pre-workspace callers (unit harnesses) share the empty key. */
+const NO_WORKSPACE = "";
+
+function recentOf(workspaceId?: string | null): string[] {
+  const key = workspaceId ?? activeDockviewWorkspace() ?? NO_WORKSPACE;
+  let recent = recentByWorkspace.get(key);
+  if (!recent) {
+    recent = [];
+    recentByWorkspace.set(key, recent);
+  }
+  return recent;
+}
+
+export function noteActiveGroup(
+  group: GroupLike | undefined,
+  workspaceId?: string,
+): void {
   if (!group) return;
   const facts = readGroup(group);
   if (groupRole(facts) !== "main-center" || !facts.id) return;
-  const next = recentMainGroups.filter((id) => id !== facts.id);
+  const recent = recentOf(workspaceId);
+  const next = recent.filter((id) => id !== facts.id);
   next.push(facts.id);
-  recentMainGroups.splice(0, recentMainGroups.length, ...next.slice(-12));
+  recent.splice(0, recent.length, ...next.slice(-12));
 }
 
 export function resetPlacementForTests(): void {
-  recentMainGroups.splice(0, recentMainGroups.length);
+  recentByWorkspace.clear();
 }
 
 function liveApi(api?: DockviewApi | null): DockviewApi | null {
@@ -73,9 +91,13 @@ function pickMain(
 }
 
 /** Most recently active candidate, else the first one Dockview reports. */
-function pickRecent(candidates: GroupLike[]): GroupLike | null {
-  for (let index = recentMainGroups.length - 1; index >= 0; index -= 1) {
-    const id = recentMainGroups[index];
+function pickRecent(
+  candidates: GroupLike[],
+  workspaceId?: string | null,
+): GroupLike | null {
+  const recent = recentOf(workspaceId);
+  for (let index = recent.length - 1; index >= 0; index -= 1) {
+    const id = recent[index];
     if (!id) continue;
     const match = candidates.find((group) => groupId(group) === id);
     if (match) return match;
@@ -126,7 +148,10 @@ function placeOn(group: GroupLike, direction?: "right"): PanelPlace {
   };
 }
 
-function besidePlace(api: DockviewApi): PanelPlace | null {
+function besidePlace(
+  api: DockviewApi,
+  workspaceId?: string | null,
+): PanelPlace | null {
   const usable = usableMainGroups(api);
   const active = api.activeGroup as unknown as GroupLike | undefined;
   const source =
@@ -143,8 +168,9 @@ function besidePlace(api: DockviewApi): PanelPlace | null {
   if (others.length === 1) return placeOn(others[0]!);
   const otherIds = new Set(others.map((group) => groupId(group)));
   let chosen = others[others.length - 1]!;
-  for (let index = recentMainGroups.length - 1; index >= 0; index -= 1) {
-    const id = recentMainGroups[index];
+  const recent = recentOf(workspaceId);
+  for (let index = recent.length - 1; index >= 0; index -= 1) {
+    const id = recent[index];
     if (id && otherIds.has(id) && id !== (source ? groupId(source) : undefined)) {
       const match = others.find((group) => groupId(group) === id);
       if (match) chosen = match;
@@ -154,7 +180,10 @@ function besidePlace(api: DockviewApi): PanelPlace | null {
   return placeOn(chosen);
 }
 
-function documentPlace(api: DockviewApi): PanelPlace | null {
+function documentPlace(
+  api: DockviewApi,
+  workspaceId?: string | null,
+): PanelPlace | null {
   const usable = usableMainGroups(api);
   const active = api.activeGroup as unknown as GroupLike | undefined;
   if (
@@ -166,16 +195,23 @@ function documentPlace(api: DockviewApi): PanelPlace | null {
   }
   const editorGroup = pickRecent(
     usable.filter((group) => !hasAgent(group) && hasDocument(group)),
+    workspaceId,
   );
   if (editorGroup) return placeOn(editorGroup);
-  const agentGroup = pickRecent(usable.filter((group) => hasAgent(group)));
+  const agentGroup = pickRecent(
+    usable.filter((group) => hasAgent(group)),
+    workspaceId,
+  );
   if (agentGroup) return placeOn(agentGroup, "right");
   const created = ensureMainCenterGroup(api);
   if (!created) return null;
   return placeOn(created as unknown as GroupLike);
 }
 
-function agentPlace(api: DockviewApi): PanelPlace | null {
+function agentPlace(
+  api: DockviewApi,
+  workspaceId?: string | null,
+): PanelPlace | null {
   const usable = usableMainGroups(api);
   const active = api.activeGroup as unknown as GroupLike | undefined;
   // A zero-size group is not a host, even if it still carries an agent panel
@@ -188,7 +224,7 @@ function agentPlace(api: DockviewApi): PanelPlace | null {
     return placeOn(active);
   }
   const agentGroups = usable.filter((group) => hasAgent(group));
-  const agentGroup = pickRecent(agentGroups);
+  const agentGroup = pickRecent(agentGroups, workspaceId);
   if (agentGroup) return placeOn(agentGroup);
   const created = ensureMainCenterGroup(api);
   if (!created) return null;
@@ -201,8 +237,15 @@ function agentPlace(api: DockviewApi): PanelPlace | null {
  * tab, not in the main window behind it. An edge is never a popout, so this
  * only ever sees a center group.
  */
-function originPlace(dockId: string | null | undefined): PanelPlace | null {
+function originPlace(
+  dockId: string | null | undefined,
+  targetWorkspaceId?: string | null,
+): PanelPlace | null {
   if (!dockId) return null;
+  const owner = ownerOfDockId(dockId);
+  // A popout belongs to one workspace: never host another workspace's panel.
+  if (owner === null) return null;
+  if (targetWorkspaceId != null && owner !== targetWorkspaceId) return null;
   const entry = getWindows().find((item) => item.dockId === dockId);
   const group = entry?.group;
   if (!group) return null;
@@ -217,10 +260,12 @@ export function placementFor(
   api?: DockviewApi | null,
   preferredGroupId?: string,
   originDockId?: string | null,
+  workspaceId?: string,
 ): PanelPlace | null {
   const live = liveApi(api);
   if (!live) return null;
-  const origin = originPlace(originDockId);
+  const wsId = workspaceId ?? workspaceIdOfApi(live) ?? activeDockviewWorkspace();
+  const origin = originPlace(originDockId, wsId);
   if (origin) return origin;
   const spec = kindForComponent(component);
   const placement: CenterPlacement = spec?.placement ?? "document";
@@ -230,7 +275,7 @@ export function placementFor(
     );
     if (preferred) return placeOn(preferred);
   }
-  if (placement === "agent") return agentPlace(live);
-  if (placement === "beside") return besidePlace(live);
-  return documentPlace(live);
+  if (placement === "agent") return agentPlace(live, wsId);
+  if (placement === "beside") return besidePlace(live, wsId);
+  return documentPlace(live, wsId);
 }

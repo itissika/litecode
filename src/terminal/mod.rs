@@ -15,7 +15,7 @@ pub use tee::FILE_MAX;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -92,41 +92,14 @@ pub struct CreatedTerminal {
 }
 
 /// Create options for an interactive human session.
+///
+/// `cwd` is mandatory in effect: the hub carries no workspace of its own, so a
+/// caller without one gets [`TerminalError::MissingWorkspaceRoot`].
 #[derive(Debug, Clone)]
 pub struct CreateOptions {
     pub cols: u16,
     pub rows: u16,
     pub cwd: Option<PathBuf>,
-}
-
-impl Default for CreateOptions {
-    fn default() -> Self {
-        Self {
-            cols: 80,
-            rows: 24,
-            cwd: None,
-        }
-    }
-}
-
-static GLOBAL_HUB: OnceLock<Arc<TerminalHub>> = OnceLock::new();
-
-/// Install the process-global hub (serve boot). Idempotent first-wins.
-pub fn install_hub(hub: Arc<TerminalHub>) {
-    let _ = GLOBAL_HUB.set(hub);
-}
-
-/// Returns the global TerminalHub instance.
-///
-/// This function is intended for WebSocket terminal event forwarding and
-/// CLI one-shot commands only. Agent tools should use the injected
-/// `TerminalHub` from `IdeBaseHandle` instead.
-#[doc(hidden)]
-pub fn hub() -> Arc<TerminalHub> {
-    GLOBAL_HUB
-        .get()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(TerminalHub::new()))
 }
 
 pub struct TerminalHub {
@@ -257,7 +230,10 @@ impl TerminalHub {
         }
 
         let id = Self::next_id("term");
-        let cwd = resolve_cwd(opts.cwd.as_deref());
+        let Some(cwd) = opts.cwd.as_deref().filter(|cwd| !cwd.as_os_str().is_empty()) else {
+            return Err(TerminalError::MissingWorkspaceRoot);
+        };
+        let cwd = resolve_cwd(cwd);
         let shell = shell::default_shell();
         let exit_sent = Arc::new(AtomicBool::new(false));
 
@@ -588,6 +564,59 @@ pub(crate) fn bash_nonce() -> String {
 mod tests {
     use super::*;
 
+    fn opts_for_test() -> CreateOptions {
+        CreateOptions {
+            cols: 80,
+            rows: 24,
+            cwd: Some(std::env::temp_dir()),
+        }
+    }
+
+    /// Two hubs are separate worlds: sessions and events never cross.
+    #[test]
+    fn independent_hubs_isolate_sessions_and_events() {
+        let hub_a = TerminalHub::new();
+        let hub_b = TerminalHub::new();
+        let caller = ConnectionId::new();
+        let _events_a = hub_a.attach_connection(caller.clone());
+        let mut events_b = hub_b.attach_connection(caller.clone());
+
+        let id = hub_a
+            .create(&caller, opts_for_test())
+            .expect("hub A session")
+            .id;
+        assert_eq!(hub_a.list().len(), 1);
+        assert!(hub_b.list().is_empty(), "hub B must not share hub A sessions");
+        assert!(matches!(
+            hub_b.session_info(&id),
+            Err(TerminalError::SessionNotFound(_))
+        ));
+        assert!(matches!(
+            hub_b.close(&caller, &id),
+            Err(TerminalError::SessionNotFound(_))
+        ));
+        assert!(events_b.try_recv().is_err(), "hub B must see no hub A events");
+
+        hub_a.close(&caller, &id).expect("close hub A session");
+        assert!(hub_a.list().is_empty());
+    }
+
+    #[test]
+    fn create_without_a_cwd_is_rejected() {
+        let hub = TerminalHub::new();
+        let caller = ConnectionId::new();
+        let _events = hub.attach_connection(caller.clone());
+        let opts = CreateOptions {
+            cols: 80,
+            rows: 24,
+            cwd: None,
+        };
+        assert!(matches!(
+            hub.create(&caller, opts),
+            Err(TerminalError::MissingWorkspaceRoot)
+        ));
+    }
+
     // G6: ids are unguessable random strings (not sequential/guessable), and a
     // cross-session kill/close on an id the caller cannot know is rejected.
     #[test]
@@ -611,17 +640,7 @@ mod tests {
         let hub = TerminalHub::new();
         let caller = ConnectionId::new();
         let _events = hub.attach_connection(caller.clone());
-        let id = hub
-            .create(
-                &caller,
-                CreateOptions {
-                    cols: 80,
-                    rows: 24,
-                    cwd: None,
-                },
-            )
-            .expect("human pty")
-            .id;
+        let id = hub.create(&caller, opts_for_test()).expect("human pty").id;
         assert!(matches!(
             hub.kill(&id),
             Err(TerminalError::SessionNotFound(_))

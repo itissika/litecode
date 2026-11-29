@@ -1,17 +1,19 @@
 import { FloppyDiskIcon } from "@phosphor-icons/react";
 import type { IDockviewPanelProps } from "dockview-react";
 
-import { useEditorStore } from "../../stores/editorStore";
+import { getEditorBucket, useEditorStore } from "../../stores/editorStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { fileNameFromPath } from "../../utils/language";
 import { BaseTab, TabIcon, TabTitle } from "./BaseTab";
 import { getPanelIcon } from "./icons";
 
 export function EditorTab(props: IDockviewPanelProps<{ filePath: string }>) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
   const filePath = props.params.filePath;
-  const tab = useEditorStore((s) =>
-    s.tabs.find((t) => t.path === filePath),
-  );
-  const saving = useEditorStore((s) => s.saving);
+  const bucket = useEditorStore((s) => getEditorBucket(s, wsScope));
+  const tab = bucket.tabs.find((t) => t.path === filePath);
+  const saving = bucket.saving;
   const dirty = tab?.dirty ?? false;
   const canSave = dirty && !tab?.external && tab?.kind === "text";
 
@@ -43,7 +45,8 @@ export function EditorTab(props: IDockviewPanelProps<{ filePath: string }>) {
           }}
           onClick={(event) => {
             event.stopPropagation();
-            void useEditorStore.getState().save(filePath);
+            const store = useEditorStore.getState();
+            void (wsScope ? store.save(filePath, wsScope) : store.save(filePath));
           }}
           className="rounded p-0.5 opacity-70 hover:opacity-100 hover:bg-(--_dk-ix-bg-hover) transition-colors flex-shrink-0 disabled:opacity-40"
         >

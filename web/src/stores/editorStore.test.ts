@@ -5,7 +5,13 @@ import { bindDockview } from "../dockview/workbench/host";
 import { emitPanelRemoved } from "../dockview/workbench/events";
 
 import { WorkspaceRequestError } from "../lib/workspaceError";
-import { useEditorStore } from "./editorStore";
+import {
+  EMPTY_EDITOR_BUCKET,
+  getEditorBucket,
+  useEditorStore,
+  type EditorWorkspaceBucket,
+} from "./editorStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "./workspaceScope";
 import { readFile, writeFile } from "../api/workspace";
 
 vi.mock("../api/workspace", () => ({
@@ -16,35 +22,51 @@ vi.mock("../api/workspace", () => ({
 const mockedReadFile = vi.mocked(readFile);
 const mockedWriteFile = vi.mocked(writeFile);
 
-function tabState(path: string, dirty: boolean) {
-  useEditorStore.setState({
-    tabs: [
-      {
-        path,
-        content: dirty ? "unsaved-edit" : "clean",
-        savedContent: "clean",
-        dirty,
-        language: "typescript",
-        loading: false,
-        error: null,
-        errorRetryable: false,
-        kind: "text" as const,
-        diskRevision: 0,
+function setBucket(
+  patch: Partial<EditorWorkspaceBucket>,
+  wsId: string = FALLBACK_WORKSPACE_BUCKET,
+) {
+  useEditorStore.setState((s) => ({
+    byWorkspace: {
+      ...s.byWorkspace,
+      [wsId]: {
+        ...(s.byWorkspace[wsId] ?? EMPTY_EDITOR_BUCKET),
+        ...patch,
       },
-    ],
-    conflicts: {},
-    activePath: path,
-  });
+    },
+  }));
+}
+
+function bucket(wsId?: string) {
+  return getEditorBucket(useEditorStore.getState(), wsId);
+}
+
+function tabState(path: string, dirty: boolean, wsId?: string) {
+  setBucket(
+    {
+      tabs: [
+        {
+          path,
+          content: dirty ? "unsaved-edit" : "clean",
+          savedContent: "clean",
+          dirty,
+          language: "typescript",
+          loading: false,
+          error: null,
+          errorRetryable: false,
+          kind: "text" as const,
+          diskRevision: 0,
+        },
+      ],
+      conflicts: {},
+      activePath: path,
+    },
+    wsId,
+  );
 }
 
 beforeEach(() => {
-  useEditorStore.setState({
-    tabs: [],
-    conflicts: {},
-    activePath: null,
-    saving: false,
-    mdViewByPath: {},
-  });
+  useEditorStore.setState({ byWorkspace: {} });
   mockedReadFile.mockReset();
   mockedWriteFile.mockReset();
 });
@@ -57,9 +79,9 @@ describe("handleWorkspaceChange agent-first disk authority", () => {
 
     await useEditorStore.getState().handleWorkspaceChange([path], "modified");
 
-    expect(useEditorStore.getState().conflicts[path]).toBeUndefined();
-    expect(mockedReadFile).toHaveBeenCalledWith(path);
-    const tab = useEditorStore.getState().tabs.find((t) => t.path === path)!;
+    expect(bucket().conflicts[path]).toBeUndefined();
+    expect(mockedReadFile).toHaveBeenCalledWith(path, undefined);
+    const tab = bucket().tabs.find((t) => t.path === path)!;
     expect(tab.content).toBe("agent-wrote");
     expect(tab.dirty).toBe(false);
   });
@@ -71,18 +93,18 @@ describe("handleWorkspaceChange agent-first disk authority", () => {
 
     await useEditorStore.getState().handleWorkspaceChange([path], "modified");
 
-    expect(useEditorStore.getState().conflicts[path]).toBeUndefined();
-    expect(mockedReadFile).toHaveBeenCalledWith(path);
+    expect(bucket().conflicts[path]).toBeUndefined();
+    expect(mockedReadFile).toHaveBeenCalledWith(path, undefined);
   });
 
   it("clears a conflict via clearConflict", () => {
     const path = "src/a.ts";
-    useEditorStore.setState({
+    setBucket({
       tabs: [],
       conflicts: { [path]: { path, source: "agent" } },
     });
     useEditorStore.getState().clearConflict(path);
-    expect(useEditorStore.getState().conflicts[path]).toBeUndefined();
+    expect(bucket().conflicts[path]).toBeUndefined();
   });
 });
 
@@ -96,7 +118,7 @@ describe("save content snapshot", () => {
           resolveWrite = resolve;
         }),
     );
-    useEditorStore.setState({
+    setBucket({
       tabs: [
         {
           path,
@@ -106,9 +128,9 @@ describe("save content snapshot", () => {
           language: "typescript",
           loading: false,
           error: null,
-        errorRetryable: false,
-        kind: "text" as const,
-        diskRevision: 0,
+          errorRetryable: false,
+          kind: "text" as const,
+          diskRevision: 0,
         },
       ],
       activePath: path,
@@ -121,8 +143,8 @@ describe("save content snapshot", () => {
     resolveWrite();
     await savePromise;
 
-    expect(mockedWriteFile).toHaveBeenCalledWith(path, "A");
-    const tab = useEditorStore.getState().tabs.find((t) => t.path === path)!;
+    expect(mockedWriteFile).toHaveBeenCalledWith(path, "A", undefined);
+    const tab = bucket().tabs.find((t) => t.path === path)!;
     expect(tab.savedContent).toBe("A");
     expect(tab.content).toBe("B");
     expect(tab.dirty).toBe(true);
@@ -131,7 +153,7 @@ describe("save content snapshot", () => {
 
 describe("remapTabs on rename", () => {
   it("rewrites open tab paths including descendants and keeps dirty buffers", () => {
-    useEditorStore.setState({
+    setBucket({
       tabs: [
         {
           path: "src/a.ts",
@@ -141,9 +163,9 @@ describe("remapTabs on rename", () => {
           language: "typescript",
           loading: false,
           error: null,
-        errorRetryable: false,
-        kind: "text" as const,
-        diskRevision: 0,
+          errorRetryable: false,
+          kind: "text" as const,
+          diskRevision: 0,
         },
         {
           path: "src/a/inner.ts",
@@ -153,9 +175,9 @@ describe("remapTabs on rename", () => {
           language: "typescript",
           loading: false,
           error: null,
-        errorRetryable: false,
-        kind: "text" as const,
-        diskRevision: 0,
+          errorRetryable: false,
+          kind: "text" as const,
+          diskRevision: 0,
         },
         {
           path: "other.ts",
@@ -165,9 +187,9 @@ describe("remapTabs on rename", () => {
           language: "typescript",
           loading: false,
           error: null,
-        errorRetryable: false,
-        kind: "text" as const,
-        diskRevision: 0,
+          errorRetryable: false,
+          kind: "text" as const,
+          diskRevision: 0,
         },
       ],
       activePath: "src/a.ts",
@@ -176,25 +198,23 @@ describe("remapTabs on rename", () => {
 
     useEditorStore.getState().remapTabs("src/a", "src/b");
 
-    const tabs = useEditorStore.getState().tabs;
+    const tabs = bucket().tabs;
     expect(tabs.map((t) => t.path).sort()).toEqual([
       "other.ts",
       "src/a.ts",
       "src/b/inner.ts",
     ]);
-    expect(useEditorStore.getState().activePath).toBe("src/a.ts");
+    expect(bucket().activePath).toBe("src/a.ts");
 
     useEditorStore.getState().remapTabs("src/a.ts", "src/c.ts");
-    const moved = useEditorStore
-      .getState()
-      .tabs.find((t) => t.path === "src/c.ts")!;
+    const moved = bucket().tabs.find((t) => t.path === "src/c.ts")!;
     expect(moved.content).toBe("unsaved");
     expect(moved.dirty).toBe(true);
-    expect(useEditorStore.getState().activePath).toBe("src/c.ts");
+    expect(bucket().activePath).toBe("src/c.ts");
   });
 
   it("ignores stale delete after remap", async () => {
-    useEditorStore.setState({
+    setBucket({
       tabs: [
         {
           path: "src/b.ts",
@@ -204,9 +224,9 @@ describe("remapTabs on rename", () => {
           language: "typescript",
           loading: false,
           error: null,
-        errorRetryable: false,
-        kind: "text" as const,
-        diskRevision: 0,
+          errorRetryable: false,
+          kind: "text" as const,
+          diskRevision: 0,
         },
       ],
       activePath: "src/b.ts",
@@ -215,8 +235,8 @@ describe("remapTabs on rename", () => {
     await useEditorStore
       .getState()
       .handleWorkspaceChange(["src/a.ts"], "deleted");
-    expect(useEditorStore.getState().tabs).toHaveLength(1);
-    expect(useEditorStore.getState().tabs[0]?.path).toBe("src/b.ts");
+    expect(bucket().tabs).toHaveLength(1);
+    expect(bucket().tabs[0]?.path).toBe("src/b.ts");
   });
 });
 
@@ -229,7 +249,7 @@ describe("ensureReadable", () => {
     await useEditorStore.getState().ensureReadable(path);
 
     expect(mockedReadFile).not.toHaveBeenCalled();
-    expect(useEditorStore.getState().tabs[0]?.content).toBe("unsaved-edit");
+    expect(bucket().tabs[0]?.content).toBe("unsaved-edit");
   });
 
   it("reloads a clean text tab when disk content changed", async () => {
@@ -239,7 +259,7 @@ describe("ensureReadable", () => {
 
     await useEditorStore.getState().ensureReadable(path);
 
-    const tab = useEditorStore.getState().tabs[0]!;
+    const tab = bucket().tabs[0]!;
     expect(tab.content).toBe("newer");
     expect(tab.dirty).toBe(false);
     expect(tab.error).toBeNull();
@@ -248,10 +268,10 @@ describe("ensureReadable", () => {
   it("retries a retryable failure and keeps a permanent one", async () => {
     const path = "src/a.ts";
     tabState(path, false);
-    useEditorStore.setState({
+    setBucket({
       tabs: [
         {
-          ...useEditorStore.getState().tabs[0]!,
+          ...bucket().tabs[0]!,
           content: "",
           savedContent: "",
           error: "offline",
@@ -261,12 +281,12 @@ describe("ensureReadable", () => {
     });
     mockedReadFile.mockResolvedValue("back");
     await useEditorStore.getState().ensureReadable(path);
-    expect(useEditorStore.getState().tabs[0]?.content).toBe("back");
+    expect(bucket().tabs[0]?.content).toBe("back");
 
-    useEditorStore.setState({
+    setBucket({
       tabs: [
         {
-          ...useEditorStore.getState().tabs[0]!,
+          ...bucket().tabs[0]!,
           content: "",
           savedContent: "",
           error: "missing",
@@ -277,7 +297,7 @@ describe("ensureReadable", () => {
     mockedReadFile.mockClear();
     await useEditorStore.getState().ensureReadable(path);
     expect(mockedReadFile).not.toHaveBeenCalled();
-    expect(useEditorStore.getState().tabs[0]?.error).toBe("missing");
+    expect(bucket().tabs[0]?.error).toBe("missing");
   });
 
   it("turns an undisplayable text read into a binary fallback", async () => {
@@ -285,7 +305,7 @@ describe("ensureReadable", () => {
       new WorkspaceRequestError("Binary file. Can't display it here.", 415),
     );
     await useEditorStore.getState().ensureReadable("weird.txt");
-    const tab = useEditorStore.getState().tabs[0]!;
+    const tab = bucket().tabs[0]!;
     expect(tab.kind).toBe("binary");
     expect(tab.error).toBe("Binary file. Can't display it here.");
     expect(tab.errorRetryable).toBe(false);
@@ -298,11 +318,11 @@ describe("ensureReadable", () => {
   it("does not read preview files as text", async () => {
     await useEditorStore.getState().ensureReadable("shot.png");
     expect(mockedReadFile).not.toHaveBeenCalled();
-    expect(useEditorStore.getState().tabs[0]?.kind).toBe("image");
+    expect(bucket().tabs[0]?.kind).toBe("image");
   });
 
   it("does not write a preview tab on save", async () => {
-    useEditorStore.setState({
+    setBucket({
       tabs: [
         {
           path: "shot.png",
@@ -324,7 +344,7 @@ describe("ensureReadable", () => {
   });
 
   it("bumps a preview revision when the file changes on disk", async () => {
-    useEditorStore.setState({
+    setBucket({
       tabs: [
         {
           path: "shot.png",
@@ -342,7 +362,7 @@ describe("ensureReadable", () => {
     });
     await useEditorStore.getState().handleWorkspaceChange(["shot.png"], "modified");
     expect(mockedReadFile).not.toHaveBeenCalled();
-    expect(useEditorStore.getState().tabs[0]?.diskRevision).toBe(1);
+    expect(bucket().tabs[0]?.diskRevision).toBe(1);
   });
 });
 
@@ -350,10 +370,8 @@ describe("markdown editor view", () => {
   it("forces source when opening a markdown file at a line", async () => {
     mockedReadFile.mockResolvedValue("# hi\n");
     await useEditorStore.getState().openFileAt("docs/readme.md", 2);
-    expect(useEditorStore.getState().mdViewByPath["docs/readme.md"]).toBe(
-      "source",
-    );
-    expect(useEditorStore.getState().pendingReveal).toEqual({
+    expect(bucket().mdViewByPath["docs/readme.md"]).toBe("source");
+    expect(bucket().pendingReveal).toEqual({
       path: "docs/readme.md",
       line: 2,
     });
@@ -418,11 +436,10 @@ describe("editor panel placement", () => {
   });
 });
 
-
 describe("layout SSOT close", () => {
   it("drops orphan tab content without a dock panel", () => {
     const path = "src/orphan.ts";
-    useEditorStore.setState({
+    setBucket({
       tabs: [
         {
           path,
@@ -442,9 +459,9 @@ describe("layout SSOT close", () => {
     });
     bindDockview(null);
     useEditorStore.getState().closeTab(path);
-    expect(useEditorStore.getState().tabs).toEqual([]);
-    expect(useEditorStore.getState().activePath).toBeNull();
-    expect(useEditorStore.getState().mdViewByPath[path]).toBeUndefined();
+    expect(bucket().tabs).toEqual([]);
+    expect(bucket().activePath).toBeNull();
+    expect(bucket().mdViewByPath[path]).toBeUndefined();
   });
 
   it("closeTab only closes Dockview; onPanelRemoved drops content", () => {
@@ -465,7 +482,7 @@ describe("layout SSOT close", () => {
     } as unknown as DockviewApi;
     bindDockview(api);
     try {
-      useEditorStore.setState({
+      setBucket({
         tabs: [
           {
             path,
@@ -484,7 +501,7 @@ describe("layout SSOT close", () => {
       });
       useEditorStore.getState().closeTab(path);
       expect(close).toHaveBeenCalledTimes(1);
-      expect(useEditorStore.getState().tabs).toEqual([]);
+      expect(bucket().tabs).toEqual([]);
       // Second close must not loop: panel already gone, content already dropped.
       useEditorStore.getState().closeTab(path);
       expect(close).toHaveBeenCalledTimes(1);
@@ -498,7 +515,7 @@ describe("external preview", () => {
   it("keeps dropped text out of the workspace read and save paths", async () => {
     const file = new File(["hello"], "notes.ts", { type: "text/plain" });
     await useEditorStore.getState().openExternalPreview(file, "C:/outside/notes.ts");
-    const tab = useEditorStore.getState().tabs[0];
+    const tab = bucket().tabs[0];
     expect(tab?.external).toBe(true);
     expect(tab?.content).toBe("hello");
     expect(tab?.path).toBe("external:C:/outside/notes.ts");
@@ -519,21 +536,52 @@ describe("external preview", () => {
     URL.createObjectURL = vi.fn(() => "blob:shot");
     URL.revokeObjectURL = vi.fn();
     try {
-    const image = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
-    await useEditorStore.getState().openExternalPreview(image, "C:/shot.png");
-    const tab = useEditorStore.getState().tabs[0];
-    expect(tab?.kind).toBe("image");
-    expect(tab?.previewUrl?.startsWith("blob:")).toBe(true);
-    expect(mockedReadFile).not.toHaveBeenCalled();
+      const image = new File([new Uint8Array([1, 2, 3])], "shot.png", {
+        type: "image/png",
+      });
+      await useEditorStore.getState().openExternalPreview(image, "C:/shot.png");
+      const tab = bucket().tabs[0];
+      expect(tab?.kind).toBe("image");
+      expect(tab?.previewUrl?.startsWith("blob:")).toBe(true);
+      expect(mockedReadFile).not.toHaveBeenCalled();
 
-    const zip = new File([new Uint8Array([1])], "pack.zip", { type: "application/zip" });
-    await useEditorStore.getState().openExternalPreview(zip, "C:/pack.zip");
-    const binary = useEditorStore.getState().tabs.find((entry) => entry.path.endsWith("pack.zip"));
-    expect(binary?.kind).toBe("binary");
-    expect(binary?.previewUrl).toBeUndefined();
+      const zip = new File([new Uint8Array([1])], "pack.zip", {
+        type: "application/zip",
+      });
+      await useEditorStore.getState().openExternalPreview(zip, "C:/pack.zip");
+      const binary = bucket().tabs.find((entry) =>
+        entry.path.endsWith("pack.zip"),
+      );
+      expect(binary?.kind).toBe("binary");
+      expect(binary?.previewUrl).toBeUndefined();
     } finally {
       URL.createObjectURL = previousCreate;
       URL.revokeObjectURL = previousRevoke;
     }
+  });
+});
+
+describe("multi-workspace isolation", () => {
+  it("isolates identical relative paths across different workspaces", async () => {
+    mockedReadFile
+      .mockResolvedValueOnce("# Workspace A")
+      .mockResolvedValueOnce("# Workspace B");
+
+    await useEditorStore.getState().openFile("README.md", "ws-a");
+    await useEditorStore.getState().openFile("README.md", "ws-b");
+
+    expect(mockedReadFile).toHaveBeenNthCalledWith(1, "README.md", "ws-a");
+    expect(mockedReadFile).toHaveBeenNthCalledWith(2, "README.md", "ws-b");
+
+    useEditorStore.getState().setContent("README.md", "# Edited A", "ws-a");
+
+    expect(bucket("ws-a").tabs[0]?.content).toBe("# Edited A");
+    expect(bucket("ws-a").tabs[0]?.dirty).toBe(true);
+    expect(bucket("ws-b").tabs[0]?.content).toBe("# Workspace B");
+    expect(bucket("ws-b").tabs[0]?.dirty).toBe(false);
+
+    useEditorStore.getState().clearWorkspace("ws-a");
+    expect(bucket("ws-a").tabs).toEqual([]);
+    expect(bucket("ws-b").tabs[0]?.content).toBe("# Workspace B");
   });
 });

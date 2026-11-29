@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -10,8 +11,9 @@ import { Info, Robot, StackSimple } from "@phosphor-icons/react";
 
 import type { BotInfo, SessionFolder, SessionInfo } from "../api/types";
 import { useConnectionStore } from "../stores/connectionStore";
-import { useBotStore } from "../stores/botStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { getBotBucket, useBotStore } from "../stores/botStore";
+import { getSessionBucket, useSessionStore } from "../stores/sessionStore";
+import { useWorkspaceStore } from "../stores/workspaceStore";
 import { useToastStore } from "../stores/toastStore";
 import { useUnreadStore } from "../stores/unreadStore";
 import { BotDialog, type BotDialogMode } from "./BotDialog";
@@ -29,9 +31,18 @@ import { botChildren, botRoots, botSubtree } from "../lib/botOrg";
 import { reorderFolderIds } from "../lib/sessionFolders";
 import { openSessionPanel } from "../lib/sessionPanelNav";
 import { watchActiveCenterSessionIds } from "../dockview/workbench/queries";
+import { routeToWorkspace } from "./WorkspaceList";
 import i18n from "../i18n";
 
 const COLLAPSED_KEY = "litecode.sessionFolders.collapsed";
+
+/** Next frame: the dock is visible before a panel is added to a just-routed
+ *  workspace, so Dockview measures a real box instead of 0×0. */
+function nextFrame(): Promise<void> {
+  return new Promise<void>((resolve) =>
+    requestAnimationFrame(() => resolve()),
+  );
+}
 /**
  * Grouped rows sit under their header's name. A folder header's label starts at
  * 43px (px-2 8 + caret 10 + gap 6 + folder glyph 13 + gap 6); a session row
@@ -47,9 +58,9 @@ type MenuState =
   | { kind: "bot"; id: string; x: number; y: number }
   | { kind: "folder"; id: string; x: number; y: number };
 
-function loadCollapsed(): Record<string, boolean> {
+function loadCollapsed(key: string): Record<string, boolean> {
   try {
-    const raw = localStorage.getItem(COLLAPSED_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === "object"
@@ -82,16 +93,41 @@ function SectionHeader({
   );
 }
 
-export function SessionList() {
-  const sessions = useSessionStore((s) => s.sessions);
-  const folders = useSessionStore((s) => s.folders);
-  const bots = useBotStore((s) => s.bots);
-  const botsError = useBotStore((s) => s.botsError);
-  const loading = useSessionStore((s) => s.sessionsLoading);
-  const error = useSessionStore((s) => s.sessionListError);
+/**
+ * `embedded` 用于工作区行内联渲染：只保留列表本体与状态提示，
+ * 顶部的 New / Bot / 用量入口归工作区文件夹行所有。
+ *
+ * 同一份实现服务活动工作区与后台工作区：`workspaceId` 决定读哪个桶，
+ * 在非活动工作区点开会话时先切区再开面板。
+ */
+export function SessionList({
+  embedded = false,
+  workspaceId,
+}: {
+  embedded?: boolean;
+  workspaceId?: string;
+} = {}) {
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const effectiveWsId = workspaceId ?? activeWorkspaceId ?? "";
+
+  const bucket = useSessionStore((s) =>
+    workspaceId
+      ? s.byWorkspace[effectiveWsId]
+      : getSessionBucket(s, effectiveWsId || undefined),
+  );
+  const sessions = bucket?.sessions ?? [];
+  const folders = bucket?.folders ?? [];
+  const loading = bucket?.loading ?? false;
+  const error = bucket?.error ?? null;
+  const botsBucket = useBotStore((s) =>
+    workspaceId ? s.byWorkspace[effectiveWsId] : getBotBucket(s, effectiveWsId || undefined),
+  );
+  const bots = botsBucket?.bots ?? [];
+  const botsError = botsBucket?.error ?? null;
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const newSession = useSessionStore((s) => s.newSession);
   const listSessions = useSessionStore((s) => s.listSessions);
+  const listSessionsFor = useSessionStore((s) => s.listSessionsFor);
   const renameSession = useSessionStore((s) => s.renameSession);
   const moveSession = useSessionStore((s) => s.moveSession);
   const listBots = useBotStore((s) => s.listBots);
@@ -183,7 +219,9 @@ export function SessionList() {
       };
     }, [roots, orderedBots, botFolders, sessionFolders]);
 
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsed);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
+    loadCollapsed(workspaceId ? `${COLLAPSED_KEY}:${workspaceId}` : COLLAPSED_KEY),
+  );
   // Sessions currently shown by the agent-area groups. Tracked from the
   // workbench (not panel isActive) so the marker survives clicking the list.
   const [activeSessionIds, setActiveSessionIds] = useState<readonly string[]>([]);
@@ -196,13 +234,23 @@ export function SessionList() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsed));
+      localStorage.setItem(
+        workspaceId ? `${COLLAPSED_KEY}:${workspaceId}` : COLLAPSED_KEY,
+        JSON.stringify(collapsed),
+      );
     } catch {
       // localStorage can be unavailable; collapsing is still session-local.
     }
-  }, [collapsed]);
+  }, [collapsed, workspaceId]);
 
-  useEffect(() => watchActiveCenterSessionIds(setActiveSessionIds), []);
+  useEffect(
+    () =>
+      watchActiveCenterSessionIds(
+        setActiveSessionIds,
+        effectiveWsId || undefined,
+      ),
+    [effectiveWsId],
+  );
 
   // Shared wall-clock tick (1min) so each row's relative "time since update"
   // stays live at minute granularity without spawning a timer per SessionItem.
@@ -213,24 +261,61 @@ export function SessionList() {
     return () => clearInterval(t);
   }, []);
 
+  // One roster per workspace: a scoped list asks for its own bucket, an
+  // unscoped one keeps the routed-socket call (legacy callers).
+  const reload = useCallback(() => {
+    if (workspaceId !== undefined) {
+      listSessionsFor(workspaceId);
+      return;
+    }
+    listSessions();
+  }, [workspaceId, listSessionsFor, listSessions]);
+
   // Wait for the WS to actually be usable before pulling the list. On startup
   // the socket is still handshaking when this panel mounts, so an immediate
-  // `listSessions()` would race the connect and fail with "No connected WS".
+  // `reload()` would race the connect and fail with "No connected WS".
   // Gating on `connected` (and re-firing on every reconnect) makes the
   // connecting → connected transition itself the trigger — no manual Retry
   // needed for the normal path. A genuine failure *after* connect still sets
   // `error` and surfaces the Retry affordance.
   useEffect(() => {
     if (connState === "connected") {
-      listSessions();
-      listBots();
+      reload();
+      listBots(workspaceId);
     }
-  }, [connState, listSessions, listBots]);
+  }, [connState, reload, listBots, workspaceId]);
 
   const connecting = connState === "connecting" || connState === "reconnecting";
 
+  /** Switch or mount target workspace before opening or mutating it. */
+  const routePending = () =>
+    Boolean(effectiveWsId) && effectiveWsId !== activeWorkspaceId;
+
+  const routeIfBackground = async (): Promise<boolean> => {
+    if (!routePending()) return true;
+    return routeToWorkspace(effectiveWsId);
+  };
+
+  const openScoped = async (sessionId: string) => {
+    const switched = routePending();
+    const ok = await routeIfBackground();
+    if (!ok) return;
+    if (switched) await nextFrame();
+    openSessionPanel(sessionId, undefined, effectiveWsId || undefined);
+  };
+
+  const runScoped = (action: () => void) => {
+    if (!routePending()) {
+      action();
+      return;
+    }
+    void routeToWorkspace(effectiveWsId).then((ok) => {
+      if (ok) action();
+    });
+  };
+
   const handleSessionClick = (sessionId: string) => {
-    openSessionPanel(sessionId);
+    void openScoped(sessionId);
   };
 
   const toggle = (key: string) => {
@@ -266,7 +351,7 @@ export function SessionList() {
       targetId,
       position,
     );
-    if (next) reorderFolders(next);
+    if (next) runScoped(() => reorderFolders(next, effectiveWsId));
   };
 
   const moveFolder = (id: string, delta: -1 | 1) => {
@@ -292,16 +377,22 @@ export function SessionList() {
     id: string,
     folderId: string,
   ) => {
+    if (routePending()) await routeToWorkspace(effectiveWsId);
     if (scope === "bot") {
       await moveBot(id, folderId);
     } else {
-      moveSession(id, folderId);
+      moveSession(id, folderId, effectiveWsId);
     }
   };
 
   /** New group from a row's context menu: create it with that row inside. */
   const startGroup = async (scope: FolderScope, id: string) => {
-    const folderId = await createFolder(i18n.t("session.newGroup"), scope);
+    if (routePending()) await routeToWorkspace(effectiveWsId);
+    const folderId = await createFolder(
+      i18n.t("session.newGroup"),
+      scope,
+      effectiveWsId,
+    );
     if (!folderId) return;
     await moveRow(scope, id, folderId);
     focusGroup(folderId);
@@ -329,7 +420,11 @@ export function SessionList() {
       await moveRow("session", targetId, sourceGroup);
       return;
     }
-    const folderId = await createFolder(i18n.t("session.newGroup"), "session");
+    const folderId = await createFolder(
+      i18n.t("session.newGroup"),
+      "session",
+      effectiveWsId,
+    );
     if (!folderId) return;
     await moveRow("session", sourceId, folderId);
     await moveRow("session", targetId, folderId);
@@ -347,8 +442,10 @@ export function SessionList() {
     );
   };
   const openBotById = async (id: string) => {
+    // `bot/open` runs on the routed socket: switch before asking.
+    if (routePending()) await routeToWorkspace(effectiveWsId);
     const sessionId = await openBot(id);
-    if (sessionId) openSessionPanel(sessionId);
+    if (sessionId) await openScoped(sessionId);
   };
   const startBotRename = (id: string) => {
     setRenamingSessionId(null);
@@ -359,6 +456,7 @@ export function SessionList() {
     setRenamingBotId(null);
     const trimmed = name.trim();
     if (!trimmed || trimmed === bot.name) return;
+    if (routePending()) await routeToWorkspace(effectiveWsId);
     await updateBot(bot.id, { name: trimmed });
   };
   const requestDeleteBot = (bot: BotInfo) => {
@@ -375,7 +473,7 @@ export function SessionList() {
       confirmLabel: i18n.t("common.delete"),
       cancelLabel: i18n.t("common.cancel"),
     }).then((ok) => {
-      if (ok) void deleteBot(bot.id);
+      if (ok) runScoped(() => void deleteBot(bot.id));
     });
   };
 
@@ -388,7 +486,7 @@ export function SessionList() {
       focused={activeSessionIds.includes(session.id)}
       unread={unread[session.id] === true}
       onOpen={handleSessionClick}
-      onDelete={deleteSession}
+      onDelete={(id) => runScoped(() => deleteSession(id, effectiveWsId))}
       onDropSession={(sourceId) => void groupRows(sourceId, session.id)}
       onContextMenu={(event: MouseEvent) => {
         event.preventDefault();
@@ -408,7 +506,7 @@ export function SessionList() {
       }}
       onRename={(title) => {
         setRenamingSessionId(null);
-        renameSession(session.id, title);
+        runScoped(() => renameSession(session.id, title, effectiveWsId));
       }}
       onRenameCancel={() => setRenamingSessionId(null)}
     />
@@ -434,7 +532,7 @@ export function SessionList() {
           unread={unread[bot.session_id] === true}
           onOpen={(id) => void openBotById(id)}
           onDelete={requestDeleteBot}
-          onDropBot={(sourceId) => void moveBotUnder(sourceId, bot.id)}
+          onDropBot={(sourceId) => runScoped(() => void moveBotUnder(sourceId, bot.id))}
           onContextMenu={(event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
@@ -491,7 +589,7 @@ export function SessionList() {
               confirmLabel: i18n.t("common.delete"),
               cancelLabel: i18n.t("common.cancel"),
             }).then((ok) => {
-              if (ok) deleteFolder(folder.id);
+              if (ok) runScoped(() => deleteFolder(folder.id, effectiveWsId));
             });
           },
         },
@@ -524,7 +622,7 @@ export function SessionList() {
         items.push({
           id: "unparent-bot",
           label: i18n.t("bot.moveToTopLevel"),
-          onClick: () => void unparentBot(bot.id),
+          onClick: () => runScoped(() => void unparentBot(bot.id)),
         });
       }
       const botFoldersForMenu = orderedFolders.filter(
@@ -537,14 +635,14 @@ export function SessionList() {
             id: `move-bot-${folder.id}`,
             label: i18n.t("session.moveToFolderName", { name: folder.name }),
             disabled: botFolderId(bot) === folder.id,
-            onClick: () => void moveBot(bot.id, folder.id),
+            onClick: () => runScoped(() => void moveBot(bot.id, folder.id)),
           });
         }
         if (botFolderId(bot)) {
           items.push({
             id: "move-bot-ungrouped",
             label: i18n.t("session.removeFromFolder"),
-            onClick: () => void moveBot(bot.id, null),
+            onClick: () => runScoped(() => void moveBot(bot.id, null)),
           });
         }
       }
@@ -586,14 +684,14 @@ export function SessionList() {
           id: `move-${folder.id}`,
           label: i18n.t("session.moveToFolderName", { name: folder.name }),
           disabled: session?.folder_id === folder.id,
-          onClick: () => moveSession(menu.id, folder.id),
+          onClick: () => moveSession(menu.id, folder.id, effectiveWsId),
         });
       }
       if (session?.folder_id) {
         items.push({
           id: "move-ungrouped",
           label: i18n.t("session.removeFromFolder"),
-          onClick: () => moveSession(menu.id, null),
+          onClick: () => moveSession(menu.id, null, effectiveWsId),
         });
       }
     }
@@ -647,15 +745,15 @@ export function SessionList() {
           onRename={(name) => {
             setRenamingFolderId(null);
             notifyDuplicateFolder(name, folder.id);
-            renameFolder(folder.id, name);
+            runScoped(() => renameFolder(folder.id, name, effectiveWsId));
           }}
           onRenameCancel={() => setRenamingFolderId(null)}
           onDropSession={(sessionId) => {
             if (sessions.some((session) => session.id === sessionId)) {
-              moveSession(sessionId, folder.id);
+              runScoped(() => moveSession(sessionId, folder.id, effectiveWsId));
             }
           }}
-          onDropBot={(botId) => void moveBot(botId, folder.id)}
+          onDropBot={(botId) => runScoped(() => void moveBot(botId, folder.id))}
           onReorderFolder={reorderFolder}
           onMoveFolder={moveFolder}
         />
@@ -695,7 +793,7 @@ export function SessionList() {
             <p className="text-xs text-(--_dk-red-500)">{error}</p>
             <button
               type="button"
-              onClick={() => listSessions()}
+              onClick={() => reload()}
               className="btn-ghost"
             >
               {i18n.t("common.retry")}
@@ -756,72 +854,100 @@ export function SessionList() {
     );
   };
 
+  const listStatus = (
+    <>
+      {error && connState === "connected" && (
+        <button
+          type="button"
+          onClick={() => reload()}
+          className={`btn-ghost text-(--_dk-ix-danger-fg)`}
+          title={error}
+        >
+          {i18n.t("common.retry")}
+        </button>
+      )}
+      {(loading || connecting) && (
+        <span
+          className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent"
+          title={
+            connecting
+              ? i18n.t("common.connecting")
+              : i18n.t("session.loadingSessions")
+          }
+        />
+      )}
+    </>
+  );
+
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center justify-between px-3 py-2">
-        <div className="flex items-center gap-1">
-          <button type="button" onClick={newSession} className="btn-ghost btn-sm">
-            {i18n.t("common.new")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setBotDialog({ kind: "create" })}
-            aria-label={i18n.t("bot.new")}
-            title={i18n.t("bot.new")}
-            className="flex h-6 w-6 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
-          >
-            <Robot size={13} />
-          </button>
-        </div>
-        <div className="flex min-w-0 items-center gap-2">
-          {error && connState === "connected" && (
+      {embedded ? (
+        (error && connState === "connected") ||
+        loading ||
+        connecting ? (
+          <div className="flex items-center justify-end gap-2 px-3 pt-1">
+            {listStatus}
+          </div>
+        ) : null
+      ) : (
+        <div className="flex items-center justify-between px-3 py-2">
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => listSessions()}
-              className={`btn-ghost text-(--_dk-ix-danger-fg)`}
-              title={error}
+              onClick={() => {
+                if (workspaceId !== undefined) {
+                  void routeToWorkspace(workspaceId).then(() =>
+                    newSession(workspaceId),
+                  );
+                  return;
+                }
+                newSession(effectiveWsId || undefined);
+              }}
+              className="btn-ghost btn-sm"
             >
-              {i18n.t("common.retry")}
+              {i18n.t("common.new")}
             </button>
-          )}
-          {(loading || connecting) && (
-            <span
-              className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent"
-              title={
-                connecting
-                  ? i18n.t("common.connecting")
-                  : i18n.t("session.loadingSessions")
-              }
-            />
-          )}
-          {/* Workspace spend sits at the far right, where a quiet read-out
-              belongs. Same popover shell as the per-session ctx ring, so the two
-              usage surfaces read as one idea. Reads only on open. */}
-          <Popover
-            width="auto"
-            trigger={({ open, toggle: togglePopover }) => (
-              <button
-                type="button"
-                onClick={togglePopover}
-                aria-expanded={open}
-                aria-label={i18n.t("session.workspaceUsage")}
-                title={i18n.t("session.workspaceUsage")}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
-              >
-                <Info size={13} />
-              </button>
-            )}
-          >
-            <WorkspaceUsage />
-          </Popover>
+            <button
+              type="button"
+              onClick={() => setBotDialog({ kind: "create" })}
+              aria-label={i18n.t("bot.new")}
+              title={i18n.t("bot.new")}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
+            >
+              <Robot size={13} />
+            </button>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            {listStatus}
+            {/* Workspace spend sits at the far right, where a quiet read-out
+                belongs. Same popover shell as the per-session ctx ring, so the two
+                usage surfaces read as one idea. Reads only on open. */}
+            <Popover
+              width="auto"
+              trigger={({ open, toggle: togglePopover }) => (
+                <button
+                  type="button"
+                  onClick={togglePopover}
+                  aria-expanded={open}
+                  aria-label={i18n.t("session.workspaceUsage")}
+                  title={i18n.t("session.workspaceUsage")}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-(--_dk-text-secondary) transition-colors hover:bg-(--_dk-ix-bg-hover)"
+                >
+                  <Info size={13} />
+                </button>
+              )}
+            >
+              <WorkspaceUsage />
+            </Popover>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="flex-1 overflow-y-auto">
         {botsError && bots.length === 0 && (
           <button
             type="button"
-            onClick={listBots}
+            onClick={() => listBots(workspaceId)}
             title={botsError}
             className="block w-full px-3 py-2 text-left text-[10px] text-(--_dk-ix-danger-fg)"
           >

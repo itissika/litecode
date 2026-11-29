@@ -3,7 +3,11 @@ import i18n from "../../i18n";
 import type { IDockviewPanelProps } from "dockview-react";
 
 import { knowledgeRailBadge } from "../../lib/knowledge/validate";
-import { useKnowledgeStore } from "../../stores/knowledgeStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
+import {
+  getKnowledgeBucket,
+  useKnowledgeStore,
+} from "../../stores/knowledgeStore";
 import { getPanelIcon } from "./icons";
 
 function badgeLabel(tone: "error" | "warning", count: number): string {
@@ -13,17 +17,21 @@ function badgeLabel(tone: "error" | "warning", count: number): string {
 }
 
 export function EdgeTab(props: IDockviewPanelProps) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
   const title = props.api.title ?? props.api.id;
   const Icon = getPanelIcon(props.api.component);
   const isKnowledge = props.api.component === "knowledge";
-  const issues = useKnowledgeStore((state) => state.issues);
+  const issues = useKnowledgeStore((state) =>
+    getKnowledgeBucket(state, wsScope).issues,
+  );
   const loadKnowledge = useKnowledgeStore((state) => state.load);
   const badge = isKnowledge ? knowledgeRailBadge(issues) : null;
 
   useEffect(() => {
     if (!isKnowledge) return;
-    void loadKnowledge();
-  }, [isKnowledge, loadKnowledge]);
+    void loadKnowledge(wsScope);
+  }, [isKnowledge, loadKnowledge, wsScope]);
 
   const groupApi = props.api.group.api;
   const [isCollapsed, setIsCollapsed] = useState(groupApi.isCollapsed());

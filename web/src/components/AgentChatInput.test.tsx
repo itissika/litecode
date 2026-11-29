@@ -48,11 +48,11 @@ vi.mock("../api/settings", async (importOriginal) => {
     ...actual,
     getAgent: vi.fn(),
     getAvailableTools: vi.fn(),
-    getMcpServers: vi.fn(),
+    getGlobalMcpServers: vi.fn(),
   };
 });
 
-import { getAgent, getAvailableTools, getMcpServers } from "../api/settings";
+import { getAgent, getAvailableTools, getGlobalMcpServers } from "../api/settings";
 
 const MEDIA_REF = `litecode-media:${"a".repeat(64)}.jpg`;
 
@@ -128,8 +128,8 @@ beforeEach(() => {
   vi.mocked(getAgent).mockResolvedValue(botProfile);
   vi.mocked(getAvailableTools).mockReset();
   vi.mocked(getAvailableTools).mockResolvedValue([]);
-  vi.mocked(getMcpServers).mockReset();
-  vi.mocked(getMcpServers).mockResolvedValue({ global: [], workspace: [] });
+  vi.mocked(getGlobalMcpServers).mockReset();
+  vi.mocked(getGlobalMcpServers).mockResolvedValue([]);
   seedSession("session-1");
 });
 

@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IDockviewPanelProps } from "dockview-react";
 
-import { useEditorStore } from "../../stores/editorStore";
+import { EMPTY_EDITOR_BUCKET, useEditorStore } from "../../stores/editorStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
 import { EditorTab } from "./EditorTab";
 
 const PATH = "src/a.ts";
@@ -16,7 +17,7 @@ function panelProps(): IDockviewPanelProps<{ filePath: string }> {
 
 afterEach(() => {
   cleanup();
-  useEditorStore.setState({ tabs: [], saving: false });
+  useEditorStore.setState({ byWorkspace: {} });
 });
 
 describe("EditorTab save button", () => {
@@ -24,20 +25,25 @@ describe("EditorTab save button", () => {
     const save = vi.fn(async () => {});
     useEditorStore.setState({
       save,
-      tabs: [
-        {
-          path: PATH,
-          content: "edited",
-          savedContent: "",
-          dirty: true,
-          language: "typescript",
-          loading: false,
-          error: null,
-          errorRetryable: false,
-          kind: "text",
-          diskRevision: 0,
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_EDITOR_BUCKET,
+          tabs: [
+            {
+              path: PATH,
+              content: "edited",
+              savedContent: "",
+              dirty: true,
+              language: "typescript",
+              loading: false,
+              error: null,
+              errorRetryable: false,
+              kind: "text",
+              diskRevision: 0,
+            },
+          ],
         },
-      ],
+      },
     });
     render(<EditorTab {...panelProps()} />);
 
@@ -48,20 +54,25 @@ describe("EditorTab save button", () => {
 
   it("stays out of the way for a clean tab", () => {
     useEditorStore.setState({
-      tabs: [
-        {
-          path: PATH,
-          content: "same",
-          savedContent: "same",
-          dirty: false,
-          language: "typescript",
-          loading: false,
-          error: null,
-          errorRetryable: false,
-          kind: "text",
-          diskRevision: 0,
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...EMPTY_EDITOR_BUCKET,
+          tabs: [
+            {
+              path: PATH,
+              content: "same",
+              savedContent: "same",
+              dirty: false,
+              language: "typescript",
+              loading: false,
+              error: null,
+              errorRetryable: false,
+              kind: "text",
+              diskRevision: 0,
+            },
+          ],
         },
-      ],
+      },
     });
     render(<EditorTab {...panelProps()} />);
 

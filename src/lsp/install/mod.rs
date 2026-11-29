@@ -63,10 +63,21 @@ pub struct LanguageServerBinary {
 
 pub type DownloadProgress = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
 
-static INSTALL_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static INSTALL_LOCKS: OnceLock<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
 
-pub(crate) fn install_lock() -> &'static tokio::sync::Mutex<()> {
-    INSTALL_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+/// 按 `server_id` 分片：同 id 串行防写冲突，不同 id 并行安装。
+
+pub(crate) fn install_lock(server_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = INSTALL_LOCKS
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        locks
+            .entry(server_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
 }
 
 /// Windows `.cmd` shims cannot be passed to `CreateProcess`. Return `cmd /C`.
@@ -184,7 +195,8 @@ pub async fn install_server_to_lsp_dir(
     server_id: &str,
     progress: Option<DownloadProgress>,
 ) -> Result<()> {
-    let _install_guard = install_lock().lock().await;
+    let install_shard = install_lock(server_id);
+    let _install_guard = install_shard.lock().await;
     let adps = adapters();
     let adapter = adps
         .iter()
@@ -352,5 +364,22 @@ pub fn check_installed(server_id: &str) -> Result<bool> {
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod install_lock_tests {
+    use super::*;
+
+    #[test]
+    fn install_locks_are_sharded_per_server_id() {
+        let a = install_lock("rust-analyzer");
+        let a2 = install_lock("rust-analyzer");
+        let b = install_lock("omnisharp");
+        assert!(Arc::ptr_eq(&a, &a2), "same server_id must serialize");
+        assert!(
+            !Arc::ptr_eq(&a, &b),
+            "different server_ids must install in parallel"
+        );
     }
 }

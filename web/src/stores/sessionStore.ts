@@ -14,58 +14,67 @@ import type {
   ThinkingTier,
   ContextMode,
 } from "../api/types";
-import {
-  useConnectionStore,
-  attachSiblingStores,
-} from "./connectionStore";
+import { useConnectionStore } from "./connectionStore";
 import { closePanel } from "../dockview/workbench/commands";
 import { useBashStore } from "./bashStore";
 import { useToastStore } from "./toastStore";
 import { useTurnStore } from "./turnStore";
 import { noteSessionFinished, useUnreadStore } from "./unreadStore";
 import { useMessageStore } from "./messageStore";
+import { useWorkspaceBadgesStore } from "./workspaceBadges";
+import { listWorkspaceSessions } from "../api/workspaces";
 import type { FolderScope } from "../lib/botFolders";
 import { openSessionPanel } from "../lib/sessionPanelNav";
 import { deleteRejectedMessage, rpcErrorCode } from "../lib/sessionErrors";
 import { noteSessionListSettled } from "../lib/centreSettle";
+import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
 import i18n from "../i18n";
 
+export interface WorkspaceSessionBucket {
+  sessions: SessionInfo[];
+  folders: SessionFolder[];
+  loading: boolean;
+  error: string | null;
+}
+
+export const EMPTY_SESSION_BUCKET: WorkspaceSessionBucket = Object.freeze({
+  sessions: [],
+  folders: [],
+  loading: false,
+  error: null,
+}) as WorkspaceSessionBucket;
+
 let listInFlight = false;
-/** A request arrived while one was in flight → re-pull once after it settles. */
 let listPending = false;
-/** Test hook: reset the session/list in-flight guard. */
+
 export function resetListSessionsInFlight(): void {
   listInFlight = false;
   listPending = false;
 }
 
-/** One delete per id at a time. The row stays visible until the commit, so a
- *  second click must not send a duplicate `session/delete` — the server treats
- *  an already-gone id as an error, not a no-op. */
 const deleteInFlight = new Set<string>();
-/** Test hook: reset the delete in-flight guard. */
+
 export function resetDeleteSessionInFlight(): void {
   deleteInFlight.clear();
 }
 
-/** Ordering granularity: one minute — the resolution of the sidebar's own
- *  relative label ("1m", "2m", …). `updated_at` moves on every streamed flush
- *  (the runtime coalesces at 80ms), so comparing raw milliseconds makes two
- *  sessions that stream in parallel swap rows on every flush. Inside a minute
- *  they tie, the stable sort keeps the row that was already higher, and the
- *  order never contradicts the labels the user is reading. */
 const ORDER_BUCKET_MS = 60_000;
 
 function orderBucket(updatedAt: number | null | undefined): number {
   return Math.floor((updatedAt ?? 0) / ORDER_BUCKET_MS);
 }
 
-/**
- * Most-recently-updated first, at minute granularity. The backend returns the
- * list pre-sorted, but live lifecycle events mutate it in place; re-sort so a
- * session a minute (or more) newer than the rest bubbles to the top. Stable
- * sort — sessions in the same minute keep their relative order.
- */
+function closeSessionPanels(
+  sessionId: string,
+  workspaceId?: string | null,
+): void {
+  for (const component of ["agent", "subagent"] as const) {
+    const id = `${component}-${sessionId}`;
+    if (workspaceId) closePanel(id, workspaceId);
+    else closePanel(id);
+  }
+}
+
 function sortSessions(sessions: SessionInfo[]): SessionInfo[] {
   return [...sessions].sort(
     (a, b) => orderBucket(b.updated_at) - orderBucket(a.updated_at),
@@ -84,23 +93,31 @@ function sessionControlsLocked(sessionId: string): boolean {
   );
 }
 
+function sendSessionRpc<T = unknown>(
+  method: string,
+  params: Record<string, unknown> | undefined,
+  wsId?: string,
+): Promise<T> {
+  const conn = useConnectionStore.getState();
+  const wireWs = wireWorkspaceId(wsId);
+  if (wireWs) {
+    return conn.sendRpc<T>(method, params, wireWs);
+  }
+  return params === undefined
+    ? conn.sendRpc<T>(method)
+    : conn.sendRpc<T>(method, params);
+}
+
 interface SessionSlice {
-  /** Sticky primary agent id — hydrated from snapshot.agent_id. */
   activePrimary: string;
   pendingPrimaryId: string | null;
-  /** Sticky composite model ref (`{provider_id}/{model_id}`) from the snapshot. */
   modelId: string | null;
-  /** Effective wire id from snapshot.api_model_id. */
   apiModelId: string;
-  /** Optional display label from snapshot. */
   label: string;
-  /** Platform thinking tier — hydrated from snapshot.thinking_tier. */
   thinkingTier: ThinkingTier;
-  /** Platform context mode — hydrated from snapshot.context_mode. */
   contextMode: ContextMode;
   pendingThinkingTier: ThinkingTier | null;
   pendingContextMode: ContextMode | null;
-  /** Highest file-snapshot stem with a nonempty patch; null = hide Revert files. */
   maxFileRevertSeq: number | null;
 }
 
@@ -133,62 +150,95 @@ function getSlice(
 
 interface SessionState {
   byId: Map<string, SessionSlice>;
+  byWorkspace: Record<string, WorkspaceSessionBucket>;
 
-  // Global fields (not per-session)
   activePrimary: string;
   pendingPrimaryId: string | null;
   primaryAgents: PrimaryAgentInfo[];
   project: string;
-  sessions: SessionInfo[];
-  /** Sidebar folders, ordered by `sort_order`. */
-  folders: SessionFolder[];
-  sessionsLoading: boolean;
-  sessionListError: string | null;
   pendingSessionOp: OperationKind | null;
   statusMessage: string | null;
   showSessionList: boolean;
   availableModels: ModelInfo[];
-  /** WP-086: ids seen in a `deleted` lifecycle event (tool cards / roster / counts). */
   deletedSessionIds: Record<string, true>;
 }
 
 interface SessionStore extends SessionState {
-  // Server notification handlers
   onHello: (hello: WireServerHello) => void;
   onModelsChanged: (models: ModelInfo[]) => void;
-  /** Re-projected primary agents, after a commit that touched the agents doc. */
   onPrimaryAgentsChanged: (agents: PrimaryAgentInfo[]) => void;
-  applySnapshot: (snap: SessionSnapshot) => void;
-  onSessionList: (sessions: SessionInfo[], folders?: SessionFolder[]) => void;
-  onSessionLifecycle: (params: SessionLifecycle) => void;
-  onSessionAttached: (params: { session_id: string; turn: any }) => void;
-  onOperationResult: (op: OperationResult) => void;
+  applySnapshot: (snap: SessionSnapshot, wsId?: string) => void;
+  onWorkspaceSessionList: (
+    wsId: string,
+    sessions: SessionInfo[],
+    folders: SessionFolder[],
+  ) => void;
+  onWorkspaceSessionLifecycle: (wsId: string, params: SessionLifecycle) => void;
+  onSessionAttached: (
+    params: { session_id: string; turn: any },
+    wsId?: string,
+  ) => void;
+  onOperationResult: (op: OperationResult, wsId?: string) => void;
 
-  // RPC methods
-  newSession: () => void;
-  deleteSession: (id: string) => void;
-  /** WP-086: stop a subagent child via `agent/cancel`; `cancelled:false` → neutral toast. */
-  stopSubagent: (childId: string) => void;
-  listSessions: () => void;
-  setPrimary: (sessionId: string, agentId: string) => void;
-  setModel: (sessionId: string, modelId: string) => void;
-  setThinkingTier: (sessionId: string, tier: ThinkingTier) => void;
-  setContextMode: (sessionId: string, mode: ContextMode) => void;
+  newSession: (workspaceId?: string) => void;
+  deleteSession: (id: string, wsId?: string) => void;
+  stopSubagent: (childId: string, wsId?: string) => void;
+  listSessions: (wsId?: string) => void;
+  listSessionsFor: (wsId: string) => Promise<void>;
+  setPrimary: (sessionId: string, agentId: string, wsId?: string) => void;
+  setModel: (sessionId: string, modelId: string, wsId?: string) => void;
+  setThinkingTier: (
+    sessionId: string,
+    tier: ThinkingTier,
+    wsId?: string,
+  ) => void;
+  setContextMode: (
+    sessionId: string,
+    mode: ContextMode,
+    wsId?: string,
+  ) => void;
 
-  // Display-only sidebar layout
-  renameSession: (id: string, title: string | null) => void;
-  moveSession: (id: string, folderId: string | null) => void;
+  renameSession: (id: string, title: string | null, wsId?: string) => void;
+  moveSession: (id: string, folderId: string | null, wsId?: string) => void;
   createFolder: (
     name: string,
     scope: FolderScope,
+    wsId?: string,
   ) => Promise<string | null>;
-  renameFolder: (id: string, name: string) => void;
-  deleteFolder: (id: string) => void;
-  /** Rewrite folder order optimistically; unknown ids are ignored. */
-  reorderFolders: (ids: string[]) => void;
+  renameFolder: (id: string, name: string, wsId?: string) => void;
+  deleteFolder: (id: string, wsId?: string) => void;
+  reorderFolders: (ids: string[], wsId?: string) => void;
 
-  // UI actions
   setShowSessionList: (open: boolean) => void;
+  clearWorkspace: (wsId: string) => void;
+}
+
+export function getSessionBucket(
+  state: Pick<SessionStore, "byWorkspace">,
+  wsId?: string | null,
+): WorkspaceSessionBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_SESSION_BUCKET);
+}
+
+export function findSessionById(
+  state: Pick<SessionStore, "byWorkspace">,
+  sessionId: string,
+  wsId?: string | null,
+): SessionInfo | undefined {
+  if (!sessionId) return undefined;
+  if (wsId) {
+    const hit = state.byWorkspace[wsId]?.sessions.find((s) => s.id === sessionId);
+    if (hit) return hit;
+  }
+  const preferred = getSessionBucket(state, wsId).sessions.find(
+    (s) => s.id === sessionId,
+  );
+  if (preferred) return preferred;
+  for (const bucket of Object.values(state.byWorkspace)) {
+    const hit = bucket.sessions.find((s) => s.id === sessionId);
+    if (hit) return hit;
+  }
+  return undefined;
 }
 
 export const useSessionStore = create<SessionStore>((set, get) => {
@@ -199,7 +249,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     set({ byId });
   }
 
-  function applySnapshot(snap: SessionSnapshot): void {
+  function applySnapshot(snap: SessionSnapshot, wsId?: string): void {
     if (!snap.session_id) {
       return;
     }
@@ -222,9 +272,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
           : snap.max_file_revert_seq,
     });
 
-    // Snapshot turn is hydrate-only. `turn: null` (compact / idle session) must
-    // not force idle — that belongs to turn_finished. A compact snapshot that
-    // lands after the next turn has started would otherwise drop stream deltas.
     if (snap.turn) {
       useTurnStore.getState().applySnapshotTurn(sessionId, snap.turn);
     }
@@ -247,7 +294,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       return;
     }
 
-    // Cold-start history only. Growth after the window exists is buffer/item.
     const msgSlice = useMessageStore.getState().bySession.get(sessionId);
     const needsInitialLoad =
       !msgSlice || (msgSlice.toSeq === 0 && msgSlice.messages.length === 0);
@@ -255,13 +301,15 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     if (needsInitialLoad) {
       const toSeq = snap.buffer.next_seq;
       const fromSeq = Math.max(0, toSeq - 40);
-      useConnectionStore
-        .getState()
-        .sendRpc<BufferLoaded>("buffer/load", {
+      sendSessionRpc<BufferLoaded>(
+        "buffer/load",
+        {
           from_seq: fromSeq,
           to_seq: toSeq,
           session_id: sessionId,
-        })
+        },
+        wsId,
+      )
         .then((loaded) => {
           useMessageStore.getState().onBufferLoaded(sessionId, loaded);
         })
@@ -273,12 +321,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       !msgSlice.blockLogGrowth &&
       msgSlice.toSeq < snap.buffer.next_seq
     ) {
-      // Retained window that lags the server: a collapsed roster card keeps the
-      // child's slices (P6) and a reconnect keeps every slice. Append the missing
-      // tail — `[toSeq, next_seq)` is exactly the gap — instead of cold-starting.
-      // Repeated snapshots may re-fetch an already-covered range; `upsertEvents`
-      // keys by seq, so that is idempotent. A reverted window blocks growth, so a
-      // stale snapshot cannot pull the discarded rows back.
       useMessageStore
         .getState()
         .loadRange(sessionId, msgSlice.toSeq, snap.buffer.next_seq)
@@ -288,30 +330,22 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     set({ pendingSessionOp: null });
   }
 
-  function onOperationResult(op: OperationResult): void {
+  function onOperationResult(op: OperationResult, wsId?: string): void {
     if (op.ok) {
       if (op.op === "new_session") {
-        applySnapshot(op.snapshot);
+        applySnapshot(op.snapshot, wsId);
         set({ pendingSessionOp: null, statusMessage: null });
       }
-      // delete_session: list / lifecycle are authoritative. Do not hydrate a
-      // snapshot for a session that no longer exists.
       if (
         op.op === "set_model" ||
         op.op === "set_active_primary" ||
         op.op === "set_thinking_tier" ||
         op.op === "set_context_mode"
       ) {
-        applySnapshot(op.snapshot);
+        applySnapshot(op.snapshot, wsId);
       }
       if (op.op === "revert_to_user_anchor") {
-        applySnapshot(op.snapshot);
-        // `buffer/reverted` normally arrives before the operation result. If
-        // that notification was lost during a socket hiccup, the snapshot is
-        // still authoritative and must trim an already-loaded local window.
-        // A loaded window past the surviving tail (`last_seq`) still holds rows
-        // the revert deleted. `next_seq` is the allocator high-water and does
-        // not move back, so it cannot be the threshold.
+        applySnapshot(op.snapshot, wsId);
         const local = useMessageStore
           .getState()
           .bySession.get(op.snapshot.session_id);
@@ -329,7 +363,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         useToastStore.getState().showToast("Files reverted", "success");
       }
       if (op.op === "compact_session") {
-        applySnapshot(op.snapshot);
+        applySnapshot(op.snapshot, wsId);
         useToastStore.getState().showToast("Context compacted", "success");
       }
       return;
@@ -347,13 +381,12 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     }
 
     if (op.op === "delete_session") {
-      // RPC catch already toasts; re-pull so the row follows the server's state.
-      get().listSessions();
+      get().listSessions(wsId);
       return;
     }
 
     if (op.op === "compact_session") {
-      applySnapshot(op.snapshot);
+      applySnapshot(op.snapshot, wsId);
       useToastStore.getState().showToast(errMsg, "error");
       return;
     }
@@ -365,9 +398,8 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       op.op === "set_context_mode"
     ) {
       useToastStore.getState().showToast(errMsg, "error");
-      // Re-hydrate from error snapshot when present (clears pendingPrimaryId).
       if (op.snapshot?.session_id) {
-        applySnapshot(op.snapshot);
+        applySnapshot(op.snapshot, wsId);
       }
       return;
     }
@@ -377,169 +409,113 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     }
   }
 
-  return {
-    byId: new Map(),
-    activePrimary: "default",
-    pendingPrimaryId: null,
-    primaryAgents: [],
-    project: "",
-    sessions: [],
-    folders: [],
-    sessionsLoading: false,
-    sessionListError: null,
-    pendingSessionOp: null,
-    statusMessage: null,
-    showSessionList: false,
-    availableModels: [],
-    deletedSessionIds: {},
+  interface LifecycleScope {
+    sessions: SessionInfo[];
+    deletedSessionIds: Record<string, true>;
+  }
 
-    onHello: (hello: WireServerHello) => {
-      // server/hello carries only ACTIVE models (provider holds a credential);
-      // the catalog itself is backend-owned and never edited from the Web app.
-      set((s) => ({
-        activePrimary: hello.active_primary ?? s.activePrimary,
-        primaryAgents: hello.primary_agents ?? s.primaryAgents,
-        pendingPrimaryId: null,
-        availableModels: hello.models ?? [],
-        project: hello.project || s.project,
-      }));
-    },
+  interface LifecycleOutcome extends LifecycleScope {
+    changed: boolean;
+    deleted: boolean;
+    turnFinished: boolean;
+    turnId?: string;
+  }
 
-    onModelsChanged: (models: ModelInfo[]) => {
-      // Credential change: the same projection the handshake uses, pushed live
-      // so an open model switcher never shows a stale list.
-      set({ availableModels: models });
-    },
+  function reduceLifecycle(
+    scope: LifecycleScope,
+    params: SessionLifecycle,
+  ): LifecycleOutcome {
+    const {
+      session_id,
+      event,
+      turn,
+      preview,
+      assistant_preview,
+      updated_at,
+      step_kind,
+      project,
+      agent_id,
+      parent_session_id,
+      parent_call_id,
+      responsibility,
+      reason,
+      status,
+    } = params;
+    const hasCancelledBy = "cancelled_by" in params;
+    const cancelledBy = params.cancelled_by ?? null;
+    const unchanged = (
+      partial: Partial<LifecycleOutcome> = {},
+    ): LifecycleOutcome => ({
+      sessions: scope.sessions,
+      deletedSessionIds: scope.deletedSessionIds,
+      changed: false,
+      deleted: false,
+      turnFinished: false,
+      ...partial,
+    });
+    const exists = scope.sessions.some((s) => s.id === session_id);
 
-    onPrimaryAgentsChanged: (agents: PrimaryAgentInfo[]) => {
-      // Agent edit: the same projection the handshake uses, pushed live so an
-      // open chat-input picker never shows a stale list.
-      set({ primaryAgents: agents });
-    },
-
-    applySnapshot,
-
-    onSessionList: (sessions: SessionInfo[], folders?: SessionFolder[]) => {
-      // A `session/list` snapshot can be built before a delete and arrive
-      // after it (the fast path runs off the serial loop). Drop ids already
-      // confirmed deleted so a late snapshot cannot resurrect a row.
-      const deleted = get().deletedSessionIds;
-      set({
-        sessions: sortSessions(sessions.filter((s) => !deleted[s.id])),
-        ...(folders ? { folders: sortFolders(folders) } : {}),
-        sessionsLoading: false,
-        sessionListError: null,
+    if (event === "deleted") {
+      return unchanged({
+        deleted: true,
+        deletedSessionIds: { ...scope.deletedSessionIds, [session_id]: true },
+        sessions: exists
+          ? sortSessions(scope.sessions.filter((s) => s.id !== session_id))
+          : scope.sessions,
+        changed: exists,
       });
-    },
-
-    onSessionLifecycle: (params) => {
-      const {
-        session_id,
-        event,
-        turn,
-        preview,
-        assistant_preview,
-        updated_at,
-        step_kind,
-        project,
-        agent_id,
-        parent_session_id,
-        parent_call_id,
-        responsibility,
-        reason,
-        status,
-      } = params;
-      // Wire key on the event is `cancelled_by`; stored as last_turn_cancelled_by.
-      const hasCancelledBy = "cancelled_by" in params;
-      const cancelledBy = params.cancelled_by ?? null;
-      // A root settling from running to idle while its transcript is hidden
-      // earns the sidebar's unread dot. Requiring the transition (rather than
-      // the event alone) keeps a replayed idle update from re-marking a dot the
-      // user already consumed.
-      const maySettle =
-        event === "turn_finished" || event === "status_changed";
-      const wasRunning =
-        maySettle &&
-        (get().sessions.find((s) => s.id === session_id)?.running ?? false);
-      set((state) => {
-        const exists = state.sessions.some((s) => s.id === session_id);
-        if (event === "deleted") {
-          useConnectionStore.getState().unsubscribeSession(session_id);
-          // A deleted session can never be read again: drop its sidebar mark
-          // rather than leaving a dot that no row can consume.
-          useUnreadStore.getState().consume(session_id);
-          closePanel(`agent-${session_id}`);
-          closePanel(`subagent-${session_id}`);
-          const deletedSessionIds = {
-            ...state.deletedSessionIds,
-            [session_id]: true as const,
-          };
-          return exists
-            ? {
-                deletedSessionIds,
-                sessions: sortSessions(
-                  state.sessions.filter((s) => s.id !== session_id),
-                ),
-              }
-            : { deletedSessionIds };
-        }
-        // Late events for an id already confirmed deleted must not upsert it
-        // back into the sidebar.
-        if (state.deletedSessionIds[session_id]) return {};
-        if (event === "status_changed") {
-          // WP-086: aggregate status only; turn / step state untouched.
-          if (!status || !exists) return {};
-          const sessions = state.sessions.map((s) =>
+    }
+    if (scope.deletedSessionIds[session_id]) return unchanged();
+    if (event === "status_changed") {
+      if (!status || !exists) return unchanged();
+      return unchanged({
+        changed: true,
+        sessions: sortSessions(
+          scope.sessions.map((s) =>
             s.id === session_id
               ? { ...s, status, running: status !== "idle" }
               : s,
-          );
-          return { sessions: sortSessions(sessions) };
-        }
-        // turn_started / turn_updated / turn_finished may arrive for a session
-        // that is not yet in the local list (e.g. a push arrived before the
-        // initial pull completed). Upsert it so the live status is not dropped.
-        // This row carries live state only: title / folder / preview are list
-        // projection facts, and visibility stays the backend's call.
-        if (!exists) {
-          if (event === "turn_finished") {
-            useTurnStore
-              .getState()
-              .onLifecycleTurnFinished(session_id, turn?.turn_id);
-          }
-          const fresh: SessionInfo = {
-            id: session_id,
-            project: project ?? "",
-            updated_at: updated_at ?? Date.now(),
-            preview: preview ?? "",
-            assistant_preview: assistant_preview ?? undefined,
-            title: null,
-            folder_id: null,
-            label: "",
-            running: status ? status !== "idle" : event !== "turn_finished",
-            ...(status ? { status } : {}),
-            turn: turn ?? null,
-            agent_id: agent_id ?? "",
-            model_id: null,
-            api_model_id: "",
-            step_kinds: step_kind ? [step_kind] : [],
-            // A subagent child arrives on the lifecycle feed too (the broadcast
-            // is unfiltered), and the sidebar must not list it as a root — so
-            // carry the parent ids the `created` event carries.
-            parent_session_id: parent_session_id ?? null,
-            parent_call_id: parent_call_id ?? null,
-            responsibility: responsibility ?? "",
-            last_turn_reason: event === "turn_finished" ? reason : undefined,
-            last_turn_cancelled_by:
-              event === "turn_finished" && hasCancelledBy
-                ? cancelledBy
-                : undefined,
-          };
-          return { sessions: sortSessions([...state.sessions, fresh]) };
-        }
-        switch (event) {
-          case "preview_updated": {
-            const sessions = state.sessions.map((s) =>
+          ),
+        ),
+      });
+    }
+    if (!exists) {
+      const fresh: SessionInfo = {
+        id: session_id,
+        project: project ?? "",
+        updated_at: updated_at ?? Date.now(),
+        preview: preview ?? "",
+        assistant_preview: assistant_preview ?? undefined,
+        title: null,
+        folder_id: null,
+        label: "",
+        running: status ? status !== "idle" : event !== "turn_finished",
+        ...(status ? { status } : {}),
+        turn: turn ?? null,
+        agent_id: agent_id ?? "",
+        model_id: null,
+        api_model_id: "",
+        step_kinds: step_kind ? [step_kind] : [],
+        parent_session_id: parent_session_id ?? null,
+        parent_call_id: parent_call_id ?? null,
+        responsibility: responsibility ?? "",
+        last_turn_reason: event === "turn_finished" ? reason : undefined,
+        last_turn_cancelled_by:
+          event === "turn_finished" && hasCancelledBy ? cancelledBy : undefined,
+      };
+      return unchanged({
+        changed: true,
+        turnFinished: event === "turn_finished",
+        turnId: turn?.turn_id,
+        sessions: sortSessions([...scope.sessions, fresh]),
+      });
+    }
+    switch (event) {
+      case "preview_updated":
+        return unchanged({
+          changed: true,
+          sessions: sortSessions(
+            scope.sessions.map((s) =>
               s.id === session_id
                 ? {
                     ...s,
@@ -548,11 +524,14 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                     updated_at: updated_at ?? s.updated_at,
                   }
                 : s,
-            );
-            return { sessions: sortSessions(sessions) };
-          }
-          case "turn_step": {
-            const sessions = state.sessions.map((s) =>
+            ),
+          ),
+        });
+      case "turn_step":
+        return unchanged({
+          changed: true,
+          sessions: sortSessions(
+            scope.sessions.map((s) =>
               s.id === session_id
                 ? {
                     ...s,
@@ -563,12 +542,14 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                       : (s.step_kinds ?? []),
                   }
                 : s,
-            );
-            return { sessions: sortSessions(sessions) };
-          }
-          case "turn_started": {
-            // New turn: wipe the previous turn's accumulated step kinds.
-            const sessions = state.sessions.map((s) =>
+            ),
+          ),
+        });
+      case "turn_started":
+        return unchanged({
+          changed: true,
+          sessions: sortSessions(
+            scope.sessions.map((s) =>
               s.id === session_id
                 ? {
                     ...s,
@@ -580,11 +561,14 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                     last_turn_cancelled_by: undefined,
                   }
                 : s,
-            );
-            return { sessions: sortSessions(sessions) };
-          }
-          case "turn_updated": {
-            const sessions = state.sessions.map((s) =>
+            ),
+          ),
+        });
+      case "turn_updated":
+        return unchanged({
+          changed: true,
+          sessions: sortSessions(
+            scope.sessions.map((s) =>
               s.id === session_id
                 ? {
                     ...s,
@@ -596,26 +580,23 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                     turn: turn ?? s.turn,
                   }
                 : s,
-            );
-            return { sessions: sortSessions(sessions) };
-          }
-          case "turn_finished": {
-            // Keep `step_kinds` for the recap; the UI holds it for a while then
-            // transitions back to idle on its own timer. Cleared on next start.
-            useTurnStore
-              .getState()
-              .onLifecycleTurnFinished(session_id, turn?.turn_id);
-            const sessions = state.sessions.map((s) =>
+            ),
+          ),
+        });
+      case "turn_finished":
+        return unchanged({
+          changed: true,
+          turnFinished: true,
+          turnId: turn?.turn_id,
+          sessions: sortSessions(
+            scope.sessions.map((s) =>
               s.id === session_id
                 ? {
                     ...s,
-                    // WP-086: raw status (e.g. running_with_subagent) wins.
                     running: status ? status !== "idle" : false,
                     status: status ?? ("idle" as const),
                     turn: null,
                     last_turn_reason: reason ?? s.last_turn_reason,
-                    // In lockstep with reason: a new reason without the field
-                    // must not inherit the previous turn's initiator.
                     last_turn_cancelled_by: hasCancelledBy
                       ? cancelledBy
                       : reason !== undefined
@@ -623,49 +604,174 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                         : s.last_turn_cancelled_by,
                   }
                 : s,
-            );
-            return { sessions: sortSessions(sessions) };
-          }
-          default:
-            return {};
-        }
+            ),
+          ),
+        });
+      default:
+        return unchanged();
+    }
+  }
+
+  function readScope(key: string): WorkspaceSessionBucket {
+    return get().byWorkspace[key] ?? EMPTY_SESSION_BUCKET;
+  }
+
+  function writeScope(
+    key: string,
+    next: Partial<WorkspaceSessionBucket>,
+  ): void {
+    set((state) => {
+      const previous = state.byWorkspace[key] ?? EMPTY_SESSION_BUCKET;
+      return {
+        byWorkspace: {
+          ...state.byWorkspace,
+          [key]: { ...previous, ...next },
+        },
+      };
+    });
+  }
+
+  function runLifecycle(wsId: string | undefined, params: SessionLifecycle): void {
+    const key = bucketId(wsId);
+    const wireWs = wireWorkspaceId(wsId);
+    const currentSessions = readScope(key).sessions;
+    const scope: LifecycleScope = {
+      sessions: currentSessions,
+      deletedSessionIds: get().deletedSessionIds,
+    };
+    const maySettle =
+      params.event === "turn_finished" || params.event === "status_changed";
+    const wasRunning =
+      maySettle &&
+      (currentSessions.find((s) => s.id === params.session_id)?.running ??
+        false);
+    const outcome = reduceLifecycle(scope, params);
+
+    if (outcome.deleted) set({ deletedSessionIds: outcome.deletedSessionIds });
+    if (outcome.changed) writeScope(key, { sessions: outcome.sessions });
+    if (params.event === "turn_started" && params.turn?.turn_id) {
+      useTurnStore.getState().onTurnStarted({
+        session_id: params.session_id,
+        turn_id: params.turn.turn_id,
+        input: "",
+        step_max: params.turn.step_max,
       });
-      if (wasRunning) {
-        const settled = get().sessions.find((s) => s.id === session_id);
-        if (settled && !settled.running && !settled.parent_session_id) {
-          noteSessionFinished(session_id);
-        }
+    }
+    if (outcome.deleted) {
+      useConnectionStore.getState().unsubscribeSession(params.session_id, wireWs);
+      useUnreadStore.getState().consume(params.session_id);
+      closeSessionPanels(params.session_id, wireWs);
+    }
+    if (outcome.turnFinished) {
+      useTurnStore
+        .getState()
+        .onLifecycleTurnFinished(params.session_id, outcome.turnId);
+    }
+    if (wasRunning) {
+      const settled = readScope(key).sessions.find(
+        (s) => s.id === params.session_id,
+      );
+      if (settled && !settled.running && !settled.parent_session_id) {
+        noteSessionFinished(params.session_id);
       }
+    }
+  }
+
+  return {
+    byId: new Map(),
+    byWorkspace: {},
+    activePrimary: "default",
+    pendingPrimaryId: null,
+    primaryAgents: [],
+    project: "",
+    pendingSessionOp: null,
+    statusMessage: null,
+    showSessionList: false,
+    availableModels: [],
+    deletedSessionIds: {},
+
+    onHello: (hello: WireServerHello) => {
+      set((s) => ({
+        activePrimary: hello.active_primary ?? s.activePrimary,
+        primaryAgents: hello.primary_agents ?? s.primaryAgents,
+        pendingPrimaryId: null,
+        availableModels: hello.models ?? [],
+        project: hello.project || s.project,
+      }));
     },
 
-    onSessionAttached: (params) => {
+    onModelsChanged: (models: ModelInfo[]) => {
+      set({ availableModels: models });
+    },
+
+    onPrimaryAgentsChanged: (agents: PrimaryAgentInfo[]) => {
+      set({ primaryAgents: agents });
+    },
+
+    applySnapshot,
+
+    onWorkspaceSessionList: (
+      wsId: string,
+      sessions: SessionInfo[],
+      folders: SessionFolder[],
+    ) => {
+      const key = bucketId(wsId);
+      const deleted = get().deletedSessionIds;
+      writeScope(key, {
+        sessions: sortSessions(sessions.filter((s) => !deleted[s.id])),
+        folders: sortFolders(folders),
+        loading: false,
+        error: null,
+      });
+    },
+
+    onWorkspaceSessionLifecycle: (wsId, params) => {
+      runLifecycle(wsId, params);
+    },
+
+    onSessionAttached: (params, wsId) => {
       const { session_id, turn } = params;
       set((state) => {
-        if (!state.sessions.some((s) => s.id === session_id)) return {};
-        const sessions = state.sessions.map((s) =>
-          s.id === session_id ? { ...s, running: true, turn } : s,
+        const targetKey = wsId
+          ? bucketId(wsId)
+          : Object.keys(state.byWorkspace).find((k) =>
+              state.byWorkspace[k]?.sessions.some((s) => s.id === session_id),
+            );
+        if (!targetKey) return state;
+        const bucket = state.byWorkspace[targetKey];
+        if (!bucket || !bucket.sessions.some((s) => s.id === session_id)) {
+          return state;
+        }
+        const sessions = sortSessions(
+          bucket.sessions.map((s) =>
+            s.id === session_id ? { ...s, running: true, turn } : s,
+          ),
         );
-        return { sessions: sortSessions(sessions) };
+        return {
+          byWorkspace: {
+            ...state.byWorkspace,
+            [targetKey]: { ...bucket, sessions },
+          },
+        };
       });
     },
 
     onOperationResult,
 
-    newSession: () => {
+    newSession: (workspaceId) => {
       const { pendingSessionOp } = get();
       if (pendingSessionOp !== null) return;
+      const targetWs = wireWorkspaceId(workspaceId);
       set({
         pendingSessionOp: "new_session",
         showSessionList: false,
         statusMessage: "Starting new session…",
       });
-      useConnectionStore
-        .getState()
-        .sendRpc<{ session_id: string }>("session/new")
+      sendSessionRpc<{ session_id: string }>("session/new", undefined, targetWs)
         .then((result) => {
           set({ pendingSessionOp: null, statusMessage: null });
           if (result.session_id) {
-            openSessionPanel(result.session_id);
+            openSessionPanel(result.session_id, undefined, targetWs);
           }
         })
         .catch(() => {
@@ -676,10 +782,10 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         });
     },
 
-    deleteSession: (id: string) => {
-      // Product gate: only idle sessions can be deleted. UI also disables the
-      // button; this is the sole store-side check (no pendingSessionOp lock).
-      const target = get().sessions.find((s) => s.id === id);
+    deleteSession: (id: string, wsId?: string) => {
+      const key = bucketId(wsId);
+      const wireWs = wireWorkspaceId(wsId);
+      const target = readScope(key).sessions.find((s) => s.id === id);
       if (
         target?.running ||
         target?.status === "running_with_subagent" ||
@@ -691,22 +797,21 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       if (deleteInFlight.has(id)) return;
       deleteInFlight.add(id);
 
-      useConnectionStore
-        .getState()
-        .sendRpc("session/delete", { id })
+      sendSessionRpc("session/delete", { id }, wireWs)
         .then(() => {
-          // Confirmed by the server. Remove now — not before — so a rejected
-          // delete never makes the row disappear and come back. Tombstone the
-          // id so a stale list snapshot cannot re-add it.
           set((state) => ({
             deletedSessionIds: {
               ...state.deletedSessionIds,
               [id]: true as const,
             },
-            sessions: sortSessions(state.sessions.filter((s) => s.id !== id)),
           }));
-          useConnectionStore.getState().unsubscribeSession(id);
-          closePanel(`agent-${id}`);
+          writeScope(key, {
+            sessions: sortSessions(
+              readScope(key).sessions.filter((s) => s.id !== id),
+            ),
+          });
+          useConnectionStore.getState().unsubscribeSession(id, wireWs);
+          closeSessionPanels(id, wireWs);
         })
         .catch((err: unknown) => {
           const code = rpcErrorCode(err);
@@ -716,19 +821,20 @@ export const useSessionStore = create<SessionStore>((set, get) => {
               code ? deleteRejectedMessage(err) : "Failed to delete session",
               "error",
             );
-          get().listSessions();
+          if (wireWs) void get().listSessionsFor(wireWs);
+          else get().listSessions();
         })
         .finally(() => {
           deleteInFlight.delete(id);
         });
     },
 
-    stopSubagent: (childId: string) => {
-      useConnectionStore
-        .getState()
-        .sendRpc<{ cancelled?: boolean }>("agent/cancel", {
-          session_id: childId,
-        })
+    stopSubagent: (childId: string, wsId?: string) => {
+      sendSessionRpc<{ cancelled?: boolean }>(
+        "agent/cancel",
+        { session_id: childId },
+        wsId,
+      )
         .then((res) => {
           if (res?.cancelled === false) {
             useToastStore
@@ -741,40 +847,40 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         });
     },
 
-    listSessions: () => {
-      // One request at a time: the connected transition, SessionList and the
-      // Workers panel may all ask on the same tick (WP-086 reconnect dedupe).
-      // A call during flight is coalesced into ONE follow-up pull, so a
-      // create/delete that landed mid-request is never missed (WP-093).
+    listSessions: (wsId?: string) => {
       if (listInFlight) {
         listPending = true;
         return;
       }
       listInFlight = true;
+      const wireWs =
+        wireWorkspaceId(wsId) ??
+        (useConnectionStore.getState().workspaceId || undefined);
+      const key = bucketId(wireWs);
       const settle = () => {
         listInFlight = false;
         if (listPending) {
           listPending = false;
-          get().listSessions();
+          get().listSessions(wsId);
         }
       };
-      set({ sessionsLoading: true, sessionListError: null });
-      useConnectionStore
-        .getState()
-        .sendRpc<SessionList>("session/list")
+      writeScope(key, { loading: true, error: null });
+      sendSessionRpc<SessionList>("session/list", undefined, wireWs)
         .then((data) => {
-          const deleted = get().deletedSessionIds;
-          set({
-            sessions: sortSessions(data.sessions.filter((s) => !deleted[s.id])),
-            folders: sortFolders(data.folders ?? []),
-            sessionsLoading: false,
-            sessionListError: null,
-          });
+          if (!Array.isArray(data?.sessions)) {
+            writeScope(key, { loading: false });
+            return;
+          }
+          get().onWorkspaceSessionList(
+            key,
+            data.sessions,
+            data.folders ?? [],
+          );
         })
         .catch((err: unknown) => {
-          set({
-            sessionsLoading: false,
-            sessionListError:
+          writeScope(key, {
+            loading: false,
+            error:
               err instanceof Error ? err.message : "Failed to load sessions",
           });
         })
@@ -784,148 +890,156 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         });
     },
 
-    setPrimary: (sessionId, agentId) => {
+    listSessionsFor: async (wsId: string) => {
+      if (!wsId) return;
+      writeScope(wsId, { loading: true, error: null });
+      try {
+        const roster = await listWorkspaceSessions(wsId);
+        const deleted = get().deletedSessionIds;
+        writeScope(wsId, {
+          sessions: sortSessions(roster.sessions.filter((s) => !deleted[s.id])),
+          folders: sortFolders(roster.folders ?? []),
+          loading: false,
+          error: null,
+        });
+        useWorkspaceBadgesStore.getState().applySessionList(wsId, roster.sessions);
+      } catch (err) {
+        writeScope(wsId, {
+          loading: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    setPrimary: (sessionId, agentId, wsId) => {
       const { pendingSessionOp } = get();
       if (pendingSessionOp !== null) return;
       if (sessionControlsLocked(sessionId)) return;
-      // Do not clear modelId — agent and model are independently sticky.
       patch(sessionId, { pendingPrimaryId: agentId });
-      useConnectionStore
-        .getState()
-        .sendRpc("agent/set-primary", {
-          agent_id: agentId,
-          session_id: sessionId,
-        })
-        .catch(() => {
-          patch(sessionId, { pendingPrimaryId: null });
-          useToastStore
-            .getState()
-            .showToast("Failed to set primary agent", "error");
-        });
+      sendSessionRpc(
+        "agent/set-primary",
+        { agent_id: agentId, session_id: sessionId },
+        wsId,
+      ).catch(() => {
+        patch(sessionId, { pendingPrimaryId: null });
+        useToastStore
+          .getState()
+          .showToast("Failed to set primary agent", "error");
+      });
     },
 
-    setModel: (sessionId, modelId) => {
+    setModel: (sessionId, modelId, wsId) => {
       if (sessionControlsLocked(sessionId)) return;
-      useConnectionStore
-        .getState()
-        .sendRpc("agent/set-model", {
-          model_id: modelId,
-          session_id: sessionId,
-        })
-        .catch(() => {
-          useToastStore.getState().showToast("Failed to set model", "error");
-        });
+      sendSessionRpc(
+        "agent/set-model",
+        { model_id: modelId, session_id: sessionId },
+        wsId,
+      ).catch(() => {
+        useToastStore.getState().showToast("Failed to set model", "error");
+      });
     },
 
-    setThinkingTier: (sessionId, tier) => {
+    setThinkingTier: (sessionId, tier, wsId) => {
       if (sessionControlsLocked(sessionId)) return;
       patch(sessionId, { pendingThinkingTier: tier });
-      useConnectionStore
-        .getState()
-        .sendRpc("agent/set-thinking-tier", {
-          thinking_tier: tier,
-          session_id: sessionId,
-        })
-        .catch(() => {
-          patch(sessionId, { pendingThinkingTier: null });
-          useToastStore
-            .getState()
-            .showToast("Failed to set thinking tier", "error");
-        });
+      sendSessionRpc(
+        "agent/set-thinking-tier",
+        { thinking_tier: tier, session_id: sessionId },
+        wsId,
+      ).catch(() => {
+        patch(sessionId, { pendingThinkingTier: null });
+        useToastStore
+          .getState()
+          .showToast("Failed to set thinking tier", "error");
+      });
     },
 
-    setContextMode: (sessionId, mode) => {
+    setContextMode: (sessionId, mode, wsId) => {
       if (sessionControlsLocked(sessionId)) return;
       patch(sessionId, { pendingContextMode: mode });
-      useConnectionStore
-        .getState()
-        .sendRpc("agent/set-context-mode", {
-          context_mode: mode,
-          session_id: sessionId,
-        })
-        .catch(() => {
-          patch(sessionId, { pendingContextMode: null });
-          useToastStore
-            .getState()
-            .showToast("Failed to set context mode", "error");
-        });
+      sendSessionRpc(
+        "agent/set-context-mode",
+        { context_mode: mode, session_id: sessionId },
+        wsId,
+      ).catch(() => {
+        patch(sessionId, { pendingContextMode: null });
+        useToastStore
+          .getState()
+          .showToast("Failed to set context mode", "error");
+      });
     },
 
-    renameSession: (id, title) => {
-      const previous = get().sessions.find((s) => s.id === id)?.title;
+    renameSession: (id, title, wsId) => {
+      const key = bucketId(wsId);
+      const previous = readScope(key).sessions.find((s) => s.id === id)?.title;
       const normalized = title?.trim() || null;
-      set((state) => ({
-        sessions: state.sessions.map((s) =>
+      writeScope(key, {
+        sessions: readScope(key).sessions.map((s) =>
           s.id === id ? { ...s, title: normalized } : s,
         ),
-      }));
-      useConnectionStore
-        .getState()
-        .sendRpc("session/rename", { id, title: normalized })
-        .catch(() => {
-          set((state) => ({
-            sessions: state.sessions.map((s) =>
+      });
+      sendSessionRpc("session/rename", { id, title: normalized }, wsId).catch(
+        () => {
+          writeScope(key, {
+            sessions: readScope(key).sessions.map((s) =>
               s.id === id ? { ...s, title: previous } : s,
             ),
-          }));
+          });
           useToastStore
             .getState()
             .showToast(i18n.t("session.renameFailed"), "error");
-        });
+        },
+      );
     },
 
-    moveSession: (id, folderId) => {
-      const previous = get().sessions.find((s) => s.id === id)?.folder_id;
-      set((state) => ({
-        sessions: state.sessions.map((s) =>
+    moveSession: (id, folderId, wsId) => {
+      const key = bucketId(wsId);
+      const previous = readScope(key).sessions.find((s) => s.id === id)?.folder_id;
+      writeScope(key, {
+        sessions: readScope(key).sessions.map((s) =>
           s.id === id ? { ...s, folder_id: folderId } : s,
         ),
-      }));
-      useConnectionStore
-        .getState()
-        .sendRpc("session/move", { id, folder_id: folderId })
-        .catch(() => {
-          set((state) => ({
-            sessions: state.sessions.map((s) =>
+      });
+      sendSessionRpc("session/move", { id, folder_id: folderId }, wsId).catch(
+        () => {
+          writeScope(key, {
+            sessions: readScope(key).sessions.map((s) =>
               s.id === id ? { ...s, folder_id: previous } : s,
             ),
-          }));
+          });
           useToastStore
             .getState()
             .showToast(i18n.t("session.moveFailed"), "error");
-        });
+        },
+      );
     },
 
-    createFolder: async (name, scope) => {
+    createFolder: async (name, scope, wsId) => {
+      const key = bucketId(wsId);
       const trimmed = name.trim();
       if (!trimmed) return null;
       try {
-        const result = await useConnectionStore
-          .getState()
-          .sendRpc<{ folder_id: string }>("session/folder/create", {
-            name: trimmed,
-            scope,
-          });
-        // The server pushes a fresh list before this reply, so this is only a
-        // fallback for an older/partial reply shape.
-        set((state) => {
-          if (
-            !result?.folder_id ||
-            state.folders.some((folder) => folder.id === result.folder_id)
-          ) {
-            return {};
-          }
-          return {
+        const result = await sendSessionRpc<{ folder_id: string }>(
+          "session/folder/create",
+          { name: trimmed, scope },
+          wsId,
+        );
+        const folders = readScope(key).folders;
+        if (
+          result?.folder_id &&
+          !folders.some((folder) => folder.id === result.folder_id)
+        ) {
+          writeScope(key, {
             folders: [
-              ...state.folders,
+              ...folders,
               {
                 id: result.folder_id,
                 name: trimmed,
-                sort_order: state.folders.length,
+                sort_order: folders.length,
               },
             ],
-          };
-        });
+          });
+        }
         return result?.folder_id ?? null;
       } catch {
         useToastStore
@@ -935,52 +1049,53 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       }
     },
 
-    renameFolder: (id, name) => {
+    renameFolder: (id, name, wsId) => {
+      const key = bucketId(wsId);
       const trimmed = name.trim();
       if (!trimmed) return;
-      const previous = get().folders.find((folder) => folder.id === id)?.name;
-      set((state) => ({
-        folders: state.folders.map((folder) =>
+      const previous = readScope(key).folders.find((folder) => folder.id === id)?.name;
+      writeScope(key, {
+        folders: readScope(key).folders.map((folder) =>
           folder.id === id ? { ...folder, name: trimmed } : folder,
         ),
-      }));
-      useConnectionStore
-        .getState()
-        .sendRpc("session/folder/rename", { id, name: trimmed })
-        .catch(() => {
-          set((state) => ({
-            folders: state.folders.map((folder) =>
+      });
+      sendSessionRpc("session/folder/rename", { id, name: trimmed }, wsId).catch(
+        () => {
+          writeScope(key, {
+            folders: readScope(key).folders.map((folder) =>
               folder.id === id ? { ...folder, name: previous ?? folder.name } : folder,
             ),
-          }));
+          });
           useToastStore
             .getState()
             .showToast(i18n.t("session.renameFolderFailed"), "error");
-        });
+        },
+      );
     },
 
-    deleteFolder: (id) => {
-      const previousFolders = get().folders;
-      const previousSessions = get().sessions;
-      set((state) => ({
-        folders: state.folders.filter((folder) => folder.id !== id),
-        sessions: state.sessions.map((session) =>
+    deleteFolder: (id, wsId) => {
+      const key = bucketId(wsId);
+      const previous = readScope(key);
+      writeScope(key, {
+        folders: previous.folders.filter((folder) => folder.id !== id),
+        sessions: previous.sessions.map((session) =>
           session.folder_id === id ? { ...session, folder_id: null } : session,
         ),
-      }));
-      useConnectionStore
-        .getState()
-        .sendRpc("session/folder/delete", { id })
-        .catch(() => {
-          set({ folders: previousFolders, sessions: previousSessions });
-          useToastStore
-            .getState()
-            .showToast(i18n.t("session.deleteFolderFailed"), "error");
+      });
+      sendSessionRpc("session/folder/delete", { id }, wsId).catch(() => {
+        writeScope(key, {
+          folders: previous.folders,
+          sessions: previous.sessions,
         });
+        useToastStore
+          .getState()
+          .showToast(i18n.t("session.deleteFolderFailed"), "error");
+      });
     },
 
-    reorderFolders: (ids) => {
-      const previous = get().folders;
+    reorderFolders: (ids, wsId) => {
+      const key = bucketId(wsId);
+      const previous = readScope(key).folders;
       if (ids.length === 0) return;
       const byId = new Map(previous.map((folder) => [folder.id, folder]));
       const next: SessionFolder[] = [];
@@ -994,26 +1109,33 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       if (next.every((folder, index) => folder.id === previous[index]?.id)) {
         return;
       }
-      set({
+      writeScope(key, {
         folders: next.map((folder, index) => ({ ...folder, sort_order: index })),
       });
-      useConnectionStore
-        .getState()
-        .sendRpc("session/folder/reorder", {
-          ids: next.map((folder) => folder.id),
-        })
-        .catch(() => {
-          set({ folders: previous });
-          useToastStore
-            .getState()
-            .showToast(i18n.t("session.reorderFolderFailed"), "error");
-        });
+      sendSessionRpc(
+        "session/folder/reorder",
+        { ids: next.map((folder) => folder.id) },
+        wsId,
+      ).catch(() => {
+        writeScope(key, { folders: previous });
+        useToastStore
+          .getState()
+          .showToast(i18n.t("session.reorderFolderFailed"), "error");
+      });
     },
 
     setShowSessionList: (open: boolean) => {
       set({ showSessionList: open });
     },
+
+    clearWorkspace: (wsId) => {
+      if (!wsId) return;
+      set((state) => {
+        if (!(wsId in state.byWorkspace)) return state;
+        const next = { ...state.byWorkspace };
+        delete next[wsId];
+        return { byWorkspace: next };
+      });
+    },
   };
 });
-
-attachSiblingStores({ session: useSessionStore });

@@ -21,6 +21,15 @@ import type {
   SESSIONS_ACTIVE_CHANNEL as SessionsActiveChannel,
   CLOSE_REQUEST_CHANNEL as CloseRequestChannel,
   CLOSE_RESPONSE_CHANNEL as CloseResponseChannel,
+  TRAY_STATUS_CHANNEL as TrayStatusChannel,
+  APP_QUIT_CHANNEL as AppQuitChannel,
+  PICK_WORKSPACE_FOLDER_CHANNEL as PickWorkspaceFolderChannel,
+  LIST_REMOTE_HISTORY_CHANNEL as ListRemoteHistoryChannel,
+  RECONNECT_REMOTE_CHANNEL as ReconnectRemoteChannel,
+  LIST_LOCAL_WORKSPACES_CHANNEL as ListLocalWorkspacesChannel,
+  WORKSPACE_MOUNTED_CHANNEL as WorkspaceMountedChannel,
+  WorkspaceMountedEvent,
+  TrayStatusEvent,
   CloseAnswer,
   BrowserBounds,
   BrowserState,
@@ -28,6 +37,7 @@ import type {
   ComponentStatus,
   EnsureComponentResult,
   LitecodeDesktopBridge,
+  LocalWorkspaceSummary,
   RecentWorkspace,
   RemoteDisconnectedEvent,
   RemoteHistoryItem,
@@ -36,6 +46,7 @@ import type {
   TURN_NOTIFICATION_CLICK_CHANNEL as TurnNotificationClickChannel,
   TurnNotificationClickEvent,
   TurnNotificationPayload,
+  WorkspaceSwitchResult,
 } from "./bridge-contract";
 
 /*
@@ -58,6 +69,18 @@ const BROWSER_AGENT_ACTIVITY_CHANNEL: typeof BrowserAgentActivityChannel =
   "litecode:browser-agent-activity";
 const TURN_NOTIFICATION_CLICK_CHANNEL: typeof TurnNotificationClickChannel =
   "litecode:turn-notification-click";
+const TRAY_STATUS_CHANNEL: typeof TrayStatusChannel = "litecode:tray-status";
+const APP_QUIT_CHANNEL: typeof AppQuitChannel = "litecode:app-quit";
+const PICK_WORKSPACE_FOLDER_CHANNEL: typeof PickWorkspaceFolderChannel =
+  "litecode:pick-workspace-folder";
+const LIST_REMOTE_HISTORY_CHANNEL: typeof ListRemoteHistoryChannel =
+  "litecode:list-remote-history";
+const RECONNECT_REMOTE_CHANNEL: typeof ReconnectRemoteChannel =
+  "litecode:reconnect-remote";
+const LIST_LOCAL_WORKSPACES_CHANNEL: typeof ListLocalWorkspacesChannel =
+  "litecode:list-local-workspaces";
+const WORKSPACE_MOUNTED_CHANNEL: typeof WorkspaceMountedChannel =
+  "litecode:workspace-mounted";
 const SESSIONS_ACTIVE_CHANNEL: typeof SessionsActiveChannel = "litecode:sessions-active";
 const CLOSE_REQUEST_CHANNEL: typeof CloseRequestChannel = "litecode:close-request";
 const CLOSE_RESPONSE_CHANNEL: typeof CloseResponseChannel = "litecode:close-response";
@@ -78,17 +101,32 @@ const bridge = {
     const mode = ipcRenderer.sendSync("litecode:get-session-mode") as string | undefined;
     return mode === "remote" ? "remote" : "local";
   },
-  loadLayout: (): string | null => {
-    const raw = ipcRenderer.sendSync("litecode:load-layout") as
+  loadLayout: (workspaceId?: string): string | null => {
+    const raw = ipcRenderer.sendSync("litecode:load-layout", workspaceId) as
       | string
       | undefined;
     return typeof raw === "string" && raw.length > 0 ? raw : null;
   },
-  saveLayout: (payload: string): void => {
-    void ipcRenderer.invoke("litecode:save-layout", payload);
+  saveLayout: (payload: string, workspaceId?: string): void => {
+    void ipcRenderer.invoke("litecode:save-layout", payload, workspaceId);
   },
   pickFolder: async (): Promise<string | null> => {
     return (await ipcRenderer.invoke("litecode:pick-folder")) as string | null;
+  },
+  pickWorkspaceFolder: async (): Promise<string | null> => {
+    return (await ipcRenderer.invoke(PICK_WORKSPACE_FOLDER_CHANNEL)) as string | null;
+  },
+  onWorkspaceMounted: (
+    handler: (event: WorkspaceMountedEvent) => void,
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: WorkspaceMountedEvent,
+    ) => {
+      handler(payload);
+    };
+    ipcRenderer.on(WORKSPACE_MOUNTED_CHANNEL, listener);
+    return () => ipcRenderer.removeListener(WORKSPACE_MOUNTED_CHANNEL, listener);
   },
   listRecents: async (): Promise<RecentWorkspace[]> => {
     return (await ipcRenderer.invoke("litecode:list-recents")) as RecentWorkspace[];
@@ -104,7 +142,12 @@ const bridge = {
     return (await ipcRenderer.invoke("litecode:remove-recent", workspacePath)) as RecentWorkspace[];
   },
   listRemoteHistory: async (): Promise<RemoteHistoryItem[]> => {
-    return (await ipcRenderer.invoke("litecode:list-remote-history")) as RemoteHistoryItem[];
+    return (await ipcRenderer.invoke(LIST_REMOTE_HISTORY_CHANNEL)) as RemoteHistoryItem[];
+  },
+  listLocalWorkspaces: async (): Promise<LocalWorkspaceSummary[]> => {
+    return (await ipcRenderer.invoke(
+      LIST_LOCAL_WORKSPACES_CHANNEL,
+    )) as LocalWorkspaceSummary[];
   },
   setRemoteHistoryPinned: async (id: string, pinned: boolean): Promise<void> => {
     await ipcRenderer.invoke("litecode:set-remote-history-pinned", id, pinned);
@@ -147,7 +190,7 @@ const bridge = {
     await ipcRenderer.invoke("litecode:cancel-remote-session", sessionId);
   },
   reconnectRemote: async (id: string): Promise<{ ok: boolean; mode: "remote" }> => {
-    return (await ipcRenderer.invoke("litecode:reconnect-remote", id)) as {
+    return (await ipcRenderer.invoke(RECONNECT_REMOTE_CHANNEL, id)) as {
       ok: boolean;
       mode: "remote";
     };
@@ -196,14 +239,17 @@ const bridge = {
   notifyWorkspace: async (workspacePath: string | null): Promise<void> => {
     await ipcRenderer.invoke("litecode:notify-workspace", workspacePath);
   },
-  openWorkspace: async (
-    workspacePath: string,
-  ): Promise<{ ok: boolean; focused?: boolean; project: string }> => {
-    return (await ipcRenderer.invoke("litecode:open-workspace", workspacePath)) as {
-      ok: boolean;
-      focused?: boolean;
-      project: string;
-    };
+  openWorkspace: async (workspacePath: string): Promise<WorkspaceSwitchResult> => {
+    return (await ipcRenderer.invoke(
+      "litecode:open-workspace",
+      workspacePath,
+    )) as WorkspaceSwitchResult;
+  },
+  returnToLocal: async (workspacePath: string): Promise<WorkspaceSwitchResult> => {
+    return (await ipcRenderer.invoke(
+      "litecode:return-to-local",
+      workspacePath,
+    )) as WorkspaceSwitchResult;
   },
   returnToHub: async (): Promise<void> => {
     await ipcRenderer.invoke("litecode:return-to-hub");
@@ -237,6 +283,16 @@ const bridge = {
   },
   answerCloseRequest: async (answer: CloseAnswer): Promise<void> => {
     await ipcRenderer.invoke(CLOSE_RESPONSE_CHANNEL, answer);
+  },
+  onTrayStatus: (handler: (event: TrayStatusEvent) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: TrayStatusEvent) => {
+      handler(payload);
+    };
+    ipcRenderer.on(TRAY_STATUS_CHANNEL, listener);
+    return () => ipcRenderer.removeListener(TRAY_STATUS_CHANNEL, listener);
+  },
+  quitApp: async (): Promise<void> => {
+    await ipcRenderer.invoke(APP_QUIT_CHANNEL);
   },
   popoutSetAlwaysOnTop: async (dockId: string, onTop: boolean): Promise<boolean> => {
     return (await ipcRenderer.invoke("litecode:popout-set-always-on-top", dockId, onTop)) === true;

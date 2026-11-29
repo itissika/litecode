@@ -3,6 +3,12 @@ import { clearFoldCardOpen } from "../components/foldCardState";
 import { hasPanel } from "../dockview/workbench/queries";
 import { onPanelRemoved } from "../dockview/workbench/events";
 import { openPanel } from "../dockview/workbench/commands";
+import { activeDockviewWorkspace } from "../dockview/workbench/host";
+
+/** Panel routing scope: an explicit workspace wins over the canonical one. */
+function dockScope(workspaceId?: string): string | undefined {
+  return workspaceId ?? activeDockviewWorkspace() ?? undefined;
+}
 
 interface PendingSeqReveal {
   sessionId: string;
@@ -65,7 +71,9 @@ onPanelRemoved((event) => {
   if (!sid) return;
   clearFoldCardOpen(sid);
   if (event.component === "agent") {
-    useConnectionStore.getState().unsubscribeSession(sid);
+    useConnectionStore
+      .getState()
+      .unsubscribeSession(sid, event.workspaceId ?? undefined);
   }
 });
 
@@ -81,10 +89,10 @@ export function fallbackSessionTitle(
   return isRoot ? "NEW" : sessionId.slice(0, 8);
 }
 
-function subscribe(sessionId: string): void {
+function subscribe(sessionId: string, workspaceId?: string): void {
   void useConnectionStore
     .getState()
-    .ensureSubscribe(sessionId)
+    .ensureSubscribe(sessionId, workspaceId)
     .catch(() => {});
 }
 
@@ -96,17 +104,29 @@ function subscribe(sessionId: string): void {
  * yet, so the panel params carry an explicit `sessionKind: "root"` provenance —
  * `AgentPanel` uses it to render the writable shell immediately instead of
  * fail-closing to a blank read-only transcript. Provenance is only attached to a
- * NEWLY added panel; an already-open panel is activated without upgrading it. */
-export function openSessionPanel(sessionId: string, revealSeq?: number): void {
+ * NEWLY added panel; an already-open panel is activated without upgrading it.
+ *
+ * `workspaceId` pins the dock that hosts the session; omitted means the active
+ * one. A background workspace's panel never lands in the active dock. */
+export function openSessionPanel(
+  sessionId: string,
+  revealSeq?: number,
+  workspaceId?: string,
+): void {
   if (revealSeq != null) requestSeqReveal(sessionId, revealSeq);
-  openPanel({
-    id: `agent-${sessionId}`,
-    component: "agent",
-    title: fallbackSessionTitle(sessionId, true),
-    tabComponent: "agent",
-    params: { sessionId, sessionKind: "root" },
-  });
-  subscribe(sessionId);
+  const scope = dockScope(workspaceId);
+  openPanel(
+    {
+      id: `agent-${sessionId}`,
+      component: "agent",
+      title: fallbackSessionTitle(sessionId, true),
+      tabComponent: "agent",
+      params: { sessionId, sessionKind: "root" },
+    },
+    undefined,
+    scope,
+  );
+  subscribe(sessionId, scope);
 }
 
 /**
@@ -119,26 +139,39 @@ export function openSessionPanel(sessionId: string, revealSeq?: number): void {
  * workbench activates that single host instead of adding a second one —
  * `AgentPanel` fail-closes a known child to the read-only transcript.
  */
-export function openSubagentPanel(childId: string, revealSeq?: number): void {
+export function openSubagentPanel(
+  childId: string,
+  revealSeq?: number,
+  workspaceId?: string,
+): void {
   if (revealSeq != null) requestSeqReveal(childId, revealSeq);
-  if (hasPanel(`agent-${childId}`)) {
-    openPanel({
-      id: `agent-${childId}`,
-      component: "agent",
-      title: fallbackSessionTitle(childId, false),
-      tabComponent: "agent",
-      params: { sessionId: childId },
-    });
+  const scope = dockScope(workspaceId);
+  if (hasPanel(`agent-${childId}`, scope)) {
+    openPanel(
+      {
+        id: `agent-${childId}`,
+        component: "agent",
+        title: fallbackSessionTitle(childId, false),
+        tabComponent: "agent",
+        params: { sessionId: childId },
+      },
+      undefined,
+      scope,
+    );
   } else {
-    openPanel({
-      id: `subagent-${childId}`,
-      component: "subagent",
-      title: fallbackSessionTitle(childId, false),
-      tabComponent: "agent",
-      params: { sessionId: childId },
-    });
+    openPanel(
+      {
+        id: `subagent-${childId}`,
+        component: "subagent",
+        title: fallbackSessionTitle(childId, false),
+        tabComponent: "agent",
+        params: { sessionId: childId },
+      },
+      undefined,
+      scope,
+    );
   }
-  subscribe(childId);
+  subscribe(childId, scope);
 }
 
 /** Minimal session metadata the classifier needs. */
@@ -174,10 +207,11 @@ export function openKnownSessionPanel(
   sessionId: string,
   sessions: readonly SessionMeta[],
   revealSeq?: number,
+  workspaceId?: string,
 ): void {
   if (classifySession(sessions, sessionId) === "root") {
-    openSessionPanel(sessionId, revealSeq);
+    openSessionPanel(sessionId, revealSeq, workspaceId);
   } else {
-    openSubagentPanel(sessionId, revealSeq);
+    openSubagentPanel(sessionId, revealSeq, workspaceId);
   }
 }

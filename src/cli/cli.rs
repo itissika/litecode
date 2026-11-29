@@ -72,6 +72,8 @@ struct Cli {
 enum Commands {
     #[command(hide = true, name = "code-search-worker")]
     CodeSearchWorker,
+    #[command(hide = true, name = "embed-worker")]
+    EmbedWorker,
     #[command(name = "list-sessions")]
     ListSessions,
     #[command(name = "resume")]
@@ -97,6 +99,12 @@ enum Commands {
         /// Exit when stdin reaches EOF (host keepalive pipe). Off by default.
         #[arg(long, env = "LITECODE_SHUTDOWN_ON_STDIN_EOF")]
         shutdown_on_stdin_eof: bool,
+        /// Run as the multi-workspace daemon base.
+        #[arg(long)]
+        daemon: bool,
+        /// Directory holding the global DB (daemon state root).
+        #[arg(long)]
+        state_dir: Option<std::path::PathBuf>,
     },
     /// Bridge a running app's own MCP endpoint to stdio.
     ///
@@ -228,12 +236,9 @@ fn setup_logging(
         .with_level(true)
         .with_writer(std::io::stderr);
 
-    let broadcast_layer = crate::telemetry::log_broadcast_layer();
-
     tracing_subscriber::registry()
         .with(env_filter)
         .with(console_layer)
-        .with(broadcast_layer)
         .with(file_layer)
         .init();
 
@@ -623,6 +628,7 @@ fn run_turn_streaming(
             jsonrpc: "2.0".into(),
             id: serde_json::Value::String("start".into()),
             method: "agent/run".into(),
+            workspace_id: None,
             params: serde_json::json!({
                 "input": prompt,
             }),
@@ -920,6 +926,27 @@ fn run_interactive(session: &mut CliConversation, policy: AnswerPolicy) -> anyho
     Ok(())
 }
 
+/** A served session takes its mode from the client, never from this flag. */
+fn reject_serve_context_mode(cli: &Cli) -> anyhow::Result<()> {
+    if cli.context_mode != ContextMode::default() {
+        anyhow::bail!(
+            "--context-mode applies to one CLI run; a served session takes its mode from the client"
+        );
+    }
+    Ok(())
+}
+
+/// Workspace-less daemon logs: the state dir (or the global DB dir), not the cwd.
+fn daemon_logs_dir(state_dir: Option<&Path>) -> std::path::PathBuf {
+    match state_dir {
+        Some(dir) => dir.join("logs"),
+        None => crate::config::global_db::default_db_path()
+            .parent()
+            .map(|dir| dir.join("logs"))
+            .unwrap_or_else(|| std::path::PathBuf::from("logs")),
+    }
+}
+
 fn resolve_session_id(cli: &Cli) -> Option<String> {
     cli.resume.clone().or_else(|| match &cli.command {
         Some(Commands::Resume { id }) => Some(id.clone()),
@@ -932,6 +959,10 @@ pub fn run() -> anyhow::Result<()> {
 
     if matches!(cli.command, Some(Commands::CodeSearchWorker)) {
         return crate::cli::code_search_worker::run();
+    }
+
+    if matches!(cli.command, Some(Commands::EmbedWorker)) {
+        return crate::cli::embed_worker::run();
     }
 
     if let Some(Commands::AppMcp {
@@ -1091,6 +1122,46 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Workspace-less daemon: the registry is the state, so the cwd is never
+    // adopted (an install dir may be read-only, which would fail logging).
+    if let Some(Commands::Serve {
+        bind,
+        loopback_only,
+        require_auth,
+        parent_pid,
+        shutdown_on_stdin_eof,
+        daemon,
+        state_dir,
+    }) = &cli.command
+        && *daemon
+        && cli.workspace.is_none()
+    {
+        reject_serve_context_mode(&cli)?;
+        let logs_dir = daemon_logs_dir(state_dir.as_deref());
+        let _log_guard = setup_logging(&logs_dir)?;
+        crate::runtime::diagnostics::install_panic_hook(
+            logs_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| logs_dir.clone()),
+        );
+        let options = crate::serve::ServeOptions {
+            bind: bind.clone(),
+            loopback_only: *loopback_only,
+            require_auth: *require_auth,
+            parent_pid: *parent_pid,
+            shutdown_on_stdin_eof: *shutdown_on_stdin_eof,
+            daemon: true,
+            state_dir: state_dir.clone(),
+        };
+        return crate::serve::run::run_daemon(
+            cli.agent.clone(),
+            None,
+            resolve_session_id(&cli),
+            options,
+        );
+    }
+
     let resolved = load_runtime_bundle_from_cli(&cli)?;
     let workspace = resolved.workspace().clone();
     let db_path = workspace.paths.sessions_db.clone();
@@ -1116,33 +1187,38 @@ pub fn run() -> anyhow::Result<()> {
         require_auth,
         parent_pid,
         shutdown_on_stdin_eof,
+        daemon,
+        state_dir,
     }) = &cli.command
     {
         // A served session takes its mode from the client (`session/setContextMode`);
         // honouring the flag here would be a second, silent origin for one field.
-        if cli.context_mode != ContextMode::default() {
-            anyhow::bail!(
-                "--context-mode applies to one CLI run; a served session takes its mode from the client"
-            );
-        }
+        reject_serve_context_mode(&cli)?;
         // Provider resolution is deferred to runtime — the web server must
         // start regardless of provider configuration so the Settings UI is
         // available.  A missing / invalid provider will surface as a clear
         // error at chat time and self-heal once the user configures it.
         let session_id = resolve_session_id(&cli);
-        crate::serve::run(
-            resolved,
-            cli.agent.clone(),
-            workspace,
-            session_id,
-            crate::serve::ServeOptions {
-                bind: bind.clone(),
-                loopback_only: *loopback_only,
-                require_auth: *require_auth,
-                parent_pid: *parent_pid,
-                shutdown_on_stdin_eof: *shutdown_on_stdin_eof,
-            },
-        )?;
+        let options = crate::serve::ServeOptions {
+            bind: bind.clone(),
+            loopback_only: *loopback_only,
+            require_auth: *require_auth,
+            parent_pid: *parent_pid,
+            shutdown_on_stdin_eof: *shutdown_on_stdin_eof,
+            daemon: *daemon,
+            state_dir: state_dir.clone(),
+        };
+        // Multi-workspace base: the daemon mounts its permanent default
+        // workspace first; `--workspace` only names the one it replaces.
+        if *daemon {
+            return crate::serve::run::run_daemon(
+                cli.agent.clone(),
+                cli.workspace.as_deref().map(std::path::PathBuf::from),
+                session_id,
+                options,
+            );
+        }
+        crate::serve::run(resolved, cli.agent.clone(), workspace, session_id, options)?;
         return Ok(());
     }
 

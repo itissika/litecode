@@ -17,7 +17,7 @@ fn force_hash_embedder() {
 }
 
 fn spawn_warmed(root: &Path) -> CodeSearchWorkerClient {
-    let client = CodeSearchWorkerClient::spawn().expect("spawn worker");
+    let client = CodeSearchWorkerClient::spawn(None).expect("spawn worker");
     client.initialize(root, None).expect("initialize");
     client.warmup().expect("warmup");
     first_build(&client);
@@ -50,7 +50,7 @@ fn worker_ping_initialize_warmup_search_shutdown() {
     init_workspace_index(root).unwrap();
     std::fs::write(root.join("ipc.rs"), "pub fn ipc_target() {}\n").unwrap();
 
-    let client = CodeSearchWorkerClient::spawn().expect("spawn worker");
+    let client = CodeSearchWorkerClient::spawn(None).expect("spawn worker");
     assert!(client.pid().is_some(), "worker pid after spawn");
 
     client.ping().expect("ping");
@@ -200,7 +200,7 @@ fn notify_ping_and_search_not_blocked_by_inflight_refresh() {
     unsafe {
         std::env::set_var("LITECODE_TEST_HASH_EMBED_DELAY_MS", "120");
     }
-    let client = Arc::new(CodeSearchWorkerClient::spawn().expect("spawn worker"));
+    let client = Arc::new(CodeSearchWorkerClient::spawn(None).expect("spawn worker"));
     unsafe {
         std::env::remove_var("LITECODE_TEST_HASH_EMBED_DELAY_MS");
     }

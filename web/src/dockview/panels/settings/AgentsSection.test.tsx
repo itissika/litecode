@@ -103,8 +103,8 @@ function seed(patch: {
   useSettingsStore.setState({
     llm: llmDoc,
     availableTools: patch.availableTools ?? [],
-    mcpDefs: { global: [], workspace: [] },
-    mcpRuntime: { global: {}, workspace: {} },
+    globalMcpDefs: [],
+    globalMcpRuntime: {},
     agentIds: patch.agentIds ?? ["default"],
     selectedAgentId: patch.selectedAgentId ?? "default",
     agents: patch.agents ?? { default: profile() },
@@ -425,12 +425,13 @@ describe("AgentsSection tool binding sections", () => {
     const headers = [
       ...document.querySelectorAll<HTMLElement>(".foldcard-header"),
     ];
-    // One header per section, in reading order, with its own count.
+    // One header per section, in reading order, with its own count; custom and
+    // MCP sections name their origin layer.
     expect(headers.map((node) => node.textContent)).toEqual([
       "Core tools 1/2 on",
       "Engine tools 1/1 on",
-      "Custom tools 0/1 on",
-      "MCP servers 0/1 on",
+      "Custom tools -- global 0/1 on",
+      "MCP servers -- workspace 0/1 on",
     ]);
     expect(headers.map((node) => node.getAttribute("aria-expanded"))).toEqual([
       "true",
@@ -834,8 +835,8 @@ describe("AgentsSection model picker", () => {
         active_models: [model, secondModel],
       },
       availableTools: [],
-      mcpDefs: { global: [], workspace: [] },
-      mcpRuntime: { global: {}, workspace: {} },
+      globalMcpDefs: [],
+      globalMcpRuntime: {},
       agentIds: ["default"],
       selectedAgentId: "default",
       agents: { default: profile() },

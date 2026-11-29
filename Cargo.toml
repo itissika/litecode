@@ -158,3 +158,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net"] }
 tokio-tungstenite = "0.26"
 futures-util = "0.3"
+
+[[test]]
+name = "phase2_shared_embed_rss"
+path = "tests/phase2_shared_embed_rss.rs"
+harness = false

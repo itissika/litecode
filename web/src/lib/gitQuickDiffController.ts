@@ -2,7 +2,7 @@ import type { editor, Uri } from "monaco-editor";
 
 import { gitShow, type GitShowRev } from "../api/workspace";
 import { THEME_CHANGE_EVENT } from "./theme";
-import { useGitStore } from "../stores/gitStore";
+import { getGitBucket, useGitStore } from "../stores/gitStore";
 import {
   MAX_QUICK_DIFF_BYTES,
   PEEK_HEADER_PX,
@@ -51,7 +51,7 @@ export function attachGitQuickDiff(
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: DiffHunk[] = [];
-  let statusSeen = useGitStore.getState().status;
+  let statusSeen = getGitBucket(useGitStore.getState()).status;
   const blobCache = new Map<string, string | null>();
   const decorations = codeEditor.createDecorationsCollection();
 
@@ -91,7 +91,7 @@ export function attachGitQuickDiff(
   };
 
   const unsubStatus = useGitStore.subscribe((state, prev) => {
-    if (state.status !== prev.status) schedule();
+    if (getGitBucket(state).status !== getGitBucket(prev).status) schedule();
   });
 
   const onTheme = () => {
@@ -238,7 +238,7 @@ export function attachGitQuickDiff(
   }
 
   function currentStatus() {
-    const status = useGitStore.getState().status;
+    const status = getGitBucket(useGitStore.getState()).status;
     if (status !== statusSeen) {
       blobCache.clear();
       statusSeen = status;
@@ -734,8 +734,8 @@ function sameHunk(a: DiffHunk, b: DiffHunk): boolean {
 }
 
 function headPathFor(filePath: string): string {
-  const staged = useGitStore
-    .getState()
-    .status.staged.find((file) => file.path === filePath);
+  const staged = getGitBucket(useGitStore.getState()).status.staged.find(
+    (file) => file.path === filePath,
+  );
   return staged ? stagedLookupPath(staged) : filePath;
 }

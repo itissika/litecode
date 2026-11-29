@@ -2,9 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -18,7 +17,8 @@ use super::schema::{
     AgentProfile, CustomSuiteDefinition, CustomToolDefinition, GlobalSettings, LogSettings,
     McpServerDefinition, McpTransport, WebSearchSettings,
 };
-use super::turn_guard::TurnGuard;
+use super::path::canon_abs_lossy;
+use super::turn_guard::{TurnGuard, TurnGuardRegistry};
 use super::workspace;
 use crate::optional::EngineManager;
 use crate::provider_catalog::ProviderCatalog;
@@ -209,9 +209,25 @@ pub struct WebSearchView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsChangedEvent {
+    /// Process-wide commit sequence: strictly monotonic across both domains, and
+    /// the same number `CommitAck.generation` returns for the same commit.
     pub revision: u64,
+    /// Global write domain cursor (`global_db`).
+    pub global_revision: u64,
+    /// Workspace write domain cursor; `None` for a global commit.
+    #[serde(default)]
+    pub workspace_revision: Option<u64>,
+    /// Normalized root of the committed workspace; `None` for a global commit.
+    #[serde(default)]
+    pub workspace_root: Option<PathBuf>,
     pub docs: Vec<DocId>,
     pub summary: SettingsSummary,
+}
+
+impl SettingsChangedEvent {
+    pub fn is_workspace(&self) -> bool {
+        self.workspace_root.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,13 +247,19 @@ impl std::error::Error for SettingsWriteError {}
 
 pub struct SettingsWriter {
     db_path: PathBuf,
-    turn_guard: Arc<TurnGuard>,
-    revision: Arc<AtomicU64>,
+    /// One guard per workspace root: A's turn gates A's workspace writes only.
+    turn_guards: Arc<TurnGuardRegistry>,
+    /// Global write domain (`global_db`): never gated by any workspace turn.
+    global_revision: Arc<AtomicU64>,
+    /// One sequence for every commit of either domain: the number clients dedupe on.
+    event_revision: Arc<AtomicU64>,
+    /// Workspace write domain (`<ws>/.litecode/*.json`): one cursor per workspace.
+    ws_revisions: Mutex<HashMap<PathBuf, Arc<AtomicU64>>>,
     broadcast: broadcast::Sender<SettingsChangedEvent>,
     engine_manager: Option<Arc<EngineManager>>,
-    /// Live runtime handle. When unset (CLI), readiness judgements fall back to an
-    /// empty default so behavior is unchanged (CLI never judges global readiness).
-    runtime: OnceLock<Arc<std::sync::RwLock<crate::runtime::RuntimeHandle>>>,
+    /// One live runtime per workspace root; each entry is weak so a dropped
+    /// workspace graph is not kept alive by the writer.
+    runtimes: Mutex<HashMap<PathBuf, Weak<RwLock<crate::runtime::RuntimeHandle>>>>,
 }
 
 impl SettingsWriter {
@@ -245,15 +267,30 @@ impl SettingsWriter {
         Self::with_path(global_db::default_db_path(), turn_guard)
     }
 
+    /// CLI single-process form: one guard gates every workspace write here.
     pub fn with_path(db_path: impl Into<PathBuf>, turn_guard: Arc<TurnGuard>) -> Self {
+        Self::with_registry(db_path, Arc::new(TurnGuardRegistry::single(turn_guard)))
+    }
+
+    /// Serve form: workspace-scoped guards, one per root.
+    pub fn new_with_registry(turn_guards: Arc<TurnGuardRegistry>) -> Self {
+        Self::with_registry(global_db::default_db_path(), turn_guards)
+    }
+
+    pub fn with_registry(
+        db_path: impl Into<PathBuf>,
+        turn_guards: Arc<TurnGuardRegistry>,
+    ) -> Self {
         let (broadcast, _) = broadcast::channel(32);
         Self {
             db_path: db_path.into(),
-            turn_guard,
-            revision: Arc::new(AtomicU64::new(0)),
+            turn_guards,
+            global_revision: Arc::new(AtomicU64::new(0)),
+            event_revision: Arc::new(AtomicU64::new(0)),
+            ws_revisions: Mutex::new(HashMap::new()),
             broadcast,
             engine_manager: None,
-            runtime: OnceLock::new(),
+            runtimes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -261,30 +298,113 @@ impl SettingsWriter {
         self.engine_manager = Some(engine_manager);
     }
 
-    /// Inject the live runtime handle. Safe to call once before the writer is wrapped in `Arc`.
-    /// Subsequent calls are ignored (OnceLock), which is fine because the runtime is built once.
-    pub fn set_runtime(&self, runtime: Arc<std::sync::RwLock<crate::runtime::RuntimeHandle>>) {
-        let _ = self.runtime.set(runtime);
+    /// Register one workspace's live runtime. Second and later workspaces do not
+    /// overwrite the first; dead entries are pruned on every write.
+    pub fn register_runtime(
+        &self,
+        workspace_root: &Path,
+        runtime: Weak<RwLock<crate::runtime::RuntimeHandle>>,
+    ) {
+        let key = canon_abs_lossy(workspace_root);
+        let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        runtimes.retain(|_, weak| weak.strong_count() > 0);
+        runtimes.insert(key, runtime);
     }
 
-    pub fn reconcile_engines(&self, workspace: &super::resolved::WorkspaceState) -> Result<()> {
-        let Some(engine_manager) = &self.engine_manager else {
-            return Ok(());
-        };
-        let settings = self.load()?;
-        let catalog = self.catalog()?;
-        let workspace = workspace::workspace_with_disk_readiness(workspace);
-        let resolved = ConfigManager::resolve(settings, workspace, catalog);
-        engine_manager.reconcile(&resolved);
-        Ok(())
+    pub fn unregister_runtime(&self, workspace_root: &Path) {
+        let key = canon_abs_lossy(workspace_root);
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
     }
 
+    pub fn runtime_for(
+        &self,
+        workspace_root: &Path,
+    ) -> Option<Arc<RwLock<crate::runtime::RuntimeHandle>>> {
+        let key = canon_abs_lossy(workspace_root);
+        let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        match runtimes.get(&key).and_then(Weak::upgrade) {
+            Some(runtime) => Some(runtime),
+            None => {
+                runtimes.remove(&key);
+                None
+            }
+        }
+    }
+
+    /// Every runtime still alive in this process (dead weak entries pruned).
+    fn live_runtimes(&self) -> Vec<Arc<RwLock<crate::runtime::RuntimeHandle>>> {
+        let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = Vec::with_capacity(runtimes.len());
+        runtimes.retain(|_, weak| match weak.upgrade() {
+            Some(runtime) => {
+                live.push(runtime);
+                true
+            }
+            None => false,
+        });
+        live
+    }
+
+    /// Global commit fan-out: one global write lands on **every** mounted
+    /// workspace, because a global doc is not owned by any single root.
+    /// Workspace docs are ignored here (their own runtime answers them).
+    pub fn reload_all_global(&self, docs: &[DocId]) {
+        let plan = DocId::apply_plan(docs);
+        let log_dirty = docs.contains(&DocId::Log);
+        if !plan.reload_global && !log_dirty {
+            return;
+        }
+        let engine_manager = self.engine_manager.as_ref().map(Arc::clone);
+        for runtime in self.live_runtimes() {
+            let mut runtime = runtime.write().unwrap_or_else(|e| e.into_inner());
+            if let Err(error) = runtime.apply_global(docs) {
+                tracing::warn!(%error, "global settings write: runtime apply failed");
+            }
+            // Shared web engines follow global settings only; workspace engines
+            // reconcile from their own commit.
+            if let Some(engine_manager) = &engine_manager {
+                engine_manager.defer_reconcile(&runtime.resolved);
+            }
+        }
+    }
+
+    pub fn global_revision_handle(&self) -> Arc<AtomicU64> {
+        self.global_revision.clone()
+    }
+
+    /// Compat alias: the cursor a single-workspace consumer follows.
     pub fn revision_handle(&self) -> Arc<AtomicU64> {
-        self.revision.clone()
+        self.global_revision.clone()
     }
 
     pub fn current_revision(&self) -> u64 {
-        self.revision.load(Ordering::Acquire)
+        self.global_revision.load(Ordering::Acquire)
+    }
+
+    pub fn workspace_revision_handle(&self, workspace_root: &Path) -> Arc<AtomicU64> {
+        self.ws_revision(workspace_root)
+    }
+
+    pub fn current_workspace_revision(&self, workspace_root: &Path) -> u64 {
+        self.ws_revision(workspace_root).load(Ordering::Acquire)
+    }
+
+    /// Strictly monotonic commit sequence shared by both write domains.
+    fn next_event_revision(&self) -> u64 {
+        self.event_revision.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn ws_revision(&self, workspace_root: &Path) -> Arc<AtomicU64> {
+        let key = canon_abs_lossy(workspace_root);
+        let mut revisions = self.ws_revisions.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            revisions
+                .entry(key)
+                .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+        )
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SettingsChangedEvent> {
@@ -300,12 +420,21 @@ impl SettingsWriter {
         crate::provider_catalog::shared_for_db(&self.db_path)
     }
 
-    pub fn turn_guard(&self) -> &Arc<TurnGuard> {
-        &self.turn_guard
+    pub fn turn_guards(&self) -> &Arc<TurnGuardRegistry> {
+        &self.turn_guards
     }
 
-    fn ensure_writable(&self) -> std::result::Result<(), SettingsWriteError> {
-        if self.turn_guard.is_turn_in_progress() {
+    /// The guard this workspace's turns must begin / end on.
+    pub fn turn_guard_for(&self, workspace_root: &Path) -> Arc<TurnGuard> {
+        self.turn_guards.for_workspace(workspace_root)
+    }
+
+    /// The workspace domain is gated by that workspace's own turn only.
+    fn ensure_workspace_writable(
+        &self,
+        workspace_root: &Path,
+    ) -> std::result::Result<(), SettingsWriteError> {
+        if self.turn_guards.is_turn_in_progress(workspace_root) {
             return Err(SettingsWriteError::TurnInProgress);
         }
         Ok(())
@@ -328,21 +457,29 @@ impl SettingsWriter {
         Ok(settings)
     }
 
-    fn commit_lock() -> std::sync::MutexGuard<'static, ()> {
-        static COMMIT_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        COMMIT_LOCK
-            .get_or_init(|| std::sync::Mutex::new(()))
+    fn lock_static(slot: &'static OnceLock<Mutex<()>>) -> std::sync::MutexGuard<'static, ()> {
+        slot.get_or_init(|| Mutex::new(()))
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Global domain lock. Always taken before [`Self::ws_lock`] (`global -> ws`).
+    fn global_lock() -> std::sync::MutexGuard<'static, ()> {
+        static GLOBAL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        Self::lock_static(&GLOBAL_LOCK)
+    }
+
+    /// Workspace domain lock: serializes `.litecode` file commits across workspaces.
+    fn ws_lock() -> std::sync::MutexGuard<'static, ()> {
+        static WS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        Self::lock_static(&WS_LOCK)
     }
 
     fn commit_partial<F>(&self, docs: &[DocId], mutate: F) -> Result<CommitAck>
     where
         F: FnOnce(&mut GlobalSettings) -> Result<bool>,
     {
-        let _guard = Self::commit_lock();
-        self.ensure_writable()
-            .map_err(|e| LitecodeError::Config(e.to_string()))?;
+        let _guard = Self::global_lock();
         let mut settings = self.load()?;
         let restart_required = mutate(&mut settings)?;
         // Auto-heal agent model refs in the same commit: adding or removing a
@@ -365,55 +502,74 @@ impl SettingsWriter {
         ConfigManager::validate(&settings)?;
         let conn = global_db::open(&self.db_path)?;
         store::replace_all(&conn, &settings)?;
-        let generation = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let generation = self.global_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let revision = self.next_event_revision();
         let summary = Self::summary_from(&settings, &catalog, generation, restart_required);
         let _ = self.broadcast.send(SettingsChangedEvent {
-            revision: generation,
+            revision,
+            global_revision: generation,
+            workspace_revision: None,
+            workspace_root: None,
             docs: docs.clone(),
             summary,
         });
         Ok(CommitAck {
-            generation,
+            generation: revision,
             docs,
             restart_required,
         })
     }
 
-    /// Workspace-file commit: write file then advance generation under the same lock.
-    fn commit_workspace_file<F>(&self, doc: DocId, write: F) -> Result<CommitAck>
+    /// Workspace-file commit: write the file, then advance this workspace's cursor.
+    ///
+    /// Gated by this workspace's turn only; the global cursor is untouched.
+    fn commit_workspace_file<F>(
+        &self,
+        doc: DocId,
+        workspace_root: &Path,
+        write: F,
+    ) -> Result<CommitAck>
     where
         F: FnOnce() -> Result<()>,
     {
-        let _guard = Self::commit_lock();
-        self.ensure_writable()
+        let _guard = Self::ws_lock();
+        self.ensure_workspace_writable(workspace_root)
             .map_err(|e| LitecodeError::Config(e.to_string()))?;
         write()?;
-        let generation = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let workspace_generation =
+            self.ws_revision(workspace_root).fetch_add(1, Ordering::AcqRel) + 1;
+        let revision = self.next_event_revision();
         let settings = self.load()?;
         let docs = vec![doc];
         let catalog = self.catalog()?;
-        let summary = Self::summary_from(&settings, &catalog, generation, false);
+        let global_revision = self.current_revision();
+        let summary = Self::summary_from(&settings, &catalog, global_revision, false);
         let _ = self.broadcast.send(SettingsChangedEvent {
-            revision: generation,
+            revision,
+            global_revision,
+            workspace_revision: Some(workspace_generation),
+            workspace_root: Some(canon_abs_lossy(workspace_root)),
             docs: docs.clone(),
             summary,
         });
         Ok(CommitAck {
-            generation,
+            generation: revision,
             docs,
             restart_required: false,
         })
     }
 
-    /// Workspace file + DB under one lock.
+    /// Workspace file + DB under one commit, in fixed lock order (`global -> ws`).
     ///
-    /// Snapshots `file_path` before `write`. If mutate / validate / DB fails
-    /// after a successful write, restores the snapshot best-effort and returns
-    /// the error. Cross-medium is still not a true DB transaction (restore can
-    /// fail); generation advances only after both sides succeed.
+    /// The DB side is skipped when `mutate` leaves the settings unchanged, so a
+    /// private workspace edit never wakes another workspace's global reload.
+    /// Snapshots `file_path` before `write`; if validate / DB fails after a
+    /// successful write, restores the snapshot best-effort and returns the
+    /// error. Each domain advances its own cursor only after its side succeeded.
     fn commit_mixed<W, G>(
         &self,
         docs: &[DocId],
+        workspace_root: &Path,
         file_path: &Path,
         write: W,
         mutate: G,
@@ -422,20 +578,25 @@ impl SettingsWriter {
         W: FnOnce() -> Result<()>,
         G: FnOnce(&mut GlobalSettings) -> Result<bool>,
     {
-        let _guard = Self::commit_lock();
-        self.ensure_writable()
+        let _global_guard = Self::global_lock();
+        let _ws_guard = Self::ws_lock();
+        self.ensure_workspace_writable(workspace_root)
             .map_err(|e| LitecodeError::Config(e.to_string()))?;
         let previous = snapshot_workspace_file(file_path)?;
         write()?;
-        let after_write = (|| -> Result<(GlobalSettings, bool)> {
-            let mut settings = self.load()?;
+        let after_write = (|| -> Result<(GlobalSettings, bool, bool)> {
+            let base = self.load()?;
+            let mut settings = base.clone();
             let restart_required = mutate(&mut settings)?;
-            ConfigManager::validate(&settings)?;
-            let conn = global_db::open(&self.db_path)?;
-            store::replace_all(&conn, &settings)?;
-            Ok((settings, restart_required))
+            let global_changed = settings != base;
+            if global_changed {
+                ConfigManager::validate(&settings)?;
+                let conn = global_db::open(&self.db_path)?;
+                store::replace_all(&conn, &settings)?;
+            }
+            Ok((settings, restart_required, global_changed))
         })();
-        let (settings, restart_required) = match after_write {
+        let (settings, restart_required, global_changed) = match after_write {
             Ok(ok) => ok,
             Err(e) => {
                 if let Err(restore_err) = restore_workspace_file(file_path, previous.as_deref()) {
@@ -448,17 +609,31 @@ impl SettingsWriter {
                 return Err(e);
             }
         };
-        let generation = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let docs = docs.to_vec();
+        let workspace_generation =
+            self.ws_revision(workspace_root).fetch_add(1, Ordering::AcqRel) + 1;
+        let global_revision = if global_changed {
+            self.global_revision.fetch_add(1, Ordering::AcqRel) + 1
+        } else {
+            self.current_revision()
+        };
+        let revision = self.next_event_revision();
+        let mut docs = docs.to_vec();
+        if !global_changed {
+            docs.retain(|doc| !doc.reloads_global());
+        }
         let catalog = self.catalog()?;
-        let summary = Self::summary_from(&settings, &catalog, generation, restart_required);
+        let summary =
+            Self::summary_from(&settings, &catalog, global_revision, restart_required);
         let _ = self.broadcast.send(SettingsChangedEvent {
-            revision: generation,
+            revision,
+            global_revision,
+            workspace_revision: Some(workspace_generation),
+            workspace_root: Some(canon_abs_lossy(workspace_root)),
             docs: docs.clone(),
             summary,
         });
         Ok(CommitAck {
-            generation,
+            generation: revision,
             docs,
             restart_required,
         })
@@ -645,9 +820,7 @@ impl SettingsWriter {
                 surface.agent_id
             )));
         }
-        let _guard = Self::commit_lock();
-        self.ensure_writable()
-            .map_err(|e| LitecodeError::Config(e.to_string()))?;
+        let _guard = Self::global_lock();
         if !self.db_path.is_file() {
             return Err(LitecodeError::Config(format!(
                 "eval surface: database {} is not initialized (run litecode once first)",
@@ -657,7 +830,7 @@ impl SettingsWriter {
         global_db::with_conn(&self.db_path, |conn| {
             store::write_eval_surface(conn, surface)
         })?;
-        self.revision.fetch_add(1, Ordering::AcqRel);
+        self.global_revision.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
@@ -665,16 +838,14 @@ impl SettingsWriter {
     /// user's own non-core toggles. `true` when an override was actually
     /// removed.
     pub fn clear_eval_surface(&self) -> Result<bool> {
-        let _guard = Self::commit_lock();
-        self.ensure_writable()
-            .map_err(|e| LitecodeError::Config(e.to_string()))?;
+        let _guard = Self::global_lock();
         // No database, no override: do not create one just to delete a row.
         if !self.db_path.is_file() {
             return Ok(false);
         }
         let cleared = global_db::with_conn(&self.db_path, store::clear_eval_surface)?;
         if cleared {
-            self.revision.fetch_add(1, Ordering::AcqRel);
+            self.global_revision.fetch_add(1, Ordering::AcqRel);
         }
         Ok(cleared)
     }
@@ -934,7 +1105,7 @@ impl SettingsWriter {
             )));
         }
         let root = workspace_root.to_path_buf();
-        self.commit_workspace_file(DocId::CustomToolsWorkspace, move || {
+        self.commit_workspace_file(DocId::CustomToolsWorkspace, workspace_root, move || {
             workspace::upsert_workspace_custom_suite(&root, id, def)
         })
     }
@@ -956,7 +1127,7 @@ impl SettingsWriter {
             )));
         }
         let root = workspace_root.to_path_buf();
-        self.commit_workspace_file(DocId::CustomToolsWorkspace, move || {
+        self.commit_workspace_file(DocId::CustomToolsWorkspace, workspace_root, move || {
             workspace::delete_workspace_custom_suite(&root, id).map(|_| ())
         })
     }
@@ -1038,7 +1209,7 @@ impl SettingsWriter {
         let suites = workspace::read_workspace_custom_tools(workspace_root)?.suites;
         validate_custom_definition_with_suites(id, &mut def, &suites)?;
         let root = workspace_root.to_path_buf();
-        self.commit_workspace_file(DocId::CustomToolsWorkspace, move || {
+        self.commit_workspace_file(DocId::CustomToolsWorkspace, workspace_root, move || {
             workspace::upsert_workspace_custom_tool(&root, def)
         })
     }
@@ -1060,7 +1231,7 @@ impl SettingsWriter {
         let root = workspace_root.to_path_buf();
         let id_owned = id.to_string();
         if keep_binding {
-            return self.commit_workspace_file(DocId::CustomToolsWorkspace, move || {
+            return self.commit_workspace_file(DocId::CustomToolsWorkspace, workspace_root, move || {
                 workspace::delete_workspace_custom_tool(&root, &id_owned).map(|_| ())
             });
         }
@@ -1079,6 +1250,7 @@ impl SettingsWriter {
         let file_path = workspace::workspace_custom_tools_path(&root);
         self.commit_mixed(
             &[DocId::CustomToolsWorkspace, DocId::Agents],
+            workspace_root,
             &file_path,
             move || workspace::delete_workspace_custom_tool(&root, &id_owned).map(|_| ()),
             move |settings| {
@@ -1132,7 +1304,7 @@ impl SettingsWriter {
         validate_mcp_definition(id, &mut def)?;
         let root = workspace_root.to_path_buf();
         let id_owned = id.to_string();
-        self.commit_workspace_file(DocId::McpWorkspace, move || {
+        self.commit_workspace_file(DocId::McpWorkspace, workspace_root, move || {
             workspace::upsert_workspace_mcp(&root, &id_owned, def)
         })
     }
@@ -1150,7 +1322,7 @@ impl SettingsWriter {
         let root = workspace_root.to_path_buf();
         let id_owned = id.to_string();
         if keep_binding {
-            return self.commit_workspace_file(DocId::McpWorkspace, move || {
+            return self.commit_workspace_file(DocId::McpWorkspace, workspace_root, move || {
                 workspace::delete_workspace_mcp(&root, &id_owned).map(|_| ())
             });
         }
@@ -1158,6 +1330,7 @@ impl SettingsWriter {
         let file_path = workspace::workspace_mcp_path(&root);
         self.commit_mixed(
             &[DocId::McpWorkspace, DocId::Agents],
+            workspace_root,
             &file_path,
             move || workspace::delete_workspace_mcp(&root, &id_owned).map(|_| ()),
             move |settings| {
@@ -1184,7 +1357,7 @@ impl SettingsWriter {
             ));
         }
         let root = workspace_root.to_path_buf();
-        self.commit_workspace_file(DocId::Engines, move || {
+        self.commit_workspace_file(DocId::Engines, workspace_root, move || {
             workspace::write_workspace_engines(&root, &file)
         })
     }
@@ -1202,7 +1375,7 @@ impl SettingsWriter {
         file: crate::workspace::filter::WorkspaceExcludesFile,
     ) -> Result<CommitAck> {
         let root = workspace_root.to_path_buf();
-        self.commit_workspace_file(DocId::Excludes, move || {
+        self.commit_workspace_file(DocId::Excludes, workspace_root, move || {
             crate::workspace::filter::write_workspace_excludes(&root, file).map(|_| ())
         })
     }
@@ -1856,6 +2029,7 @@ max_output = 1024
         let err = writer
             .commit_mixed(
                 &[DocId::CustomToolsWorkspace, DocId::Agents],
+                &root,
                 &path,
                 {
                     let root = root.clone();
@@ -1897,6 +2071,7 @@ max_output = 1024
         let err = writer
             .commit_mixed(
                 &[DocId::McpWorkspace, DocId::Agents],
+                &root,
                 &path,
                 {
                     let root = root.clone();
@@ -2061,6 +2236,248 @@ max_output = 1024
                 "webfetch".to_string()
             ],
             "core bindings must not be persisted for a built-in agent"
+        );
+    }
+
+    // ---- dual write domain + per-workspace runtime registry ----
+
+    fn writer_with_registry() -> (TempDir, std::path::PathBuf, Arc<TurnGuardRegistry>, SettingsWriter) {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("litecode.db");
+        crate::provider_catalog::store::forget(&db);
+        let catalog = Arc::new(
+            crate::provider_catalog::ProviderCatalog::parse(
+                TEST_CATALOG,
+                std::path::Path::new("provider-catalog.toml"),
+            )
+            .expect("test catalog"),
+        );
+        crate::provider_catalog::pin(&db, catalog);
+        crate::config::global_db::open(&db).unwrap();
+        let guards = Arc::new(TurnGuardRegistry::new());
+        let writer = SettingsWriter::with_registry(&db, Arc::clone(&guards));
+        (dir, db, guards, writer)
+    }
+
+    /// A busy workspace must not block the global domain.
+    #[test]
+    fn global_write_succeeds_while_workspace_turn_is_running() {
+        let (_dir, _db, guards, writer) = writer_with_registry();
+        let busy = PathBuf::from("E:/tmp/litecode-busy-ws");
+        let guard = guards.for_workspace(&busy);
+        guard.begin_turn();
+
+        let mut events = writer.subscribe();
+        let before = writer.current_revision();
+        let ack = writer
+            .commit_partial(&[DocId::Log], |settings| {
+                settings.log.level = Some("info".into());
+                Ok(false)
+            })
+            .expect("a workspace turn must not block a global write");
+        assert_eq!(ack.generation, before + 1);
+        assert_eq!(writer.current_revision(), before + 1);
+        assert_eq!(
+            writer.current_workspace_revision(&busy),
+            0,
+            "a global commit must not move a workspace cursor"
+        );
+
+        let event = events.try_recv().expect("a global commit broadcasts");
+        assert_eq!(event.global_revision, before + 1);
+        assert_eq!(event.workspace_revision, None);
+        assert_eq!(event.workspace_root, None);
+        assert!(!event.is_workspace());
+
+        guard.end_turn();
+    }
+
+    /// Only the busy workspace is gated; a sibling workspace writes freely.
+    #[test]
+    fn workspace_write_blocks_only_busy_workspace() {
+        let (_dir, _db, guards, writer) = writer_with_registry();
+        let ws_a = TempDir::new().unwrap();
+        let ws_b = TempDir::new().unwrap();
+        let root_a = ws_a.path().to_path_buf();
+        let root_b = ws_b.path().to_path_buf();
+
+        let guard_a = guards.for_workspace(&root_a);
+        guard_a.begin_turn();
+
+        let blocked = writer
+            .write_workspace_custom_tool(&root_a, "probe_a", custom_def("probe_a", Vec::new()))
+            .expect_err("a busy workspace must refuse its own workspace write");
+        assert!(
+            blocked.to_string().contains("turn_in_progress"),
+            "got: {blocked}"
+        );
+
+        let global_before = writer.current_revision();
+        let ack = writer
+            .write_workspace_custom_tool(&root_b, "probe_b", custom_def("probe_b", Vec::new()))
+            .expect("a sibling workspace is not gated by A's turn");
+        assert_eq!(ack.generation, 1);
+        assert_eq!(writer.current_workspace_revision(&root_b), 1);
+        assert_eq!(writer.current_workspace_revision(&root_a), 0);
+        assert_eq!(
+            writer.current_revision(),
+            global_before,
+            "a workspace commit must not move the global cursor"
+        );
+
+        guard_a.end_turn();
+        writer
+            .write_workspace_custom_tool(&root_a, "probe_a", custom_def("probe_a", Vec::new()))
+            .expect("an idle workspace accepts its own write");
+        assert_eq!(writer.current_workspace_revision(&root_a), 1);
+        assert_eq!(writer.current_workspace_revision(&root_b), 1);
+    }
+
+    fn runtime_handle_at(
+        root: &std::path::Path,
+        db: &std::path::Path,
+    ) -> crate::runtime::RuntimeHandle {
+        use crate::config::resolved::{WorkspaceState, resolve_without_catalog};
+        use crate::config::schema::{AgentProfile, AgentRole, GlobalSettings};
+
+        let mut global = GlobalSettings::default();
+        global.agents.insert(
+            "default".into(),
+            AgentProfile {
+                role: AgentRole::Primary,
+                model_ref: "default".into(),
+                ..Default::default()
+            },
+        );
+        let workspace_state = WorkspaceState::new(root);
+        let resolved = resolve_without_catalog(global, workspace_state.clone());
+        let workspace = crate::workspace::WorkspaceService::new(root.to_path_buf()).unwrap();
+        let engines = Arc::new(crate::engines::WorkspaceEngines::new());
+        let ide = crate::ide_base::IdeBaseHandle::new(
+            workspace,
+            Arc::clone(&engines),
+            Arc::new(crate::terminal::TerminalHub::new()),
+        );
+        crate::runtime::RuntimeHandle::new(
+            resolved,
+            "default".into(),
+            workspace_state,
+            Arc::new(EngineManager::new()),
+            engines,
+            ide,
+            Arc::new(AtomicU64::new(0)),
+            db.join("global.db"),
+        )
+    }
+
+    /// One runtime per workspace: the second registration must not displace the first.
+    #[test]
+    fn register_multiple_runtimes_without_overwriting() {
+        let (_dir, db, _guards, writer) = writer_with_registry();
+        let ws_a = TempDir::new().unwrap();
+        let ws_b = TempDir::new().unwrap();
+        let runtime_a = Arc::new(RwLock::new(runtime_handle_at(ws_a.path(), &db)));
+        let runtime_b = Arc::new(RwLock::new(runtime_handle_at(ws_b.path(), &db)));
+
+        writer.register_runtime(ws_a.path(), Arc::downgrade(&runtime_a));
+        writer.register_runtime(ws_b.path(), Arc::downgrade(&runtime_b));
+
+        let found_a = writer
+            .runtime_for(ws_a.path())
+            .expect("workspace A keeps its runtime");
+        let found_b = writer
+            .runtime_for(ws_b.path())
+            .expect("workspace B keeps its runtime");
+        assert!(Arc::ptr_eq(&found_a, &runtime_a));
+        assert!(Arc::ptr_eq(&found_b, &runtime_b));
+        assert!(!Arc::ptr_eq(&found_a, &found_b));
+
+        writer.unregister_runtime(ws_b.path());
+        assert!(writer.runtime_for(ws_b.path()).is_none());
+        assert!(writer.runtime_for(ws_a.path()).is_some());
+    }
+
+    /// One commit sequence for both domains: the client revision never regresses.
+    #[test]
+    fn commit_revision_is_one_monotonic_sequence_across_domains() {
+        let (_dir, _db, _guards, writer) = writer_with_registry();
+        let ws = TempDir::new().unwrap();
+        let root = ws.path().to_path_buf();
+        let mut events = writer.subscribe();
+
+        let ws_ack = writer
+            .write_workspace_custom_tool(&root, "probe_a", custom_def("probe_a", Vec::new()))
+            .expect("workspace write");
+        let ws_event = events.try_recv().expect("a workspace commit broadcasts");
+        assert_eq!(
+            ws_ack.generation, ws_event.revision,
+            "ack and event must carry one commit number"
+        );
+        assert_eq!(
+            ws_event.global_revision, 0,
+            "a workspace commit moves no global cursor"
+        );
+
+        let global_ack = writer
+            .commit_partial(&[DocId::Log], |settings| {
+                settings.log.level = Some("info".into());
+                Ok(false)
+            })
+            .expect("global write");
+        let global_event = events.try_recv().expect("a global commit broadcasts");
+        assert_eq!(global_ack.generation, global_event.revision);
+        assert!(
+            global_event.revision > ws_event.revision,
+            "revision must never regress"
+        );
+
+        let second = writer
+            .write_workspace_custom_tool(&root, "probe_b", custom_def("probe_b", Vec::new()))
+            .expect("second workspace write");
+        let second_event = events.try_recv().expect("second workspace commit broadcasts");
+        assert_eq!(second.generation, second_event.revision);
+        assert!(second_event.revision > global_event.revision);
+        assert_eq!(
+            second_event.global_revision, global_event.global_revision,
+            "a workspace commit after a global one still moves no global cursor"
+        );
+    }
+
+    /// A private workspace edit must not write the DB or move the global cursor,
+    /// so sibling workspaces never reload `global_db` because of it.
+    #[test]
+    fn private_workspace_commit_skips_the_global_domain() {
+        let (_dir, db, _guards, writer) = writer_with_registry();
+        let ws = TempDir::new().unwrap();
+        let root = ws.path().to_path_buf();
+        writer
+            .write_workspace_custom_tool(&root, "probe_a", custom_def("probe_a", Vec::new()))
+            .expect("workspace tool");
+        let mut events = writer.subscribe();
+        let global_before = writer.current_revision();
+        let db_before = crate::config::global_db::load_global_from_path(&db).expect("settings");
+
+        let ack = writer
+            .delete_workspace_custom_tool(&root, "probe_a")
+            .expect("delete a workspace-only tool");
+
+        assert_eq!(
+            writer.current_revision(),
+            global_before,
+            "a no-op DB side must not move the global cursor"
+        );
+        let event = events.try_recv().expect("the commit still broadcasts");
+        assert_eq!(event.revision, ack.generation);
+        assert_eq!(event.global_revision, global_before);
+        assert!(
+            !ack.docs.contains(&DocId::Agents) && !event.docs.contains(&DocId::Agents),
+            "a no-op DB side ships no global doc"
+        );
+        assert_eq!(event.workspace_revision, Some(2));
+        assert_eq!(
+            crate::config::global_db::load_global_from_path(&db).expect("settings"),
+            db_before,
+            "the DB side was skipped"
         );
     }
 }

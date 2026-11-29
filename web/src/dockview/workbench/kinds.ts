@@ -23,12 +23,16 @@ export interface PanelKindSpec {
   title?: string;
 }
 
+/**
+ * The workspace/session list is a fixed shell rail outside Dockview, so no
+ * `sessions` edge kind exists here.
+ */
 export const PANEL_KINDS: readonly PanelKindSpec[] = [
   {
     component: "filetree",
     tabComponent: "edge",
     zone: "edge",
-    rail: "left",
+    rail: "right",
     canPopout: false,
     singletonId: "filetree",
     title: "Explorer",
@@ -37,7 +41,7 @@ export const PANEL_KINDS: readonly PanelKindSpec[] = [
     component: "search",
     tabComponent: "edge",
     zone: "edge",
-    rail: "left",
+    rail: "right",
     canPopout: false,
     singletonId: "workspace-search",
     title: "Search",
@@ -46,7 +50,7 @@ export const PANEL_KINDS: readonly PanelKindSpec[] = [
     component: "git",
     tabComponent: "edge",
     zone: "edge",
-    rail: "left",
+    rail: "right",
     canPopout: false,
     singletonId: "workspace-git",
     title: "Source Control",
@@ -55,7 +59,7 @@ export const PANEL_KINDS: readonly PanelKindSpec[] = [
     component: "knowledge",
     tabComponent: "edge",
     zone: "edge",
-    rail: "left",
+    rail: "right",
     canPopout: false,
     singletonId: "workspace-knowledge",
     title: "Knowledge",
@@ -64,19 +68,10 @@ export const PANEL_KINDS: readonly PanelKindSpec[] = [
     component: "apps",
     tabComponent: "edge",
     zone: "edge",
-    rail: "left",
+    rail: "right",
     canPopout: false,
     singletonId: "apps",
     title: "Apps",
-  },
-  {
-    component: "sessions",
-    tabComponent: "edge",
-    zone: "edge",
-    rail: "right",
-    canPopout: false,
-    singletonId: "sessions",
-    title: "Sessions",
   },
   {
     component: "terminal",

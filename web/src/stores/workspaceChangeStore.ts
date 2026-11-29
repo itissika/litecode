@@ -1,32 +1,79 @@
 import { create } from "zustand";
 
 import type { WorkspaceChangeKind } from "../api/workspace";
+import { bucketId, readBucket } from "./workspaceScope";
 
-/** Latest workspace change tick, for panels that must re-read a file. */
-interface WorkspaceChangeTick {
+export interface WorkspaceChangeTick {
   seq: number;
   paths: string[];
   kind: WorkspaceChangeKind;
 }
 
-interface WorkspaceChangeStore {
+export interface WorkspaceChangeBucket {
   last: WorkspaceChangeTick | null;
-  /** Bumps when git HEAD moves. The cited file itself may be unchanged. */
   headSeq: number;
-  record: (paths: string[], kind: WorkspaceChangeKind) => void;
-  recordHead: () => void;
+}
+
+export const EMPTY_WORKSPACE_CHANGE_BUCKET: WorkspaceChangeBucket = Object.freeze({
+  last: null,
+  headSeq: 0,
+});
+
+interface WorkspaceChangeStore {
+  byWorkspace: Record<string, WorkspaceChangeBucket>;
+  record: (paths: string[], kind: WorkspaceChangeKind, wsId?: string) => void;
+  recordHead: (wsId?: string) => void;
+  clearWorkspace: (wsId: string) => void;
 }
 
 let nextSeq = 0;
 
-/**
- * One-slot bus for `workspace/changed`: consumers that are not the editor or
- * the explorer (e.g. the plan panel) re-read their file when their path is hit.
- */
-export const useWorkspaceChangeStore = create<WorkspaceChangeStore>((set, get) => ({
-  last: null,
-  headSeq: 0,
-  record: (paths, kind) =>
-    set({ last: { seq: ++nextSeq, paths: [...paths], kind } }),
-  recordHead: () => set({ headSeq: get().headSeq + 1 }),
+export function getWorkspaceChangeBucket(
+  state: Pick<WorkspaceChangeStore, "byWorkspace">,
+  wsId?: string | null,
+): WorkspaceChangeBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_WORKSPACE_CHANGE_BUCKET);
+}
+
+export const useWorkspaceChangeStore = create<WorkspaceChangeStore>((set) => ({
+  byWorkspace: {},
+
+  record: (paths, kind, wsId) => {
+    const key = bucketId(wsId);
+    set((s) => {
+      const prev = s.byWorkspace[key] ?? EMPTY_WORKSPACE_CHANGE_BUCKET;
+      return {
+        byWorkspace: {
+          ...s.byWorkspace,
+          [key]: {
+            ...prev,
+            last: { seq: ++nextSeq, paths: [...paths], kind },
+          },
+        },
+      };
+    });
+  },
+
+  recordHead: (wsId) => {
+    const key = bucketId(wsId);
+    set((s) => {
+      const prev = s.byWorkspace[key] ?? EMPTY_WORKSPACE_CHANGE_BUCKET;
+      return {
+        byWorkspace: {
+          ...s.byWorkspace,
+          [key]: { ...prev, headSeq: prev.headSeq + 1 },
+        },
+      };
+    });
+  },
+
+  clearWorkspace: (wsId) => {
+    if (!wsId) return;
+    set((s) => {
+      if (!(wsId in s.byWorkspace)) return s;
+      const byWorkspace = { ...s.byWorkspace };
+      delete byWorkspace[wsId];
+      return { byWorkspace };
+    });
+  },
 }));

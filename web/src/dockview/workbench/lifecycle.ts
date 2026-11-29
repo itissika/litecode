@@ -10,10 +10,11 @@ import { bindTabDrag } from "../drag/bindTabDrag";
 import { releaseOrphanRenderOverlays } from "../popout/orphanOverlay";
 import { bindPopoutWindows } from "../popout/popoutChrome";
 import { bindWindowActivity } from "./activity";
+import { clearPendingOpens } from "./commands";
 import { recoverDefaultLayout } from "./edges";
 import { emitPanelRemoved, onPanelRemoved } from "./events";
-import { bindDockview, dockview } from "./host";
-import { setLayoutFromJsonPending } from "./restoreGate";
+import { bindDockview, activeDockviewWorkspace } from "./host";
+import { clearLayoutRestoreGate, setLayoutFromJsonPending } from "./restoreGate";
 import { bindWorkbenchKeys } from "./keys";
 import { noteActiveGroup } from "./placement";
 import { bindWindowRegistry, onDidRegisterWindow, registeredDocuments } from "./windows";
@@ -35,21 +36,54 @@ export const LAYOUT_SCHEMA_VERSION = 4;
 
 const POPOUT_RESTORE_MS = 5000;
 
-/** Suppress layout saves through popout restore as well. */
-let suppressSave = false;
-let started: DockviewApi | null = null;
-let stopShell: (() => void) | undefined;
-let stopListeners: (() => void) | undefined;
-let stopLayoutRepair: (() => void) | undefined;
-/** rAF id for deferred noteLayoutSettled after restore/edges. */
-let settleRaf: number | undefined;
+/** Everything one workspace owns. Stopping it never touches a sibling. */
+interface WorkspaceLifecycleController {
+  workspaceId: string;
+  api: DockviewApi;
+  /** Suppress layout saves through popout restore as well. */
+  suppressSave: boolean;
+  stopShell?: () => void;
+  stopListeners?: () => void;
+  stopLayoutRepair?: () => void;
+  /** rAF id for deferred noteLayoutSettled after restore/edges. */
+  settleRaf?: number;
+  popoutTimer?: ReturnType<typeof setTimeout>;
+  restoreTimer?: ReturnType<typeof setTimeout>;
+  /** Releases a pending popout restore for this workspace. */
+  releaseRestore?: () => void;
+}
 
-function startWindowShell(api: DockviewApi): () => void {
-  const stopRegistry = bindWindowRegistry(api);
+const controllers = new Map<string, WorkspaceLifecycleController>();
+/**
+ * A host unmounts and remounts inside one commit under StrictMode, so the
+ * queue is only dropped once that tick has passed without a remount.
+ */
+const evictions = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelEviction(workspaceId: string): void {
+  const timer = evictions.get(workspaceId);
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  evictions.delete(workspaceId);
+}
+
+function scheduleEviction(workspaceId: string): void {
+  cancelEviction(workspaceId);
+  evictions.set(
+    workspaceId,
+    setTimeout(() => {
+      evictions.delete(workspaceId);
+      clearPendingOpens(workspaceId);
+    }, 0),
+  );
+}
+
+function startWindowShell(api: DockviewApi, workspaceId: string): () => void {
+  const stopRegistry = bindWindowRegistry(api, workspaceId);
   const stopChrome = bindPopoutWindows();
   const stopActivity = bindWindowActivity();
   const stopKeys = bindWorkbenchKeys();
-  const stopDrag = bindTabDrag(api);
+  const stopDrag = bindTabDrag(api, workspaceId);
   const moveSub = api.onDidMovePanel(() => {
     releaseOrphanRenderOverlays(registeredDocuments());
   });
@@ -63,31 +97,34 @@ function startWindowShell(api: DockviewApi): () => void {
   };
 }
 
-export function layoutStore(): LayoutStore {
+/** Desktop host keeps one layout per workspace; the browser keys storage. */
+export function layoutStore(workspaceId: string): LayoutStore {
   const host = window.litecode;
   if (
     typeof host?.loadLayout === "function" &&
     typeof host?.saveLayout === "function" &&
     host.getSessionMode?.() === "local"
   ) {
+    const load = host.loadLayout as unknown as (id?: string) => string | null;
+    const save = host.saveLayout as unknown as (payload: string, id?: string) => void;
     return {
-      load: () => host.loadLayout?.() ?? null,
-      save: (payload) => host.saveLayout?.(payload),
+      load: () => load.call(host, workspaceId) ?? null,
+      save: (payload) => save.call(host, payload, workspaceId),
     };
   }
+  const key = `${LAYOUT_STORAGE_KEY}:${workspaceId}`;
   return {
-    load: () => localStorage.getItem(LAYOUT_STORAGE_KEY),
+    load: () => localStorage.getItem(key),
     save: (payload) => {
-      localStorage.setItem(LAYOUT_STORAGE_KEY, payload);
+      localStorage.setItem(key, payload);
     },
   };
 }
 
-
-function cancelScheduledSettle(): void {
-  if (settleRaf === undefined) return;
-  cancelAnimationFrame(settleRaf);
-  settleRaf = undefined;
+function cancelScheduledSettle(controller: WorkspaceLifecycleController): void {
+  if (controller.settleRaf === undefined) return;
+  cancelAnimationFrame(controller.settleRaf);
+  controller.settleRaf = undefined;
 }
 
 /**
@@ -95,72 +132,113 @@ function cancelScheduledSettle(): void {
  * Defer centreChat until after that frame, and keep the restore gate closed
  * so openPanel cannot addGroup beside a zero-size host.
  */
-function scheduleLayoutSettled(): void {
-  cancelScheduledSettle();
-  settleRaf = requestAnimationFrame(() => {
-    settleRaf = undefined;
-    setLayoutFromJsonPending(false);
-    noteLayoutSettled();
+function scheduleLayoutSettled(controller: WorkspaceLifecycleController): void {
+  cancelScheduledSettle(controller);
+  controller.settleRaf = requestAnimationFrame(() => {
+    controller.settleRaf = undefined;
+    // A background workspace still releases its own gate; only the active one
+    // drives the (page-global) centre chat decision.
+    setLayoutFromJsonPending(false, controller.workspaceId);
+    if (activeDockviewWorkspace() !== controller.workspaceId) return;
+    noteLayoutSettled(controller.workspaceId);
   });
 }
 
-function finishChromeAndSettle(api: DockviewApi): void {
-  setLayoutFromJsonPending(true);
-  recoverDefaultLayout(api);
-  scheduleLayoutSettled();
-}
-
-export function stopWorkbench(): void {
-  cancelScheduledSettle();
-  stopShell?.();
-  stopShell = undefined;
-  stopListeners?.();
-  stopListeners = undefined;
-  stopLayoutRepair?.();
-  stopLayoutRepair = undefined;
-  setLayoutFromJsonPending(false);
-  suppressSave = false;
-  started = null;
-  bindDockview(null);
+function finishChromeAndSettle(controller: WorkspaceLifecycleController): void {
+  setLayoutFromJsonPending(true, controller.workspaceId);
+  recoverDefaultLayout(controller.api);
+  scheduleLayoutSettled(controller);
 }
 
 /**
- * Own layout restore, popout reopening, and layout saves.
+ * Stop one controller: listeners, timers and popouts. Queued opens survive,
+ * because startWorkbench replaces a controller on every (re)mount.
+ */
+function teardownController(workspaceId: string): void {
+  const controller = controllers.get(workspaceId);
+  if (!controller) return;
+  controllers.delete(workspaceId);
+  cancelScheduledSettle(controller);
+  controller.releaseRestore?.();
+  controller.releaseRestore = undefined;
+  if (controller.popoutTimer !== undefined) clearTimeout(controller.popoutTimer);
+  controller.popoutTimer = undefined;
+  if (controller.restoreTimer !== undefined) clearTimeout(controller.restoreTimer);
+  controller.restoreTimer = undefined;
+  controller.stopShell?.();
+  controller.stopShell = undefined;
+  controller.stopListeners?.();
+  controller.stopListeners = undefined;
+  controller.stopLayoutRepair?.();
+  controller.stopLayoutRepair = undefined;
+  controller.suppressSave = false;
+}
+
+/** Stop one workspace for good. Other workspaces keep their slots and popouts. */
+export function stopWorkbench(workspaceId: string): void {
+  scheduleEviction(workspaceId);
+  teardownController(workspaceId);
+  // Unbind before the gate release: a flush with no dock keeps the queue.
+  bindDockview(null, workspaceId);
+  clearLayoutRestoreGate(workspaceId);
+}
+
+/**
+ * Own layout restore, popout reopening, and layout saves for one workspace.
  * Safe to call once per Dockview instance.
  */
-export function startWorkbench(api: DockviewApi): void {
-  bindDockview(api);
-  if (started === api) return;
-  stopWorkbench();
-  bindDockview(api);
-  started = api;
-  stopShell = startWindowShell(api);
-  stopLayoutRepair = onPanelRemoved((event) => {
+export function startWorkbench(api: DockviewApi, workspaceId: string): void {
+  cancelEviction(workspaceId);
+  const existing = controllers.get(workspaceId);
+  if (existing?.api === api) {
+    bindDockview(api, workspaceId);
+    return;
+  }
+  teardownController(workspaceId);
+  bindDockview(api, workspaceId);
+  const controller: WorkspaceLifecycleController = {
+    workspaceId,
+    api,
+    suppressSave: false,
+  };
+  controllers.set(workspaceId, controller);
+  controller.stopShell = startWindowShell(api, workspaceId);
+  controller.stopLayoutRepair = onPanelRemoved((event) => {
+    if (event.workspaceId && event.workspaceId !== workspaceId) return;
     if (event.component !== "agent") return;
-    const live = dockview();
-    if (live) queueMicrotask(() => recoverDefaultLayout(live));
+    queueMicrotask(() => recoverDefaultLayout(controller.api));
   });
 
   const removeSub = api.onDidRemovePanel((panel) => {
-    emitPanelRemoved({ id: panel.id, component: panel.api.component });
+    emitPanelRemoved({
+      id: panel.id,
+      component: panel.api.component,
+      workspaceId,
+    });
   });
   const activeSubs: { dispose(): void }[] = [];
   if (typeof api.onDidActiveGroupChange === "function") {
     activeSubs.push(
       api.onDidActiveGroupChange((group) => {
-        noteActiveGroup(group as unknown as Parameters<typeof noteActiveGroup>[0]);
+        noteActiveGroup(
+          group as unknown as Parameters<typeof noteActiveGroup>[0],
+          workspaceId,
+        );
       }),
     );
   }
-  noteActiveGroup(api.activeGroup as unknown as Parameters<typeof noteActiveGroup>[0]);
+  noteActiveGroup(
+    api.activeGroup as unknown as Parameters<typeof noteActiveGroup>[0],
+    workspaceId,
+  );
 
-  const store = layoutStore();
+  const store = layoutStore(workspaceId);
   const saved = store.load();
   if (saved) {
     try {
       const parsed = JSON.parse(saved) as { schemaVersion?: number; layout?: unknown };
       if (!parsed || parsed.schemaVersion !== LAYOUT_SCHEMA_VERSION) {
-        finishChromeAndSettle(api);
+        finishChromeAndSettle(controller);
       } else {
         const prepared = preparePopoutRestore(parsed.layout, {
           x: window.screenX,
@@ -169,23 +247,20 @@ export function startWorkbench(api: DockviewApi): void {
         const data = prepared.layout;
         stagePopoutBounds(prepared.bounds);
         const restoredGroups = (data as { popoutGroups?: unknown }).popoutGroups;
-        const pendingPopouts = Array.isArray(restoredGroups) ? restoredGroups.length : 0;
-        setLayoutFromJsonPending(true);
-        suppressSave = true;
-        const finishRestore = () => {
-          finishChromeAndSettle(api);
-        };
-        let waiting = pendingPopouts;
+        let waiting = Array.isArray(restoredGroups) ? restoredGroups.length : 0;
+        setLayoutFromJsonPending(true, workspaceId);
+        controller.suppressSave = true;
         const popoutWatch: { dispose(): void }[] = [];
-        let popoutTimer: ReturnType<typeof setTimeout> | undefined;
         const releasePopouts = () => {
-          if (popoutTimer !== undefined) clearTimeout(popoutTimer);
-          popoutTimer = undefined;
+          if (controller.popoutTimer !== undefined) clearTimeout(controller.popoutTimer);
+          controller.popoutTimer = undefined;
+          controller.releaseRestore = undefined;
           for (const sub of popoutWatch.splice(0)) sub.dispose();
           stagePopoutBounds(new Map());
-          suppressSave = false;
-          setLayoutFromJsonPending(false);
+          controller.suppressSave = false;
+          setLayoutFromJsonPending(false, workspaceId);
         };
+        controller.releaseRestore = releasePopouts;
         const markSettled = () => {
           waiting -= 1;
           if (waiting <= 0) releasePopouts();
@@ -202,40 +277,32 @@ export function startWorkbench(api: DockviewApi): void {
               markSettled();
             }),
           );
-          popoutTimer = setTimeout(releasePopouts, POPOUT_RESTORE_MS);
+          controller.popoutTimer = setTimeout(releasePopouts, POPOUT_RESTORE_MS);
         }
-        let safetyTimer: ReturnType<typeof setTimeout> | undefined;
         const disposable = api.onDidLayoutFromJSON(() => {
-          if (safetyTimer !== undefined) clearTimeout(safetyTimer);
+          if (controller.restoreTimer !== undefined) clearTimeout(controller.restoreTimer);
+          controller.restoreTimer = undefined;
           disposable.dispose();
           // Keep restoreGate closed until scheduleLayoutSettled's rAF so
           // centreChat/openPanel cannot race zero-size groups. Save stays
           // suppressed until popouts settle.
-          try {
-            finishRestore();
-          } catch {
-            finishChromeAndSettle(api);
-          }
-          if (waiting <= 0) suppressSave = false;
+          finishChromeAndSettle(controller);
+          if (waiting <= 0) controller.suppressSave = false;
         });
         api.fromJSON(data as never);
-        safetyTimer = setTimeout(() => {
-          if (!suppressSave) return;
+        controller.restoreTimer = setTimeout(() => {
+          if (!controller.suppressSave) return;
           disposable.dispose();
-          try {
-            finishRestore();
-          } catch {
-            finishChromeAndSettle(api);
-          }
-          if (waiting <= 0) suppressSave = false;
+          finishChromeAndSettle(controller);
+          if (waiting <= 0) controller.suppressSave = false;
         }, 2000);
       }
     } catch {
-      suppressSave = false;
-      finishChromeAndSettle(api);
+      controller.suppressSave = false;
+      finishChromeAndSettle(controller);
     }
   } else {
-    finishChromeAndSettle(api);
+    finishChromeAndSettle(controller);
     // A fresh workspace opens on Apps; a restored layout keeps its own active
     // tab and only gets the rail added inert by recoverDefaultLayout.
     api.getPanel("apps")?.api.setActive();
@@ -243,7 +310,7 @@ export function startWorkbench(api: DockviewApi): void {
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   const layoutSub = api.onDidLayoutChange(() => {
-    if (suppressSave) return;
+    if (controller.suppressSave) return;
     if (saveTimer !== undefined) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       store.save(
@@ -254,7 +321,7 @@ export function startWorkbench(api: DockviewApi): void {
       );
     }, 500);
   });
-  stopListeners = () => {
+  controller.stopListeners = () => {
     removeSub.dispose();
     for (const sub of activeSubs) sub.dispose();
     layoutSub.dispose();

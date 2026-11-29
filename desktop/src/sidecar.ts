@@ -12,6 +12,8 @@ export type SidecarHandle = {
   readyUrl: string;
   token: string;
   workspace: string;
+  /** Launched with `--daemon`: one process, many workspaces. */
+  isDaemon: boolean;
   /** True after stopSidecar — post-ready exit must not auto-restart. */
   intentionalStop: boolean;
   markIntentionalStop(): void;
@@ -75,29 +77,43 @@ function clipOutput(text: string): string {
 export async function startSidecar(opts: {
   token: string;
   parentPid: number;
-  /** Required: one sidecar process = one workspace. */
-  workspace: string;
+  /**
+   * Workspace to mount. Omitted for a daemon: it boots its own permanent
+   * default workspace instead of inheriting the process cwd.
+   */
+  workspace?: string;
   timeoutMs?: number;
   /**
    * Abort the boot (e.g. window closed during the skeleton). Kills the child
    * immediately and rejects with `signal.reason`. Omitted = unchanged.
    */
   signal?: AbortSignal;
+  /** Resident daemon: outlives this request until the app quits. */
+  daemon?: boolean;
+  /** Daemon state dir (daemon.json, logs). Ignored when `daemon` is false. */
+  stateDir?: string;
 }): Promise<SidecarHandle> {
   if (opts.signal?.aborted) throw opts.signal.reason;
-  const workspace = normalizeWorkspace(opts.workspace);
+  const workspace = opts.workspace?.trim() ? normalizeWorkspace(opts.workspace) : "";
+  if (!workspace && opts.daemon !== true) throw new Error("sidecar requires a workspace");
   const productRoot = sidecarRoot();
   const bin = litecodeBinary(productRoot);
-  const args = [
-    "--workspace",
-    workspace,
+  const args: string[] = [];
+  // No workspace in daemon mode: the daemon creates and mounts its default one.
+  if (workspace) args.push("--workspace", workspace);
+  args.push(
     "serve",
     "--bind",
     "127.0.0.1:0",
     "--require-auth",
     "--parent-pid",
     String(opts.parentPid),
-  ];
+  );
+  if (opts.daemon === true) {
+    args.push("--daemon");
+    const stateDir = opts.stateDir?.trim();
+    if (stateDir) args.push("--state-dir", path.resolve(stateDir));
+  }
 
   // dist/ -> desktop/ -> repo; a packaged app must never fall back into a source tree.
   const repoRoot = devRepoRoot(app.isPackaged, path.resolve(__dirname, ".."));
@@ -111,8 +127,8 @@ export async function startSidecar(opts: {
   }
 
   const child = spawn(bin, args, {
-    // Process cwd must equal workspace (same contract as Rust serve boot chdir).
-    cwd: workspace,
+    // A non-daemon sidecar owns its workspace folder; a daemon never chdirs.
+    cwd: workspace || process.cwd(),
     env,
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
@@ -125,6 +141,7 @@ export async function startSidecar(opts: {
     readyUrl,
     token: opts.token,
     workspace,
+    isDaemon: opts.daemon === true,
     intentionalStop: false,
     markIntentionalStop() {
       handle.intentionalStop = true;

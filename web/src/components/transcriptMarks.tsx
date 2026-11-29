@@ -6,6 +6,7 @@ import {
   type TranscriptMarkKind,
 } from "../api/adapter";
 import { openSubagentPanel } from "../lib/sessionPanelNav";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 import { jobExitDetail, subagentExitDetail } from "../lib/transcriptProjection";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { WaveText } from "./WaveText";
@@ -145,6 +146,7 @@ function SubagentExitMark({
   detail?: string;
   childId?: string;
 }) {
+  const dockWsId = useDockWorkspaceId();
   const label = detail ? `subagent ${detail}` : "subagent settled";
   if (!childId) {
     return (
@@ -162,7 +164,7 @@ function SubagentExitMark({
       type="button"
       data-testid="subagent-exit-mark"
       aria-label="Subagent settled"
-      onClick={() => openSubagentPanel(childId)}
+      onClick={() => openSubagentPanel(childId, undefined, dockWsId || undefined)}
       className="group flex w-full cursor-pointer select-none items-center gap-1.5 rounded py-1 text-left transition-colors hover:bg-(--_dk-ix-bg-hover)"
     >
       <span className="h-1 w-1 shrink-0 rounded-full bg-(--_dk-text-disabled)" />

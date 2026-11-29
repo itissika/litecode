@@ -17,7 +17,7 @@ pub use evaluate::{EvalResult, evaluate};
 pub use grants::{
     AskAnswer, AskKind, AskOption, AskOutcome, AskPrompt, AskQuestion, AskReply, PermissionSink,
     blocking_wait_oneshot, blocking_wait_oneshot_cancellable, check_runtime_grant,
-    clear_runtime_grants, clear_runtime_grants_for, grant_runtime,
+    clear_runtime_grants, clear_runtime_grants_for, clear_runtime_grants_for_workspace, grant_runtime,
 };
 pub use matchers::{ArgMatcher, MatchContext, matches};
 pub use messages::{permission_denied_by_user_message, permission_denied_message};

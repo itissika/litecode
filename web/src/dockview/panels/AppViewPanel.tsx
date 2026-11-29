@@ -14,7 +14,11 @@ import { AppIcon } from "../../components/apps/AppIcon";
 import { NativeViewSnapshot } from "../../components/NativeViewSnapshot";
 import type { AppViewState, BrowserBounds } from "../../../../desktop/src/bridge-contract";
 import i18n from "../../i18n";
-import { useAppsStore } from "../../stores/appsStore";
+import {
+  useDockWorkspaceId,
+  useWorkspaceVisible,
+} from "../../lib/panelVisibility";
+import { getAppsBucket, useAppsStore } from "../../stores/appsStore";
 import { useToastStore } from "../../stores/toastStore";
 import { movePanelToMain } from "../workbench/commands";
 
@@ -63,19 +67,25 @@ function AppSurface({
   api,
   params,
 }: IDockviewPanelProps<{ appId: string; url?: string }>) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
   const appId = typeof params?.appId === "string" ? params.appId : "";
-  const app = useAppsStore((state) => state.apps.find((item) => item.id === appId));
+  const bucket = useAppsStore((state) => getAppsBucket(state, wsScope));
+  const app = bucket.apps.find((item) => item.id === appId);
   const running = app?.status === "running";
   const start = useAppsStore((state) => state.start);
   const stop = useAppsStore((state) => state.stop);
   const loadApps = useAppsStore((state) => state.load);
-  const appsLoading = useAppsStore((state) => state.loading);
-  const busy = useAppsStore((state) => state.busy[appId]);
+  const appsLoading = bucket.loading;
+  const busy = bucket.busy[appId];
   const showToast = useToastStore((state) => state.showToast);
+  const wsVisible = useWorkspaceVisible();
+  const wsVisibleRef = useRef(wsVisible);
+  wsVisibleRef.current = wsVisible;
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [visible, setVisible] = useState(() => api.isVisible);
+  const [visible, setVisible] = useState(() => api.isVisible && wsVisible);
   const [createEpoch, setCreateEpoch] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -100,7 +110,7 @@ function AppSurface({
     const el = hostRef.current;
     const id = nativeIdRef.current;
     if (!id) return;
-    if (!panel.isVisible || !el || panel.location.type === "popout") {
+    if (!panel.isVisible || !wsVisibleRef.current || !el || panel.location.type === "popout") {
       window.litecode?.appViewSetBounds?.({ id, bounds: ZERO_BOUNDS });
       return;
     }
@@ -154,13 +164,14 @@ function AppSurface({
       window.litecode?.appViewSetVisible?.({ id, visible: next });
       if (next) requestAnimationFrame(() => publishBounds());
     };
-    sync(panel.isVisible);
-    const sub = panel.onDidVisibilityChange((event) => sync(event.isVisible));
+    const apply = () => sync(panel.isVisible && wsVisible);
+    apply();
+    const sub = panel.onDidVisibilityChange(apply);
     return () => {
       sub.dispose();
       sync(false);
     };
-  }, [api.id, publishBounds]);
+  }, [api.id, publishBounds, wsVisible]);
 
   useEffect(() => {
     if (!running) return;
@@ -262,7 +273,7 @@ function AppSurface({
   const onStart = async () => {
     if (!app) return;
     try {
-      await start(app.id);
+      await start(app.id, wsScope);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     }
@@ -271,7 +282,7 @@ function AppSurface({
   const onStop = async () => {
     if (!app) return;
     try {
-      await stop(app.id);
+      await stop(app.id, wsScope);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     }

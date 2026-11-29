@@ -46,7 +46,7 @@ function detail(
       state: "warm" as never,
       usable,
       error: null,
-      model: { model_found: true, tokenizer_found: true, ready: true, model_dir: "/m/x" },
+      model_ready: true,
       total,
       code,
       session,
@@ -74,7 +74,7 @@ const track = () => screen.getByTestId("engine-index-track");
 beforeEach(() => {
   useSettingsStore.setState({
     persistByDoc: {},
-    engines: { version: 1, lsp: { desired: false, servers: [] }, retrieval: { desired: true } },
+    byWorkspace: { "ws-a": { engines: { version: 1, lsp: { desired: false, servers: [] }, retrieval: { desired: true } }, excludes: null, customTools: null, customSuites: null, mcpDefs: [], mcpRuntime: {}, docClock: {}, loading: false, error: null } },
     saveEngines: vi.fn(async () => undefined),
   } as never);
   vi.spyOn(workspace, "probeLspServers").mockResolvedValue([]);
@@ -88,28 +88,28 @@ afterEach(() => {
 describe("WP-136 retrieval bar — tones", () => {
   it("1a failed → red, not pulsing", () => {
     const err = { engine: "code" as const, reason: "index_failed" as const, message: "boom" };
-    render(<EngineView detail={detail(c({ state: "failed", error: err }), c({ state: "failed", error: err }))} onChanged={() => {}} />);
+    render(<EngineView workspaceId="ws-a" detail={detail(c({ state: "failed", error: err }), c({ state: "failed", error: err }))} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("failed");
     expect(fill().className).not.toContain("is-pulse");
   });
   it("1b needs_rebuild → empty bar (0%)", () => {
-    render(<EngineView detail={detail(c({ state: "needs_rebuild", chunks_done: 0 }))} onChanged={() => {}} />);
+    render(<EngineView workspaceId="ws-a" detail={detail(c({ state: "needs_rebuild", chunks_done: 0 }))} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("empty");
     expect(fill().style.width).toBe("0%");
   });
   it("1c refreshing+embedding → orange pulse with done/total", () => {
-    render(<EngineView detail={detail(c({ state: "refreshing", phase: "embedding", chunks_done: 30, chunks_total: 120 }))} onChanged={() => {}} />);
+    render(<EngineView workspaceId="ws-a" detail={detail(c({ state: "refreshing", phase: "embedding", chunks_done: 30, chunks_total: 120 }))} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("busy");
     expect(fill().className).toContain("is-pulse");
     expect(fill().style.width).toBe("25%");
   });
   it("1d ready + pending=0 → green 100%", () => {
-    render(<EngineView detail={detail(c())} onChanged={() => {}} />);
+    render(<EngineView workspaceId="ws-a" detail={detail(c())} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("ok");
     expect(fill().style.width).toBe("100%");
   });
   it("2 ready + files_pending>0 → orange, NOT pulsing", () => {
-    render(<EngineView detail={detail(c({ files_pending: 4, chunks_done: 96 }))} onChanged={() => {}} />);
+    render(<EngineView workspaceId="ws-a" detail={detail(c({ files_pending: 4, chunks_done: 96 }))} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("pending");
     expect(fill().className).not.toContain("is-pulse");
   });
@@ -148,7 +148,7 @@ describe("WP-142 files_pending drives the pending orange", () => {
 describe("WP-136 scanning / incremental / red priority / hover", () => {
   it("3 scanning (chunks_total=null) → indeterminate, no %, no 0%", () => {
     const scan = c({ state: "refreshing", phase: "scanning", chunks_total: null, chunks_done: 0 });
-    render(<EngineView detail={detail(scan, scan)} onChanged={() => {}} />);
+    render(<EngineView workspaceId="ws-a" detail={detail(scan, scan)} onChanged={() => {}} />);
     expect(fill().dataset.indeterminate).toBe("true");
     expect(fill().className).toContain("is-indeterminate");
     expect(fill().style.width).toBe("");
@@ -159,7 +159,7 @@ describe("WP-136 scanning / incremental / red priority / hover", () => {
   it("4 incremental: whole-index denominator → ~98%", () => {
     const t = c({ state: "refreshing", phase: "embedding", chunks_done: 980, chunks_total: 1000 });
     expect(retrievalBar({ total: t, code: t, session: c() }).pct).toBe(98);
-    render(<EngineView detail={detail(t)} onChanged={() => {}} />);
+    render(<EngineView workspaceId="ws-a" detail={detail(t)} onChanged={() => {}} />);
     expect(fill().style.width).toBe("98%");
   });
   it("5 red priority + hover names engine and reason", () => {
@@ -199,7 +199,7 @@ describe("WP-136 rebuild click + polling", () => {
   it("7 click does not change colour; orange only once backend says refreshing; repeated needs_rebuild stays empty and clickable", async () => {
     const refresh = vi.spyOn(workspace, "refreshRetrieval").mockResolvedValue({ desired: true, mode: "rebuild" });
     const nr = detail(c({ state: "needs_rebuild", chunks_done: 0 }));
-    const view = render(<EngineView detail={nr} onChanged={() => {}} />);
+    const view = render(<EngineView workspaceId="ws-a" detail={nr} onChanged={() => {}} />);
     const btn = screen.getByLabelText("Refresh index") as HTMLButtonElement;
     await act(async () => {
       fireEvent.click(btn);
@@ -207,11 +207,11 @@ describe("WP-136 rebuild click + polling", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(fill().dataset.tone).toBe("empty");
     // backend still needs_rebuild (3 cycles) → still empty, still clickable
-    for (let i = 0; i < 3; i++) view.rerender(<EngineView detail={detail(c({ state: "needs_rebuild", chunks_done: 0 }))} onChanged={() => {}} />);
+    for (let i = 0; i < 3; i++) view.rerender(<EngineView workspaceId="ws-a" detail={detail(c({ state: "needs_rebuild", chunks_done: 0 }))} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("empty");
     expect((screen.getByLabelText("Refresh index") as HTMLButtonElement).disabled).toBe(false);
     // backend now refreshing → orange pulse
-    view.rerender(<EngineView detail={detail(c({ state: "refreshing", phase: "embedding", chunks_done: 1, chunks_total: 10 }))} onChanged={() => {}} />);
+    view.rerender(<EngineView workspaceId="ws-a" detail={detail(c({ state: "refreshing", phase: "embedding", chunks_done: 1, chunks_total: 10 }))} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("busy");
     expect(fill().className).toContain("is-pulse");
   });
@@ -219,7 +219,7 @@ describe("WP-136 rebuild click + polling", () => {
   it("8 polling: idle 5s, refreshing 1s, after refresh click 1s for N cycles, hidden stops", async () => {
     vi.useFakeTimers();
     const getDetail = vi.spyOn(workspace, "getEnginesDetail").mockResolvedValue(detail(c()));
-    render(<EnginesSection />);
+    render(<EnginesSection workspaceId="ws-a" />);
     await act(async () => undefined);
     expect(getDetail).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(POLL_FAST_MS); });
@@ -269,7 +269,7 @@ describe("WP-136 no legacy fields", () => {
       pending_updates: 999,
       session: { status: "ready", pending_updates: 999 },
     });
-    render(<EngineView detail={d} onChanged={() => {}} />);
+    render(<EngineView workspaceId="ws-a" detail={d} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("empty");
     expect(fill().style.width).toBe("0%");
     expect(track().getAttribute("title")).not.toMatch(/45|999/);

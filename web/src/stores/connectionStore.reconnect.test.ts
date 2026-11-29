@@ -13,10 +13,15 @@ vi.mock("../api/agentWs", () => ({
     send() {}
   },
 }));
-vi.mock("../api/auth", () => ({ getAuthToken: () => "test-token" }));
+vi.mock("../api/auth", () => ({
+  getAuthToken: () => "test-token",
+  getActiveWorkspaceId: () => undefined,
+  setActiveWorkspaceId: () => {},
+}));
 
-import { attachSiblingStores, useConnectionStore } from "./connectionStore";
+import { useConnectionStore } from "./connectionStore";
 import { useEngineStore } from "./engineStore";
+import { useSessionStore } from "./sessionStore";
 import {
   resetCentreSettleForTests,
   settleCentre,
@@ -24,19 +29,23 @@ import {
 } from "../lib/centreSettle";
 
 const listSessions = vi.fn();
+const originalListSessions = useSessionStore.getState().listSessions;
+const originalOnHello = useSessionStore.getState().onHello;
 
 beforeEach(() => {
   captured.opts = null;
   listSessions.mockClear();
   resetCentreSettleForTests();
-  attachSiblingStores({
-    session: { getState: () => ({ listSessions, onHello: vi.fn() }) } as never,
-  });
+  useSessionStore.setState({ listSessions, onHello: vi.fn() });
   useConnectionStore.getState().init();
 });
 
 afterEach(() => {
   useConnectionStore.getState().destroy();
+  useSessionStore.setState({
+    listSessions: originalListSessions,
+    onHello: originalOnHello,
+  });
   resetCentreSettleForTests();
 });
 

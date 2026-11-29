@@ -14,8 +14,23 @@ vi.mock("../popout/popoutChrome", () => ({ bindPopoutWindows: () => () => {} }))
 vi.mock("./activity", () => ({ bindWindowActivity: () => () => {} }));
 vi.mock("./edges", () => ({ recoverDefaultLayout: vi.fn() }));
 vi.mock("./events", () => ({ emitPanelRemoved: vi.fn(), onPanelRemoved: () => () => {} }));
-vi.mock("./host", () => ({ bindDockview: vi.fn(), dockview: () => null }));
-vi.mock("./restoreGate", () => ({ setLayoutFromJsonPending: vi.fn() }));
+vi.mock("./host", () => {
+  let active = "ws-a";
+  return {
+    bindDockview: vi.fn(),
+    dockview: () => null,
+    activeDockviewWorkspace: () => active,
+    setActiveDockviewWorkspace: (id: string) => {
+      active = id;
+    },
+  };
+});
+vi.mock("./restoreGate", () => ({
+  setLayoutFromJsonPending: vi.fn(),
+  clearLayoutRestoreGate: vi.fn(),
+  isLayoutRestoring: () => false,
+  onLayoutRestoreSettled: () => () => {},
+}));
 vi.mock("./keys", () => ({ bindWorkbenchKeys: () => () => {} }));
 vi.mock("./placement", () => ({ noteActiveGroup: vi.fn() }));
 vi.mock("./windows", () => ({
@@ -28,6 +43,7 @@ import { recoverDefaultLayout } from "./edges";
 import { LAYOUT_SCHEMA_VERSION, startWorkbench, stopWorkbench } from "./lifecycle";
 
 const STORAGE_KEY = "litecode-dockview-layout-v2";
+const WS = "ws-a";
 
 type LayoutListener = () => void;
 
@@ -73,31 +89,31 @@ describe("startWorkbench — restore gates", () => {
   });
 
   afterEach(() => {
-    stopWorkbench();
+    stopWorkbench(WS);
     vi.unstubAllGlobals();
     vi.useRealTimers();
     localStorage.clear();
   });
 
   it("rebuilds instead of loading a snapshot from an older schema", () => {
-    localStorage.setItem(STORAGE_KEY, savedLayout(LAYOUT_SCHEMA_VERSION - 1));
+    localStorage.setItem(`${STORAGE_KEY}:${WS}`, savedLayout(LAYOUT_SCHEMA_VERSION - 1));
     const { api, raw } = fakeApi();
 
-    startWorkbench(api);
+    startWorkbench(api, WS);
 
     expect((raw.fromJSON as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
     expect(recoverDefaultLayout).toHaveBeenCalledWith(api);
   });
 
   it("falls back to the default layout when the saved snapshot cannot be restored", () => {
-    localStorage.setItem(STORAGE_KEY, savedLayout(LAYOUT_SCHEMA_VERSION));
+    localStorage.setItem(`${STORAGE_KEY}:${WS}`, savedLayout(LAYOUT_SCHEMA_VERSION));
     const { api, raw, fire } = fakeApi({
       fromJSON: vi.fn(() => {
         throw new Error("bad snapshot");
       }),
     });
 
-    startWorkbench(api);
+    startWorkbench(api, WS);
     fire("layoutFromJson");
 
     expect((raw.fromJSON as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(1);
@@ -106,20 +122,22 @@ describe("startWorkbench — restore gates", () => {
 
   it("does not persist layout changes while a restore is pending, then saves once it settles", () => {
     vi.useFakeTimers();
-    localStorage.setItem(STORAGE_KEY, savedLayout(LAYOUT_SCHEMA_VERSION));
+    localStorage.setItem(`${STORAGE_KEY}:${WS}`, savedLayout(LAYOUT_SCHEMA_VERSION));
     const { api, fire } = fakeApi();
 
-    startWorkbench(api);
+    startWorkbench(api, WS);
 
     fire("layoutChange");
     vi.advanceTimersByTime(600);
-    expect(localStorage.getItem(STORAGE_KEY)).toBe(savedLayout(LAYOUT_SCHEMA_VERSION));
+    expect(localStorage.getItem(`${STORAGE_KEY}:${WS}`)).toBe(
+      savedLayout(LAYOUT_SCHEMA_VERSION),
+    );
 
     fire("layoutFromJson");
     fire("layoutChange");
     vi.advanceTimersByTime(600);
 
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
+    const saved = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:${WS}`) ?? "{}");
     expect(saved.schemaVersion).toBe(LAYOUT_SCHEMA_VERSION);
     expect(saved.layout).toEqual({ grid: { root: "settled" } });
   });

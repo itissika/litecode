@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { useEditorStore } from "../stores/editorStore";
+import { getEditorBucket, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useToastStore } from "../stores/toastStore";
 import { foreignDropIntent, previewForeignDrop } from "./externalDrop";
@@ -9,12 +9,7 @@ import { stubDesktopBridge } from "../test/desktopBridge";
 
 afterEach(() => {
   document.body.replaceChildren();
-  useEditorStore.setState({
-    tabs: [],
-    activePath: null,
-    conflicts: {},
-    saving: false,
-  });
+  useEditorStore.setState({ byWorkspace: {} });
   useSessionStore.setState({ project: "" });
   Reflect.deleteProperty(window, "litecode");
 });
@@ -47,7 +42,7 @@ describe("foreign drop routing", () => {
     const files = fakeTransfer({ files: [file] });
     window.litecode = stubDesktopBridge({ getPathForFile: () => "C:\\outside\\notes.ts" });
     await previewForeignDrop(files);
-    const tab = useEditorStore.getState().tabs[0];
+    const tab = getEditorBucket(useEditorStore.getState()).tabs[0];
     expect(tab?.external).toBe(true);
     expect(tab?.content).toBe("hello");
     expect(tab?.path).toBe("external:C:/outside/notes.ts");
@@ -68,7 +63,7 @@ describe("foreign drop routing", () => {
     const folder = new File([], "dir");
     const dt = fakeTransfer({ files: [folder] });
     await previewForeignDrop(dt);
-    expect(useEditorStore.getState().tabs).toEqual([]);
+    expect(getEditorBucket(useEditorStore.getState()).tabs).toEqual([]);
     expect(showToast).toHaveBeenCalled();
     showToast.mockRestore();
   });

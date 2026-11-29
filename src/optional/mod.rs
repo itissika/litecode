@@ -46,6 +46,8 @@ pub struct EngineManager {
     websearch: Arc<WebsearchEngine>,
     /// One client build at a time per engine (see [`Self::ensure_warm`]).
     warm_locks: Arc<HashMap<String, Mutex<()>>>,
+    /// Daemon-wide embed broker, created on first request.
+    embed_broker: Arc<Mutex<Option<Arc<crate::engines::embed_service::EmbedBroker>>>>,
     #[cfg(test)]
     builds: Arc<AtomicUsize>,
 }
@@ -91,6 +93,7 @@ impl EngineManager {
                     .map(|id| (id.to_string(), Mutex::new(())))
                     .collect(),
             ),
+            embed_broker: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             builds: Arc::new(AtomicUsize::new(0)),
         }
@@ -181,6 +184,47 @@ impl EngineManager {
         for id in ["webfetch", "websearch"] {
             self.stop_engine(id);
         }
+        let broker = self
+            .embed_broker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(broker) = broker {
+            broker.shutdown();
+        }
+    }
+
+    /// Daemon-wide shared embed broker; spawned worker stays lazy.
+    pub fn embed_broker(&self) -> Option<Arc<crate::engines::embed_service::EmbedBroker>> {
+        let mut slot = self
+            .embed_broker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(broker) = slot.as_ref() {
+            return Some(Arc::clone(broker));
+        }
+        match crate::engines::embed_service::EmbedBroker::new() {
+            Ok(broker) => {
+                let (addr, _token) = broker.endpoint();
+                tracing::debug!(addr = %addr, "embed broker listening");
+                *slot = Some(Arc::clone(&broker));
+                Some(broker)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "embed broker start failed");
+                None
+            }
+        }
+    }
+
+    /// Read-only pid probe: never creates the broker (the 2s RSS sampler calls
+    /// this on every tick).
+    pub fn embed_worker_pid(&self) -> Option<u32> {
+        let slot = self
+            .embed_broker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.as_ref().and_then(|broker| broker.worker_pid())
     }
 
     /// Settings changed (or CLI startup): rebuild now. The old client is
@@ -441,6 +485,23 @@ mod tests {
             "configure still runs"
         );
         assert_eq!(mgr.builds.load(Ordering::SeqCst), 2, "1 + webfetch rebuild");
+    }
+
+    #[test]
+    fn embed_worker_pid_never_creates_the_broker() {
+        let mgr = EngineManager::new();
+        assert!(mgr.embed_worker_pid().is_none(), "no broker yet, no pid");
+        assert!(
+            mgr.embed_broker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none(),
+            "the RSS sampler's pid probe must stay read-only"
+        );
+        // The creating accessor still works and is what wires the worker.
+        assert!(mgr.embed_broker().is_some());
+        assert!(mgr.embed_worker_pid().is_none(), "lazy worker: no pid until used");
+        mgr.stop_all();
     }
 
     /// B12: a panic while holding the states lock must not poison every later call.

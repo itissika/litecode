@@ -19,7 +19,7 @@ import type {
   WireBufferEvent,
 } from "../api/types";
 import { debugTrace } from "../lib/debugTrace";
-import { useConnectionStore, attachSiblingStores } from "./connectionStore";
+import { useConnectionStore } from "./connectionStore";
 import { useToastStore } from "./toastStore";
 
 const HISTORY_PAGE = 40;
@@ -684,4 +684,3 @@ export const useMessageStore = create<MessageStore>((set, get) => {
   };
 });
 
-attachSiblingStores({ message: useMessageStore });

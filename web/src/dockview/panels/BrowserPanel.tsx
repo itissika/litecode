@@ -12,6 +12,7 @@ import {
   type BrowserPanelState,
 } from "../../lib/browserPanel";
 import i18n from "../../i18n";
+import { useWorkspaceVisible } from "../../lib/panelVisibility";
 import { NativeViewSnapshot } from "../../components/NativeViewSnapshot";
 import { dockIdFromLocation } from "../popout/location";
 
@@ -57,6 +58,9 @@ function BrowserSurface({ api, params }: IDockviewPanelProps<{ url?: string }>) 
   const latestUrlRef = useRef(displayBrowserUrl(initialUrl));
   const apiRef = useRef(api);
   const paramsRef = useRef(params);
+  const wsVisible = useWorkspaceVisible();
+  const wsVisibleRef = useRef(wsVisible);
+  wsVisibleRef.current = wsVisible;
   apiRef.current = api;
   paramsRef.current = params;
 
@@ -91,10 +95,11 @@ function BrowserSurface({ api, params }: IDockviewPanelProps<{ url?: string }>) 
     };
     // Hidden dockview panels stay laid out with visibility:hidden, so their
     // box is still non-zero. A zero rect drops the native view until the
-    // panel is actually showing. CSS pixels match Electron DIP at zoom 1.
+    // panel — and its workspace — is actually showing. CSS pixels match
+    // Electron DIP at zoom 1.
     // A rectangle is sent only when the host element and the native view are
     // in the same window. Popout coordinates must not land on the main window.
-    if (!panel.isVisible || !el) {
+    if (!panel.isVisible || !wsVisibleRef.current || !el) {
       send(ZERO_BOUNDS, placeRef.current);
       return;
     }
@@ -179,7 +184,10 @@ function BrowserSurface({ api, params }: IDockviewPanelProps<{ url?: string }>) 
         }
       }
       if (cancelled) return;
-      bridge.browserSetVisible?.({ id: panel.id, visible: panel.isVisible });
+      bridge.browserSetVisible?.({
+        id: panel.id,
+        visible: panel.isVisible && wsVisibleRef.current,
+      });
       if (panel.isActive === true) {
         bridge.browserSetActive?.({ id: panel.id, active: true });
       }
@@ -196,13 +204,14 @@ function BrowserSurface({ api, params }: IDockviewPanelProps<{ url?: string }>) 
       window.litecode?.browserSetVisible?.({ id: panel.id, visible });
       if (visible) requestAnimationFrame(() => publishBounds());
     };
-    sync(panel.isVisible);
-    const sub = panel.onDidVisibilityChange((event) => sync(event.isVisible));
+    const apply = () => sync(panel.isVisible && wsVisible);
+    apply();
+    const sub = panel.onDidVisibilityChange(apply);
     return () => {
       sub.dispose();
       sync(false);
     };
-  }, [api.id, publishBounds]);
+  }, [api.id, publishBounds, wsVisible]);
 
   useEffect(() => {
     const panel = apiRef.current;

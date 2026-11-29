@@ -53,11 +53,11 @@ const CORPUS_LIST_CAP: usize = 8;
 ///
 /// `None` when `-u` (the walk did not apply these lists). Does not
 /// search excluded trees; it only names the active config.
-pub fn search_corpus_note(no_ignore: bool) -> Option<String> {
+pub fn search_corpus_note(workspace_root: &Path, no_ignore: bool) -> Option<String> {
     if no_ignore {
         return None;
     }
-    let cfg = active_workspace_excludes();
+    let cfg = workspace_excludes_for(workspace_root);
     let mut parts = vec![
         format!(
             "search_exclude: {}",
@@ -102,7 +102,7 @@ pub fn ignored_discovery_reason(workspace_root: &Path, rel: &str) -> Option<&'st
     if path_has_product_internal_dir(rel) && !knowledge {
         return Some("LiteCode runtime directory.");
     }
-    let cfg = active_workspace_excludes();
+    let cfg = workspace_excludes_for(workspace_root);
     if ExcludeMatcher::from_globs(&cfg.files_exclude).matches(rel) {
         return Some("excluded by files.exclude.");
     }
@@ -131,14 +131,14 @@ pub use walk::{
 };
 pub use workspace_excludes::{
     WORKSPACE_EXCLUDES_REL, WorkspaceExcludesFile, WorkspaceExcludesLists, WorkspaceExcludesView,
-    activate_workspace_excludes, active_workspace_excludes, ensure_workspace_excludes,
+    activate_workspace_excludes_for, ensure_workspace_excludes, evict_workspace_excludes,
     is_workspace_excludes_rel, path_triggers_code_index_sync, persist_workspace_excludes,
-    read_workspace_excludes, reload_workspace_excludes_from_disk, workspace_excludes_path,
-    write_workspace_excludes,
+    read_workspace_excludes, reload_workspace_excludes_from_disk, workspace_excludes_for,
+    workspace_excludes_path, write_workspace_excludes,
 };
 
 #[cfg(test)]
-pub(crate) use workspace_excludes::with_excludes_cache_for_test;
+pub(crate) use workspace_excludes::with_workspace_excludes_for_test;
 
 #[cfg(test)]
 mod corpus_note_tests {}

@@ -94,7 +94,11 @@ impl WorkspaceEngines {
     }
 
     fn retrieval_detail(&self, workspace_root: &Path, retrieval_status: &EngineStatus) -> Value {
-        let model = crate::engines::code_search::probe_embedding_model().ok();
+        // Global model install state is owned by `/api/daemon/engines`; the
+        // workspace view keeps only the boolean it needs for usability.
+        let model_ready = crate::engines::code_search::probe_embedding_model()
+            .ok()
+            .is_some_and(|model| model.ready);
         let meta = crate::engines::code_search::read_meta(workspace_root)
             .ok()
             .flatten();
@@ -116,14 +120,10 @@ impl WorkspaceEngines {
             .or_else(|| index_view.job_error.clone());
         let retrieval_usable = retrieval_usable_label(
             retrieval_status.desired,
-            model.as_ref().is_some_and(|m| m.ready),
+            model_ready,
             retrieval_status.state,
         );
 
-        let model_json = model.map_or_else(
-            || serde_json::json!({ "ready": false }),
-            |model| serde_json::to_value(model).expect("model status serializes"),
-        );
         let retrieval_progress = retrieval_progress_at(workspace_root, retrieval_status);
         let index_json = serde_json::json!({
             "exists": index_exists,
@@ -147,7 +147,7 @@ impl WorkspaceEngines {
         });
         let policy_json = serde_json::json!({
             "product_internal_dirs": crate::workspace::filter::PRODUCT_INTERNAL_DIRS,
-            "exclude_globs": crate::workspace::filter::exclude_globs(
+            "exclude_globs": crate::workspace::filter::exclude_globs(workspace_root,
                 crate::workspace::filter::FilterPreset::CodeIndex
             ),
             "max_file_bytes": crate::workspace::filter::MAX_INDEX_FILE_BYTES,
@@ -158,7 +158,7 @@ impl WorkspaceEngines {
             "state": retrieval_status.state,
             "error": retrieval_error,
             "usable": retrieval_usable,
-            "model": model_json,
+            "model_ready": model_ready,
             "index": index_json,
             // WP-131 frozen interface (the legacy index.status / progress /
             // sync_pct / indexed_chunks / pending_updates fields are removed).

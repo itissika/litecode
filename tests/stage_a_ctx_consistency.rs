@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use litecode::authority::responses::{FunctionCallOutput, FunctionCallOutputItemParam};
 use litecode::config::TurnGuard;
-use litecode::config::workspace::set_runtime_paths;
 use litecode::context_pipeline::Context;
 use litecode::context_pipeline::{
     BudgetPolicy, CompactPolicy, ContextEnvelope, ContextMeter, ContextPipeline,
@@ -176,7 +175,6 @@ async fn setup_workspace_and_session(
     agent: &str,
 ) -> (String, String, Arc<SessionManager>) {
     let ws = light_workspace(dir);
-    set_runtime_paths(ws.paths.clone());
     let db_path = ws.paths.sessions_db.to_string_lossy().to_string();
     let sessions = test_sessions(&db_path);
     let sid = sessions
@@ -1061,7 +1059,6 @@ async fn build_runtime_with_observer(
     observer: Arc<dyn RuntimeObserver>,
 ) -> AgentRuntime {
     let ws = light_workspace(cwd);
-    set_runtime_paths(ws.paths.clone());
 
     let tool_names = vec!["read".to_string()];
     let mut global = {

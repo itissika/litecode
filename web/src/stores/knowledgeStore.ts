@@ -47,16 +47,8 @@ import type {
 } from "../lib/knowledge/types";
 import { replaceOneRecord, reuseIssueGroups } from "../lib/knowledge/flowProjection";
 import { groupIssues } from "../lib/knowledge/validate";
+import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
 import i18n from "../i18n";
-
-/*
- * The knowledge panel consumes the backend snapshot
- * (`GET /api/workspace/knowledge` + `knowledge/changed`,
- * `docs/knowledge-references.md` §9–10). Corpus membership, folders, and
- * every citation verdict come from there; this store never walks the tree,
- * stats a cited path, or asks `/symbol-refs`. Local writes (explicit user
- * saves) show at once and stay overlaid until a snapshot carries them.
- */
 
 const NO_REFS: ReadonlyMap<string, KnowledgeRefState> = new Map();
 
@@ -84,11 +76,6 @@ function indexFolders(folders: KnowledgeFolder[]) {
   return { folders, folderById };
 }
 
-/**
- * Indexed store slice for a list of nodes and folders. `issues` and
- * `refsByNode` are backend verdicts (empty when there is no snapshot, as in
- * tests and before the first load).
- */
 export function knowledgeSnapshot(
   nodes: KnowledgeNode[],
   folders: KnowledgeFolder[],
@@ -103,16 +90,10 @@ export function knowledgeSnapshot(
   };
 }
 
-/** `ref_key`s cited in a body, local extraction (same formula as the backend). */
 function localRefKeys(value: string): Set<string> {
   return new Set(extractRefs(value).map((ref) => ref.ref_key));
 }
 
-/**
- * Issues of a node the user just edited, before the backend has seen the edit:
- * a citation that is no longer in the body loses its issue at once; nothing
- * new is judged locally (new citations stay "checking" until the snapshot).
- */
 function pruneEditedIssues(
   issues: KnowledgeIssue[],
   node: KnowledgeNode,
@@ -128,7 +109,6 @@ function pruneEditedIssues(
   });
 }
 
-/** Reindex one local corpus edit. Unchanged issue lists keep their arrays. */
 export function projectListedNodes(
   previous: {
     nodes: KnowledgeNode[];
@@ -156,7 +136,6 @@ type KnowledgeNodePatch = Partial<
 >;
 
 type KnowledgeRenameResult = "ok" | "invalid" | "duplicate";
-
 type KnowledgeCreateResult = KnowledgeRenameResult | "error";
 
 function sameNode(a: KnowledgeNode, b: KnowledgeNode): boolean {
@@ -175,129 +154,135 @@ function sameNode(a: KnowledgeNode, b: KnowledgeNode): boolean {
   );
 }
 
-interface KnowledgeStore {
+export interface KnowledgeBucket {
   nodes: KnowledgeNode[];
   byId: Map<string, KnowledgeNode>;
   byKey: Map<string, KnowledgeNode>;
-  /** Valid-identity nodes indexed by canonical logical path (`knowledge/<rel>`). */
   byLogicalPath: Map<string, KnowledgeNode>;
   folders: KnowledgeFolder[];
   folderById: Map<string, KnowledgeFolder>;
   issues: KnowledgeIssue[];
   issuesByNode: Map<string, KnowledgeIssue[]>;
-  /** Backend verdict per node id, per `ref_key`. */
   refsByNode: KnowledgeRefIndex;
-  /** Snapshot `ready`. False: citations show "checking", never an error. */
   ready: boolean;
-  /** Snapshot `version` / `epoch` last applied (accept rule, §9.2). */
   version: number;
   epoch: string;
-  /** Markdown files with no declaration. Shown in the side list, not on the canvas. */
   unknown: KnowledgeUnknownFile[];
   expanded: Set<string>;
   expandedFolders: Set<string>;
   graphExpanded: Set<string>;
   focusedId: string | null;
-  /** Bumps when the canvas should pan to `focusedId` (side body / ref jump). */
   focusNonce: number;
-  /** Node ids the panel has shown, oldest first; back/forward walk it. */
   history: string[];
-  /** Position in `history`; -1 before the first node. */
   historyIndex: number;
-  /** Side-list flash target when a graph card is clicked. */
   flashId: string | null;
   flashNonce: number;
-  /** Bumps when folders or files move, so the canvas drops stale positions. */
   structureNonce: number;
-  /** Directory that currently holds the corpus. */
   root: string;
   visibility: KnowledgeVisibility;
   loading: boolean;
   error: string | null;
-  /** First read of the backend snapshot. Later calls share or reuse it. */
-  load: () => Promise<void>;
-  /**
-   * Dockview visibility for one knowledge surface (side list or canvas).
-   * The first surface to become visible pulls a fresh snapshot.
-   */
-  notePanelVisible: (panelId: string, visible: boolean) => Promise<void>;
-  /**
-   * Pull the backend snapshot again.
-   * Keeps expansion, focus, and canvas positions unless files or folders moved.
-   */
-  refreshFromDisk: () => Promise<void>;
-  /** `knowledge/changed` push: debounced refetch when the version is new. */
-  onKnowledgeChanged: (params: KnowledgeChanged) => void;
-  /** WS (re)connected: pushes may have been missed, so refetch unconditionally. */
+}
+
+const emptyIndexed = knowledgeSnapshot([], []);
+
+export function createEmptyKnowledgeBucket(): KnowledgeBucket {
+  return {
+    ...emptyIndexed,
+    ready: false,
+    version: 0,
+    epoch: "",
+    unknown: [],
+    expanded: new Set<string>(),
+    expandedFolders: new Set<string>(),
+    graphExpanded: new Set<string>(),
+    focusedId: null,
+    focusNonce: 0,
+    history: [],
+    historyIndex: -1,
+    flashId: null,
+    flashNonce: 0,
+    structureNonce: 0,
+    root: KNOWLEDGE_PRIVATE_ROOT,
+    visibility: "private",
+    loading: false,
+    error: null,
+  };
+}
+
+export const EMPTY_KNOWLEDGE_BUCKET: KnowledgeBucket = Object.freeze(
+  createEmptyKnowledgeBucket(),
+) as KnowledgeBucket;
+
+interface KnowledgeStore {
+  byWorkspace: Record<string, KnowledgeBucket>;
+  load: (wsId?: string) => Promise<void>;
+  notePanelVisible: (
+    panelId: string,
+    visible: boolean,
+    wsId?: string,
+  ) => Promise<void>;
+  refreshFromDisk: (wsId?: string) => Promise<void>;
+  onKnowledgeChanged: (params: KnowledgeChanged, wsId?: string) => void;
   onReconnect: () => void;
-  /**
-   * Write one node's declaration block and body.
-   * Resolves `false` when the write fails, so the caller can keep the unsaved mark.
-   */
-  saveNode: (id: string, patch: KnowledgeNodePatch) => Promise<boolean>;
-  /**
-   * Write `x,y,w,h` for one node. Does not touch issues or bump
-   * `structureNonce`. Other node objects keep their references.
-   */
+  saveNode: (
+    id: string,
+    patch: KnowledgeNodePatch,
+    wsId?: string,
+  ) => Promise<boolean>;
   saveGeometry: (
     id: string,
     patch: Partial<Pick<KnowledgeNode, "x" | "y" | "w" | "h">>,
+    wsId?: string,
   ) => Promise<boolean>;
-  /**
-   * Rename a declaration. Rewrites mention `id`s, and `label`s that equal the
-   * old declaration, in the other files. Rejects a key that is illegal or
-   * already declared.
-   */
-  renameNode: (id: string, nextKey: string) => Promise<KnowledgeRenameResult>;
-  /** Create a directory under the knowledge root. `parentId` null is the root. */
+  renameNode: (
+    id: string,
+    nextKey: string,
+    wsId?: string,
+  ) => Promise<KnowledgeRenameResult>;
   createFolder: (
     parentId: string | null,
     name: string,
+    wsId?: string,
   ) => Promise<KnowledgeCreateResult>;
-  /** Create `key.md` and its `node` declaration in that folder. */
   createNode: (
     folderId: string | null,
     key: string,
+    wsId?: string,
   ) => Promise<KnowledgeCreateResult>;
-  /** Delete one markdown file. Other files keep their mention shortcodes. */
-  deleteNode: (id: string) => Promise<void>;
-  /** Delete a directory and the nodes inside it. */
-  deleteFolder: (id: string) => Promise<void>;
-  /** Move a node md into another folder. `folderId` null is the corpus root. */
+  deleteNode: (id: string, wsId?: string) => Promise<void>;
+  deleteFolder: (id: string, wsId?: string) => Promise<void>;
   moveNode: (
     id: string,
     folderId: string | null,
+    wsId?: string,
   ) => Promise<KnowledgeCreateResult>;
-  /** Move a folder under another folder. `parentId` null is the corpus root. */
   moveFolder: (
     id: string,
     parentId: string | null,
+    wsId?: string,
   ) => Promise<KnowledgeCreateResult>;
-  /** Physically move the corpus between `.litecode/knowledge` and `knowledge/`. */
-  setVisibility: (next: KnowledgeVisibility) => Promise<void>;
-  /** Pan the graph to this node; does not expand the side row. */
-  focusCanvas: (id: string) => void;
-  /** Step back to the previous node in the panel history. */
-  goBack: () => void;
-  /** Step forward again after `goBack`. */
-  goForward: () => void;
-  /**
-   * Locate a node in the side list: expand its ancestor folders and flash the
-   * row. Document mode calls this as the reader moves between nodes.
-   */
-  revealInList: (id: string) => void;
-  /** Graph card click: highlight graph + flash side without expanding or panning. */
-  selectFromGraph: (id: string) => void;
-  /** Click graph background — drop canvas/side focus highlight. */
-  clearCanvasFocus: () => void;
-  toggle: (id: string) => void;
-  toggleFolder: (id: string) => void;
-  toggleGraph: (id: string) => void;
-  expandAll: () => void;
-  collapseAll: () => void;
+  setVisibility: (next: KnowledgeVisibility, wsId?: string) => Promise<void>;
+  focusCanvas: (id: string, wsId?: string) => void;
+  goBack: (wsId?: string) => void;
+  goForward: (wsId?: string) => void;
+  revealInList: (id: string, wsId?: string) => void;
+  selectFromGraph: (id: string, wsId?: string) => void;
+  clearCanvasFocus: (wsId?: string) => void;
+  toggle: (id: string, wsId?: string) => void;
+  toggleFolder: (id: string, wsId?: string) => void;
+  toggleGraph: (id: string, wsId?: string) => void;
+  expandAll: (wsId?: string) => void;
+  collapseAll: (wsId?: string) => void;
+  clearWorkspace: (wsId: string) => void;
 }
 
-const empty = knowledgeSnapshot([], []);
+export function getKnowledgeBucket(
+  state: Pick<KnowledgeStore, "byWorkspace">,
+  wsId?: string | null,
+): KnowledgeBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_KNOWLEDGE_BUCKET);
+}
 
 function diskError(err: unknown): string {
   let msg = err instanceof Error ? err.message : String(err);
@@ -305,7 +290,7 @@ function diskError(err: unknown): string {
     const parsed = JSON.parse(msg) as { error?: string };
     if (parsed.error) msg = parsed.error;
   } catch {
-    /* keep the raw message */
+    /* keep raw */
   }
   return msg;
 }
@@ -351,53 +336,128 @@ function structureChanged(
   return false;
 }
 
-async function refreshExplorer(rel: string): Promise<void> {
-  const [{ useTreeStore }, { parentPath }] = await Promise.all([
+async function refreshExplorer(
+  root: string,
+  rel: string,
+  wsId?: string,
+): Promise<void> {
+  const [{ getTreeBucket, useTreeStore }, { parentPath }] = await Promise.all([
     import("./treeStore"),
     import("../utils/path"),
   ]);
-  const disk = knowledgeDiskPath(useKnowledgeStore.getState().root, rel);
+  const disk = knowledgeDiskPath(root, rel);
   const tree = useTreeStore.getState();
   const keys = new Set<string>(["", parentPath(disk), disk]);
-  for (const key of keys) tree.invalidate(key);
+  for (const key of keys) tree.invalidate(key, wsId);
   const reloads = [...keys].filter(
-    (key) => key === "" || useTreeStore.getState().expanded.has(key),
+    (key) =>
+      key === "" || getTreeBucket(useTreeStore.getState(), wsId).expanded.has(key),
   );
   await Promise.all(
-    reloads.map((key) => useTreeStore.getState().loadChildren(key)),
+    reloads.map((key) => useTreeStore.getState().loadChildren(key, wsId)),
   );
 }
 
-async function closeEditor(rel: string): Promise<void> {
+async function closeEditor(
+  root: string,
+  rel: string,
+  wsId?: string,
+): Promise<void> {
   const { useEditorStore } = await import("./editorStore");
   useEditorStore
     .getState()
-    .closeDeleted(knowledgeDiskPath(useKnowledgeStore.getState().root, rel));
+    .closeDeleted(knowledgeDiskPath(root, rel), wsId);
 }
 
-// ------------------------------------------------------------ local overlay
-
-/**
- * Nodes this client wrote that the backend has not reported back yet, by
- * node path. A snapshot that still has the old content (it was taken before
- * the watcher saw the write) cannot undo a save on screen.
- */
 interface PendingWrite {
   node: KnowledgeNode;
   at: number;
 }
 
-/** After this long, the snapshot wins even if it never matched (external edit). */
 const PENDING_WRITE_MS = 5000;
+const KNOWLEDGE_PUSH_DEBOUNCE_MS = 60;
+const HISTORY_LIMIT = 100;
 
-const pendingWrites = new Map<string, PendingWrite>();
-
-function notePendingWrite(node: KnowledgeNode): void {
-  pendingWrites.set(node.path, { node, at: Date.now() });
+interface KnowledgeRuntime {
+  generation: number;
+  hydrated: boolean;
+  loadInflight: Promise<void> | null;
+  refreshInflight: Promise<void> | null;
+  refreshAgain: boolean;
+  changeTimer: ReturnType<typeof setTimeout> | null;
+  changeWaiters: Array<() => void>;
+  pendingWrites: Map<string, PendingWrite>;
+  visiblePanels: Set<string>;
 }
 
-function dropPendingWrite(path: string, node: KnowledgeNode): void {
-  if (pendingWrites.get(path)?.node === node) pendingWrites.delete(path);
+const runtimes = new Map<string, KnowledgeRuntime>();
+
+function runtimeOf(key: string): KnowledgeRuntime {
+  let rt = runtimes.get(key);
+  if (!rt) {
+    rt = {
+      generation: 0,
+      hydrated: false,
+      loadInflight: null,
+      refreshInflight: null,
+      refreshAgain: false,
+      changeTimer: null,
+      changeWaiters: [],
+      pendingWrites: new Map(),
+      visiblePanels: new Set(),
+    };
+    runtimes.set(key, rt);
+  }
+  return rt;
+}
+
+function disposeRuntime(rt: KnowledgeRuntime): void {
+  rt.generation += 1;
+  rt.hydrated = false;
+  rt.loadInflight = null;
+  rt.refreshInflight = null;
+  rt.refreshAgain = false;
+  if (rt.changeTimer) {
+    clearTimeout(rt.changeTimer);
+    rt.changeTimer = null;
+  }
+  rt.pendingWrites.clear();
+  rt.visiblePanels.clear();
+  const waiters = rt.changeWaiters;
+  rt.changeWaiters = [];
+  for (const wake of waiters) wake();
+}
+
+function wakeChangeWaiters(rt: KnowledgeRuntime): void {
+  const waiters = rt.changeWaiters;
+  rt.changeWaiters = [];
+  for (const wake of waiters) wake();
+}
+
+function nextChangeOr(rt: KnowledgeRuntime, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      rt.changeWaiters = rt.changeWaiters.filter((wake) => wake !== done);
+      resolve();
+    }, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    rt.changeWaiters.push(done);
+  });
+}
+
+function notePendingWrite(rt: KnowledgeRuntime, node: KnowledgeNode): void {
+  rt.pendingWrites.set(node.path, { node, at: Date.now() });
+}
+
+function dropPendingWrite(
+  rt: KnowledgeRuntime,
+  path: string,
+  node: KnowledgeNode,
+): void {
+  if (rt.pendingWrites.get(path)?.node === node) rt.pendingWrites.delete(path);
 }
 
 function round(value: number | null): number | null {
@@ -418,20 +478,21 @@ function writtenMatches(wire: WireKnowledgeNode, node: KnowledgeNode): boolean {
   );
 }
 
-/** Lay pending local writes over a snapshot, and retire the ones it now carries. */
-function overlayPendingWrites(wire: WireKnowledgeSnapshot): WireKnowledgeSnapshot {
-  if (pendingWrites.size === 0) return wire;
+function overlayPendingWrites(
+  rt: KnowledgeRuntime,
+  wire: WireKnowledgeSnapshot,
+): WireKnowledgeSnapshot {
+  if (rt.pendingWrites.size === 0) return wire;
   const now = Date.now();
   let changed = false;
   const nodes = (wire.nodes ?? []).map((node) => {
-    const pending = pendingWrites.get(node.path);
+    const pending = rt.pendingWrites.get(node.path);
     if (!pending) return node;
     if (writtenMatches(node, pending.node) || now - pending.at > PENDING_WRITE_MS) {
-      pendingWrites.delete(node.path);
+      rt.pendingWrites.delete(node.path);
       return node;
     }
     changed = true;
-    // Verdicts on citations the pending body no longer has are stale.
     const keys = localRefKeys(pending.node.value);
     const statusChanged = node.status !== pending.node.status;
     return {
@@ -453,47 +514,11 @@ function overlayPendingWrites(wire: WireKnowledgeSnapshot): WireKnowledgeSnapsho
       h: pending.node.h,
     };
   });
-  for (const [path, pending] of pendingWrites) {
-    if (now - pending.at > PENDING_WRITE_MS) pendingWrites.delete(path);
+  for (const [path, pending] of rt.pendingWrites) {
+    if (now - pending.at > PENDING_WRITE_MS) rt.pendingWrites.delete(path);
   }
   return changed ? { ...wire, nodes } : wire;
 }
-
-// ------------------------------------------------------------ snapshot sync
-
-let hydrated = false;
-let loadInflight: Promise<void> | null = null;
-let refreshInflight: Promise<void> | null = null;
-let refreshAgain = false;
-let changeTimer: ReturnType<typeof setTimeout> | null = null;
-let changeWaiters: Array<() => void> = [];
-
-/** Quiet period between a `knowledge/changed` push and the refetch. */
-const KNOWLEDGE_PUSH_DEBOUNCE_MS = 60;
-
-function wakeChangeWaiters(): void {
-  const waiters = changeWaiters;
-  changeWaiters = [];
-  for (const wake of waiters) wake();
-}
-
-/** Resolves on the next push, or after `ms` (polling fallback when the WS is down). */
-function nextChangeOr(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      changeWaiters = changeWaiters.filter((wake) => wake !== done);
-      resolve();
-    }, ms);
-    const done = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    changeWaiters.push(done);
-  });
-}
-
-type SetState = (partial: Partial<KnowledgeStore>) => void;
-type GetState = () => KnowledgeStore;
 
 function sameShape(a: KnowledgeNode, b: KnowledgeNode): boolean {
   return (
@@ -504,132 +529,20 @@ function sameShape(a: KnowledgeNode, b: KnowledgeNode): boolean {
   );
 }
 
-/** Reuse unchanged node objects so cards that did not change do not re-render. */
-function reuseNodes(previous: Map<string, KnowledgeNode>, next: KnowledgeNode[]): KnowledgeNode[] {
+function reuseNodes(
+  previous: Map<string, KnowledgeNode>,
+  next: KnowledgeNode[],
+): KnowledgeNode[] {
   return next.map((node) => {
     const prior = previous.get(node.id);
     return prior && sameShape(prior, node) ? prior : node;
   });
 }
 
-/**
- * Apply one snapshot. Returns false when the accept rule rejects it: an older
- * version of the same epoch (§9.2). Re-applying the current version is
- * allowed (it retires local overlays the snapshot now carries).
- */
-function applyView(set: SetState, get: GetState, view: KnowledgeView): boolean {
-  const state = get();
-  if (
-    hydrated &&
-    view.epoch === state.epoch &&
-    view.version < state.version
-  ) {
-    return false;
-  }
-  const first = !hydrated;
-  hydrated = true;
-  const nodes = reuseNodes(state.byId, view.nodes);
-  const nodeIds = new Set(nodes.map((node) => node.id));
-  const folderIds = new Set(view.folders.map((folder) => folder.id));
-  const moved = first || structureChanged(state.nodes, state.folders, view);
-  const indexed = indexNodes(nodes, view.issues);
-  set({
-    ...indexed,
-    ...indexFolders(view.folders),
-    issuesByNode: reuseIssueGroups(state.issuesByNode, indexed.issuesByNode),
-    refsByNode: reuseRefIndex(state.refsByNode, view.refsByNode),
-    ready: view.ready,
-    version: view.version,
-    epoch: view.epoch,
-    unknown: view.unknown,
-    root: view.root,
-    visibility: view.visibility,
-    expanded: aliveIds(state.expanded, nodeIds),
-    expandedFolders: first
-      ? new Set(view.folders.map((folder) => folder.id))
-      : aliveIds(state.expandedFolders, folderIds),
-    graphExpanded: aliveIds(state.graphExpanded, nodeIds),
-    focusedId:
-      state.focusedId != null && nodeIds.has(state.focusedId) ? state.focusedId : null,
-    flashId: state.flashId != null && nodeIds.has(state.flashId) ? state.flashId : null,
-    ...pruneHistory(state.history, state.historyIndex, nodeIds),
-    structureNonce: moved ? state.structureNonce + 1 : state.structureNonce,
-    loading: false,
-    error: null,
-  });
-  return true;
-}
-
-async function pullSnapshot(set: SetState, get: GetState): Promise<void> {
-  const wire = await fetchKnowledgeSnapshot();
-  applyView(set, get, knowledgeViewFromWire(overlayPendingWrites(wire)));
-}
-
-/** One refetch at a time; a request during a fetch runs once more after it. */
-function refresh(set: SetState, get: GetState): Promise<void> {
-  if (refreshInflight) {
-    refreshAgain = true;
-    return refreshInflight;
-  }
-  refreshInflight = (async () => {
-    try {
-      do {
-        refreshAgain = false;
-        try {
-          await pullSnapshot(set, get);
-        } catch (err) {
-          // Keep the last snapshot; never judge locally (F5).
-          set({ error: diskError(err) });
-        }
-      } while (refreshAgain);
-    } finally {
-      refreshInflight = null;
-    }
-  })();
-  return refreshInflight;
-}
-
-/**
- * After a structural write, refetch until the snapshot shows it (the backend
- * sees disk changes through its watcher). Gives up after `timeoutMs`; the next
- * push still brings the result.
- */
-async function settle(
-  set: SetState,
-  get: GetState,
-  done: (state: KnowledgeStore) => boolean,
-  timeoutMs = 3000,
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    await refresh(set, get);
-    if (done(get())) return true;
-    if (Date.now() >= deadline) return false;
-    await nextChangeOr(150);
-  }
-}
-
-function setLocalNodes(
-  set: SetState,
-  state: KnowledgeStore,
-  listed: KnowledgeNode[],
-  edited: { node: KnowledgeNode; statusPatched: boolean }[],
-  message: string | null,
-) {
-  set({ ...projectListedNodes(state, listed, edited), error: message });
-}
-
-/** Cap so a long reading session cannot grow the stack without bound. */
-const HISTORY_LIMIT = 100;
-
-/**
- * Record one node as the node on screen. Staying on the same node is not a
- * step, and jumping after going back drops the entries the reader stepped past.
- */
 function historyAt(
-  state: Pick<KnowledgeStore, "history" | "historyIndex">,
+  state: Pick<KnowledgeBucket, "history" | "historyIndex">,
   id: string,
-): Partial<KnowledgeStore> {
+): Partial<KnowledgeBucket> {
   if (state.history[state.historyIndex] === id) return {};
   const grown = [...state.history.slice(0, state.historyIndex + 1), id];
   const history =
@@ -637,7 +550,6 @@ function historyAt(
   return { history, historyIndex: history.length - 1 };
 }
 
-/** Drop nodes that no longer exist, keeping the reader where they were. */
 function pruneHistory(
   history: string[],
   index: number,
@@ -654,536 +566,757 @@ function pruneHistory(
   return { history: kept, historyIndex: next >= 0 ? next : kept.length - 1 };
 }
 
-export const useKnowledgeStore = create<KnowledgeStore>((set, get) => ({
-  ...empty,
-  ready: false,
-  version: 0,
-  epoch: "",
-  expanded: new Set<string>(),
-  graphExpanded: new Set<string>(),
-  root: KNOWLEDGE_PRIVATE_ROOT,
-  visibility: "private",
-  unknown: [],
-  structureNonce: 0,
-  focusedId: null,
-  focusNonce: 0,
-  history: [],
-  historyIndex: -1,
-  flashId: null,
-  flashNonce: 0,
-  loading: false,
-  error: null,
-  load: () => {
-    if (hydrated) return refreshInflight ?? Promise.resolve();
-    if (loadInflight) return loadInflight;
-    loadInflight = (async () => {
-      set({ loading: true, error: null });
-      try {
-        await pullSnapshot(set, get);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : i18n.t("knowledge.readFailed");
-        set({ loading: false, error: message });
-      } finally {
-        loadInflight = null;
-      }
-    })();
-    return loadInflight;
-  },
-  refreshFromDisk: () => {
-    if (!hydrated) return get().load();
-    return refresh(set, get);
-  },
-  onKnowledgeChanged: (params) => {
-    wakeChangeWaiters();
-    if (!hydrated) return;
-    const state = get();
-    if (!acceptsKnowledgeVersion({ version: state.version, epoch: state.epoch }, params)) {
-      return;
-    }
-    if (changeTimer) clearTimeout(changeTimer);
-    changeTimer = setTimeout(() => {
-      changeTimer = null;
-      void refresh(set, get);
-    }, KNOWLEDGE_PUSH_DEBOUNCE_MS);
-  },
-  onReconnect: () => {
-    if (!hydrated) return;
-    void refresh(set, get);
-  },
-  saveNode: async (id, patch) => {
-    const current = get().byId.get(id);
-    if (!current) return false;
-    const statusPatched = patch.status !== undefined;
-    const next = {
-      ...current,
-      ...patch,
-      ...(statusPatched ? { invalidStatus: null } : {}),
-    };
-    if (sameNode(current, next)) return true;
-    notePendingWrite(next);
-    const nodes = get().nodes.map((node) => (node.id === id ? next : node));
-    setLocalNodes(set, get(), nodes, [{ node: next, statusPatched }], null);
-    try {
-      await writeKnowledgeNode(next, get().root);
-    } catch (err) {
-      dropPendingWrite(next.path, next);
-      const message = err instanceof Error ? err.message : i18n.t("knowledge.writeFailed");
-      const state = get();
-      const restored = state.nodes.map((node) => (node.id === id ? current : node));
-      setLocalNodes(set, state, restored, [], message);
-      return false;
-    }
-    return true;
-  },
-  saveGeometry: async (id, patch) => {
-    const current = get().byId.get(id);
-    if (!current) return false;
-    const next = { ...current, ...patch };
-    if (sameNode(current, next)) return true;
-    notePendingWrite(next);
-    const state = get();
-    const replaced = replaceOneRecord(state.nodes, state.byId, next);
-    set({ nodes: replaced.records, byId: replaced.index, error: null });
-    try {
-      await writeKnowledgeNode(next, get().root);
-    } catch (err) {
-      dropPendingWrite(next.path, next);
-      const message = err instanceof Error ? err.message : i18n.t("knowledge.writeFailed");
-      const latest = get();
-      if (latest.byId.get(id) === next) {
-        const restored = replaceOneRecord(latest.nodes, latest.byId, current);
-        set({ nodes: restored.records, byId: restored.index, error: message });
-      } else {
-        set({ error: message });
-      }
-      return false;
-    }
-    return true;
-  },
-  renameNode: async (id, rawKey) => {
-    const state = get();
-    const current = state.byId.get(id);
-    if (!current) return "invalid";
-    const nextKey = normalizeKey(rawKey);
-    const from = normalizeKey(current.key);
-    const nextPath = knowledgeNodeRel(current.folderId ?? null, nextKey);
-    if (!isKnowledgeKey(nextKey) || !nextPath) return "invalid";
-    if (nextKey === from && nextPath === current.path) return "ok";
-    const others = state.nodes.filter((node) => node.id !== id);
-    const taken =
-      others.some((node) => normalizeKey(node.key) === nextKey) ||
-      (nextPath !== current.path && pathTaken(nextPath, others, state.folders));
-    if (taken) return "duplicate";
+export const useKnowledgeStore = create<KnowledgeStore>((set, get) => {
+  function readScope(key: string): KnowledgeBucket {
+    return get().byWorkspace[key] ?? EMPTY_KNOWLEDGE_BUCKET;
+  }
 
-    const fromLogical = logicalKnowledgePath(current.path);
-    const toLogical = logicalKnowledgePath(nextPath);
-    const fromPrivate = `${KNOWLEDGE_PRIVATE_ROOT}/${current.path}`;
-    const rewriteBody = (body: string) =>
-      replaceCitationPath(
-        replaceCitationPath(body, fromLogical, toLogical),
-        fromPrivate,
-        toLogical,
-      );
-
-    if (nextPath !== current.path) {
-      try {
-        await moveKnowledgeEntry(state.root, current.path, nextPath);
-      } catch (err) {
-        if (isConflict(err)) return "duplicate";
-        set({ error: diskError(err) });
-        return "invalid";
-      }
-    }
-
-    const nextId = current.id === from ? nextKey : current.id;
-    const nodes = state.nodes.map((node) => {
-      const renamed = node.id === id;
-      const relations = node.relations.map((ref) => (ref === from ? nextKey : ref));
-      const value = rewriteBody(node.value);
-      if (
-        !renamed &&
-        relations.join("\0") === node.relations.join("\0") &&
-        value === node.value
-      ) {
-        return node;
-      }
+  function writeScope(key: string, patch: Partial<KnowledgeBucket>): void {
+    set((state) => {
+      const prev = state.byWorkspace[key] ?? EMPTY_KNOWLEDGE_BUCKET;
       return {
-        ...node,
-        id: renamed ? nextId : node.id,
-        key: renamed ? nextKey : node.key,
-        path: renamed ? nextPath : node.path,
-        relations,
-        value,
+        byWorkspace: {
+          ...state.byWorkspace,
+          [key]: { ...prev, ...patch },
+        },
       };
     });
-    const changed = nodes.filter((node, index) => node !== state.nodes[index]);
-    for (const node of changed) notePendingWrite(node);
-    const remap = (value: string) => (value === id ? nextId : value);
-    // Issues keyed by the old id move with the node; the backend re-judges the rename.
-    const issues = state.issues.map((issue) =>
-      issue.nodeId === id ? { ...issue, nodeId: nextId } : issue,
-    );
-    const refsByNode: KnowledgeRefIndex = new Map(
-      [...state.refsByNode].map(([nodeId, refs]) => [remap(nodeId), refs]),
-    );
-    set({
-      ...indexNodes(nodes, issues),
-      refsByNode,
-      expanded: new Set([...state.expanded].map(remap)),
-      graphExpanded: new Set([...state.graphExpanded].map(remap)),
-      focusedId: state.focusedId == null ? null : remap(state.focusedId),
-      flashId: state.flashId == null ? null : remap(state.flashId),
-      history: state.history.map(remap),
+  }
+
+  function updateScope(
+    key: string,
+    fn: (bucket: KnowledgeBucket) => Partial<KnowledgeBucket> | null,
+  ): void {
+    set((state) => {
+      const prev = state.byWorkspace[key] ?? EMPTY_KNOWLEDGE_BUCKET;
+      const patch = fn(prev);
+      if (!patch) return state;
+      return {
+        byWorkspace: {
+          ...state.byWorkspace,
+          [key]: { ...prev, ...patch },
+        },
+      };
+    });
+  }
+
+  function applyView(key: string, view: KnowledgeView): boolean {
+    const rt = runtimeOf(key);
+    const state = readScope(key);
+    if (
+      rt.hydrated &&
+      view.epoch === state.epoch &&
+      view.version < state.version
+    ) {
+      return false;
+    }
+    const first = !rt.hydrated;
+    rt.hydrated = true;
+    const nodes = reuseNodes(state.byId, view.nodes);
+    const nodeIds = new Set(nodes.map((node) => node.id));
+    const folderIds = new Set(view.folders.map((folder) => folder.id));
+    const moved = first || structureChanged(state.nodes, state.folders, view);
+    const indexed = indexNodes(nodes, view.issues);
+    writeScope(key, {
+      ...indexed,
+      ...indexFolders(view.folders),
+      issuesByNode: reuseIssueGroups(state.issuesByNode, indexed.issuesByNode),
+      refsByNode: reuseRefIndex(state.refsByNode, view.refsByNode),
+      ready: view.ready,
+      version: view.version,
+      epoch: view.epoch,
+      unknown: view.unknown,
+      root: view.root,
+      visibility: view.visibility,
+      expanded: aliveIds(state.expanded, nodeIds),
+      expandedFolders: first
+        ? new Set(view.folders.map((folder) => folder.id))
+        : aliveIds(state.expandedFolders, folderIds),
+      graphExpanded: aliveIds(state.graphExpanded, nodeIds),
+      focusedId:
+        state.focusedId != null && nodeIds.has(state.focusedId)
+          ? state.focusedId
+          : null,
+      flashId:
+        state.flashId != null && nodeIds.has(state.flashId)
+          ? state.flashId
+          : null,
+      ...pruneHistory(state.history, state.historyIndex, nodeIds),
+      structureNonce: moved ? state.structureNonce + 1 : state.structureNonce,
+      loading: false,
       error: null,
     });
-    try {
-      await Promise.all(
-        changed.map((node) => writeKnowledgeNode(node, get().root)),
-      );
+    return true;
+  }
+
+  async function pullSnapshot(key: string): Promise<void> {
+    const rt = runtimeOf(key);
+    const generation = rt.generation;
+    const wire = await fetchKnowledgeSnapshot(wireWorkspaceId(key));
+    if (generation !== rt.generation) return;
+    applyView(key, knowledgeViewFromWire(overlayPendingWrites(rt, wire)));
+  }
+
+  function refresh(key: string): Promise<void> {
+    const rt = runtimeOf(key);
+    if (rt.refreshInflight) {
+      rt.refreshAgain = true;
+      return rt.refreshInflight;
+    }
+    rt.refreshInflight = (async () => {
+      try {
+        do {
+          rt.refreshAgain = false;
+          try {
+            await pullSnapshot(key);
+          } catch (err) {
+            writeScope(key, { error: diskError(err) });
+          }
+        } while (rt.refreshAgain);
+      } finally {
+        rt.refreshInflight = null;
+      }
+    })();
+    return rt.refreshInflight;
+  }
+
+  async function settle(
+    key: string,
+    done: (bucket: KnowledgeBucket) => boolean,
+    timeoutMs = 3000,
+  ): Promise<boolean> {
+    const rt = runtimeOf(key);
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      await refresh(key);
+      if (done(readScope(key))) return true;
+      if (Date.now() >= deadline) return false;
+      await nextChangeOr(rt, 150);
+    }
+  }
+
+  function setLocalNodes(
+    key: string,
+    listed: KnowledgeNode[],
+    edited: { node: KnowledgeNode; statusPatched: boolean }[],
+    message: string | null,
+  ) {
+    const state = readScope(key);
+    writeScope(key, { ...projectListedNodes(state, listed, edited), error: message });
+  }
+
+  return {
+    byWorkspace: {},
+
+    load: (wsId) => {
+      const key = bucketId(wsId);
+      const rt = runtimeOf(key);
+      if (rt.hydrated) return rt.refreshInflight ?? Promise.resolve();
+      if (rt.loadInflight) return rt.loadInflight;
+      rt.loadInflight = (async () => {
+        writeScope(key, { loading: true, error: null });
+        try {
+          await pullSnapshot(key);
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : i18n.t("knowledge.readFailed");
+          writeScope(key, { loading: false, error: message });
+        } finally {
+          rt.loadInflight = null;
+        }
+      })();
+      return rt.loadInflight;
+    },
+
+    refreshFromDisk: (wsId) => {
+      const key = bucketId(wsId);
+      const rt = runtimeOf(key);
+      if (!rt.hydrated) return get().load(wsId);
+      return refresh(key);
+    },
+
+    onKnowledgeChanged: (params, wsId) => {
+      const key = bucketId(wsId);
+      const rt = runtimeOf(key);
+      wakeChangeWaiters(rt);
+      if (!rt.hydrated) return;
+      const state = readScope(key);
+      if (
+        !acceptsKnowledgeVersion(
+          { version: state.version, epoch: state.epoch },
+          params,
+        )
+      ) {
+        return;
+      }
+      if (rt.changeTimer) clearTimeout(rt.changeTimer);
+      rt.changeTimer = setTimeout(() => {
+        rt.changeTimer = null;
+        void refresh(key);
+      }, KNOWLEDGE_PUSH_DEBOUNCE_MS);
+    },
+
+    onReconnect: () => {
+      for (const [key, rt] of runtimes.entries()) {
+        if (rt.hydrated) void refresh(key);
+      }
+    },
+
+    saveNode: async (id, patch, wsId) => {
+      const key = bucketId(wsId);
+      const rt = runtimeOf(key);
+      const current = readScope(key).byId.get(id);
+      if (!current) return false;
+      const statusPatched = patch.status !== undefined;
+      const next = {
+        ...current,
+        ...patch,
+        ...(statusPatched ? { invalidStatus: null } : {}),
+      };
+      if (sameNode(current, next)) return true;
+      notePendingWrite(rt, next);
+      const nodes = readScope(key).nodes.map((node) => (node.id === id ? next : node));
+      setLocalNodes(key, nodes, [{ node: next, statusPatched }], null);
+      try {
+        await writeKnowledgeNode(next, readScope(key).root);
+      } catch (err) {
+        dropPendingWrite(rt, next.path, next);
+        const message =
+          err instanceof Error ? err.message : i18n.t("knowledge.writeFailed");
+        const state = readScope(key);
+        const restored = state.nodes.map((node) => (node.id === id ? current : node));
+        setLocalNodes(key, restored, [], message);
+        return false;
+      }
+      return true;
+    },
+
+    saveGeometry: async (id, patch, wsId) => {
+      const key = bucketId(wsId);
+      const rt = runtimeOf(key);
+      const current = readScope(key).byId.get(id);
+      if (!current) return false;
+      const next = { ...current, ...patch };
+      if (sameNode(current, next)) return true;
+      notePendingWrite(rt, next);
+      const state = readScope(key);
+      const replaced = replaceOneRecord(state.nodes, state.byId, next);
+      writeScope(key, { nodes: replaced.records, byId: replaced.index, error: null });
+      try {
+        await writeKnowledgeNode(next, readScope(key).root);
+      } catch (err) {
+        dropPendingWrite(rt, next.path, next);
+        const message =
+          err instanceof Error ? err.message : i18n.t("knowledge.writeFailed");
+        const latest = readScope(key);
+        if (latest.byId.get(id) === next) {
+          const restored = replaceOneRecord(latest.nodes, latest.byId, current);
+          writeScope(key, {
+            nodes: restored.records,
+            byId: restored.index,
+            error: message,
+          });
+        } else {
+          writeScope(key, { error: message });
+        }
+        return false;
+      }
+      return true;
+    },
+
+    renameNode: async (id, rawKey, wsId) => {
+      const key = bucketId(wsId);
+      const rt = runtimeOf(key);
+      const state = readScope(key);
+      const current = state.byId.get(id);
+      if (!current) return "invalid";
+      const nextKey = normalizeKey(rawKey);
+      const from = normalizeKey(current.key);
+      const nextPath = knowledgeNodeRel(current.folderId ?? null, nextKey);
+      if (!isKnowledgeKey(nextKey) || !nextPath) return "invalid";
+      if (nextKey === from && nextPath === current.path) return "ok";
+      const others = state.nodes.filter((node) => node.id !== id);
+      const taken =
+        others.some((node) => normalizeKey(node.key) === nextKey) ||
+        (nextPath !== current.path && pathTaken(nextPath, others, state.folders));
+      if (taken) return "duplicate";
+
+      const fromLogical = logicalKnowledgePath(current.path);
+      const toLogical = logicalKnowledgePath(nextPath);
+      const fromPrivate = `${KNOWLEDGE_PRIVATE_ROOT}/${current.path}`;
+      const rewriteBody = (body: string) =>
+        replaceCitationPath(
+          replaceCitationPath(body, fromLogical, toLogical),
+          fromPrivate,
+          toLogical,
+        );
+
       if (nextPath !== current.path) {
+        try {
+          await moveKnowledgeEntry(state.root, current.path, nextPath);
+        } catch (err) {
+          if (isConflict(err)) return "duplicate";
+          writeScope(key, { error: diskError(err) });
+          return "invalid";
+        }
+      }
+
+      const nextId = current.id === from ? nextKey : current.id;
+      const nodes = state.nodes.map((node) => {
+        const renamed = node.id === id;
+        const relations = node.relations.map((ref) => (ref === from ? nextKey : ref));
+        const value = rewriteBody(node.value);
+        if (
+          !renamed &&
+          relations.join("\0") === node.relations.join("\0") &&
+          value === node.value
+        ) {
+          return node;
+        }
+        return {
+          ...node,
+          id: renamed ? nextId : node.id,
+          key: renamed ? nextKey : node.key,
+          path: renamed ? nextPath : node.path,
+          relations,
+          value,
+        };
+      });
+      const changed = nodes.filter((node, index) => node !== state.nodes[index]);
+      for (const node of changed) notePendingWrite(rt, node);
+      const remap = (value: string) => (value === id ? nextId : value);
+      const issues = state.issues.map((issue) =>
+        issue.nodeId === id ? { ...issue, nodeId: nextId } : issue,
+      );
+      const refsByNode: KnowledgeRefIndex = new Map(
+        [...state.refsByNode].map(([nodeId, refs]) => [remap(nodeId), refs]),
+      );
+      writeScope(key, {
+        ...indexNodes(nodes, issues),
+        refsByNode,
+        expanded: new Set([...state.expanded].map(remap)),
+        graphExpanded: new Set([...state.graphExpanded].map(remap)),
+        focusedId: state.focusedId == null ? null : remap(state.focusedId),
+        flashId: state.flashId == null ? null : remap(state.flashId),
+        history: state.history.map(remap),
+        error: null,
+      });
+      try {
+        await Promise.all(
+          changed.map((node) => writeKnowledgeNode(node, readScope(key).root)),
+        );
+        if (nextPath !== current.path) {
+          const { useEditorStore } = await import("./editorStore");
+          useEditorStore
+            .getState()
+            .remapTabs(
+              knowledgeDiskPath(state.root, current.path),
+              knowledgeDiskPath(state.root, nextPath),
+              wireWorkspaceId(key),
+            );
+          await refreshExplorer(state.root, nextPath, wireWorkspaceId(key)).catch(
+            () => undefined,
+          );
+        }
+      } catch (err) {
+        for (const node of changed) dropPendingWrite(rt, node.path, node);
+        const message =
+          err instanceof Error ? err.message : i18n.t("knowledge.writeFailed");
+        writeScope(key, { error: message });
+      }
+      return "ok";
+    },
+
+    createFolder: async (parentId, name, wsId) => {
+      const key = bucketId(wsId);
+      const state = readScope(key);
+      if (parentId != null && !state.folderById.has(parentId)) return "invalid";
+      const rel = knowledgeFolderRel(parentId, name);
+      if (!rel) return "invalid";
+      if (pathTaken(rel, state.nodes, state.folders)) return "duplicate";
+      try {
+        await createKnowledgeFolder(state.root, rel);
+        await refreshExplorer(state.root, rel, wireWorkspaceId(key)).catch(
+          () => undefined,
+        );
+        await settle(key, (s) => s.folderById.has(rel));
+        const expandedFolders = new Set(readScope(key).expandedFolders);
+        if (parentId) expandedFolders.add(parentId);
+        expandedFolders.add(rel);
+        writeScope(key, { expandedFolders });
+        return "ok";
+      } catch (err) {
+        if (isConflict(err)) return "duplicate";
+        writeScope(key, { error: diskError(err) });
+        return "error";
+      }
+    },
+
+    createNode: async (folderId, rawKey, wsId) => {
+      const key = bucketId(wsId);
+      const state = readScope(key);
+      if (folderId != null && !state.folderById.has(folderId)) return "invalid";
+      const normKey = normalizeKey(rawKey);
+      const rel = knowledgeNodeRel(folderId, normKey);
+      if (!rel) return "invalid";
+      if (state.byKey.has(normKey) || pathTaken(rel, state.nodes, state.folders)) {
+        return "duplicate";
+      }
+      try {
+        await createKnowledgeNode(state.root, rel, normKey);
+        await refreshExplorer(state.root, rel, wireWorkspaceId(key)).catch(
+          () => undefined,
+        );
+        await settle(key, (s) => s.nodes.some((node) => node.path === rel));
+        const latest = readScope(key);
+        const created = latest.nodes.find((node) => node.path === rel);
+        const expandedFolders = new Set(latest.expandedFolders);
+        if (folderId) expandedFolders.add(folderId);
+        const focusedId = created ? created.id : null;
+        writeScope(key, {
+          expandedFolders,
+          focusedId,
+          focusNonce: focusedId ? latest.focusNonce + 1 : latest.focusNonce,
+          ...(created ? historyAt(latest, created.id) : {}),
+          flashId: focusedId,
+          flashNonce: latest.flashNonce + 1,
+        });
+        return "ok";
+      } catch (err) {
+        if (isConflict(err)) return "duplicate";
+        writeScope(key, { error: diskError(err) });
+        return "error";
+      }
+    },
+
+    deleteNode: async (id, wsId) => {
+      const key = bucketId(wsId);
+      const state = readScope(key);
+      const current = state.byId.get(id);
+      if (!current) return;
+      try {
+        await deleteKnowledgeEntry(state.root, current.path, false);
+        await closeEditor(state.root, current.path, wireWorkspaceId(key));
+        await refreshExplorer(state.root, current.path, wireWorkspaceId(key)).catch(
+          () => undefined,
+        );
+        await settle(
+          key,
+          (s) => !s.nodes.some((node) => node.path === current.path),
+        );
+      } catch (err) {
+        writeScope(key, { error: diskError(err) });
+      }
+    },
+
+    deleteFolder: async (id, wsId) => {
+      const key = bucketId(wsId);
+      const state = readScope(key);
+      if (!state.folderById.has(id)) return;
+      try {
+        await deleteKnowledgeEntry(state.root, id, true);
+        await closeEditor(state.root, id, wireWorkspaceId(key));
+        await refreshExplorer(state.root, id, wireWorkspaceId(key)).catch(
+          () => undefined,
+        );
+        await settle(key, (s) => !s.folderById.has(id));
+      } catch (err) {
+        writeScope(key, { error: diskError(err) });
+      }
+    },
+
+    moveNode: async (id, folderId, wsId) => {
+      const key = bucketId(wsId);
+      const state = readScope(key);
+      const current = state.byId.get(id);
+      if (!current) return "invalid";
+      if ((current.folderId ?? null) === folderId) return "ok";
+      if (folderId != null && !state.folderById.has(folderId)) return "invalid";
+      const dest = knowledgeMoveDestination(current.path, folderId);
+      if (dest === current.path) return "ok";
+      if (pathTaken(dest, state.nodes, state.folders)) return "duplicate";
+      const fromLogical = logicalKnowledgePath(current.path);
+      const toLogical = logicalKnowledgePath(dest);
+      const fromPrivate = `${KNOWLEDGE_PRIVATE_ROOT}/${current.path}`;
+      const rewriteBody = (body: string) =>
+        replaceCitationPath(
+          replaceCitationPath(body, fromLogical, toLogical),
+          fromPrivate,
+          toLogical,
+        );
+      try {
+        await moveKnowledgeEntry(state.root, current.path, dest);
+        const movedNode: KnowledgeNode = {
+          ...current,
+          path: dest,
+          folderId,
+          x: null,
+          y: null,
+          value: rewriteBody(current.value),
+        };
+        const citingRewrites = state.nodes
+          .filter((node) => node.id !== id)
+          .map((node) => {
+            const nextValue = rewriteBody(node.value);
+            return nextValue !== node.value ? { ...node, value: nextValue } : null;
+          })
+          .filter((node): node is KnowledgeNode => node !== null);
+        await Promise.all([
+          writeKnowledgeNode(movedNode, state.root),
+          ...citingRewrites.map((node) => writeKnowledgeNode(node, state.root)),
+        ]);
         const { useEditorStore } = await import("./editorStore");
         useEditorStore
           .getState()
           .remapTabs(
             knowledgeDiskPath(state.root, current.path),
-            knowledgeDiskPath(state.root, nextPath),
+            knowledgeDiskPath(state.root, dest),
+            wireWorkspaceId(key),
           );
-        await refreshExplorer(nextPath).catch(() => undefined);
-      }
-    } catch (err) {
-      for (const node of changed) dropPendingWrite(node.path, node);
-      const message = err instanceof Error ? err.message : i18n.t("knowledge.writeFailed");
-      set({ error: message });
-    }
-    return "ok";
-  },
-  createFolder: async (parentId, name) => {
-    const state = get();
-    if (parentId != null && !state.folderById.has(parentId)) return "invalid";
-    const rel = knowledgeFolderRel(parentId, name);
-    if (!rel) return "invalid";
-    if (pathTaken(rel, state.nodes, state.folders)) return "duplicate";
-    try {
-      await createKnowledgeFolder(state.root, rel);
-      await refreshExplorer(rel).catch(() => undefined);
-      await settle(set, get, (s) => s.folderById.has(rel));
-      const expandedFolders = new Set(get().expandedFolders);
-      if (parentId) expandedFolders.add(parentId);
-      expandedFolders.add(rel);
-      set({ expandedFolders });
-      return "ok";
-    } catch (err) {
-      if (isConflict(err)) return "duplicate";
-      set({ error: diskError(err) });
-      return "error";
-    }
-  },
-  createNode: async (folderId, rawKey) => {
-    const state = get();
-    if (folderId != null && !state.folderById.has(folderId)) return "invalid";
-    const key = normalizeKey(rawKey);
-    const rel = knowledgeNodeRel(folderId, key);
-    if (!rel) return "invalid";
-    if (state.byKey.has(key) || pathTaken(rel, state.nodes, state.folders)) {
-      return "duplicate";
-    }
-    try {
-      await createKnowledgeNode(state.root, rel, key);
-      await refreshExplorer(rel).catch(() => undefined);
-      await settle(set, get, (s) => s.nodes.some((node) => node.path === rel));
-      const latest = get();
-      const created = latest.nodes.find((node) => node.path === rel);
-      const expandedFolders = new Set(latest.expandedFolders);
-      if (folderId) expandedFolders.add(folderId);
-      const focusedId = created ? created.id : null;
-      set({
-        expandedFolders,
-        focusedId,
-        focusNonce: focusedId ? latest.focusNonce + 1 : latest.focusNonce,
-        ...(created ? historyAt(latest, created.id) : {}),
-        flashId: focusedId,
-        flashNonce: latest.flashNonce + 1,
-      });
-      return "ok";
-    } catch (err) {
-      if (isConflict(err)) return "duplicate";
-      set({ error: diskError(err) });
-      return "error";
-    }
-  },
-  deleteNode: async (id) => {
-    const current = get().byId.get(id);
-    if (!current) return;
-    try {
-      await deleteKnowledgeEntry(get().root, current.path, false);
-      await closeEditor(current.path);
-      await refreshExplorer(current.path).catch(() => undefined);
-      await settle(set, get, (s) => !s.nodes.some((node) => node.path === current.path));
-    } catch (err) {
-      set({ error: diskError(err) });
-    }
-  },
-  deleteFolder: async (id) => {
-    if (!get().folderById.has(id)) return;
-    try {
-      await deleteKnowledgeEntry(get().root, id, true);
-      await closeEditor(id);
-      await refreshExplorer(id).catch(() => undefined);
-      await settle(set, get, (s) => !s.folderById.has(id));
-    } catch (err) {
-      set({ error: diskError(err) });
-    }
-  },
-  moveNode: async (id, folderId) => {
-    const state = get();
-    const current = state.byId.get(id);
-    if (!current) return "invalid";
-    if ((current.folderId ?? null) === folderId) return "ok";
-    if (folderId != null && !state.folderById.has(folderId)) return "invalid";
-    const dest = knowledgeMoveDestination(current.path, folderId);
-    if (dest === current.path) return "ok";
-    if (pathTaken(dest, state.nodes, state.folders)) return "duplicate";
-    const fromLogical = logicalKnowledgePath(current.path);
-    const toLogical = logicalKnowledgePath(dest);
-    const fromPrivate = `${KNOWLEDGE_PRIVATE_ROOT}/${current.path}`;
-    const rewriteBody = (body: string) =>
-      replaceCitationPath(
-        replaceCitationPath(body, fromLogical, toLogical),
-        fromPrivate,
-        toLogical,
-      );
-    try {
-      await moveKnowledgeEntry(state.root, current.path, dest);
-      const movedNode: KnowledgeNode = {
-        ...current,
-        path: dest,
-        folderId,
-        x: null,
-        y: null,
-        value: rewriteBody(current.value),
-      };
-      const citingRewrites = state.nodes
-        .filter((node) => node.id !== id)
-        .map((node) => {
-          const nextValue = rewriteBody(node.value);
-          return nextValue !== node.value ? { ...node, value: nextValue } : null;
-        })
-        .filter((node): node is KnowledgeNode => node !== null);
-      await Promise.all([
-        writeKnowledgeNode(movedNode, state.root),
-        ...citingRewrites.map((node) => writeKnowledgeNode(node, state.root)),
-      ]);
-      const { useEditorStore } = await import("./editorStore");
-      useEditorStore
-        .getState()
-        .remapTabs(
-          knowledgeDiskPath(state.root, current.path),
-          knowledgeDiskPath(state.root, dest),
+        await refreshExplorer(state.root, dest, wireWorkspaceId(key)).catch(
+          () => undefined,
         );
-      await refreshExplorer(dest).catch(() => undefined);
-      await settle(set, get, (s) => s.nodes.some((node) => node.path === dest));
-      return "ok";
-    } catch (err) {
-      if (isConflict(err)) return "duplicate";
-      set({ error: diskError(err) });
-      return "error";
-    }
-  },
-  moveFolder: async (id, parentId) => {
-    const state = get();
-    const folder = state.folderById.get(id);
-    if (!folder) return "invalid";
-    if ((folder.parentId ?? null) === parentId) return "ok";
-    if (parentId != null && !state.folderById.has(parentId)) return "invalid";
-    if (folderContains(id, parentId, state.folders)) return "invalid";
-    const dest = knowledgeMoveDestination(id, parentId);
-    if (dest === id) return "ok";
-    if (pathTaken(dest, state.nodes, state.folders)) return "duplicate";
-    const fromPrefix = logicalKnowledgePath(id);
-    const toPrefix = logicalKnowledgePath(dest);
-    const fromPrivatePrefix = `${KNOWLEDGE_PRIVATE_ROOT}/${id}`;
-    const rewriteBody = (body: string) =>
-      replaceCitationPathPrefix(
-        replaceCitationPathPrefix(body, fromPrefix, toPrefix),
-        fromPrivatePrefix,
-        toPrefix,
-      );
-    try {
-      await moveKnowledgeEntry(state.root, id, dest);
-      const rewrittenNodes = state.nodes
-        .map((node) => {
-          const nextValue = rewriteBody(node.value);
-          if (nextValue === node.value) return null;
-          const nextPath = node.path.startsWith(`${id}/`)
-            ? `${dest}${node.path.slice(id.length)}`
-            : node.path;
-          return { ...node, path: nextPath, value: nextValue };
-        })
-        .filter((node): node is KnowledgeNode => node !== null);
-      if (rewrittenNodes.length > 0) {
-        await Promise.all(
-          rewrittenNodes.map((node) => writeKnowledgeNode(node, state.root)),
-        );
+        await settle(key, (s) => s.nodes.some((node) => node.path === dest));
+        return "ok";
+      } catch (err) {
+        if (isConflict(err)) return "duplicate";
+        writeScope(key, { error: diskError(err) });
+        return "error";
       }
-      const { useEditorStore } = await import("./editorStore");
-      useEditorStore
-        .getState()
-        .remapTabs(
-          knowledgeDiskPath(state.root, id),
-          knowledgeDiskPath(state.root, dest),
-        );
-      await refreshExplorer(dest).catch(() => undefined);
-      await settle(set, get, (s) => s.folderById.has(dest) && !s.folderById.has(id));
-      const latest = get();
-      const folderIds = new Set(latest.folders.map((item) => item.id));
-      const nodeIds = new Set(latest.nodes.map((node) => node.id));
-      const remap = (value: string) =>
-        value === id || value.startsWith(`${id}/`)
-          ? `${dest}${value.slice(id.length)}`
-          : value;
-      const focusedId = state.focusedId == null ? null : remap(state.focusedId);
-      const flashId = state.flashId == null ? null : remap(state.flashId);
-      set({
-        expanded: aliveIds([...state.expanded].map(remap), nodeIds),
-        expandedFolders: aliveIds([...state.expandedFolders].map(remap), folderIds),
-        graphExpanded: aliveIds([...state.graphExpanded].map(remap), nodeIds),
-        focusedId: focusedId != null && nodeIds.has(focusedId) ? focusedId : null,
-        flashId: flashId != null && nodeIds.has(flashId) ? flashId : null,
-        history: state.history.map(remap),
-      });
-      return "ok";
-    } catch (err) {
-      if (isConflict(err)) return "duplicate";
-      set({ error: diskError(err) });
-      return "error";
-    }
-  },
-  setVisibility: async (next) => {
-    const state = get();
-    if (state.visibility === next) return;
-    const to =
-      next === "public" ? KNOWLEDGE_PUBLIC_ROOT : KNOWLEDGE_PRIVATE_ROOT;
-    try {
-      await moveKnowledgeRoot(state.root, to);
-    } catch (err) {
-      set({
-        error: isConflict(err) ? i18n.t("knowledge.moveConflict") : diskError(err),
-      });
-      return;
-    }
-    try {
-      const { useEditorStore } = await import("./editorStore");
-      useEditorStore.getState().remapTabs(state.root, to);
-      const { useTreeStore } = await import("./treeStore");
-      useTreeStore.getState().invalidate(state.root);
-      set({ root: to, visibility: next });
-      await refreshExplorer("").catch(() => undefined);
-      await settle(set, get, (s) => s.root === to);
-    } catch (err) {
-      set({ error: diskError(err) });
-    }
-  },
-  focusCanvas: (id) =>
-    set((state) => {
-      if (!state.byId.has(id)) return state;
-      return {
-        focusedId: id,
-        focusNonce: state.focusNonce + 1,
-        ...historyAt(state, id),
-      };
-    }),
-  goBack: () =>
-    set((state) => {
-      const id = state.history[state.historyIndex - 1];
-      if (!id || !state.byId.has(id)) return state;
-      return {
-        focusedId: id,
-        historyIndex: state.historyIndex - 1,
-        focusNonce: state.focusNonce + 1,
-      };
-    }),
-  goForward: () =>
-    set((state) => {
-      const id = state.history[state.historyIndex + 1];
-      if (!id || !state.byId.has(id)) return state;
-      return {
-        focusedId: id,
-        historyIndex: state.historyIndex + 1,
-        focusNonce: state.focusNonce + 1,
-      };
-    }),
-  revealInList: (id) =>
-    set((state) => {
-      const node = state.byId.get(id);
-      if (!node) return state;
-      const expandedFolders = new Set(state.expandedFolders);
-      const seen = new Set<string>();
-      let folderId = node.folderId;
-      while (folderId != null && !seen.has(folderId)) {
-        seen.add(folderId);
-        expandedFolders.add(folderId);
-        folderId = state.folderById.get(folderId)?.parentId ?? null;
-      }
-      return {
-        expandedFolders,
-        flashId: id,
-        flashNonce: state.flashNonce + 1,
-      };
-    }),
-  selectFromGraph: (id) =>
-    set((state) => {
-      if (!state.byId.has(id)) return state;
-      return {
-        focusedId: id,
-        flashId: id,
-        flashNonce: state.flashNonce + 1,
-        ...historyAt(state, id),
-      };
-    }),
-  clearCanvasFocus: () =>
-    set((state) => {
-      if (state.focusedId == null) return state;
-      return { focusedId: null, flashId: null };
-    }),
-  toggle: (id) =>
-    set((state) => {
-      const expanded = new Set(state.expanded);
-      if (expanded.has(id)) expanded.delete(id);
-      else expanded.add(id);
-      return { expanded };
-    }),
-  toggleFolder: (id) =>
-    set((state) => {
-      if (!state.folderById.has(id)) return state;
-      const expandedFolders = new Set(state.expandedFolders);
-      if (expandedFolders.has(id)) expandedFolders.delete(id);
-      else expandedFolders.add(id);
-      return { expandedFolders };
-    }),
-  toggleGraph: (id) =>
-    set((state) => {
-      if (!state.byId.has(id)) return state;
-      const graphExpanded = new Set(state.graphExpanded);
-      if (graphExpanded.has(id)) graphExpanded.delete(id);
-      else graphExpanded.add(id);
-      return { graphExpanded };
-    }),
-  expandAll: () =>
-    set((state) => ({
-      expanded: new Set(state.nodes.map((node) => node.id)),
-    })),
-  collapseAll: () => set({ expanded: new Set() }),
-  notePanelVisible: (panelId, visible) => {
-    const wasOpen = knowledgeVisiblePanels.size > 0;
-    if (visible) knowledgeVisiblePanels.add(panelId);
-    else knowledgeVisiblePanels.delete(panelId);
-    const open = knowledgeVisiblePanels.size > 0;
-    if (open && !wasOpen) return get().refreshFromDisk();
-    return Promise.resolve();
-  },
-}));
+    },
 
-const knowledgeVisiblePanels = new Set<string>();
+    moveFolder: async (id, parentId, wsId) => {
+      const key = bucketId(wsId);
+      const state = readScope(key);
+      const folder = state.folderById.get(id);
+      if (!folder) return "invalid";
+      if ((folder.parentId ?? null) === parentId) return "ok";
+      if (parentId != null && !state.folderById.has(parentId)) return "invalid";
+      if (folderContains(id, parentId, state.folders)) return "invalid";
+      const dest = knowledgeMoveDestination(id, parentId);
+      if (dest === id) return "ok";
+      if (pathTaken(dest, state.nodes, state.folders)) return "duplicate";
+      const fromPrefix = logicalKnowledgePath(id);
+      const toPrefix = logicalKnowledgePath(dest);
+      const fromPrivatePrefix = `${KNOWLEDGE_PRIVATE_ROOT}/${id}`;
+      const rewriteBody = (body: string) =>
+        replaceCitationPathPrefix(
+          replaceCitationPathPrefix(body, fromPrefix, toPrefix),
+          fromPrivatePrefix,
+          toPrefix,
+        );
+      try {
+        await moveKnowledgeEntry(state.root, id, dest);
+        const rewrittenNodes = state.nodes
+          .map((node) => {
+            const nextValue = rewriteBody(node.value);
+            if (nextValue === node.value) return null;
+            const nextPath = node.path.startsWith(`${id}/`)
+              ? `${dest}${node.path.slice(id.length)}`
+              : node.path;
+            return { ...node, path: nextPath, value: nextValue };
+          })
+          .filter((node): node is KnowledgeNode => node !== null);
+        if (rewrittenNodes.length > 0) {
+          await Promise.all(
+            rewrittenNodes.map((node) => writeKnowledgeNode(node, state.root)),
+          );
+        }
+        const { useEditorStore } = await import("./editorStore");
+        useEditorStore
+          .getState()
+          .remapTabs(
+            knowledgeDiskPath(state.root, id),
+            knowledgeDiskPath(state.root, dest),
+            wireWorkspaceId(key),
+          );
+        await refreshExplorer(state.root, dest, wireWorkspaceId(key)).catch(
+          () => undefined,
+        );
+        await settle(
+          key,
+          (s) => s.folderById.has(dest) && !s.folderById.has(id),
+        );
+        const latest = readScope(key);
+        const folderIds = new Set(latest.folders.map((item) => item.id));
+        const nodeIds = new Set(latest.nodes.map((node) => node.id));
+        const remap = (value: string) =>
+          value === id || value.startsWith(`${id}/`)
+            ? `${dest}${value.slice(id.length)}`
+            : value;
+        const focusedId = state.focusedId == null ? null : remap(state.focusedId);
+        const flashId = state.flashId == null ? null : remap(state.flashId);
+        writeScope(key, {
+          expanded: aliveIds([...state.expanded].map(remap), nodeIds),
+          expandedFolders: aliveIds([...state.expandedFolders].map(remap), folderIds),
+          graphExpanded: aliveIds([...state.graphExpanded].map(remap), nodeIds),
+          focusedId: focusedId != null && nodeIds.has(focusedId) ? focusedId : null,
+          flashId: flashId != null && nodeIds.has(flashId) ? flashId : null,
+          history: state.history.map(remap),
+        });
+        return "ok";
+      } catch (err) {
+        if (isConflict(err)) return "duplicate";
+        writeScope(key, { error: diskError(err) });
+        return "error";
+      }
+    },
+
+    setVisibility: async (next, wsId) => {
+      const key = bucketId(wsId);
+      const state = readScope(key);
+      if (state.visibility === next) return;
+      const to =
+        next === "public" ? KNOWLEDGE_PUBLIC_ROOT : KNOWLEDGE_PRIVATE_ROOT;
+      try {
+        await moveKnowledgeRoot(state.root, to);
+      } catch (err) {
+        writeScope(key, {
+          error: isConflict(err) ? i18n.t("knowledge.moveConflict") : diskError(err),
+        });
+        return;
+      }
+      try {
+        const { useEditorStore } = await import("./editorStore");
+        useEditorStore.getState().remapTabs(state.root, to, wireWorkspaceId(key));
+        const { useTreeStore } = await import("./treeStore");
+        useTreeStore.getState().invalidate(state.root, wireWorkspaceId(key));
+        writeScope(key, { root: to, visibility: next });
+        await refreshExplorer(to, "", wireWorkspaceId(key)).catch(() => undefined);
+        await settle(key, (s) => s.root === to);
+      } catch (err) {
+        writeScope(key, { error: diskError(err) });
+      }
+    },
+
+    focusCanvas: (id, wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        if (!state.byId.has(id)) return null;
+        return {
+          focusedId: id,
+          focusNonce: state.focusNonce + 1,
+          ...historyAt(state, id),
+        };
+      }),
+
+    goBack: (wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        const id = state.history[state.historyIndex - 1];
+        if (!id || !state.byId.has(id)) return null;
+        return {
+          focusedId: id,
+          historyIndex: state.historyIndex - 1,
+          focusNonce: state.focusNonce + 1,
+        };
+      }),
+
+    goForward: (wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        const id = state.history[state.historyIndex + 1];
+        if (!id || !state.byId.has(id)) return null;
+        return {
+          focusedId: id,
+          historyIndex: state.historyIndex + 1,
+          focusNonce: state.focusNonce + 1,
+        };
+      }),
+
+    revealInList: (id, wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        const node = state.byId.get(id);
+        if (!node) return null;
+        const expandedFolders = new Set(state.expandedFolders);
+        const seen = new Set<string>();
+        let folderId = node.folderId;
+        while (folderId != null && !seen.has(folderId)) {
+          seen.add(folderId);
+          expandedFolders.add(folderId);
+          folderId = state.folderById.get(folderId)?.parentId ?? null;
+        }
+        return {
+          expandedFolders,
+          flashId: id,
+          flashNonce: state.flashNonce + 1,
+        };
+      }),
+
+    selectFromGraph: (id, wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        if (!state.byId.has(id)) return null;
+        return {
+          focusedId: id,
+          flashId: id,
+          flashNonce: state.flashNonce + 1,
+          ...historyAt(state, id),
+        };
+      }),
+
+    clearCanvasFocus: (wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        if (state.focusedId == null) return null;
+        return { focusedId: null, flashId: null };
+      }),
+
+    toggle: (id, wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        const expanded = new Set(state.expanded);
+        if (expanded.has(id)) expanded.delete(id);
+        else expanded.add(id);
+        return { expanded };
+      }),
+
+    toggleFolder: (id, wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        if (!state.folderById.has(id)) return null;
+        const expandedFolders = new Set(state.expandedFolders);
+        if (expandedFolders.has(id)) expandedFolders.delete(id);
+        else expandedFolders.add(id);
+        return { expandedFolders };
+      }),
+
+    toggleGraph: (id, wsId) =>
+      updateScope(bucketId(wsId), (state) => {
+        if (!state.byId.has(id)) return null;
+        const graphExpanded = new Set(state.graphExpanded);
+        if (graphExpanded.has(id)) graphExpanded.delete(id);
+        else graphExpanded.add(id);
+        return { graphExpanded };
+      }),
+
+    expandAll: (wsId) =>
+      updateScope(bucketId(wsId), (state) => ({
+        expanded: new Set(state.nodes.map((node) => node.id)),
+      })),
+
+    collapseAll: (wsId) => writeScope(bucketId(wsId), { expanded: new Set() }),
+
+    notePanelVisible: (panelId, visible, wsId) => {
+      const key = bucketId(wsId);
+      const rt = runtimeOf(key);
+      const wasOpen = rt.visiblePanels.size > 0;
+      if (visible) rt.visiblePanels.add(panelId);
+      else rt.visiblePanels.delete(panelId);
+      const open = rt.visiblePanels.size > 0;
+      if (open && !wasOpen) return get().refreshFromDisk(wsId);
+      return Promise.resolve();
+    },
+
+    clearWorkspace: (wsId) => {
+      if (!wsId) return;
+      const rt = runtimes.get(wsId);
+      if (rt) {
+        disposeRuntime(rt);
+        runtimes.delete(wsId);
+      }
+      set((state) => {
+        if (!(wsId in state.byWorkspace)) return state;
+        const next = { ...state.byWorkspace };
+        delete next[wsId];
+        return { byWorkspace: next };
+      });
+    },
+  };
+});
 
 function folderContains(
   ancestorId: string,
@@ -1201,9 +1334,8 @@ function folderContains(
   return false;
 }
 
-/** Backend verdict for one citation of one node, or undefined while unknown. */
 export function knowledgeRefState(
-  state: Pick<KnowledgeStore, "refsByNode">,
+  state: Pick<KnowledgeBucket, "refsByNode">,
   nodeId: string | undefined | null,
   refKey: string,
 ): KnowledgeRefState | undefined {
@@ -1211,13 +1343,8 @@ export function knowledgeRefState(
   return (state.refsByNode.get(nodeId) ?? NO_REFS).get(refKey);
 }
 
-/**
- * Look up a valid-identity knowledge node from a workspace citation path.
- * Recognizes `knowledge/<rel>` in both modes, plus `.litecode/knowledge/<rel>`
- * when the active corpus root is private (mirroring `root::strip_corpus_prefix`).
- */
 export function lookupKnowledgeNodeByPath(
-  state: Pick<KnowledgeStore, "byLogicalPath" | "visibility">,
+  state: Pick<KnowledgeBucket, "byLogicalPath" | "visibility">,
   rawPath: string,
 ): KnowledgeNode | undefined {
   const norm = normalizeRefPath(rawPath);
@@ -1234,12 +1361,8 @@ export function lookupKnowledgeNodeByPath(
   return undefined;
 }
 
-/**
- * Map a logical knowledge path (`knowledge/<rest>`) to its physical workspace
- * disk path when the corpus is private. Non-knowledge paths return unchanged.
- */
 export function resolveKnowledgeDiskPath(
-  state: Pick<KnowledgeStore, "visibility">,
+  state: Pick<KnowledgeBucket, "visibility">,
   rawPath: string,
 ): string {
   const norm = normalizeRefPath(rawPath);
@@ -1252,22 +1375,17 @@ export function resolveKnowledgeDiskPath(
   return norm;
 }
 
-/** Lazy one-shot hydration for chat chips that cite `knowledge/...` before the panel opens. */
-export function ensureKnowledgeLoaded(): void {
-  if (!hydrated && !loadInflight) {
-    void useKnowledgeStore.getState().load();
+export function ensureKnowledgeLoaded(wsId?: string): void {
+  const key = bucketId(wsId);
+  const rt = runtimeOf(key);
+  if (!rt.hydrated && !rt.loadInflight) {
+    void useKnowledgeStore.getState().load(wsId);
   }
 }
 
-/** Test hook: forget hydration, overlays, and timers between cases. */
 export function resetKnowledgeSyncForTests(): void {
-  hydrated = false;
-  loadInflight = null;
-  refreshInflight = null;
-  refreshAgain = false;
-  if (changeTimer) clearTimeout(changeTimer);
-  changeTimer = null;
-  changeWaiters = [];
-  pendingWrites.clear();
-  knowledgeVisiblePanels.clear();
+  for (const rt of runtimes.values()) {
+    disposeRuntime(rt);
+  }
+  runtimes.clear();
 }

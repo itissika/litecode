@@ -33,7 +33,7 @@ import { EMPTY_TOKEN_BREAKDOWN } from "../api/types";
 import { debugTrace } from "../lib/debugTrace";
 import { reconnectAfterFinish } from "../lib/llmReconnect";
 import { isBotSourced } from "../lib/botMessage";
-import { useConnectionStore, attachSiblingStores } from "./connectionStore";
+import { useConnectionStore } from "./connectionStore";
 import { appendComposerText } from "./composerDraft";
 import { useMessageStore, type TurnEndNotice } from "./messageStore";
 import { useNotificationStore } from "./notificationStore";
@@ -1237,8 +1237,6 @@ export const useTurnStore = create<TurnStore>((set, get) => {
     },
   };
 });
-
-attachSiblingStores({ turn: useTurnStore });
 
 export function turnMapIsBusy(byId: Map<string, TurnSlice>): boolean {
   for (const slice of byId.values()) {

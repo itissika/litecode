@@ -73,7 +73,7 @@ describe("lastUserDockId", () => {
 
   it("names the popout the user last used", () => {
     const events = registry();
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     const win = fakeWindow();
     events.add(popout(win));
     noteUserWindow(win);
@@ -82,7 +82,7 @@ describe("lastUserDockId", () => {
 
   it("falls back to the main window when that popout closed", () => {
     const events = registry();
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     const win = fakeWindow();
     events.add(popout(win));
     noteUserWindow(win);
@@ -91,7 +91,7 @@ describe("lastUserDockId", () => {
   });
 
   it("ignores a window the registry does not know", () => {
-    bindWindowRegistry(registry().api);
+    bindWindowRegistry(registry().api, "ws-a");
     noteUserWindow(fakeWindow());
     expect(lastUserDockId()).toBeNull();
   });
@@ -100,7 +100,7 @@ describe("lastUserDockId", () => {
 describe("bindWindowActivity", () => {
   it("follows a pointerdown in each registered window", () => {
     const events = registry();
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     const win = fakeWindow();
     events.add(popout(win));
     const stop = bindWindowActivity();
@@ -116,7 +116,7 @@ describe("bindWindowActivity", () => {
 
   it("stops reporting after it is released", () => {
     const events = registry();
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     const win = fakeWindow();
     events.add(popout(win));
     const stop = bindWindowActivity();

@@ -3,7 +3,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import {
   SettingsApiError,
   isConfigurableTool,
-  putLog,
+  putLogSettings,
   settingsToolSwitches,
 } from "./settings";
 import type { AvailableTool, CatalogModelDto } from "./settings";
@@ -336,7 +336,7 @@ describe("settings API errors", () => {
       }),
     );
 
-    await expect(putLog("debug")).rejects.toSatisfy((err: unknown) => {
+    await expect(putLogSettings("debug")).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(SettingsApiError);
       const apiErr = err as SettingsApiError;
       expect(apiErr.isTurnBlocked).toBe(true);

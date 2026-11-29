@@ -82,7 +82,7 @@ function bridgeWith(calls: string[]): LitecodeDesktopBridge {
 
 beforeEach(() => {
   resetWindowsForTests();
-  bindWindowRegistry(quietApi);
+  bindWindowRegistry(quietApi, "ws-a");
   window.requestAnimationFrame = ((callback: FrameRequestCallback) => {
     callback(0);
     return 1;
@@ -415,7 +415,7 @@ describe("installNativeViewOcclusion", () => {
         return { dispose() {} };
       },
       onDidRemovePopoutGroup: () => ({ dispose() {} }),
-    });
+    }, "ws-a");
     installNativeViewOcclusion();
     popouts.add?.({
       id: "dock-1",

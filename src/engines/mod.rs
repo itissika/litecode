@@ -6,6 +6,7 @@
 
 pub mod code_search;
 pub mod code_search_ipc;
+pub mod embed_service;
 pub mod path_index;
 pub mod progress;
 pub mod session_search;
@@ -346,6 +347,18 @@ impl WorkspaceEngines {
         if let Ok(mut guard) = self.session_reader.write() {
             *guard = Some(reader);
         }
+    }
+
+    /// Shared embed broker endpoint: handed to the worker at spawn.
+    pub fn set_embed_endpoint(&self, addr: String, token: String) {
+        self.code_search.set_embed_endpoint(addr, token);
+    }
+
+    /// L2 IndexCold for this workspace: RAM indexes dropped, disk kept warm.
+    pub fn cool_index(&self) -> anyhow::Result<bool> {
+        self.code_search
+            .cool_index()
+            .map_err(|e| anyhow::anyhow!("code_search cool failed: {e}"))
     }
 
     pub fn session_reader(&self) -> Option<SessionDataReader> {
@@ -883,10 +896,24 @@ impl WorkspaceEngines {
         }
     }
 
-    pub fn stop_all(&self) {
+    /// Per-workspace final shutdown: stop engines, detach path index, drop
+    /// excludes shard and runtime grants.
+    pub fn shutdown_workspace(&self) {
+        let root = self
+            .code_search
+            .workspace_root()
+            .or_else(|| self.lsp.hub().workspace_root());
         self.stop("code_search");
         self.stop("lsp");
         self.path_index.index.detach();
+        if let Some(root) = root {
+            crate::workspace::filter::evict_workspace_excludes(&root);
+            crate::permission::grants::clear_runtime_grants_for_workspace(&root);
+        }
+    }
+
+    pub fn stop_all(&self) {
+        self.shutdown_workspace();
     }
 
     /// Single index refresh: auto-starts engine if needed; Warm path rebuilds or syncs.
@@ -1297,6 +1324,52 @@ impl WorkspaceEngines {
         if let Ok(mut errors) = self.last_errors.write() {
             errors.remove(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_workspace_stops_every_workspace_engine() {
+        let engines = WorkspaceEngines::new();
+        let root = std::env::temp_dir().join(format!("litecode-p05-{}", std::process::id()));
+        engines.code_search.set_workspace(root.clone());
+        engines.lsp.hub().set_workspace(root.clone());
+        crate::permission::grants::grant_runtime(
+            &root,
+            "default",
+            "bash",
+            "rule",
+            crate::permission::PermissionAction::Allow,
+        );
+        let mut excludes = crate::workspace::filter::WorkspaceExcludesFile::builtin_defaults();
+        excludes.files_exclude = vec!["shutdown-marker".into()];
+        crate::workspace::filter::activate_workspace_excludes_for(&root, excludes);
+        assert!(crate::permission::grants::check_runtime_grant(&root, "default", "bash", "rule").is_some());
+        engines.shutdown_workspace();
+        assert_eq!(engines.state("code_search"), Some(EngineState::Stopped));
+        assert_eq!(engines.state("lsp"), Some(EngineState::Stopped));
+        assert!(
+            engines.code_search.workspace_root().is_none(),
+            "code_search workspace must be released"
+        );
+        assert!(
+            engines.lsp.hub().workspace_root().is_none(),
+            "lsp workspace must be released"
+        );
+        assert!(
+            crate::permission::grants::check_runtime_grant(&root, "default", "bash", "rule").is_none(),
+            "always grants must not outlive the workspace"
+        );
+        assert!(
+            !crate::workspace::filter::workspace_excludes_for(&root)
+                .files_exclude
+                .iter()
+                .any(|glob| glob == "shutdown-marker"),
+            "excludes shard must not outlive the workspace"
+        );
     }
 }
 

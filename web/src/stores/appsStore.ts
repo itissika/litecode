@@ -11,22 +11,43 @@ import {
   type AppView,
 } from "../api/apps";
 import i18n from "../i18n";
+import { bucketId, readBucket } from "./workspaceScope";
 
 export type AppAction = "install" | "start" | "stop" | "uninstall" | "trust";
 
-interface AppsStore {
+export interface AppsBucket {
   snapshot: AppsSnapshot | null;
   apps: AppView[];
   loading: boolean;
   error: string | null;
   busy: Record<string, AppAction>;
-  load: () => Promise<void>;
-  install: (id: string) => Promise<void>;
-  start: (id: string) => Promise<void>;
-  stop: (id: string) => Promise<void>;
-  uninstall: (id: string) => Promise<void>;
-  trust: (id: string, definitionHash: string) => Promise<void>;
-  clearError: () => void;
+}
+
+export const EMPTY_APPS_BUCKET: AppsBucket = Object.freeze({
+  snapshot: null,
+  apps: [],
+  loading: false,
+  error: null,
+  busy: {},
+});
+
+interface AppsStore {
+  byWorkspace: Record<string, AppsBucket>;
+  load: (wsId?: string) => Promise<void>;
+  install: (id: string, wsId?: string) => Promise<void>;
+  start: (id: string, wsId?: string) => Promise<void>;
+  stop: (id: string, wsId?: string) => Promise<void>;
+  uninstall: (id: string, wsId?: string) => Promise<void>;
+  trust: (id: string, definitionHash: string, wsId?: string) => Promise<void>;
+  clearError: (wsId?: string) => void;
+  clearWorkspace: (wsId: string) => void;
+}
+
+export function getAppsBucket(
+  state: Pick<AppsStore, "byWorkspace">,
+  wsId?: string | null,
+): AppsBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_APPS_BUCKET);
 }
 
 function messageOf(error: unknown): string {
@@ -44,11 +65,6 @@ function setBusy(
   return next;
 }
 
-/**
- * The server is the source of truth. An action's HTTP response can arrive after
- * a poll already observed the finished state, so settle busy flags from the
- * snapshot instead of holding a spinner until the request returns.
- */
 function settleBusy(
   busy: Record<string, AppAction>,
   snapshot: AppsSnapshot,
@@ -70,99 +86,129 @@ function settleBusy(
 }
 
 export const useAppsStore = create<AppsStore>((set, get) => {
-  let loadPromise: Promise<void> | null = null;
-  let reloadRequested = false;
+  const loadPromises = new Map<string, Promise<void>>();
+  const reloadRequested = new Set<string>();
 
-  const applySnapshot = (snapshot: AppsSnapshot) => {
-    set((state) => ({
+  const patchBucket = (
+    key: string,
+    mutate: (prev: AppsBucket) => AppsBucket,
+  ) => {
+    set((state) => {
+      const prev = state.byWorkspace[key] ?? EMPTY_APPS_BUCKET;
+      return {
+        byWorkspace: {
+          ...state.byWorkspace,
+          [key]: mutate(prev),
+        },
+      };
+    });
+  };
+
+  const applySnapshot = (key: string, snapshot: AppsSnapshot) => {
+    patchBucket(key, (prev) => ({
+      ...prev,
       snapshot,
       apps: snapshot.apps,
-      busy: settleBusy(state.busy, snapshot),
+      busy: settleBusy(prev.busy, snapshot),
       error: null,
     }));
   };
 
-  /**
-   * Polls and actions share one request. A caller arriving while a fetch is in
-   * flight joins it and asks for one trailing fetch, so a slow poll can never
-   * starve the state update an action needs.
-   */
-  const load = (): Promise<void> => {
-    if (loadPromise) {
-      reloadRequested = true;
-      return loadPromise;
+  const load = (wsId?: string): Promise<void> => {
+    const key = bucketId(wsId);
+    const existing = loadPromises.get(key);
+    if (existing) {
+      reloadRequested.add(key);
+      return existing;
     }
-    const initial = !get().snapshot;
-    loadPromise = (async () => {
+    const initial = !(get().byWorkspace[key]?.snapshot);
+    const promise = (async () => {
       do {
-        reloadRequested = false;
-        if (initial) set({ loading: true });
+        reloadRequested.delete(key);
+        if (initial) {
+          patchBucket(key, (prev) => ({ ...prev, loading: true }));
+        }
         try {
-          applySnapshot(await fetchApps());
-          // A poll that succeeds proves the engine is back: drop the banner a
-          // momentary blip left behind instead of showing it until an action.
-          if (get().error) set({ error: null });
+          applySnapshot(key, await fetchApps(wsId));
+          if (get().byWorkspace[key]?.error) {
+            patchBucket(key, (prev) => ({ ...prev, error: null }));
+          }
         } catch (error) {
-          set({
+          patchBucket(key, (prev) => ({
+            ...prev,
             error:
               error instanceof TypeError
                 ? i18n.t("apps.offline")
                 : messageOf(error),
-          });
+          }));
         }
-      } while (reloadRequested);
-      set({ loading: false });
+      } while (reloadRequested.has(key));
+      patchBucket(key, (prev) => ({ ...prev, loading: false }));
     })().finally(() => {
-      loadPromise = null;
-      if (reloadRequested) {
-        reloadRequested = false;
-        void get().load();
+      loadPromises.delete(key);
+      if (reloadRequested.delete(key)) {
+        void get().load(wsId);
       }
     });
-    return loadPromise;
+    loadPromises.set(key, promise);
+    return promise;
   };
 
-  const run = async (id: string, action: AppAction, task: () => Promise<void>) => {
-    set((state) => ({ busy: setBusy(state.busy, id, action), error: null }));
+  const run = async (
+    id: string,
+    action: AppAction,
+    wsId: string | undefined,
+    task: () => Promise<void>,
+  ) => {
+    const key = bucketId(wsId);
+    patchBucket(key, (prev) => ({
+      ...prev,
+      busy: setBusy(prev.busy, id, action),
+      error: null,
+    }));
     try {
       await task();
-      await load();
+      await load(wsId);
     } catch (error) {
-      set({ error: messageOf(error) });
+      patchBucket(key, (prev) => ({ ...prev, error: messageOf(error) }));
       throw error;
     } finally {
-      set((state) =>
-        state.busy[id] === action
-          ? { busy: setBusy(state.busy, id, null) }
-          : {},
+      patchBucket(key, (prev) =>
+        prev.busy[id] === action
+          ? { ...prev, busy: setBusy(prev.busy, id, null) }
+          : prev,
       );
     }
   };
 
   return {
-    snapshot: null,
-    apps: [],
-    loading: false,
-    error: null,
-    busy: {},
+    byWorkspace: {},
 
     load,
 
-    install: async (id) => {
-      await run(id, "install", () => installApp(id));
+    install: (id, wsId) => run(id, "install", wsId, () => installApp(id, wsId)),
+    start: (id, wsId) => run(id, "start", wsId, () => startApp(id, wsId)),
+    stop: (id, wsId) => run(id, "stop", wsId, () => stopApp(id, wsId)),
+    uninstall: (id, wsId) =>
+      run(id, "uninstall", wsId, () => uninstallApp(id, wsId)),
+    trust: (id, definitionHash, wsId) =>
+      run(id, "trust", wsId, () => trustApp(id, definitionHash, wsId)),
+
+    clearError: (wsId) => {
+      const key = bucketId(wsId);
+      patchBucket(key, (prev) => ({ ...prev, error: null }));
     },
-    start: async (id) => {
-      await run(id, "start", () => startApp(id));
+
+    clearWorkspace: (wsId) => {
+      if (!wsId) return;
+      loadPromises.delete(wsId);
+      reloadRequested.delete(wsId);
+      set((state) => {
+        if (!(wsId in state.byWorkspace)) return state;
+        const byWorkspace = { ...state.byWorkspace };
+        delete byWorkspace[wsId];
+        return { byWorkspace };
+      });
     },
-    stop: async (id) => {
-      await run(id, "stop", () => stopApp(id));
-    },
-    uninstall: async (id) => {
-      await run(id, "uninstall", () => uninstallApp(id));
-    },
-    trust: async (id, definitionHash) => {
-      await run(id, "trust", () => trustApp(id, definitionHash));
-    },
-    clearError: () => set({ error: null }),
   };
 });

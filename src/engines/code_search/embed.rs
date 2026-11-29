@@ -322,13 +322,28 @@ pub fn production_embedder_id() -> &'static str {
     }
 }
 
-pub fn open_production_embedder() -> Result<Box<dyn Embedder>> {
+/// Local factory: hash stand-in under test, else the Granite ORT session.
+/// Used by the `embed-worker` child and as the standalone fallback.
+pub fn open_local_embedder() -> Result<Box<dyn Embedder>> {
     if use_hash_embedder() {
         return Ok(Box::new(HashEmbedder));
     }
     let dir = model_dir()?;
     ensure_official_cls_pooling(&dir)?;
     OrtGraniteEmbedder::try_open(&dir).map(|e| Box::new(e) as Box<dyn Embedder>)
+}
+
+/// Remote broker when the daemon exported an endpoint, else the local one.
+pub fn open_production_embedder() -> Result<Box<dyn Embedder>> {
+    if let Some(remote) = crate::engines::embed_service::RemoteEmbedder::from_env() {
+        match remote {
+            Ok(remote) => return Ok(Box::new(remote)),
+            Err(e) => {
+                tracing::warn!(error = %e, "embed broker connect failed; using local embedder")
+            }
+        }
+    }
+    open_local_embedder()
 }
 
 fn use_hash_embedder() -> bool {

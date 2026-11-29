@@ -2,7 +2,7 @@ import type { DockviewApi, IDockviewPanel } from "dockview-react";
 
 import { joinPopoutWindow, movePanelToMain, popoutPanel } from "../workbench/commands";
 import { kindForComponent } from "../workbench/kinds";
-import { bindDockview } from "../workbench/host";
+import { bindDockview, workspaceIdOfApi } from "../workbench/host";
 import { getWindows } from "../workbench/windows";
 import {
   MAIN_WINDOW_KEY,
@@ -96,8 +96,9 @@ function aimsAtMainCenter(point: { screenX: number; screenY: number }): boolean 
  * The popout waits until the drag session's own cleanup timer has run.
  * Opening the window from `dragend` itself leaves the empty popout page up.
  */
-export function bindTabDrag(api: DockviewApi): () => void {
-  bindDockview(api);
+export function bindTabDrag(api: DockviewApi, workspaceId?: string): () => void {
+  // Register the origin dock only: a bare bind would claim the active slot.
+  bindDockview(api, workspaceId ?? workspaceIdOfApi(api) ?? undefined);
   const overlaySub = api.onWillShowOverlay((event) => {
     const data = event.getData();
     const sourcePanel = data?.panelId ? api.getPanel(data.panelId) : undefined;
@@ -148,21 +149,21 @@ export function bindTabDrag(api: DockviewApi): () => void {
             key,
           );
           if (decision === "popout") {
-            popoutPanel(panel.id, point);
+            popoutPanel(panel.id, point, api);
             return;
           }
           if (decision === "stay") {
             // An empty center has no drop target, so Dockview never accepts
             // the drop. A release on that center still comes home.
             if (panel.api.getWindow() !== window && aimsAtMainCenter(point)) {
-              movePanelToMain(panel.id);
+              movePanelToMain(panel.id, api);
             }
             return;
           }
           if (decision !== "join" || !key) return;
           const target = byKey.get(key);
           if (!target || panel.api.getWindow() === target) return;
-          joinPopoutWindow(panel.id, key);
+          joinPopoutWindow(panel.id, key, api);
         }, 0);
       }, 0);
     };

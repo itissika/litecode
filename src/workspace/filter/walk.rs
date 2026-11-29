@@ -46,7 +46,7 @@ pub fn configure_walk_with(
     preset: FilterPreset,
     options: WalkOptions,
 ) {
-    let layers = preset.layers();
+    let layers = preset.layers(walk_root);
     builder
         // VS Code search passes ripgrep `--hidden`; gitignore is the ignore axis.
         .hidden(false)
@@ -54,7 +54,7 @@ pub fn configure_walk_with(
         .git_global(layers.git_global)
         .git_exclude(layers.git_exclude);
 
-    let matcher = Arc::new(ExcludeMatcher::for_preset(preset));
+    let matcher = Arc::new(ExcludeMatcher::for_preset(walk_root, preset));
     let prune_product = preset.prune_product_internal_dirs();
     let skip_binary = options.skip_binary.unwrap_or(layers.skip_binary);
     let allow_knowledge_root = options.allow_knowledge_root;

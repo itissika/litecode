@@ -11,11 +11,12 @@ import { revealInFileManager, type TreeEntry } from "../api/workspace";
 import { revealEdgePanel } from "../dockview/workbench/edges";
 import i18n from "../i18n";
 import { useConnectionStore } from "../stores/connectionStore";
-import { useEditorStore } from "../stores/editorStore";
-import { useExplorerStore } from "../stores/explorerStore";
+import { getEditorBucket, useEditorStore } from "../stores/editorStore";
+import { getExplorerBucket, useExplorerStore } from "../stores/explorerStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useTreeStore } from "../stores/treeStore";
-import { useGitStore } from "../stores/gitStore";
+import { getGitBucket, useGitStore, EMPTY_GIT_STATUS } from "../stores/gitStore";
+import { useWorkspaceStore } from "../stores/workspaceStore";
 import {
   gitChangedDirs,
   gitFileLetters,
@@ -48,8 +49,13 @@ import { useToastStore } from "../stores/toastStore";
 import { LITECODE_PATHS_MIME, parsePathPayload } from "../lib/dropPayload";
 import { flattenVisibleRows, visibleEntryPaths } from "../lib/fileTreeVisible";
 import { whenCentreSettled } from "../lib/centreSettle";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 
 export { LITECODE_PATHS_MIME };
+
+/** Safe empty bucket: a workspace whose tree has not loaded yet renders bare. */
+const EMPTY_CHILDREN: Record<string, TreeEntry[]> = {};
+const EMPTY_PATHS = new Set<string>();
 
 /** Folder tint: amber lerped toward the normal folder text so a "has changes"
  *  folder reads as a hint, not a shout. Tweak the 60% to taste. */
@@ -123,8 +129,11 @@ function handleDropEvent(
 async function beginCreate(
   parent: string,
   kind: "newFile" | "newFolder",
+  workspaceId: string,
 ): Promise<void> {
-  if (parent) await useTreeStore.getState().expandDir(parent);
+  if (parent) {
+    await useTreeStore.getState().expandDir(parent, workspaceId || undefined);
+  }
   useExplorerStore.getState().setInline({ kind, parent });
 }
 
@@ -198,24 +207,32 @@ function TreeNode({
   visible,
   gitLetters,
   changedDirs,
+  workspaceId,
 }: {
   entry: TreeEntry;
   depth: number;
   visible: string[];
   gitLetters: Map<string, string>;
   changedDirs: Set<string>;
+  workspaceId: string;
 }) {
-  const expanded = useTreeStore((s) => s.expanded.has(entry.path));
-  const loading = useTreeStore((s) => s.loading.has(entry.path));
+  const expanded = useTreeStore(
+    (s) => s.byWorkspace?.[workspaceId]?.expanded.has(entry.path) ?? false,
+  );
+  const loading = useTreeStore(
+    (s) => s.byWorkspace?.[workspaceId]?.loading.has(entry.path) ?? false,
+  );
   const toggleExpand = useTreeStore((s) => s.toggleExpand);
   const openFile = useEditorStore((s) => s.openFile);
-  const activePath = useEditorStore((s) => s.activePath);
-  const selected = useExplorerStore((s) => s.selected.has(entry.path));
-  const focusPath = useExplorerStore((s) => s.focusPath);
-  const clipboard = useExplorerStore((s) => s.clipboard);
-  const inline = useExplorerStore((s) => s.inline);
-  const dropTarget = useExplorerStore((s) => s.dropTarget);
-  const busy = useExplorerStore((s) => s.busy.has(entry.path));
+  const wsScope = workspaceId || undefined;
+  const activePath = useEditorStore((s) => getEditorBucket(s, wsScope).activePath);
+  const explorer = useExplorerStore((s) => getExplorerBucket(s, wsScope));
+  const selected = explorer.selected.has(entry.path);
+  const focusPath = explorer.focusPath;
+  const clipboard = explorer.clipboard;
+  const inline = explorer.inline;
+  const dropTarget = explorer.dropTarget;
+  const busy = explorer.busy.has(entry.path);
   const select = useExplorerStore((s) => s.select);
   const setMenu = useExplorerStore((s) => s.setMenu);
   const setDropTarget = useExplorerStore((s) => s.setDropTarget);
@@ -236,14 +253,16 @@ function TreeNode({
       additive: e.ctrlKey || e.metaKey,
       range: e.shiftKey,
       visible,
+      workspaceId: wsScope,
     });
     if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (isDir) void toggleExpand(entry.path, entry.kind);
-    else void openFile(entry.path);
+    if (isDir) {
+      void toggleExpand(entry.path, entry.kind, wsScope);
+    } else void openFile(entry.path, wsScope);
   };
 
   const onDragStart = (e: React.DragEvent) => {
-    const sel = useExplorerStore.getState().selected;
+    const sel = getExplorerBucket(useExplorerStore.getState(), wsScope).selected;
     const paths = sel.has(entry.path) && sel.size > 0 ? [...sel] : [entry.path];
     e.dataTransfer.effectAllowed = "copyMove";
     e.dataTransfer.setData(LITECODE_PATHS_MIME, JSON.stringify(paths));
@@ -262,7 +281,7 @@ function TreeNode({
     } else {
       e.dataTransfer.dropEffect = "copy";
     }
-    setDropTarget(target);
+    setDropTarget(target, wsScope);
   };
 
   const highlight =
@@ -284,10 +303,10 @@ function TreeNode({
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (!useExplorerStore.getState().selected.has(entry.path)) {
-          select(entry.path);
+        if (!getExplorerBucket(useExplorerStore.getState(), wsScope).selected.has(entry.path)) {
+          select(entry.path, { workspaceId: wsScope });
         }
-        setMenu({ x: e.clientX, y: e.clientY, path: entry.path });
+        setMenu({ x: e.clientX, y: e.clientY, path: entry.path }, wsScope);
       }}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
@@ -295,8 +314,12 @@ function TreeNode({
         e.preventDefault();
         e.stopPropagation();
         const target = isDir ? entry.path : parentPath(entry.path);
-        handleDropEvent(e, target, useTreeStore.getState().children);
-        useExplorerStore.getState().setDropTarget(null);
+        handleDropEvent(
+          e,
+          target,
+          useTreeStore.getState().byWorkspace?.[workspaceId]?.children ?? {},
+        );
+        useExplorerStore.getState().setDropTarget(null, wsScope);
       }}
       onDragLeave={() => {
         if (
@@ -379,29 +402,41 @@ function TreeNode({
 }
 
 export function FileTree() {
-  const rootChildren = useTreeStore((s) => s.children[""]);
-  const error = useTreeStore((s) => s.error);
-  const loading = useTreeStore((s) => s.loading.has(""));
+  // The owning dock's workspace, never "the active one": a background Tier 1
+  // tree must read its own bucket and route its own requests.
+  const workspaceId = useDockWorkspaceId();
+  const bucket = useTreeStore((s) => s.byWorkspace?.[workspaceId]);
+  const rootChildren = bucket?.children[""];
+  const error = bucket?.error ?? null;
+  const loading = bucket?.loading.has("") ?? false;
   const loadRoot = useTreeStore((s) => s.loadRoot);
   const collapseAll = useTreeStore((s) => s.collapseAll);
-  const expanded = useTreeStore((s) => s.expanded);
-  const childrenMap = useTreeStore((s) => s.children);
+  const expanded = bucket?.expanded ?? EMPTY_PATHS;
+  const childrenMap = bucket?.children ?? EMPTY_CHILDREN;
   const project = useSessionStore((s) => s.project);
+  // A background tree labels paths against its OWN root, never the active one.
+  const scopedRoot = useWorkspaceStore(
+    (s) =>
+      s.workspaces.find((row) => row.workspace_id === workspaceId)?.root ?? "",
+  );
+  const rootPath = workspaceId ? scopedRoot : project;
   const hostOs = useConnectionStore((s) => s.hostOs);
-  const menu = useExplorerStore((s) => s.menu);
-  const inline = useExplorerStore((s) => s.inline);
-  const clipboard = useExplorerStore((s) => s.clipboard);
-  const selected = useExplorerStore((s) => s.selected);
-  const focusPath = useExplorerStore((s) => s.focusPath);
+  const wsScope = workspaceId || undefined;
+  const explorer = useExplorerStore((s) => getExplorerBucket(s, wsScope));
+  const menu = explorer.menu;
+  const inline = explorer.inline;
+  const clipboard = explorer.clipboard;
+  const selected = explorer.selected;
+  const focusPath = explorer.focusPath;
   const setMenu = useExplorerStore((s) => s.setMenu);
   const setInline = useExplorerStore((s) => s.setInline);
   const setClipboard = useExplorerStore((s) => s.setClipboard);
   const setDropTarget = useExplorerStore((s) => s.setDropTarget);
-  const dropTarget = useExplorerStore((s) => s.dropTarget);
+  const dropTarget = explorer.dropTarget;
   const select = useExplorerStore((s) => s.select);
   const setFocus = useExplorerStore((s) => s.setFocus);
   const clearSelection = useExplorerStore((s) => s.clearSelection);
-  const activePath = useEditorStore((s) => s.activePath);
+  const activePath = useEditorStore((s) => getEditorBucket(s, wsScope).activePath);
   const { confirm, dialog } = useConfirmDialog();
   const confirmDelete = (message: string) =>
     confirm({
@@ -420,9 +455,15 @@ export function FileTree() {
   // expansion / refresh), never fighting the user's own browsing.
   const revealedRef = useRef<string | null>(null);
 
-  const gitStatus = useGitStore((s) => s.status);
-  const gitLetters = useMemo(() => gitFileLetters(gitStatus), [gitStatus]);
-  const changedDirs = useMemo(() => gitChangedDirs(gitStatus), [gitStatus]);
+  const gitStatus = useGitStore((s) => getGitBucket(s, wsScope).status);
+  const gitLetters = useMemo(
+    () => gitFileLetters(gitStatus ?? EMPTY_GIT_STATUS),
+    [gitStatus],
+  );
+  const changedDirs = useMemo(
+    () => gitChangedDirs(gitStatus ?? EMPTY_GIT_STATUS),
+    [gitStatus],
+  );
 
   const ghost =
     inline && (inline.kind === "newFile" || inline.kind === "newFolder")
@@ -443,25 +484,29 @@ export function FileTree() {
   });
 
   // The root listing waits for the centre to settle (first chat, restored
-  // list, or a failed socket) so it does not compete with session/new.
+  // list, or a failed socket) so it does not compete with session/new. It also
+  // refires when the dock changes workspace, so no stale 400 sticks.
   useEffect(() => {
+    if (!workspaceId) return;
     let alive = true;
     void whenCentreSettled().then(() => {
-      if (alive) void loadRoot();
+      if (alive) void loadRoot(workspaceId);
     });
     return () => {
       alive = false;
     };
-  }, [loadRoot]);
+  }, [loadRoot, workspaceId]);
 
   // Follow the active editor file: expand its ancestor dirs, then scroll the
   // row into view once it is rendered. Runs whenever the active file changes
   // (tab switch, clicking into an editor panel, agent-opened files) — the
   // tree no longer needs the file pre-expanded to show it.
   useEffect(() => {
-    if (!activePath) return;
-    void useTreeStore.getState().revealPath(activePath);
-  }, [activePath]);
+    if (!activePath || !workspaceId) return;
+    void useTreeStore
+      .getState()
+      .revealPath(activePath, workspaceId || undefined);
+  }, [activePath, workspaceId]);
 
   useEffect(() => {
     const p = activePath;
@@ -473,10 +518,13 @@ export function FileTree() {
   }, [activePath, rows, virtualizer]);
 
   // Seed status so change badges render before Source Control has loaded.
-  // The commit log is the panel's own refresh.
+  // The commit log is the panel's own refresh. Scoped to this dock's workspace.
   useEffect(() => {
-    void useGitStore.getState().refresh({ silent: true, history: false });
-  }, []);
+    if (!workspaceId) return;
+    void useGitStore
+      .getState()
+      .refresh({ silent: true, history: false }, workspaceId);
+  }, [workspaceId]);
 
   const operatePaths = (): string[] => {
     if (menu?.path && selected.has(menu.path)) return [...selected];
@@ -510,7 +558,7 @@ export function FileTree() {
     }
     if (mod && e.key.toLowerCase() === "c" && e.shiftKey) {
       e.preventDefault();
-      void copyAbsolutePaths(paths.length ? paths : [""], project);
+      void copyAbsolutePaths(paths.length ? paths : [""], rootPath);
       return;
     }
     if (mod && e.altKey && e.key.toLowerCase() === "c") {
@@ -546,9 +594,11 @@ export function FileTree() {
     if (e.key === "Enter" && focus) {
       e.preventDefault();
       const kind = entryKind(childrenMap, focus);
-      if (kind === "dir")
-        void useTreeStore.getState().toggleExpand(focus, "dir");
-      else void useEditorStore.getState().openFile(focus);
+      if (kind === "dir") {
+        void useTreeStore
+          .getState()
+          .toggleExpand(focus, "dir", workspaceId || undefined);
+      } else void useEditorStore.getState().openFile(focus);
       return;
     }
     if (
@@ -600,13 +650,13 @@ export function FileTree() {
         id: "new-file",
         label: i18n.t("explorer.newFile"),
         restoreFocus: false,
-        onClick: () => void beginCreate(parent, "newFile"),
+        onClick: () => void beginCreate(parent, "newFile", workspaceId),
       },
       {
         id: "new-folder",
         label: i18n.t("explorer.newFolder"),
         restoreFocus: false,
-        onClick: () => void beginCreate(parent, "newFolder"),
+        onClick: () => void beginCreate(parent, "newFolder", workspaceId),
       },
       { id: "sep-1", separator: true },
       ...(single && !isDir
@@ -676,7 +726,7 @@ export function FileTree() {
         id: "copy-path",
         label: i18n.t("explorer.copyPath"),
         onClick: () =>
-          void copyAbsolutePaths(paths.length ? paths : [path ?? ""], project),
+          void copyAbsolutePaths(paths.length ? paths : [path ?? ""], rootPath),
       },
       {
         id: "copy-rel",
@@ -720,10 +770,10 @@ export function FileTree() {
       <div className="flex shrink-0 flex-col gap-1 px-2 py-1">
         <span
           className="truncate px-1 text-[11px] text-(--_dk-text-disabled)"
-          title={project || undefined}
+          title={rootPath || undefined}
         >
-          {project
-            ? fileNameFromPath(project) || project
+          {rootPath
+            ? fileNameFromPath(rootPath) || rootPath
             : i18n.t("explorer.project")}
         </span>
         <FileTreeGlobInput query={globQuery} onQueryChange={setGlobQuery} />
@@ -806,6 +856,7 @@ export function FileTree() {
                       visible={visible}
                       gitLetters={gitLetters}
                       changedDirs={changedDirs}
+                      workspaceId={workspaceId}
                     />
                   )}
                 </div>

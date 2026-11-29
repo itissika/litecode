@@ -29,11 +29,10 @@ pub use settings_writer::{
     CatalogModelView, LlmProviderView, LlmSettingsView, SettingsChangedEvent, SettingsSummary,
     SettingsWriteError, SettingsWriter,
 };
-pub use turn_guard::{TurnGuard, cli_turn_guard};
+pub use turn_guard::{TurnGuard, TurnGuardRegistry, cli_turn_guard};
 pub use workspace::{
-    ContractRead, active_paths, canonicalize_workspace_root, clear_runtime_paths, init_workspace,
-    load_workspace_state, read_contract, read_contract_result, resolve_workspace_root,
-    set_runtime_paths, workspace_root_from_paths, workspace_root_lap,
+    ContractRead, canonicalize_workspace_root, init_workspace, load_workspace_state, read_contract,
+    read_contract_result, resolve_workspace_root, workspace_root_from_paths,
 };
 pub use workspace_identity::{
     ensure_workspace_identity, peek_workspace_id, workspace_identity_path, workspace_registry_path,

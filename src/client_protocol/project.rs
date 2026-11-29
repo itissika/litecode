@@ -245,6 +245,78 @@ pub fn notification(method: &str, params: serde_json::Value) -> serde_json::Valu
     })
 }
 
+/// WS notification tagged with its owning workspace at the envelope root, so a
+/// multiplexed connection routes without touching any `params` schema.
+pub fn notification_ws(
+    method: &str,
+    workspace_id: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": method,
+        "workspace_id": workspace_id,
+        "params": params,
+    })
+}
+
+#[cfg(test)]
+mod workspace_envelope_tests {
+    use super::*;
+
+    fn entry(id: &str) -> crate::serve::WorkspaceListEntry {
+        crate::serve::WorkspaceListEntry {
+            workspace_id: id.to_string(),
+            root: format!("/repo/{id}"),
+            display_name: id.to_string(),
+            last_opened_at: 7,
+            pinned: false,
+            sort_index: 0,
+            mounted: true,
+            active_turns: false,
+            is_default: false,
+        }
+    }
+
+    #[test]
+    fn notification_ws_tags_root_and_keeps_params() {
+        let frame = notification_ws("git/head", "ws_a", serde_json::json!({ "history": true }));
+        assert_eq!(frame["jsonrpc"], "2.0");
+        assert_eq!(frame["method"], "git/head");
+        assert_eq!(frame["workspace_id"], "ws_a");
+        assert_eq!(frame["params"]["history"], true);
+        assert!(frame.get("id").is_none(), "a notification carries no id");
+    }
+
+    #[test]
+    fn server_hello_carries_workspaces_next_to_existing_fields() {
+        let hello = server_hello(
+            "1.2.3".into(),
+            "nightly".into(),
+            "sess".into(),
+            "/repo".into(),
+            "ws_a".into(),
+            9,
+            "default".into(),
+            Vec::new(),
+            Vec::new(),
+            vec![entry("ws_a"), entry("ws_b")],
+        );
+        let params = &hello["params"];
+        for field in ["version", "project", "workspace_id", "settings_revision"] {
+            assert!(params.get(field).is_some(), "missing handshake field {field}");
+        }
+        assert_eq!(params["settings_revision"], 9);
+        let ids: Vec<&str> = params["workspaces"]
+            .as_array()
+            .expect("workspaces array")
+            .iter()
+            .filter_map(|row| row["workspace_id"].as_str())
+            .collect();
+        assert_eq!(ids, ["ws_a", "ws_b"]);
+    }
+}
+
 /// True when the wire payload embeds a full `SessionSnapshot`.
 pub fn event_needs_snapshot(ev: &InternalEvent) -> bool {
     matches!(
@@ -703,6 +775,7 @@ pub fn server_hello(
     active_primary: String,
     primary_agents: Vec<super::protocol::PrimaryAgentInfo>,
     models: Vec<ModelInfo>,
+    workspaces: Vec<crate::serve::WorkspaceListEntry>,
 ) -> serde_json::Value {
     notification(
         "server/hello",
@@ -716,6 +789,7 @@ pub fn server_hello(
             "active_primary": active_primary,
             "primary_agents": primary_agents,
             "models": models,
+            "workspaces": workspaces,
             "host_os": std::env::consts::OS,
         }),
     )
@@ -782,6 +856,8 @@ pub fn settings_changed(
     )
 }
 
+/// Daemon-tree RSS aggregate (daemon + shared embed worker + every mounted
+/// workspace): one unscoped frame per connection.
 pub fn server_stats(sample: crate::telemetry::MemorySample) -> serde_json::Value {
     notification(
         "server/stats",
@@ -793,10 +869,6 @@ pub fn server_stats(sample: crate::telemetry::MemorySample) -> serde_json::Value
             "ts_ms": chrono::Utc::now().timestamp_millis(),
         }),
     )
-}
-
-pub fn log_line(line: super::protocol::LogLine) -> serde_json::Value {
-    notification("log/line", serde_json::to_value(line).unwrap_or_default())
 }
 
 pub fn terminal_data(id: &str, data: &str) -> serde_json::Value {

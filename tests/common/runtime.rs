@@ -9,7 +9,6 @@ use litecode::client_protocol::observer::NoopObserver;
 use litecode::config::global_db::tools::{core_configurable_tools, core_none_tools};
 use litecode::config::resolved::{WorkspaceState, resolve};
 use litecode::config::schema::{AgentProfile, GlobalSettings};
-use litecode::config::workspace::set_runtime_paths;
 use litecode::config::{AgentConfig, ResolvedConfig, TurnGuard};
 use litecode::engines::WorkspaceEngines;
 use litecode::llm::LlmProvider;
@@ -225,7 +224,6 @@ fn build_runtime_inner(
     child: bool,
 ) -> AgentRuntime {
     let workspace = test_workspace(cwd);
-    set_runtime_paths(workspace.paths.clone());
 
     let tool_names = spec.tools.clone();
     let global = {

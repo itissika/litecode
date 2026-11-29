@@ -222,7 +222,7 @@ describe("bindTabDrag", () => {
         return { dispose() {} };
       },
       onDidRemovePopoutGroup: () => ({ dispose() {} }),
-    });
+    }, "ws-a");
     const drag = harness({ popoutGroup: group });
     const editor = panel("grid");
     editor.api.moveTo = (options) => {

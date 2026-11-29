@@ -36,6 +36,22 @@ export const SESSIONS_ACTIVE_CHANNEL = "litecode:sessions-active";
 export const CLOSE_REQUEST_CHANNEL = "litecode:close-request";
 /** renderer -> main: the answer to CLOSE_REQUEST_CHANNEL. */
 export const CLOSE_RESPONSE_CHANNEL = "litecode:close-response";
+/** main -> renderer: tray visibility and the close-to-tray preference. */
+export const TRAY_STATUS_CHANNEL = "litecode:tray-status";
+/** renderer -> main: quit, through the same guard as the tray menu item. */
+export const APP_QUIT_CHANNEL = "litecode:app-quit";
+/** renderer -> main: native folder picker for adding a workspace. */
+export const PICK_WORKSPACE_FOLDER_CHANNEL = "litecode:pick-workspace-folder";
+/** main -> renderer: a workspace was mounted on the shared daemon. */
+export const WORKSPACE_MOUNTED_CHANNEL = "litecode:workspace-mounted";
+/** renderer -> main: saved SSH hosts for the rail (hub and workbench). */
+export const LIST_REMOTE_HISTORY_CHANNEL = "litecode:list-remote-history";
+/** renderer -> main: reconnect a saved SSH host (hub and workbench). */
+export const RECONNECT_REMOTE_CHANNEL = "litecode:reconnect-remote";
+/** renderer -> main: local daemon roster, also readable while remote. */
+export const LIST_LOCAL_WORKSPACES_CHANNEL = "litecode:list-local-workspaces";
+
+export type TrayStatusEvent = { visible: boolean; closeToTray: boolean };
 
 /**
  * `shown` means the question is on screen (the host stops waiting on the
@@ -122,6 +138,31 @@ export type RecentWorkspace = {
   lastOpenedAt: number;
 };
 
+/** See WORKSPACE_MOUNTED_CHANNEL. `workspaceId` is the daemon's id. */
+export type WorkspaceMountedEvent = {
+  workspaceId: string;
+  root: string;
+  displayName?: string;
+};
+
+/** One row of the local daemon roster (`GET /api/workspaces`). */
+export type LocalWorkspaceSummary = {
+  workspaceId: string;
+  root: string;
+  displayName: string;
+  mounted: boolean;
+  /** Rust `WorkspaceListEntry.active_turns: bool` — never a count. */
+  activeTurns: boolean;
+};
+
+/** Shared shape for switching the window to a local workspace. */
+export type WorkspaceSwitchResult = {
+  ok: boolean;
+  focused?: boolean;
+  mounted?: boolean;
+  project: string;
+};
+
 export type RemoteHistoryItem = {
   id: string;
   label: string;
@@ -192,13 +233,20 @@ export type LitecodeDesktopBridge = {
   getAuthToken(): string | undefined;
   getPathForFile(file: File): string;
   getSessionMode(): SessionMode;
-  loadLayout(): string | null;
-  saveLayout(payload: string): void;
+  /** `workspaceId` selects a per-workspace layout; omitted = current. */
+  loadLayout(workspaceId?: string): string | null;
+  saveLayout(payload: string, workspaceId?: string): void;
   pickFolder(): Promise<string | null>;
+  /** Directory picker reachable from hub and workbench alike. */
+  pickWorkspaceFolder(): Promise<string | null>;
+  /** See WORKSPACE_MOUNTED_CHANNEL. */
+  onWorkspaceMounted(handler: (event: WorkspaceMountedEvent) => void): Unsubscribe;
   listRecents(): Promise<RecentWorkspace[]>;
   setRecentPinned(workspacePath: string, pinned: boolean): Promise<RecentWorkspace[]>;
   removeRecent(workspacePath: string): Promise<RecentWorkspace[]>;
   listRemoteHistory(): Promise<RemoteHistoryItem[]>;
+  /** Local daemon workspaces; `[]` when no local daemon is running. */
+  listLocalWorkspaces(): Promise<LocalWorkspaceSummary[]>;
   setRemoteHistoryPinned(id: string, pinned: boolean): Promise<void>;
   removeSshTarget(id: string): Promise<void>;
   startRemoteSession(
@@ -226,7 +274,10 @@ export type LitecodeDesktopBridge = {
   notifyTurnEnd(payload: TurnNotificationPayload): void;
   /** See TURN_NOTIFICATION_CLICK_CHANNEL. */
   onTurnNotificationClick(handler: (event: TurnNotificationClickEvent) => void): Unsubscribe;
-  openWorkspace(workspacePath: string): Promise<{ ok: boolean; focused?: boolean; project: string }>;
+  /** `mounted` = the shared daemon took the folder, no restart happened. */
+  openWorkspace(workspacePath: string): Promise<WorkspaceSwitchResult>;
+  /** Leave remote for a local workspace without restarting a live daemon. */
+  returnToLocal(workspacePath: string): Promise<WorkspaceSwitchResult>;
   returnToHub(): Promise<void>;
   getUiTheme(): UiTheme;
   setUiTheme(theme: UiTheme): Promise<void>;
@@ -240,6 +291,10 @@ export type LitecodeDesktopBridge = {
   onCloseRequest(handler: () => void): Unsubscribe;
   /** Answer the close request. See CloseAnswer. */
   answerCloseRequest(answer: CloseAnswer): Promise<void>;
+  /** See TRAY_STATUS_CHANNEL. */
+  onTrayStatus(handler: (event: TrayStatusEvent) => void): Unsubscribe;
+  /** Quit through the host's exit guard. */
+  quitApp(): Promise<void>;
   popoutSetAlwaysOnTop(dockId: string, onTop: boolean): Promise<boolean>;
   /** Window controls for one popout window, addressed by its dock id. */
   popoutWindowMinimize(dockId: string): Promise<void>;

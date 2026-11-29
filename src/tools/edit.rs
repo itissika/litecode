@@ -50,15 +50,10 @@ impl EditTool {
         }
     }
 
-    fn test_execution_context(&self) -> ToolExecutionContext {
+    fn test_execution_context(&self, workspace_root: std::path::PathBuf) -> ToolExecutionContext {
         ToolExecutionContext {
             path_mode: crate::workspace::ToolPathMode::All,
-            workspace_root: self
-                .engine
-                .ide
-                .as_ref()
-                .map(|ide| ide.workspace.sandbox().root().to_path_buf())
-                .unwrap_or_else(crate::config::workspace::workspace_root_lap),
+            workspace_root,
             call_id: String::new(),
             cancel: CancellationToken::new(),
             output_limit: self.max_result_size(),
@@ -168,13 +163,8 @@ impl Tool for EditTool {
         }
     }
 
-    fn call_inner(&self, input: Value) -> ToolCallResult {
-        let execution = self.test_execution_context();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        rt.block_on(self.call_for_execution(input, execution))
+    fn call_inner(&self, _input: Value) -> ToolCallResult {
+        ToolCallResult::error("edit requires an execution context with an explicit workspace_root")
     }
 }
 

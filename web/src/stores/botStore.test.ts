@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BotInfo } from "../api/types";
-import { useBotStore } from "./botStore";
+import { EMPTY_BOT_BUCKET, getBotBucket, useBotStore } from "./botStore";
 import { useConnectionStore } from "./connectionStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "./workspaceScope";
 
 function bot(id: string, patch: Partial<BotInfo> = {}): BotInfo {
   return {
@@ -19,7 +20,7 @@ function bot(id: string, patch: Partial<BotInfo> = {}): BotInfo {
 }
 
 beforeEach(() => {
-  useBotStore.setState({ bots: [], botsLoading: false, botsError: null });
+  useBotStore.setState({ byWorkspace: {} });
   useConnectionStore.setState({ state: "connected" } as never);
   vi.restoreAllMocks();
 });
@@ -33,24 +34,24 @@ describe("botStore", () => {
 
     useBotStore.getState().listBots();
     await vi.waitFor(() =>
-      expect(useBotStore.getState().bots.map((item) => item.id)).toEqual([
-        "a",
-        "b",
-      ]),
+      expect(
+        getBotBucket(useBotStore.getState()).bots.map((item) => item.id),
+      ).toEqual(["a", "b"]),
     );
 
     const created = bot("c", { name: "Created", sort_order: 3 });
     useBotStore.getState().applyBotEvent({ event: "created", bot: created });
-    expect(useBotStore.getState().bots.map((item) => item.name)).toContain(
-      "Created",
-    );
+    expect(
+      getBotBucket(useBotStore.getState()).bots.map((item) => item.name),
+    ).toContain("Created");
 
     useBotStore.getState().applyBotEvent({
       event: "updated",
       bot: { ...created, name: "Renamed" },
     });
     expect(
-      useBotStore.getState().bots.find((item) => item.id === "c")?.name,
+      getBotBucket(useBotStore.getState()).bots.find((item) => item.id === "c")
+        ?.name,
     ).toBe("Renamed");
 
     useBotStore.getState().applyBotEvent({
@@ -58,13 +59,17 @@ describe("botStore", () => {
       bot_id: "c",
     });
     expect(
-      useBotStore.getState().bots.find((item) => item.id === "c"),
+      getBotBucket(useBotStore.getState()).bots.find((item) => item.id === "c"),
     ).toBeUndefined();
   });
 
   it("sends update/delete/move RPCs and updates the directory", async () => {
     const existing = bot("b", { name: "Before" });
-    useBotStore.setState({ bots: [existing] });
+    useBotStore.setState({
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_BOT_BUCKET, bots: [existing] },
+      },
+    });
     const sendRpc = vi.fn(async (method: string, params: unknown) => {
       if (method === "bot/update") {
         const body = params as { name?: string; folder_id?: string };
@@ -79,7 +84,7 @@ describe("botStore", () => {
       .getState()
       .updateBot("b", { name: "After" });
     expect(updated?.name).toBe("After");
-    expect(useBotStore.getState().bots[0]?.name).toBe("After");
+    expect(getBotBucket(useBotStore.getState()).bots[0]?.name).toBe("After");
 
     expect(await useBotStore.getState().moveBot("b", "f1")).toBe(true);
     expect(sendRpc).toHaveBeenCalledWith("bot/update", {
@@ -88,6 +93,6 @@ describe("botStore", () => {
     });
 
     expect(await useBotStore.getState().deleteBot("b")).toBe(true);
-    expect(useBotStore.getState().bots).toEqual([]);
+    expect(getBotBucket(useBotStore.getState()).bots).toEqual([]);
   });
 });

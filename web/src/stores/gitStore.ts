@@ -14,8 +14,8 @@ import {
   type GitStatus,
 } from "../api/workspace";
 import { applyListSelection } from "../lib/listSelection";
-import { attachSiblingStores } from "./connectionStore";
 import { useToastStore } from "./toastStore";
+import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
 
 export type GitSection = "staged" | "changes";
 
@@ -33,7 +33,6 @@ export function parseGitRowId(
   return { section, path: id.slice(split + 1) };
 }
 
-/** `.git` internals git status/log may touch; they must not retrigger SCM refresh. */
 export function isGitMetaPath(path: string): boolean {
   const n = path.replace(/\\/g, "/").replace(/^\.\//, "");
   return n === ".git" || n.startsWith(".git/") || n.includes("/.git/");
@@ -55,45 +54,92 @@ const emptyStatus = (): GitStatus => ({
   changes: [],
 });
 
-interface GitStore {
+export const EMPTY_GIT_STATUS: GitStatus = Object.freeze(emptyStatus()) as GitStatus;
+
+export interface GitBucket {
   status: GitStatus;
   commits: GitCommitInfo[];
   message: string;
   selected: Set<string>;
   anchorId: string | null;
-  /** Whether the Source Control panel is currently visible. Becoming visible
-   *  triggers a catch-up refresh so the commit log stays fresh. */
-  visible: boolean;
   loading: boolean;
   mutating: boolean;
   error: string | null;
-
-  setMessage: (message: string) => void;
-  setVisible: (visible: boolean) => void;
-  select: (
-    id: string,
-    opts?: { additive?: boolean; range?: boolean; visible?: string[] },
-  ) => void;
-  clearSelection: () => void;
-  refresh: (opts?: { silent?: boolean; history?: boolean }) => Promise<void>;
-  /** `history` pulls the commit log. File edits leave it false; a branch-tip
-   *  move sets it, and a later file event in the same quiet period keeps it. */
-  scheduleRefresh: (paths?: string[], opts?: { history?: boolean }) => void;
-  stagePaths: (paths: string[]) => Promise<void>;
-  unstagePaths: (paths: string[]) => Promise<void>;
-  restorePaths: (paths: string[]) => Promise<void>;
-  commit: () => Promise<void>;
-  pull: () => Promise<void>;
-  push: () => Promise<void>;
 }
 
-let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-let refreshInFlight = false;
-let refreshQueued = false;
-/** OR of history requests waiting on the debounce timer or the in-flight call. */
-let pendingHistory = false;
-let queuedHistory = false;
+const emptyBucket = (): GitBucket => ({
+  status: emptyStatus(),
+  commits: [],
+  message: "",
+  selected: new Set<string>(),
+  anchorId: null,
+  loading: false,
+  mutating: false,
+  error: null,
+});
+
+export const EMPTY_GIT_BUCKET: GitBucket = Object.freeze(emptyBucket()) as GitBucket;
+
+interface GitStore {
+  byWorkspace: Record<string, GitBucket>;
+  visible: boolean;
+
+  setMessage: (message: string, wsId?: string) => void;
+  setVisible: (visible: boolean, wsId?: string) => void;
+  select: (
+    id: string,
+    opts?: {
+      additive?: boolean;
+      range?: boolean;
+      visible?: string[];
+      workspaceId?: string;
+    },
+  ) => void;
+  clearSelection: (wsId?: string) => void;
+  refresh: (
+    opts?: { silent?: boolean; history?: boolean },
+    wsId?: string,
+  ) => Promise<void>;
+  scheduleRefresh: (
+    paths?: string[],
+    opts?: { history?: boolean },
+    wsId?: string,
+  ) => void;
+  stagePaths: (paths: string[], wsId?: string) => Promise<void>;
+  unstagePaths: (paths: string[], wsId?: string) => Promise<void>;
+  restorePaths: (paths: string[], wsId?: string) => Promise<void>;
+  commit: (wsId?: string) => Promise<void>;
+  pull: (wsId?: string) => Promise<void>;
+  push: (wsId?: string) => Promise<void>;
+  clearWorkspace: (wsId: string) => void;
+}
+
+interface GitRuntime {
+  timer: ReturnType<typeof setTimeout> | null;
+  inFlight: boolean;
+  queued: boolean;
+  pendingHistory: boolean;
+  queuedHistory: boolean;
+}
+
+const runtimes = new Map<string, GitRuntime>();
+
 const REFRESH_DEBOUNCE_MS = 400;
+
+function runtimeOf(key: string): GitRuntime {
+  let runtime = runtimes.get(key);
+  if (!runtime) {
+    runtime = {
+      timer: null,
+      inFlight: false,
+      queued: false,
+      pendingHistory: false,
+      queuedHistory: false,
+    };
+    runtimes.set(key, runtime);
+  }
+  return runtime;
+}
 
 function toastError(err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
@@ -112,7 +158,6 @@ export function selectedPaths(
   return out;
 }
 
-/** VS Code: if the clicked file is in a multi-selection, the action applies to the selection. */
 export function actionTargetPaths(
   selected: Set<string>,
   section: GitSection,
@@ -123,182 +168,241 @@ export function actionTargetPaths(
   return [clickedPath];
 }
 
-export const useGitStore = create<GitStore>((set, get) => ({
-  status: emptyStatus(),
-  commits: [],
-  message: "",
-  selected: new Set(),
-  anchorId: null,
-  visible: true,
-  loading: false,
-  mutating: false,
-  error: null,
+export function resetGitRuntime(): void {
+  for (const runtime of runtimes.values()) {
+    if (runtime.timer) clearTimeout(runtime.timer);
+  }
+  runtimes.clear();
+}
 
-  setMessage: (message) => set({ message }),
+export function getGitBucket(
+  state: Pick<GitStore, "byWorkspace">,
+  wsId?: string | null,
+): GitBucket {
+  return readBucket(state.byWorkspace, wsId, EMPTY_GIT_BUCKET);
+}
 
-  setVisible: (visible) => {
-    const wasHidden = !get().visible && visible;
-    set({ visible });
-    // Status stays current while hidden (file badges). The commit log catches
-    // up when the panel is shown again.
-    if (wasHidden) void get().refresh({ silent: true, history: true });
-  },
+export const useGitStore = create<GitStore>((set, get) => {
+  function readScope(key: string): GitBucket {
+    return get().byWorkspace[key] ?? emptyBucket();
+  }
 
-  select: (id, opts) => {
-    const { selected, anchor } = applyListSelection(
-      get().selected,
-      id,
-      get().anchorId,
-      opts,
-    );
-    set({ selected, anchorId: anchor });
-  },
+  function writeScope(key: string, next: Partial<GitBucket>): GitBucket {
+    const bucket = { ...readScope(key), ...next };
+    set((state) => ({
+      byWorkspace: { ...state.byWorkspace, [key]: bucket },
+    }));
+    return bucket;
+  }
 
-  clearSelection: () => set({ selected: new Set(), anchorId: null }),
-
-  refresh: async (opts) => {
-    if (refreshTimer) {
-      clearTimeout(refreshTimer);
-      refreshTimer = null;
+  async function refreshScope(
+    key: string,
+    opts?: { silent?: boolean; history?: boolean },
+  ): Promise<void> {
+    const runtime = runtimeOf(key);
+    if (runtime.timer) {
+      clearTimeout(runtime.timer);
+      runtime.timer = null;
     }
-    const history = (opts?.history ?? true) || pendingHistory;
-    pendingHistory = false;
-    if (refreshInFlight) {
-      refreshQueued = true;
-      if (history) queuedHistory = true;
+    const history = (opts?.history ?? true) || runtime.pendingHistory;
+    runtime.pendingHistory = false;
+    if (runtime.inFlight) {
+      runtime.queued = true;
+      if (history) runtime.queuedHistory = true;
       return;
     }
-    refreshInFlight = true;
+    runtime.inFlight = true;
     const silent = opts?.silent ?? true;
-    if (!silent) set({ loading: true, error: null });
+    if (!silent) writeScope(key, { loading: true, error: null });
+    const wireWs = wireWorkspaceId(key);
     try {
       if (history) {
-        const [status, log] = await Promise.all([gitStatus(), gitLog(50)]);
-        set({
+        const [status, log] = await Promise.all([
+          gitStatus(wireWs),
+          gitLog(50, wireWs),
+        ]);
+        writeScope(key, {
           status,
           commits: log.commits,
           loading: false,
           error: null,
         });
       } else {
-        const status = await gitStatus();
-        set({ status, loading: false, error: null });
+        const status = await gitStatus(wireWs);
+        writeScope(key, { status, loading: false, error: null });
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      set({ loading: false, error: silent ? get().error : message });
+      writeScope(key, {
+        loading: false,
+        error: silent ? readScope(key).error : message,
+      });
     } finally {
-      refreshInFlight = false;
-      if (refreshQueued) {
-        refreshQueued = false;
-        const queued = queuedHistory;
-        queuedHistory = false;
-        void get().refresh({ silent: true, history: queued });
+      runtime.inFlight = false;
+      if (runtime.queued) {
+        runtime.queued = false;
+        const queued = runtime.queuedHistory;
+        runtime.queuedHistory = false;
+        void refreshScope(key, { silent: true, history: queued });
       }
     }
-  },
+  }
 
-  scheduleRefresh: (paths, opts) => {
-    if (opts?.history) pendingHistory = true;
-    // `.git` internals must not schedule a refresh by themselves. A history
-    // request from `git/head` has no paths and still starts the timer.
-    if (!pendingHistory && !watchPathsAffectGitWorktree(paths)) return;
-    if (refreshTimer) clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null;
-      const history = pendingHistory;
-      pendingHistory = false;
-      void get().refresh({ silent: true, history });
-    }, REFRESH_DEBOUNCE_MS);
-  },
+  return {
+    byWorkspace: {},
+    visible: true,
 
-  stagePaths: async (paths) => {
-    if (paths.length === 0) return;
-    set({ mutating: true });
-    try {
-      await gitStage(paths);
-      get().clearSelection();
-      await get().refresh({ history: false });
-    } catch (err) {
-      toastError(err);
-    } finally {
-      set({ mutating: false });
-    }
-  },
+    setMessage: (message, wsId) => {
+      writeScope(bucketId(wsId), { message });
+    },
 
-  unstagePaths: async (paths) => {
-    if (paths.length === 0) return;
-    set({ mutating: true });
-    try {
-      await gitUnstage(paths);
-      get().clearSelection();
-      await get().refresh({ history: false });
-    } catch (err) {
-      toastError(err);
-    } finally {
-      set({ mutating: false });
-    }
-  },
+    setVisible: (visible, wsId) => {
+      const wasHidden = !get().visible && visible;
+      set({ visible });
+      if (wasHidden) {
+        void refreshScope(bucketId(wsId), { silent: true, history: true });
+      }
+    },
 
-  restorePaths: async (paths) => {
-    if (paths.length === 0) return;
-    set({ mutating: true });
-    try {
-      await gitRestore(paths);
-      get().clearSelection();
-      await get().refresh({ history: false });
-    } catch (err) {
-      toastError(err);
-    } finally {
-      set({ mutating: false });
-    }
-  },
+    select: (id, opts) => {
+      const key = bucketId(opts?.workspaceId);
+      const scope = readScope(key);
+      const { selected, anchor } = applyListSelection(
+        scope.selected,
+        id,
+        scope.anchorId,
+        opts,
+      );
+      writeScope(key, { selected, anchorId: anchor });
+    },
 
-  commit: async () => {
-    const message = get().message.trim();
-    if (!message) {
-      useToastStore
-        .getState()
-        .showToast("Commit message is required", "error", 4000, "git");
-      return;
-    }
-    set({ mutating: true });
-    try {
-      await gitCommit(message);
-      set({ message: "" });
-      await get().refresh();
-    } catch (err) {
-      toastError(err);
-    } finally {
-      set({ mutating: false });
-    }
-  },
+    clearSelection: (wsId) => {
+      writeScope(bucketId(wsId), { selected: new Set<string>(), anchorId: null });
+    },
 
-  pull: async () => {
-    set({ mutating: true });
-    try {
-      await gitPull();
-      await get().refresh();
-    } catch (err) {
-      toastError(err);
-    } finally {
-      set({ mutating: false });
-    }
-  },
+    refresh: (opts, wsId) => refreshScope(bucketId(wsId), opts),
 
-  push: async () => {
-    set({ mutating: true });
-    try {
-      await gitPush();
-      await get().refresh();
-    } catch (err) {
-      toastError(err);
-    } finally {
-      set({ mutating: false });
-    }
-  },
-}));
+    scheduleRefresh: (paths, opts, wsId) => {
+      const key = bucketId(wsId);
+      const runtime = runtimeOf(key);
+      if (opts?.history) runtime.pendingHistory = true;
+      if (!runtime.pendingHistory && !watchPathsAffectGitWorktree(paths)) {
+        return;
+      }
+      if (runtime.timer) clearTimeout(runtime.timer);
+      runtime.timer = setTimeout(() => {
+        runtime.timer = null;
+        const history = runtime.pendingHistory;
+        runtime.pendingHistory = false;
+        void refreshScope(key, { silent: true, history });
+      }, REFRESH_DEBOUNCE_MS);
+    },
 
-attachSiblingStores({ git: useGitStore });
+    stagePaths: async (paths, wsId) => {
+      if (paths.length === 0) return;
+      const key = bucketId(wsId);
+      writeScope(key, { mutating: true });
+      try {
+        await gitStage(paths, wireWorkspaceId(key));
+        get().clearSelection(key);
+        await refreshScope(key, { history: false });
+      } catch (err) {
+        toastError(err);
+      } finally {
+        writeScope(key, { mutating: false });
+      }
+    },
+
+    unstagePaths: async (paths, wsId) => {
+      if (paths.length === 0) return;
+      const key = bucketId(wsId);
+      writeScope(key, { mutating: true });
+      try {
+        await gitUnstage(paths, wireWorkspaceId(key));
+        get().clearSelection(key);
+        await refreshScope(key, { history: false });
+      } catch (err) {
+        toastError(err);
+      } finally {
+        writeScope(key, { mutating: false });
+      }
+    },
+
+    restorePaths: async (paths, wsId) => {
+      if (paths.length === 0) return;
+      const key = bucketId(wsId);
+      writeScope(key, { mutating: true });
+      try {
+        await gitRestore(paths, wireWorkspaceId(key));
+        get().clearSelection(key);
+        await refreshScope(key, { history: false });
+      } catch (err) {
+        toastError(err);
+      } finally {
+        writeScope(key, { mutating: false });
+      }
+    },
+
+    commit: async (wsId) => {
+      const key = bucketId(wsId);
+      const message = readScope(key).message.trim();
+      if (!message) {
+        useToastStore
+          .getState()
+          .showToast("Commit message is required", "error", 4000, "git");
+        return;
+      }
+      writeScope(key, { mutating: true });
+      try {
+        await gitCommit(message, wireWorkspaceId(key));
+        writeScope(key, { message: "" });
+        await refreshScope(key);
+      } catch (err) {
+        toastError(err);
+      } finally {
+        writeScope(key, { mutating: false });
+      }
+    },
+
+    pull: async (wsId) => {
+      const key = bucketId(wsId);
+      writeScope(key, { mutating: true });
+      try {
+        await gitPull(wireWorkspaceId(key));
+        await refreshScope(key);
+      } catch (err) {
+        toastError(err);
+      } finally {
+        writeScope(key, { mutating: false });
+      }
+    },
+
+    push: async (wsId) => {
+      const key = bucketId(wsId);
+      writeScope(key, { mutating: true });
+      try {
+        await gitPush(wireWorkspaceId(key));
+        await refreshScope(key);
+      } catch (err) {
+        toastError(err);
+      } finally {
+        writeScope(key, { mutating: false });
+      }
+    },
+
+    clearWorkspace: (wsId) => {
+      if (!wsId) return;
+      const runtime = runtimes.get(wsId);
+      if (runtime?.timer) clearTimeout(runtime.timer);
+      runtimes.delete(wsId);
+      set((state) => {
+        if (!(wsId in state.byWorkspace)) return state;
+        const next = { ...state.byWorkspace };
+        delete next[wsId];
+        return { byWorkspace: next };
+      });
+    },
+  };
+});
 
 export type { GitFile };

@@ -9,8 +9,9 @@ w : 362
 h : 337
 ```
 
-- 唯一写入门：UI / CLI / API 同一写面，没有第二扇门；提交带 generation，表示保存世代而非乐观锁。
-- 配置是意图，运行态是投影：投影由 owner 发布、只读，永不回写文档。
+- 唯一写入门、双写域：UI / CLI / API 同一写面，拆分为 Global 写域与按 `WorkspaceId` 隔离的 Workspace 写域；各自维护单调 generation（表示保存世代而非乐观锁）。
+- 作用域是 URL 维度、不是查询开关：Global 写域挂 `/api/settings/*`（DaemonState），Workspace 写域挂 `/api/workspaces/{id}/settings/*`（按区 ServeState），不存在 `?scope=`；设置界面因此是一块 Global 页面 + 每工作区一页，页面与写域一一对应。
+- 配置是意图，运行态是投影：投影由 owner 发布、只读，永不回写文档；各工作区 Turn 生命周期异步独立，Turn 前按双游标追平配置。
 - 分层覆盖：Builtin < Global < Workspace，就近生效。
 - engines.json 表达引擎启停意图；工具 readiness 从配置意图派生，运行状态与执行可用性另由 owner 发布。
 

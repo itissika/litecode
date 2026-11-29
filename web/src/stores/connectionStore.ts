@@ -8,7 +8,6 @@ import type {
   WorkspaceChanged,
   SettingsChanged,
   ServerStats,
-  LogLine,
   AgentsChanged,
   SessionSnapshot,
   ModelInfo,
@@ -29,12 +28,29 @@ import type {
   PendingMessage,
 } from "../api/types";
 import type { WorkspaceChangeKind } from "../api/workspace";
+import type { KnowledgeChanged } from "../api/knowledge";
+import { useWorkspaceStore, type WorkspacePartial } from "./workspaceStore";
+import { useWorkspaceBadgesStore } from "./workspaceBadges";
+import { markUnread } from "./unreadStore";
 import { useBashStore } from "./bashStore";
 import { useToastStore } from "./toastStore";
 import { useEngineStore } from "./engineStore";
+import { useTreeStore } from "./treeStore";
+import { useGitStore } from "./gitStore";
+import { getBotBucket, useBotStore } from "./botStore";
+import { getSessionBucket, useSessionStore } from "./sessionStore";
+import { useTurnStore } from "./turnStore";
+import { useMessageStore } from "./messageStore";
+import { useEditorStore } from "./editorStore";
+import { useSettingsStore } from "./settingsStore";
+import { useTelemetryStore } from "./telemetryStore";
 import { useWorkspaceChangeStore } from "./workspaceChangeStore";
 import { useKnowledgeStore } from "./knowledgeStore";
-import type { KnowledgeChanged } from "../api/knowledge";
+import { handleLspWireEnvelope } from "../lib/litecodeLsp";
+import {
+  closeAllTerminals,
+  handleTerminalWireEnvelope,
+} from "../lib/litecodeTerminal";
 import {
   noteRootAttached,
   noteSessionListSettled,
@@ -45,26 +61,6 @@ import { whenIdle } from "../lib/idle";
 import { botForSession, sessionDisplayTitle } from "../lib/botDirectory";
 import { maybeNotifyTurnEnd } from "../lib/turnNotification";
 
-interface StoreLike {
-  getState: () => any;
-}
-interface SiblingStores {
-  session?: StoreLike;
-  bot?: StoreLike;
-  turn?: StoreLike;
-  message?: StoreLike;
-  editor?: StoreLike;
-  tree?: StoreLike;
-  settings?: StoreLike;
-  telemetry?: StoreLike;
-  git?: StoreLike;
-  lsp?: (env: WireEnvelope) => boolean;
-  terminal?: (env: WireEnvelope) => boolean;
-  terminalCloseAll?: () => void;
-}
-
-/** Pick the notification title's bot identity. `null` is explicit no-bot and
- * must not fall back to a stale directory record; only a missing field does. */
 export function sessionTitleBot(
   row: { bot?: SessionBotIdentity | null } | undefined,
   directory: { name?: string } | undefined,
@@ -73,27 +69,13 @@ export function sessionTitleBot(
   return directory;
 }
 
-const siblingStores: SiblingStores = {};
-
-/** Called by sibling stores during module initialisation. */
-export function attachSiblingStores(next: Partial<SiblingStores>): void {
-  Object.assign(siblingStores, next);
-}
-
 interface ConnectionStore {
   state: ConnectionState;
   project: string;
-  /** Server binary version from server/hello. */
   serverVersion: string;
-  /** Build channel from server/hello: dev | nightly | official */
   serverVersionChannel: string;
-  /** Stable workspace identity from server/hello. */
   workspaceId: string;
-  /** Server OS from server/hello. Kept across a socket drop so the file
-      panel can still offer "open with the default app" while reconnecting. */
   hostOs: string;
-  /** Sessions currently subscribed on the live socket. Cleared on every
-      drop so AgentPanels re-subscribe themselves on (re)connect. */
   subscribedSessions: Set<string>;
 
   init: () => void;
@@ -101,18 +83,56 @@ interface ConnectionStore {
   sendRpc: <T = unknown>(
     method: string,
     params?: Record<string, unknown>,
+    workspaceId?: string,
   ) => Promise<T>;
   dispatchEnvelope: (env: WireEnvelope) => void;
-  ensureSubscribe: (sid: string) => Promise<void>;
-  unsubscribeSession: (sid: string) => void;
+  ensureSubscribe: (sid: string, workspaceId?: string) => Promise<void>;
+  unsubscribeSession: (sid: string, workspaceId?: string) => void;
 }
 
 let wsClient: AgentWsClient | null = null;
 let unbindTransportNudge: (() => void) | null = null;
+let unbindDesktopMounts: (() => void) | null = null;
 const pendingSubscriptions = new Map<string, Promise<void>>();
 
-/** Foreground check for a socket that is still OPEN but no longer receiving.
- *  Background timers are throttled, so focus handles the return itself. */
+function subKey(sid: string, workspaceId?: string): string {
+  return workspaceId ? `${workspaceId}::${sid}` : sid;
+}
+
+function resolveRpcWorkspace(
+  explicit?: string,
+  fallback?: string,
+): string | undefined {
+  if (explicit && explicit.length > 0) return explicit;
+  const active = useWorkspaceStore.getState().activeWorkspaceId;
+  if (active && active.length > 0) return active;
+  return fallback && fallback.length > 0 ? fallback : undefined;
+}
+
+function envelopeWorkspaceId(env: WireEnvelope): string | undefined {
+  const raw = env.workspace_id;
+  return typeof raw === "string" && raw.length > 0 ? raw : undefined;
+}
+
+type MountBridge = {
+  onWorkspaceMounted?: (cb: (root: string) => void) => () => void;
+};
+
+function bindDesktopWorkspaceMounts(): () => void {
+  const bridge = window.litecode as unknown as MountBridge | undefined;
+  const subscribe = bridge?.onWorkspaceMounted;
+  if (typeof subscribe !== "function") return () => {};
+  return subscribe((root: string) => {
+    const store = useWorkspaceStore.getState();
+    void store.refreshWorkspaces().then(() => {
+      const hit = useWorkspaceStore
+        .getState()
+        .workspaces.find((entry) => entry.root === root);
+      if (hit) useWorkspaceStore.getState().switchTo(hit.workspace_id);
+    });
+  });
+}
+
 const STALE_CHECK_MS = 5_000;
 
 function bindTransportNudge(): () => void {
@@ -156,54 +176,47 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
           onConnectionChange: (connection) => {
             if (connection === "connected") {
               set({ state: connection });
-              // Pushes may have been missed while the socket was down (§10.2).
               useKnowledgeStore.getState().onReconnect();
-              // WP-086: one unified session/list on every (re)connect, so
-              // child sessions + raw status don't depend on SessionList mount.
-              siblingStores.session?.getState().listSessions();
+              useSessionStore.getState().listSessions();
             } else {
-              // Any non-connected state means the server has dropped our
-              // per-socket subscriptions (a fresh socket starts empty).
-              // Clear the local record so each AgentPanel re-subscribes
-              // itself on (re)connect via its own connection-state effect.
               set({ state: connection, subscribedSessions: new Set() });
-              // A restarted sidecar numbers compaction states from zero again;
-              // drop the old baseline so its first snapshot is not ignored.
-              siblingStores.turn?.getState().resetCompactionRevisions();
-              // WP-184 / WP-176: never auto-send agent/permission deny on
-              // disconnect. Keep local permissionQueue as optimistic UI;
-              // the next session snapshot's pending_permissions overwrites it.
-              // A failed or dropped socket must not hold back startup work
-              // waiting on the centre (engines, summary, file tree).
-              if (connection === "disconnected" || connection === "reconnecting") {
+              useTurnStore.getState().resetCompactionRevisions();
+              if (
+                connection === "disconnected" ||
+                connection === "reconnecting"
+              ) {
                 noteTransportFailed();
               }
             }
-            siblingStores.telemetry?.getState().onConnectionChange(connection);
+            useTelemetryStore.getState().onConnectionChange(connection);
           },
           onEnvelope: (env) => {
             get().dispatchEnvelope(env);
           },
           onError: (error) => {
-            // Explicit WS handshake/transport error surface — never silent
-            // (G3: handshake failure must be visible to the user).
             useToastStore.getState().showToast(error, "error");
           },
         });
 
         set({ state: "connecting" });
         wsClient.connect();
+        void useWorkspaceStore
+          .getState()
+          .bootstrap()
+          .catch(() => {});
         unbindTransportNudge?.();
         unbindTransportNudge = bindTransportNudge();
+        unbindDesktopMounts?.();
+        unbindDesktopMounts = bindDesktopWorkspaceMounts();
       },
 
       destroy: () => {
         unbindTransportNudge?.();
         unbindTransportNudge = null;
-        // Kill every live terminal before tearing down the socket so no backend
-        // PTY is orphaned on app-level exit.
-        siblingStores.terminalCloseAll?.();
-        siblingStores.telemetry?.getState().reset();
+        unbindDesktopMounts?.();
+        unbindDesktopMounts = null;
+        void closeAllTerminals();
+        useTelemetryStore.getState().reset();
         wsClient?.disconnect();
         wsClient = null;
         pendingSubscriptions.clear();
@@ -221,21 +234,22 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
       sendRpc: <T = unknown>(
         method: string,
         params?: Record<string, unknown>,
+        workspaceId?: string,
       ): Promise<T> => {
         if (!wsClient || !wsClient.isConnected()) {
           return Promise.reject(
             new Error("No connected WS for RPC: " + method),
           );
         }
-        return wsClient.sendJsonRpc<T>(method, params);
+        const targetWs = resolveRpcWorkspace(workspaceId, get().workspaceId);
+        return wsClient.sendJsonRpc<T>(method, params, targetWs);
       },
 
       dispatchEnvelope: (env) => {
-        // LSP / terminal push frames are handled by sibling helpers first.
-        if (siblingStores.lsp?.(env)) {
+        if (handleLspWireEnvelope(env)) {
           return;
         }
-        if (siblingStores.terminal?.(env)) {
+        if (handleTerminalWireEnvelope(env)) {
           return;
         }
 
@@ -246,14 +260,12 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
           return;
         }
 
-        const session = siblingStores.session?.getState();
-        const turn = siblingStores.turn?.getState();
-        const message = siblingStores.message?.getState();
-        const editor = siblingStores.editor?.getState();
-        const tree = siblingStores.tree?.getState();
-        const settings = siblingStores.settings?.getState();
-        const telemetry = siblingStores.telemetry?.getState();
-        const git = siblingStores.git?.getState();
+        const session = useSessionStore.getState();
+        const turn = useTurnStore.getState();
+        const message = useMessageStore.getState();
+        const editor = useEditorStore.getState();
+        const settings = useSettingsStore.getState();
+        const telemetry = useTelemetryStore.getState();
 
         switch (method) {
           case "server/hello": {
@@ -264,15 +276,11 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
                 hello,
               );
             }
-            settings?.setRevision(hello.settings_revision);
-            // Engines are not first-screen: fetch once the centre settled and
-            // the browser is idle. Views still pull on demand.
+            settings.setRevision(hello.settings_revision);
             void whenCentreSettled()
               .then(whenIdle)
               .then(() => useEngineStore.getState().ensureLoaded());
-            void settings?.noteWorkspaceReady();
-            // hello.session_id is empty string in single-WS mode; only set
-            // global info (project, workspace_id, models, settings_revision, etc.).
+            void settings.noteWorkspaceReady();
             set({
               project: hello.project,
               serverVersion: hello.version ?? "",
@@ -280,7 +288,10 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
               workspaceId: hello.workspace_id ?? "",
               hostOs: hello.host_os ?? "",
             });
-            session?.onHello(hello);
+            session.onHello(hello);
+            useWorkspaceStore
+              .getState()
+              .applyHello(hello.workspaces, hello.workspace_id);
             if (hello.project) {
               void window.litecode?.notifyWorkspace?.(hello.project);
             }
@@ -289,74 +300,92 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
 
           case "models/changed": {
             const payload = params as unknown as { models?: ModelInfo[] };
-            session?.onModelsChanged(payload.models ?? []);
+            session.onModelsChanged(payload.models ?? []);
             return;
           }
 
           case "agents/changed": {
             const payload = params as unknown as AgentsChanged;
-            session?.onPrimaryAgentsChanged(payload.agents ?? []);
+            session.onPrimaryAgentsChanged(payload.agents ?? []);
             return;
           }
 
           case "session/snapshot": {
             const snap = params as unknown as SessionSnapshot;
-            session?.applySnapshot(snap);
+            session.applySnapshot(snap, envelopeWorkspaceId(env));
             return;
           }
 
           case "session/list": {
             const payload = params as unknown as SessionList;
-            session?.onSessionList(payload.sessions, payload.folders ?? []);
+            const ownerWs = envelopeWorkspaceId(env);
+            const activeWs = useWorkspaceStore.getState().activeWorkspaceId;
+            const targetWs = ownerWs ?? activeWs ?? "";
+            if (targetWs) {
+              useWorkspaceBadgesStore
+                .getState()
+                .applySessionList(targetWs, payload.sessions);
+              session.onWorkspaceSessionList(
+                targetWs,
+                payload.sessions,
+                payload.folders ?? [],
+              );
+            }
             noteSessionListSettled();
             return;
           }
 
           case "bot/changed": {
             const payload = params as unknown as BotChanged;
-            siblingStores.bot?.getState().applyBotEvent(payload);
+            useBotStore
+              .getState()
+              .applyBotEvent(payload, envelopeWorkspaceId(env));
             return;
           }
 
           case "session/lifecycle": {
             const lc = params as unknown as SessionLifecycle;
-            session?.onSessionLifecycle(lc);
-            if (lc.event === "turn_started" && lc.turn?.turn_id) {
-              turn?.onTurnStarted({
-                session_id: lc.session_id,
-                turn_id: lc.turn.turn_id,
-                input: "",
-                step_max: lc.turn.step_max,
-              });
+            const ownerWs = envelopeWorkspaceId(env);
+            const activeWs = useWorkspaceStore.getState().activeWorkspaceId;
+            const targetWs = ownerWs ?? activeWs ?? "";
+            if (!targetWs) return;
+            useWorkspaceBadgesStore.getState().applyLifecycle(targetWs, lc);
+            if (ownerWs && activeWs && ownerWs !== activeWs) {
+              if (lc.event === "turn_finished") {
+                markUnread(lc.session_id, ownerWs);
+              }
             }
+            session.onWorkspaceSessionLifecycle(targetWs, lc);
             return;
           }
 
           case "session/attached": {
             const attached = params as { session_id: string; turn: any };
-            session?.onSessionAttached(attached);
+            session.onSessionAttached(attached, envelopeWorkspaceId(env));
             return;
           }
 
           case "buffer/loaded": {
             const loaded = params as unknown as BufferLoaded;
-            message?.onBufferLoaded(loaded.session_id, loaded);
+            message.onBufferLoaded(loaded.session_id, loaded);
             return;
           }
 
           case "buffer/item": {
             const bi = params as unknown as BufferItemNotification;
-            message?.onBufferItem(bi.session_id, bi);
+            message.onBufferItem(bi.session_id, bi);
             return;
           }
 
           case "agent/subagent_bound": {
             const bound = params as unknown as SubagentBound;
-            message?.onSubagentBound(bound.session_id, bound);
-            // The child session now exists server-side, but `session/list` is
-            // only pushed on create/delete — re-pull so the roster and the
-            // subagent tool rows can label it without waiting for a subscribe.
-            session?.listSessions();
+            message.onSubagentBound(bound.session_id, bound);
+            const ownerWs = envelopeWorkspaceId(env);
+            if (ownerWs) {
+              void session.listSessionsFor(ownerWs);
+            } else {
+              session.listSessions();
+            }
             return;
           }
 
@@ -365,7 +394,7 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
               session_id: string;
               pending_messages?: PendingMessage[];
             };
-            turn?.applyPendingMessages(
+            turn.applyPendingMessages(
               pending.session_id,
               pending.pending_messages ?? [],
             );
@@ -389,63 +418,59 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
               last_seq: number;
               next_seq: number;
             };
-            const turnSlice = turn?.byId?.get(rev.session_id);
+            const turnSlice = turn.byId.get(rev.session_id);
             if (
               turnSlice?.runState === "running" ||
               turnSlice?.runState === "cancelling"
             ) {
-              turn?.onTranscriptReverted?.(rev.session_id);
+              turn.onTranscriptReverted(rev.session_id);
             }
-            message?.onBufferReverted(rev.session_id, rev);
+            message.onBufferReverted(rev.session_id, rev);
             return;
           }
 
           case "session/compact_lifecycle": {
             const life = params as unknown as CompactLifecycle;
-            session?.applySnapshot(life.snapshot);
-            turn?.onCompactLifecycle?.(life);
+            session.applySnapshot(life.snapshot, envelopeWorkspaceId(env));
+            turn.onCompactLifecycle(life);
             return;
           }
 
           case "agent/operation_result": {
-            session?.onOperationResult(params as unknown as OperationResult);
+            session.onOperationResult(
+              params as unknown as OperationResult,
+              envelopeWorkspaceId(env),
+            );
             return;
           }
 
           case "agent/permission_request": {
             const pr = params as unknown as PermissionRequest;
-            turn?.onPermissionRequest(pr.session_id, pr);
+            turn.onPermissionRequest(pr.session_id, pr);
             return;
           }
 
           case "agent/turn_started": {
-            turn?.onTurnStarted(params as unknown as TurnStarted);
+            turn.onTurnStarted(params as unknown as TurnStarted);
             return;
           }
 
           case "agent/turn_event": {
-            turn?.onTurnEvent(params as unknown as TurnEventEnvelope);
+            turn.onTurnEvent(params as unknown as TurnEventEnvelope);
             return;
           }
 
           case "agent/turn_finished": {
             const finished = params as unknown as TurnFinished;
-            turn?.onTurnFinished(finished);
-            // Subagent turns stay quiet: forwarded children carry
-            // `parent_session_id`, and an explicitly opened child panel is
-            // identifiable from the session list.
-            const rows = session?.sessions as
-              | Array<{
-                  id: string;
-                  title?: string | null;
-                  preview?: string;
-                  parent_session_id?: string | null;
-                  bot?: SessionBotIdentity | null;
-                }>
-              | undefined;
-            const row = rows?.find((entry) => entry.id === finished.session_id);
+            turn.onTurnFinished(finished);
+            const ownerWs = envelopeWorkspaceId(env);
+            const rows = getSessionBucket(session, ownerWs).sessions;
+            const row = rows.find((entry) => entry.id === finished.session_id);
             if (!finished.parent_session_id && !row?.parent_session_id) {
-              const botRows = siblingStores.bot?.getState().bots ?? [];
+              const botRows = getBotBucket(
+                useBotStore.getState(),
+                ownerWs,
+              ).bots;
               maybeNotifyTurnEnd(
                 finished,
                 sessionDisplayTitle(
@@ -460,35 +485,75 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             return;
           }
 
+          case "workspace/mounted": {
+            const entry = params as unknown as WorkspacePartial | undefined;
+            if (entry?.workspace_id) {
+              useWorkspaceStore.getState().applyMounted(entry);
+            }
+            return;
+          }
+
+          case "workspace/unmounted": {
+            const wsId = (params as { workspace_id?: string } | undefined)
+              ?.workspace_id;
+            if (wsId) {
+              const prefix = `${wsId}::`;
+              const nextSubs = new Set(get().subscribedSessions);
+              let changed = false;
+              for (const k of nextSubs) {
+                if (k.startsWith(prefix)) {
+                  nextSubs.delete(k);
+                  changed = true;
+                }
+              }
+              for (const k of pendingSubscriptions.keys()) {
+                if (k.startsWith(prefix)) pendingSubscriptions.delete(k);
+              }
+              if (changed) set({ subscribedSessions: nextSubs });
+              useWorkspaceStore.getState().applyUnmounted(wsId);
+              useWorkspaceBadgesStore.getState().forget(wsId);
+            }
+            return;
+          }
+
           case "workspace/changed": {
             const { paths, kind } = params as unknown as WorkspaceChanged;
             const changeKind = kind as WorkspaceChangeKind;
-            useWorkspaceChangeStore.getState().record(paths, changeKind);
-            void editor?.handleWorkspaceChange(paths, changeKind);
-            void tree?.handleWorkspaceChange(paths, changeKind);
-            settings?.handleWorkspaceChange?.(paths, changeKind);
-            git?.scheduleRefresh?.(paths);
+            const ownerWs = envelopeWorkspaceId(env);
+            useWorkspaceChangeStore.getState().record(paths, changeKind, ownerWs);
+            void editor.handleWorkspaceChange(paths, changeKind, ownerWs);
+            void useTreeStore
+              .getState()
+              .handleWorkspaceChange(paths, changeKind, ownerWs);
+            settings.handleWorkspaceChange(paths, changeKind);
+            useGitStore.getState().scheduleRefresh(paths, undefined, ownerWs);
             return;
           }
 
           case "knowledge/changed": {
+            const activeWs = useWorkspaceStore.getState().activeWorkspaceId;
             useKnowledgeStore
               .getState()
-              .onKnowledgeChanged(params as unknown as KnowledgeChanged);
+              .onKnowledgeChanged(
+                params as unknown as KnowledgeChanged,
+                envelopeWorkspaceId(env) ?? activeWs ?? undefined,
+              );
             return;
           }
 
           case "git/head": {
-            // Absent `history` stays true: older servers only sent this for HEAD.
             const history =
               (params as { history?: boolean } | undefined)?.history !== false;
-            if (history) useWorkspaceChangeStore.getState().recordHead();
-            git?.scheduleRefresh?.(undefined, { history });
+            const ownerWs = envelopeWorkspaceId(env);
+            if (history) useWorkspaceChangeStore.getState().recordHead(ownerWs);
+            useGitStore
+              .getState()
+              .scheduleRefresh(undefined, { history }, ownerWs);
             return;
           }
 
           case "settings/changed": {
-            settings?.onRemoteSettingsChanged(
+            settings.onRemoteSettingsChanged(
               params as unknown as SettingsChanged,
             );
             void useEngineStore.getState().ensureLoaded();
@@ -496,51 +561,72 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
           }
 
           case "server/stats": {
-            telemetry?.onServerStats(params as unknown as ServerStats);
-            return;
-          }
-
-          case "log/line": {
-            telemetry?.onLogLine(params as unknown as LogLine);
+            telemetry.onServerStats(params as unknown as ServerStats);
             return;
           }
         }
       },
 
-      ensureSubscribe: (sid) => {
+      ensureSubscribe: (sid, workspaceId) => {
         if (!sid) return Promise.reject(new Error("Session ID is required"));
-        if (get().subscribedSessions.has(sid)) return Promise.resolve();
-        const pending = pendingSubscriptions.get(sid);
+        const wsId = resolveRpcWorkspace(workspaceId, get().workspaceId);
+        const key = subKey(sid, wsId);
+        if (get().subscribedSessions.has(key)) return Promise.resolve();
+        const pending = pendingSubscriptions.get(key);
         if (pending) return pending;
 
         let request!: Promise<void>;
         request = get()
-          .sendRpc("session/subscribe", { session_id: sid })
+          .sendRpc("session/subscribe", { session_id: sid }, wsId)
           .then(() => {
-            if (pendingSubscriptions.get(sid) !== request) return;
+            if (pendingSubscriptions.get(key) !== request) return;
             const sessions = new Set(get().subscribedSessions);
-            sessions.add(sid);
+            sessions.add(key);
             set({ subscribedSessions: sessions });
             noteRootAttached();
           })
           .finally(() => {
-            if (pendingSubscriptions.get(sid) === request) {
-              pendingSubscriptions.delete(sid);
+            if (pendingSubscriptions.get(key) === request) {
+              pendingSubscriptions.delete(key);
             }
           });
-        pendingSubscriptions.set(sid, request);
+        pendingSubscriptions.set(key, request);
         return request;
       },
 
-      unsubscribeSession: (sid) => {
-        pendingSubscriptions.delete(sid);
+      unsubscribeSession: (sid, workspaceId) => {
+        if (workspaceId) {
+          const key = subKey(sid, workspaceId);
+          pendingSubscriptions.delete(key);
+          const sessions = new Set(get().subscribedSessions);
+          if (!sessions.has(key)) return;
+          sessions.delete(key);
+          set({ subscribedSessions: sessions });
+          void get()
+            .sendRpc("session/unsubscribe", { session_id: sid }, workspaceId)
+            .catch(() => {});
+          return;
+        }
+        const suffix = `::${sid}`;
         const sessions = new Set(get().subscribedSessions);
-        if (!sessions.has(sid)) return;
-        sessions.delete(sid);
+        const matchedWs: Array<string | undefined> = [];
+        for (const key of Array.from(sessions)) {
+          if (key === sid || key.endsWith(suffix)) {
+            sessions.delete(key);
+            pendingSubscriptions.delete(key);
+            const ws = key.endsWith(suffix)
+              ? key.slice(0, key.length - suffix.length)
+              : undefined;
+            matchedWs.push(ws);
+          }
+        }
+        if (matchedWs.length === 0) return;
         set({ subscribedSessions: sessions });
-        void get()
-          .sendRpc("session/unsubscribe", { session_id: sid })
-          .catch(() => {});
+        for (const ws of matchedWs) {
+          void get()
+            .sendRpc("session/unsubscribe", { session_id: sid }, ws)
+            .catch(() => {});
+        }
       },
     };
   });

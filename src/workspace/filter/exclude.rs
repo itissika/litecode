@@ -1,6 +1,7 @@
 //! Relative-path exclude matching for VS Code-style globs.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use super::path_glob::{PathGlobMatcher, compile_include_pattern, normalize_pattern};
 use super::preset::{FilterPreset, exclude_globs};
@@ -39,8 +40,8 @@ impl ExcludeMatcher {
         Self { segments, patterns }
     }
 
-    pub fn for_preset(preset: FilterPreset) -> Self {
-        Self::from_globs(exclude_globs(preset))
+    pub fn for_preset(workspace_root: &Path, preset: FilterPreset) -> Self {
+        Self::from_globs(exclude_globs(workspace_root, preset))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -149,9 +150,9 @@ fn path_ancestors(rel: &str) -> impl Iterator<Item = &str> {
     indices.into_iter().map(move |i| &rel[..i])
 }
 
-/// Convenience: exclude check for a preset without caching the matcher.
-pub fn path_excluded(rel: &str, preset: FilterPreset) -> bool {
-    ExcludeMatcher::for_preset(preset).matches(rel)
+/// Convenience: exclude check for a workspace + preset without caching the matcher.
+pub fn path_excluded(workspace_root: &Path, rel: &str, preset: FilterPreset) -> bool {
+    ExcludeMatcher::for_preset(workspace_root, preset).matches(rel)
 }
 
 #[cfg(test)]
@@ -183,7 +184,8 @@ mod tests {
         assert!(m.is_empty());
         assert!(!m.matches("anything/at/all.rs"));
         assert!(
-            !ExcludeMatcher::for_preset(FilterPreset::Unfiltered).matches("node_modules/x")
+            !ExcludeMatcher::for_preset(Path::new("."), FilterPreset::Unfiltered)
+                .matches("node_modules/x")
         );
     }
 

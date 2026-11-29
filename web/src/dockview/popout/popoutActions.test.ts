@@ -159,7 +159,7 @@ describe("bindPopoutActions", () => {
       onDidRemovePopoutGroup() {
         return { dispose() {} };
       },
-    } as never);
+    } as never, "ws-a");
     bindDockview({
       getPanel: (id: string) => ({ api: { close: () => closed.push(id) } }),
     } as never);

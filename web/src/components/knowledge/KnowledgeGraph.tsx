@@ -54,7 +54,11 @@ import {
   type FlowPointNode,
   type WorldPoint,
 } from "../../lib/knowledge/world";
-import { useKnowledgeStore } from "../../stores/knowledgeStore";
+import {
+  getKnowledgeBucket,
+  useKnowledgeStore,
+} from "../../stores/knowledgeStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { KnowledgeFlowCard } from "./KnowledgeFlowCard";
 import { KnowledgeRelationEdge, type KnowledgeRelationEdgeData } from "./KnowledgeRelationEdge";
 
@@ -192,7 +196,10 @@ function flowNodeSize(node: Node | undefined): { w: number; h: number } {
 const KnowledgeFolderNode = memo(function KnowledgeFolderNode({
   data,
 }: NodeProps<Node<KnowledgeFolderData, "knowledgeFolder">>) {
-  const folder = useKnowledgeStore((s) => s.folderById.get(data.folderId));
+  const wsScope = useDockWorkspaceId() || undefined;
+  const folder = useKnowledgeStore((s) =>
+    getKnowledgeBucket(s, wsScope).folderById.get(data.folderId),
+  );
   if (!folder) return null;
   return (
     <div className="knowledge-flow-folder">
@@ -475,7 +482,10 @@ function markEdgeLeaving(edge: Edge): Edge {
 }
 
 function KnowledgeFocusScrim() {
-  const focusedId = useKnowledgeStore((s) => s.focusedId);
+  const wsScope = useDockWorkspaceId() || undefined;
+  const focusedId = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).focusedId,
+  );
   if (focusedId == null) return null;
   return (
     <ViewportPortal>
@@ -485,9 +495,14 @@ function KnowledgeFocusScrim() {
 }
 
 function FocusViewport() {
+  const wsScope = useDockWorkspaceId() || undefined;
   const { setCenter, getNode } = useReactFlow();
-  const focusedId = useKnowledgeStore((s) => s.focusedId);
-  const nonce = useKnowledgeStore((s) => s.focusNonce);
+  const focusedId = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).focusedId,
+  );
+  const nonce = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).focusNonce,
+  );
   const lastPannedNonce = useRef(0);
   useEffect(() => {
     if (nonce === lastPannedNonce.current) return;
@@ -521,13 +536,30 @@ function FocusViewport() {
 }
 
 export function KnowledgeGraph() {
-  const structureKey = useKnowledgeStore((s) => knowledgeStructureKey(s.nodes, s.folders));
-  const structureNonce = useKnowledgeStore((s) => s.structureNonce);
-  const relationKey = useKnowledgeStore((s) => relationSignature(s.nodes));
-  const positionKey = useKnowledgeStore((s) => positionSignature(s.nodes));
-  const graphExpanded = useKnowledgeStore((s) => s.graphExpanded);
-  const focusedId = useKnowledgeStore((s) => s.focusedId);
-  const alertKey = useKnowledgeStore((s) => canvasAlertKey(s.nodes, s.issues));
+  const wsScope = useDockWorkspaceId() || undefined;
+  const structureKey = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s, wsScope);
+    return knowledgeStructureKey(kb.nodes, kb.folders);
+  });
+  const structureNonce = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).structureNonce,
+  );
+  const relationKey = useKnowledgeStore((s) =>
+    relationSignature(getKnowledgeBucket(s, wsScope).nodes),
+  );
+  const positionKey = useKnowledgeStore((s) =>
+    positionSignature(getKnowledgeBucket(s, wsScope).nodes),
+  );
+  const graphExpanded = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).graphExpanded,
+  );
+  const focusedId = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).focusedId,
+  );
+  const alertKey = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s, wsScope);
+    return canvasAlertKey(kb.nodes, kb.issues);
+  });
   const selectFromGraph = useKnowledgeStore((s) => s.selectFromGraph);
   const clearCanvasFocus = useKnowledgeStore((s) => s.clearCanvasFocus);
   const colors = useGraphColors();
@@ -663,10 +695,11 @@ export function KnowledgeGraph() {
     (changes: NodeChange<KnowledgeFlowNodeType>[]) => {
       const next = fitKnowledgeFolders(applyNodeChanges(changes, flowRef.current));
       commitNodes(next);
-      const state = useKnowledgeStore.getState();
+      const store = useKnowledgeStore.getState();
+      const state = getKnowledgeBucket(store, wsScope);
       for (const write of worldWritesForPositionChanges(changes, next)) {
         geometryEcho.current.set(write.id, positionStamp(write.x, write.y));
-        void state.saveGeometry(write.id, { x: write.x, y: write.y });
+        void store.saveGeometry(write.id, { x: write.x, y: write.y }, wsScope);
       }
       for (const change of changes) {
         if (
@@ -675,18 +708,23 @@ export function KnowledgeGraph() {
           change.dimensions &&
           state.graphExpanded.has(change.id)
         ) {
-          void state.saveGeometry(change.id, {
-            w: change.dimensions.width,
-            h: change.dimensions.height,
-          });
+          void store.saveGeometry(
+            change.id,
+            {
+              w: change.dimensions.width,
+              h: change.dimensions.height,
+            },
+            wsScope,
+          );
         }
       }
     },
-    [commitNodes],
+    [commitNodes, wsScope],
   );
 
   useEffect(() => {
-    const state = useKnowledgeStore.getState();
+    const store = useKnowledgeStore.getState();
+    const state = getKnowledgeBucket(store, wsScope);
     const fresh = structureNonce !== seenStructure.current;
     seenStructure.current = structureNonce;
     relationSeen.current = relationSignature(state.nodes);
@@ -699,7 +737,7 @@ export function KnowledgeGraph() {
       if (repaired.current.has(token)) continue;
       repaired.current.add(token);
       geometryEcho.current.set(node.nodeId, stamp);
-      void state.saveGeometry(node.nodeId, { x: node.x, y: node.y }).then((ok) => {
+      void store.saveGeometry(node.nodeId, { x: node.x, y: node.y }, wsScope).then((ok) => {
         if (!ok) repaired.current.delete(token);
       });
     }
@@ -803,7 +841,7 @@ export function KnowledgeGraph() {
   useEffect(() => {
     if (positionHandled.current === positionKey) return;
     positionHandled.current = positionKey;
-    const state = useKnowledgeStore.getState();
+    const state = getKnowledgeBucket(useKnowledgeStore.getState(), wsScope);
     const echoed = geometryEcho.current;
     geometryEcho.current = new Map();
     const reduce = prefersReducedMotion();
@@ -875,7 +913,7 @@ export function KnowledgeGraph() {
     if (prev == null) return;
     const ids = changedIds(prev, graphExpanded);
     if (ids.size === 0) return;
-    const state = useKnowledgeStore.getState();
+    const state = getKnowledgeBucket(useKnowledgeStore.getState(), wsScope);
     const draggingId = draggingIdRef.current;
     const spotlight = focusSpotlightIds(state.focusedId, state.nodes);
     const animateSize =
@@ -915,7 +953,7 @@ export function KnowledgeGraph() {
     const prev = focusSeen.current;
     if (prev === focusedId) return;
     focusSeen.current = focusedId;
-    const state = useKnowledgeStore.getState();
+    const state = getKnowledgeBucket(useKnowledgeStore.getState(), wsScope);
     const draggingId = draggingIdRef.current;
     const spotlight = focusSpotlightIds(focusedId, state.nodes);
     setFlowNodes((current) => {
@@ -955,7 +993,7 @@ export function KnowledgeGraph() {
     const previous = relationSeen.current;
     relationSeen.current = relationKey;
     if (previous == null) return;
-    const state = useKnowledgeStore.getState();
+    const state = getKnowledgeBucket(useKnowledgeStore.getState(), wsScope);
     const laid = knowledgeRelationEdges(state.nodes, state.issues);
     const stroke = colorsRef.current.muted;
     const spotlight = focusSpotlightIds(state.focusedId, state.nodes);
@@ -1040,7 +1078,7 @@ export function KnowledgeGraph() {
     if (prev === id) return;
     draggingIdRef.current = id;
     if (id) movesRef.current.delete(id);
-    const state = useKnowledgeStore.getState();
+    const state = getKnowledgeBucket(useKnowledgeStore.getState(), wsScope);
     const spotlight = focusSpotlightIds(state.focusedId, state.nodes);
     const ids = new Set<string>();
     if (prev) ids.add(prev);
@@ -1116,7 +1154,7 @@ export function KnowledgeGraph() {
           maskColor={colors.mask}
           nodeColor={(node) => {
             void alertKey;
-            const state = useKnowledgeStore.getState();
+            const state = getKnowledgeBucket(useKnowledgeStore.getState(), wsScope);
             const knowledge = state.byId.get(node.id);
             if (!knowledge) return colors.muted;
             if (nodeHasError(state.issues, knowledge.id)) return colors.red;

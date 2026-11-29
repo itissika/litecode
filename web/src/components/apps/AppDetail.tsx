@@ -13,7 +13,8 @@ import type { AppView } from "../../api/apps";
 import { builtinAppName, openAppPanel, openBuiltinAppView } from "../../lib/appPanel";
 import { appDescription } from "../../lib/appText";
 import i18n from "../../i18n";
-import { useAppsStore } from "../../stores/appsStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
+import { getAppsBucket, useAppsStore } from "../../stores/appsStore";
 import { useToastStore } from "../../stores/toastStore";
 import { AgentMarkdown } from "../AgentMarkdown";
 import { AppIcon } from "./AppIcon";
@@ -37,7 +38,9 @@ export function AppDetail({
   app: AppView;
   close: () => void;
 }) {
-  const busy = useAppsStore((state) => state.busy[app.id]);
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
+  const busy = useAppsStore((state) => getAppsBucket(state, wsScope).busy[app.id]);
   const install = useAppsStore((state) => state.install);
   const start = useAppsStore((state) => state.start);
   const stop = useAppsStore((state) => state.stop);
@@ -146,7 +149,7 @@ export function AppDetail({
               type="button"
               className="apps-action"
               disabled={!!busy}
-              onClick={() => void action(() => stop(app.id))}
+              onClick={() => void action(() => stop(app.id, wsScope))}
             >
               <Prohibit size={14} />
               {i18n.t("apps.stop")}
@@ -157,7 +160,7 @@ export function AppDetail({
             type="button"
             className="apps-action primary"
             disabled={!!busy || !app.can_start}
-            onClick={() => void action(() => start(app.id))}
+            onClick={() => void action(() => start(app.id, wsScope))}
           >
             <Play size={14} />
             {i18n.t("apps.start")}
@@ -167,7 +170,7 @@ export function AppDetail({
             type="button"
             className="apps-action primary"
             disabled={!!busy || !managed?.can_install}
-            onClick={() => void action(() => install(app.id))}
+            onClick={() => void action(() => install(app.id, wsScope))}
           >
             <DownloadSimple size={14} />
             {installError ? i18n.t("apps.retry") : i18n.t("apps.install")}
@@ -196,7 +199,7 @@ export function AppDetail({
               disabled={!!busy}
               onClick={() => {
                 setConfirmUninstall(false);
-                void action(() => uninstall(app.id));
+                void action(() => uninstall(app.id, wsScope));
               }}
             >
               {i18n.t("apps.uninstallConfirmAction")}
@@ -258,7 +261,7 @@ export function AppDetail({
             onClick={() =>
               void action(() =>
                 app.definition_hash
-                  ? trust(app.id, app.definition_hash)
+                  ? trust(app.id, app.definition_hash, wsScope)
                   : Promise.resolve(),
               )
             }

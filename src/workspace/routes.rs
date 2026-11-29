@@ -223,7 +223,8 @@ pub fn router() -> Router<ServeState> {
         .route("/retrieval/search", post(post_retrieval_search))
         .route("/lsp/install", post(post_lsp_install))
         .route("/lsp/install/status", get(get_lsp_install_status))
-        .route("/engines", get(get_engines))
+        // One workspace engine status endpoint: `/engines/detail`. Install-wide
+        // engines live on `GET /api/daemon/engines`.
         .route("/engines/detail", get(get_engines_detail))
         .route(
             "/file",
@@ -260,12 +261,6 @@ pub fn router() -> Router<ServeState> {
 #[derive(Serialize)]
 struct LspProbeData {
     servers: Vec<crate::lsp::deps::LspServerProbe>,
-}
-
-#[derive(Serialize)]
-struct EnginesData {
-    engines: std::collections::HashMap<String, crate::engines::EngineStatus>,
-    lsp_servers: Vec<crate::lsp::LspInstanceStatus>,
 }
 
 #[derive(Serialize)]
@@ -314,23 +309,6 @@ async fn get_lsp_probe(State(state): State<ServeState>) -> Response {
     Json(ApiOk {
         ok: true,
         data: LspProbeData { servers },
-    })
-    .into_response()
-}
-
-async fn get_engines(State(state): State<ServeState>) -> Response {
-    let root = state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace_root()
-        .to_path_buf();
-    Json(ApiOk {
-        ok: true,
-        data: EnginesData {
-            engines: state.ide.engines.workspace_engine_statuses(&root),
-            lsp_servers: state.ide.engines.lsp_hub().instance_statuses(),
-        },
     })
     .into_response()
 }

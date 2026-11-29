@@ -1,25 +1,39 @@
-//! Settings REST API (`/api/settings/*`).
+//! Settings REST API, split by ownership domain.
+//!
+//! * [`daemon_router`] is mounted at `/api/settings` on [`DaemonState`]: every
+//!   install-wide definition (providers, models, agents, web engines, log level,
+//!   global custom tools/suites/MCP) plus the aggregated tool catalog.
+//! * [`workspace_router`] is mounted per workspace: workspace files only
+//!   (`engines.json`, `excludes.json`, `.litecode` custom tools/MCP).
+//!
+//! Scope is a URL dimension, never a `?scope=` query flag.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
 
 use crate::config::schema::{
-    AgentProfile, AvailableStatus, CustomToolDefinition, LogSettings, McpServerDefinition,
-    ToolOrigin,
+    AgentProfile, AvailableStatus, CustomSuiteDefinition, CustomToolDefinition, LogSettings,
+    McpServerDefinition, ToolOrigin,
 };
 use crate::config::workspace::WorkspaceEnginesFile;
-use crate::config::{CommitAck, DocId};
+use crate::config::{CommitAck, ConfigManager, DocId, ResolvedConfig, WorkspaceState};
 use crate::mcp::{McpConnectionPool, McpRunState, McpServerSnapshot, McpToolSchema};
+use crate::serve::daemon::{DaemonState, MountedWorkspace};
 use crate::serve::state::ServeState;
-use crate::tool::availability::available_tools_payload;
-use crate::types::LitecodeError;
+use crate::tool::availability::{
+    SCOPE_CORE, SCOPE_GLOBAL, SCOPE_WORKSPACE, WorkspaceTag, available_tools_payload_in,
+    retain_diagnostic_source, retain_scope,
+};
 use crate::workspace::filter::{
     WorkspaceExcludesFile, WorkspaceExcludesLists, WorkspaceExcludesView,
 };
@@ -54,16 +68,6 @@ struct AgentBody {
     profile: AgentProfile,
 }
 
-#[derive(Deserialize, Default)]
-struct ScopeQuery {
-    #[serde(default)]
-    scope: Option<String>,
-}
-
-fn workspace_scope(query: &ScopeQuery) -> bool {
-    matches!(query.scope.as_deref(), Some("workspace"))
-}
-
 #[derive(Deserialize)]
 struct LogBody {
     level: Option<String>,
@@ -94,7 +98,30 @@ struct AgentDetailBody {
     profile: AgentProfile,
 }
 
-pub fn router() -> Router<ServeState> {
+/// Install-wide definitions: `GET /api/settings/custom-tools`.
+#[derive(Serialize)]
+struct CustomToolsBody {
+    tools: Vec<CustomToolDefinition>,
+    suites: BTreeMap<String, CustomSuiteDefinition>,
+    diagnostics: Vec<crate::config::schema::CustomToolDiagnostic>,
+    code_rejections: Vec<crate::tool::project::RejectedTool>,
+}
+
+#[derive(Serialize)]
+struct CustomSuitesBody {
+    suites: BTreeMap<String, CustomSuiteDefinition>,
+}
+
+#[derive(Serialize)]
+struct McpServersBody {
+    servers: Vec<McpServerItem>,
+}
+
+// ---------------------------------------------------------------------------
+// Daemon surface
+// ---------------------------------------------------------------------------
+
+pub fn daemon_router() -> Router<DaemonState> {
     Router::new()
         .route("/", get(get_settings))
         .route("/llm", get(get_llm))
@@ -109,37 +136,102 @@ pub fn router() -> Router<ServeState> {
         .route("/agents", get(list_agents))
         .route("/agents/{id}", get(get_agent).put(put_agent))
         .route("/available-tools", get(get_available_tools))
-        .route("/custom-tools", get(list_custom_tools))
-        .route("/custom-suites", get(list_custom_suites))
+        .route("/custom-tools", get(list_global_custom_tools))
+        .route("/custom-suites", get(list_global_custom_suites))
         .route(
             "/custom-suites/{id}",
-            get(get_custom_suite)
-                .put(put_custom_suite)
-                .delete(delete_custom_suite),
+            get(get_global_custom_suite)
+                .put(put_global_custom_suite)
+                .delete(delete_global_custom_suite),
         )
         .route(
             "/custom-tools/{id}",
-            get(get_custom_tool)
-                .put(put_custom_tool)
-                .delete(delete_custom_tool),
+            get(get_global_custom_tool)
+                .put(put_global_custom_tool)
+                .delete(delete_global_custom_tool),
         )
-        .route("/mcp-servers", get(list_mcp_servers))
+        .route("/mcp-servers", get(list_global_mcp_servers))
         .route(
             "/mcp-servers/{id}",
-            get(get_mcp_server)
-                .put(put_mcp_server)
-                .delete(delete_mcp_server),
+            get(get_global_mcp_server)
+                .put(put_global_mcp_server)
+                .delete(delete_global_mcp_server),
         )
-        .route("/mcp-servers/{id}/probe", post(start_mcp_server))
-        .route("/mcp-servers/{id}/start", post(start_mcp_server))
-        .route("/mcp-servers/{id}/stop", post(stop_mcp_server))
-        .route("/mcp-servers/{id}/restart", post(restart_mcp_server))
+        .route("/mcp-servers/{id}/probe", post(start_global_mcp_server))
+        .route("/mcp-servers/{id}/start", post(start_global_mcp_server))
+        .route("/mcp-servers/{id}/stop", post(stop_global_mcp_server))
+        .route(
+            "/mcp-servers/{id}/restart",
+            post(restart_global_mcp_server),
+        )
         .route("/log", get(get_log).put(put_log))
-        .route("/excludes", get(get_excludes).put(put_excludes))
-        .route("/engines", get(get_engines).put(put_engines))
         // An unknown settings path is an API 404, not a static-file response. The
         // SPA fallback (`ServeDir`) answers 405 for POST/PUT/DELETE, which would
         // turn a removed route into a misleading "wrong method" error.
+        .fallback(unknown_endpoint)
+        // Scope is a URL dimension now: a stale `?scope=` caller would otherwise
+        // hit the global handler and silently mutate install-wide state.
+        .layer(middleware::from_fn(reject_scope_query))
+}
+
+/// Fail loud on the deleted `?scope=` flag instead of acting on the wrong scope.
+async fn reject_scope_query(request: Request, next: Next) -> Response {
+    let has_scope = request.uri().query().is_some_and(|query| {
+        query.split('&').any(|pair| {
+            let key = pair.split('=').next().unwrap_or_default();
+            key == "scope" || key == "%73cope"
+        })
+    });
+    if has_scope {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiErr {
+                ok: false,
+                error: "scope_query_removed: use /api/workspaces/{id}/settings/* for workspace scope"
+                    .to_string(),
+            }),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+// ---------------------------------------------------------------------------
+// Workspace surface
+// ---------------------------------------------------------------------------
+
+pub fn workspace_router() -> Router<ServeState> {
+    Router::new()
+        .route("/engines", get(get_engines).put(put_engines))
+        .route("/excludes", get(get_excludes).put(put_excludes))
+        .route("/custom-tools", get(list_workspace_custom_tools))
+        .route("/custom-suites", get(list_workspace_custom_suites))
+        .route(
+            "/custom-suites/{id}",
+            get(get_workspace_custom_suite)
+                .put(put_workspace_custom_suite)
+                .delete(delete_workspace_custom_suite),
+        )
+        .route(
+            "/custom-tools/{id}",
+            get(get_workspace_custom_tool)
+                .put(put_workspace_custom_tool)
+                .delete(delete_workspace_custom_tool),
+        )
+        .route("/mcp-servers", get(list_workspace_mcp_servers))
+        .route(
+            "/mcp-servers/{id}",
+            get(get_workspace_mcp_server)
+                .put(put_workspace_mcp_server)
+                .delete(delete_workspace_mcp_server),
+        )
+        .route("/mcp-servers/{id}/probe", post(start_workspace_mcp_server))
+        .route("/mcp-servers/{id}/start", post(start_workspace_mcp_server))
+        .route("/mcp-servers/{id}/stop", post(stop_workspace_mcp_server))
+        .route(
+            "/mcp-servers/{id}/restart",
+            post(restart_workspace_mcp_server),
+        )
         .fallback(unknown_endpoint)
 }
 
@@ -154,16 +246,92 @@ async fn unknown_endpoint() -> Response {
         .into_response()
 }
 
-async fn get_settings(State(state): State<ServeState>) -> Response {
-    match state.settings_writer.summary() {
+// ---------------------------------------------------------------------------
+// Global (daemon) handlers
+// ---------------------------------------------------------------------------
+
+/// Install-wide view: every workspace overlay is empty here, so a global tool
+/// card can never be shadowed by whichever workspace happened to answer.
+fn daemon_global_resolved(daemon: &DaemonState) -> crate::types::Result<ResolvedConfig> {
+    let settings = daemon.settings_writer.load_settings()?;
+    let catalog = daemon.settings_writer.catalog()?;
+    Ok(ConfigManager::resolve(
+        settings,
+        empty_workspace_layer(daemon),
+        catalog,
+    ))
+}
+
+fn empty_workspace_layer(daemon: &DaemonState) -> WorkspaceState {
+    let root = daemon
+        .mounted_workspaces()
+        .first()
+        .map(|mounted| mounted.root().to_path_buf())
+        .or_else(|| daemon.db_path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    WorkspaceState::new(root)
+}
+
+/// The default mount's workspace layer: global deletes ask it whether a
+/// workspace override keeps a binding alive.
+fn default_workspace_layer(daemon: &DaemonState) -> WorkspaceState {
+    daemon
+        .default_workspace_id
+        .as_deref()
+        .and_then(|id| daemon.get_mounted(id))
+        .map(|mounted| {
+            mounted
+                .state
+                .runtime
+                .read()
+                .expect("runtime lock")
+                .workspace
+                .clone()
+        })
+        .unwrap_or_else(|| empty_workspace_layer(daemon))
+}
+
+/// Global MCP definitions are process-wide, but their process lives in a pool
+/// owned by a workspace. The default mount is the host (it always exists).
+struct McpHost {
+    pool: Arc<McpConnectionPool>,
+    root: PathBuf,
+}
+
+fn default_mcp_host(daemon: &DaemonState) -> Option<McpHost> {
+    let mounted: Arc<MountedWorkspace> = daemon
+        .default_workspace_id
+        .as_deref()
+        .and_then(|id| daemon.get_mounted(id))
+        .or_else(|| daemon.mounted_workspaces().first().cloned())?;
+    let pool = Arc::clone(&mounted.state.runtime.read().expect("runtime lock").mcp_pool);
+    Some(McpHost {
+        pool,
+        root: mounted.root().to_path_buf(),
+    })
+}
+
+fn no_mcp_host() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(ApiErr {
+            ok: false,
+            error: "no_workspace_mounted".to_string(),
+        }),
+    )
+        .into_response()
+}
+
+async fn get_settings(State(daemon): State<DaemonState>) -> Response {
+    match daemon.settings_writer.summary() {
         Ok(summary) => ok_json(summary),
         Err(e) => settings_error(e),
     }
 }
 
 /// The single LLM projection: catalog providers/models + credential state.
-async fn get_llm(State(state): State<ServeState>) -> Response {
-    match state.settings_writer.llm_view() {
+async fn get_llm(State(daemon): State<DaemonState>) -> Response {
+    match daemon.settings_writer.llm_view() {
         Ok(view) => ok_json(view),
         Err(e) => settings_error(e),
     }
@@ -178,8 +346,8 @@ struct ProviderKeyBody {
 ///
 /// The catalog is the only place provider identity comes from, so an unknown id
 /// is a not-found rather than a validation error.
-fn require_catalog_provider(state: &ServeState, provider_id: &str) -> Option<Response> {
-    match state.settings_writer.catalog() {
+fn require_catalog_provider(daemon: &DaemonState, provider_id: &str) -> Option<Response> {
+    match daemon.settings_writer.catalog() {
         Ok(catalog) if catalog.provider(provider_id).is_some() => None,
         Ok(_) => Some(
             (
@@ -198,19 +366,19 @@ fn require_catalog_provider(state: &ServeState, provider_id: &str) -> Option<Res
 }
 
 async fn put_provider_key(
-    State(state): State<ServeState>,
-    Path(provider_id): Path<String>,
+    State(daemon): State<DaemonState>,
+    AxumPath(provider_id): AxumPath<String>,
     Json(body): Json<ProviderKeyBody>,
 ) -> Response {
-    if let Some(response) = require_catalog_provider(&state, &provider_id) {
+    if let Some(response) = require_catalog_provider(&daemon, &provider_id) {
         return response;
     }
-    match state
+    match daemon
         .settings_writer
         .write_provider_key(&provider_id, &body.api_key)
     {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "provider key write");
+            daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -218,31 +386,15 @@ async fn put_provider_key(
 }
 
 async fn delete_provider_key(
-    State(state): State<ServeState>,
-    Path(provider_id): Path<String>,
+    State(daemon): State<DaemonState>,
+    AxumPath(provider_id): AxumPath<String>,
 ) -> Response {
-    if let Some(response) = require_catalog_provider(&state, &provider_id) {
+    if let Some(response) = require_catalog_provider(&daemon, &provider_id) {
         return response;
     }
-    match state.settings_writer.delete_provider_key(&provider_id) {
+    match daemon.settings_writer.delete_provider_key(&provider_id) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "provider key delete");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn put_model_enabled(
-    State(state): State<ServeState>,
-    Json(body): Json<ModelEnabledBody>,
-) -> Response {
-    match state
-        .settings_writer
-        .set_model_enabled(&body.reference, body.enabled)
-    {
-        Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "model enable write");
+            daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -257,18 +409,34 @@ struct ModelEnabledBody {
     enabled: bool,
 }
 
-async fn get_websearch(State(state): State<ServeState>) -> Response {
-    match state.settings_writer.websearch_view() {
+async fn put_model_enabled(
+    State(daemon): State<DaemonState>,
+    Json(body): Json<ModelEnabledBody>,
+) -> Response {
+    match daemon
+        .settings_writer
+        .set_model_enabled(&body.reference, body.enabled)
+    {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn get_websearch(State(daemon): State<DaemonState>) -> Response {
+    match daemon.settings_writer.websearch_view() {
         Ok(view) => ok_json(view),
         Err(e) => settings_error(e),
     }
 }
 
 async fn put_websearch(
-    State(state): State<ServeState>,
+    State(daemon): State<DaemonState>,
     Json(body): Json<WebSearchBody>,
 ) -> Response {
-    let mut current = match state.settings_writer.load_settings() {
+    let mut current = match daemon.settings_writer.load_settings() {
         Ok(s) => s.websearch,
         Err(e) => return settings_error(e),
     };
@@ -276,17 +444,17 @@ async fn put_websearch(
         current.api_key,
         body.api_key.as_deref(),
     );
-    match state.settings_writer.write_websearch(current) {
+    match daemon.settings_writer.write_websearch(current) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "websearch write");
+            daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
     }
 }
 
-async fn list_agents(State(state): State<ServeState>) -> Response {
-    match state.settings_writer.load_settings() {
+async fn list_agents(State(daemon): State<DaemonState>) -> Response {
+    match daemon.settings_writer.load_settings() {
         Ok(settings) => {
             let mut agents: Vec<AgentListItem> = settings
                 .agents
@@ -307,14 +475,12 @@ async fn list_agents(State(state): State<ServeState>) -> Response {
 }
 
 /// The built-in spec is the only agent source, so an unknown id is a plain 404.
-/// There is no settings-DB fallback: it could only return rows the runtime has
-/// already stopped resolving.
-async fn get_agent(State(state): State<ServeState>, Path(id): Path<String>) -> Response {
-    let resolved_profile = {
-        let runtime = state.runtime.read().expect("runtime lock");
-        runtime.resolved.agents().get(&id).cloned()
+async fn get_agent(State(daemon): State<DaemonState>, AxumPath(id): AxumPath<String>) -> Response {
+    let resolved = match daemon_global_resolved(&daemon) {
+        Ok(resolved) => resolved,
+        Err(e) => return settings_error(e),
     };
-    match resolved_profile {
+    match resolved.agents().get(&id).cloned() {
         Some(profile) => ok_json(AgentDetailBody {
             builtin: crate::config::global_db::is_builtin_agent(&id),
             profile,
@@ -331,65 +497,31 @@ async fn get_agent(State(state): State<ServeState>, Path(id): Path<String>) -> R
 }
 
 async fn put_agent(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<AgentBody>,
 ) -> Response {
-    let resolved = state.runtime.read().expect("runtime lock").resolved.clone();
+    let resolved = match daemon_global_resolved(&daemon) {
+        Ok(resolved) => resolved,
+        Err(e) => return settings_error(e),
+    };
     // An agent must point at a model that exists and whose provider has a key.
     // This is the strict half of the rule: a turn would hard-fail anyway, so the
     // write fails first with an actionable message.
     let model_ref = body.profile.model_ref.trim().to_string();
     if !model_ref.is_empty() && resolved.model_for_agent_ref(&model_ref).is_none() {
-        return validation_error(LitecodeError::Config(format!(
+        return validation_error(crate::types::LitecodeError::Config(format!(
             "model '{model_ref}' is not selectable: add the provider API key in Settings → Providers, \
              or pick a model declared in the provider catalog"
         )));
     }
-    match state.settings_writer.write_agent(&id, body.profile) {
+    match daemon.settings_writer.write_agent(&id, body.profile) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "agent write");
+            daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
     }
-}
-
-async fn get_available_tools(State(state): State<ServeState>) -> Response {
-    let (resolved, mcp_pool, code_status, lsp_status, server_ids) = {
-        let mut runtime = state.runtime.write().expect("runtime lock");
-        // Workspace `.litecode` files can change outside the Settings writer
-        // (human edit / another process). Refresh before projecting so the
-        // Agents page never needs a no-op custom-tool save to discover a card.
-        runtime.sync_workspace_tool_readiness();
-        let server_ids: Vec<String> = runtime.resolved.mcp_servers().keys().cloned().collect();
-        (
-            runtime.resolved.clone(),
-            std::sync::Arc::clone(&runtime.mcp_pool),
-            engine_available_status(runtime.workspace_engines.state("code_search")),
-            engine_available_status(runtime.workspace_engines.state("lsp")),
-            server_ids,
-        )
-    };
-    let mut statuses = HashMap::from([
-        ("code_search".to_string(), code_status),
-        ("lsp".to_string(), lsp_status),
-    ]);
-    for server_id in server_ids {
-        let key = resolved.mcp_pool_key(&server_id);
-        let snapshot = mcp_pool.snapshot(&key).await;
-        statuses.insert(
-            crate::config::global_db::tools::mcp_catalog_id(&server_id),
-            match snapshot.status {
-                McpRunState::Running => AvailableStatus::Ready,
-                McpRunState::Starting => AvailableStatus::Warming,
-                McpRunState::Error => AvailableStatus::Down,
-                McpRunState::Stopped => AvailableStatus::Disabled,
-            },
-        );
-    }
-    let payload = available_tools_payload(&resolved, statuses);
-    ok_json(payload)
 }
 
 fn engine_available_status(state: Option<crate::engines::EngineState>) -> AvailableStatus {
@@ -402,243 +534,251 @@ fn engine_available_status(state: Option<crate::engines::EngineState>) -> Availa
     }
 }
 
-async fn list_custom_tools(State(state): State<ServeState>) -> Response {
-    let root = workspace_root(&state);
-    let resolved = state.runtime.read().expect("runtime lock").resolved.clone();
-    match (
-        state.settings_writer.list_custom_tools(),
-        state.settings_writer.list_workspace_custom_tools(&root),
-        state.settings_writer.list_custom_suites(),
-        state.settings_writer.list_workspace_custom_suites(&root),
-    ) {
-        (Ok(global), Ok(workspace), Ok(global_suites), Ok(workspace_suites)) => {
-            ok_json(serde_json::json!({
-                "global": global,
-                "workspace": workspace,
-                "suites": {
-                    "global": global_suites.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
-                    "workspace": workspace_suites.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
-                },
-                "diagnostics": crate::tool::availability::custom_tool_diagnostics(&resolved),
-                "code_rejections": crate::tool::availability::code_rejections_for(&resolved),
-            }))
-        }
-        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
-            settings_error(e)
-        }
+fn shared_engine_status(
+    state: Option<crate::optional::EngineWarmupState>,
+) -> AvailableStatus {
+    use crate::optional::EngineWarmupState;
+    match state {
+        Some(EngineWarmupState::Warm) => AvailableStatus::Ready,
+        Some(EngineWarmupState::Warming) => AvailableStatus::Warming,
+        Some(EngineWarmupState::Failed) => AvailableStatus::Failed,
+        Some(EngineWarmupState::Idle) => AvailableStatus::Warming,
+        Some(EngineWarmupState::Stopped) | None => AvailableStatus::Disabled,
     }
 }
 
-async fn get_custom_tool(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
-) -> Response {
-    if workspace_scope(&query) {
-        let root = workspace_root(&state);
-        return match state.settings_writer.get_workspace_custom_tool(&root, &id) {
-            Ok(Some(tool)) => ok_json(tool),
-            Ok(None) => (
-                StatusCode::NOT_FOUND,
-                Json(ApiErr {
-                    ok: false,
-                    error: format!("custom tool not found: {id}"),
-                }),
-            )
-                .into_response(),
-            Err(e) => settings_error(e),
-        };
+fn mcp_available_status(status: McpRunState) -> AvailableStatus {
+    match status {
+        McpRunState::Running => AvailableStatus::Ready,
+        McpRunState::Starting => AvailableStatus::Warming,
+        McpRunState::Error => AvailableStatus::Down,
+        McpRunState::Stopped => AvailableStatus::Disabled,
     }
-    match state.settings_writer.get_custom_tool(&id) {
-        Ok(Some(tool)) => ok_json(tool),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(ApiErr {
-                ok: false,
-                error: format!("custom tool not found: {id}"),
-            }),
+}
+
+/// The aggregated catalog: `core` + `global` once, then one `workspace` block
+/// per mounted workspace. Engine status is emitted where it is owned —
+/// `webfetch`/`websearch` at daemon level, `code_search`/`lsp` per workspace.
+async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
+    let global_resolved = match daemon_global_resolved(&daemon) {
+        Ok(resolved) => resolved,
+        Err(e) => return settings_error(e),
+    };
+    let shared_statuses = HashMap::from([
+        (
+            "webfetch".to_string(),
+            shared_engine_status(daemon.engine_manager.state("webfetch")),
+        ),
+        (
+            "websearch".to_string(),
+            shared_engine_status(daemon.engine_manager.state("websearch")),
+        ),
+    ]);
+    let mut payload = available_tools_payload_in(&global_resolved, shared_statuses, None);
+    // Workspace cards are re-emitted per workspace below, so the global block
+    // keeps only the two install-wide layers.
+    payload.tools.retain(|tool| {
+        matches!(
+            tool.origin_scope.as_deref(),
+            Some(SCOPE_CORE) | Some(SCOPE_GLOBAL)
         )
-            .into_response(),
+    });
+    payload
+        .custom_diagnostics
+        .retain(|diagnostic| diagnostic.source != "workspace");
+
+    for mounted in daemon.mounted_workspaces() {
+        let workspace_id = mounted.workspace_id().to_string();
+        let root = mounted.root().to_path_buf();
+        let workspace_name =
+            crate::config::global_db::default_display_name(&root.to_string_lossy());
+        let is_default = daemon.default_workspace_id.as_deref() == Some(workspace_id.as_str());
+        // Workspace `.litecode` files change outside the Settings writer (human
+        // edit / another process), so refresh before projecting.
+        let (resolved, mcp_pool) = {
+            let mut runtime = mounted.state.runtime.write().expect("runtime lock");
+            runtime.sync_workspace_tool_readiness();
+            (runtime.resolved.clone(), Arc::clone(&runtime.mcp_pool))
+        };
+        let mut statuses = HashMap::from([
+            (
+                "code_search".to_string(),
+                engine_available_status(mounted.state.workspace_engines.state("code_search")),
+            ),
+            (
+                "lsp".to_string(),
+                engine_available_status(mounted.state.workspace_engines.state("lsp")),
+            ),
+        ]);
+        // Global MCP cards take their status from the default mount, which owns
+        // the process the other workspaces proxy through.
+        let mut server_keys: Vec<(String, String)> = resolved
+            .mcp_servers()
+            .keys()
+            .map(|id| (id.clone(), resolved.mcp_pool_key(id)))
+            .filter(|(_, key)| key.starts_with("workspace:") || is_default)
+            .collect();
+        server_keys.sort();
+        for (server_id, key) in server_keys {
+            let snapshot = mcp_pool.snapshot(&key).await;
+            let catalog_id = crate::config::global_db::tools::mcp_catalog_id(&server_id);
+            if key.starts_with("global:") {
+                if is_default {
+                    statuses.insert(catalog_id, mcp_available_status(snapshot.status));
+                }
+                continue;
+            }
+            statuses.insert(catalog_id, mcp_available_status(snapshot.status));
+        }
+        let mut scoped = available_tools_payload_in(
+            &resolved,
+            statuses,
+            Some(WorkspaceTag {
+                workspace_id: &workspace_id,
+                workspace_name: &workspace_name,
+            }),
+        );
+        retain_scope(&mut scoped, SCOPE_WORKSPACE);
+        retain_diagnostic_source(&mut scoped, "workspace");
+        payload.tools.extend(scoped.tools);
+        payload.code_rejections.extend(scoped.code_rejections);
+        payload.catalog_errors.extend(scoped.catalog_errors);
+        payload.custom_diagnostics.extend(scoped.custom_diagnostics);
+    }
+    ok_json(payload)
+}
+
+// ---------------------------------------------------------------------------
+// Global custom tools / suites
+// ---------------------------------------------------------------------------
+
+fn global_custom_tools_body(daemon: &DaemonState) -> crate::types::Result<CustomToolsBody> {
+    let resolved = daemon_global_resolved(daemon)?;
+    let suites: BTreeMap<String, CustomSuiteDefinition> =
+        daemon.settings_writer.list_custom_suites()?.into_iter().collect();
+    let mut diagnostics = crate::tool::availability::custom_tool_diagnostics(&resolved);
+    diagnostics.retain(|diagnostic| diagnostic.source != "workspace");
+    Ok(CustomToolsBody {
+        tools: daemon.settings_writer.list_custom_tools()?,
+        suites,
+        diagnostics,
+        code_rejections: crate::tool::availability::code_rejections_for(&resolved),
+    })
+}
+
+async fn list_global_custom_tools(State(daemon): State<DaemonState>) -> Response {
+    match global_custom_tools_body(&daemon) {
+        Ok(body) => ok_json(body),
         Err(e) => settings_error(e),
     }
 }
 
-async fn put_custom_tool(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
+async fn get_global_custom_tool(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match daemon.settings_writer.get_custom_tool(&id) {
+        Ok(Some(tool)) => ok_json(tool),
+        Ok(None) => not_found(format!("custom tool not found: {id}")),
+        Err(e) => settings_error(e),
+    }
+}
+
+async fn put_global_custom_tool(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     let body: CustomToolDefinition = match serde_json::from_value(body) {
         Ok(body) => body,
         Err(error) => {
-            return settings_write_error(LitecodeError::Config(format!(
+            return settings_write_error(crate::types::LitecodeError::Config(format!(
                 "invalid custom tool body: {error}"
             )));
         }
     };
-    let workspace = state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace
-        .clone();
-    let result = if workspace_scope(&query) {
-        state
-            .settings_writer
-            .write_workspace_custom_tool(&workspace.workspace_root, &id, body)
-    } else {
-        state.settings_writer.write_custom_tool(&id, body)
-    };
-    match result {
+    match daemon.settings_writer.write_custom_tool(&id, body) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "custom tool write");
+            daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
     }
 }
 
-async fn delete_custom_tool(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
+async fn delete_global_custom_tool(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let workspace = state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace
-        .clone();
-    let result = if workspace_scope(&query) {
-        state
-            .settings_writer
-            .delete_workspace_custom_tool(&workspace.workspace_root, &id)
-    } else {
-        state.settings_writer.delete_custom_tool(&id, &workspace)
-    };
-    match result {
+    let workspace = default_workspace_layer(&daemon);
+    match daemon.settings_writer.delete_custom_tool(&id, &workspace) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "custom tool delete");
+            daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
     }
 }
 
-async fn list_custom_suites(State(state): State<ServeState>) -> Response {
-    let root = workspace_root(&state);
-    match (
-        state.settings_writer.list_custom_suites(),
-        state.settings_writer.list_workspace_custom_suites(&root),
-    ) {
-        (Ok(global), Ok(workspace)) => ok_json(serde_json::json!({
-            "global": global.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
-            "workspace": workspace.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
-        })),
-        (Err(e), _) | (_, Err(e)) => settings_error(e),
-    }
-}
-
-async fn get_custom_suite(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
-) -> Response {
-    let result = if workspace_scope(&query) {
-        state
-            .settings_writer
-            .get_workspace_custom_suite(&workspace_root(&state), &id)
-    } else {
-        state.settings_writer.get_custom_suite(&id)
-    };
-    match result {
-        Ok(Some(suite)) => ok_json(suite),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(ApiErr {
-                ok: false,
-                error: format!("custom suite not found: {id}"),
-            }),
-        )
-            .into_response(),
+async fn list_global_custom_suites(State(daemon): State<DaemonState>) -> Response {
+    match daemon.settings_writer.list_custom_suites() {
+        Ok(suites) => ok_json(CustomSuitesBody {
+            suites: suites.into_iter().collect(),
+        }),
         Err(e) => settings_error(e),
     }
 }
 
-async fn put_custom_suite(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
+async fn get_global_custom_suite(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match daemon.settings_writer.get_custom_suite(&id) {
+        Ok(Some(suite)) => ok_json(suite),
+        Ok(None) => not_found(format!("custom suite not found: {id}")),
+        Err(e) => settings_error(e),
+    }
+}
+
+async fn put_global_custom_suite(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    let body: crate::config::schema::CustomSuiteDefinition = match serde_json::from_value(body) {
+    let body: CustomSuiteDefinition = match serde_json::from_value(body) {
         Ok(body) => body,
         Err(error) => {
-            return settings_write_error(LitecodeError::Config(format!(
+            return settings_write_error(crate::types::LitecodeError::Config(format!(
                 "invalid custom suite body: {error}"
             )));
         }
     };
-    let root = workspace_root(&state);
-    let result = if workspace_scope(&query) {
-        state
-            .settings_writer
-            .write_workspace_custom_suite(&root, &id, body)
-    } else {
-        state.settings_writer.write_custom_suite(&id, body)
-    };
-    match result {
+    match daemon.settings_writer.write_custom_suite(&id, body) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "custom suite write");
+            daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
     }
 }
 
-async fn delete_custom_suite(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
+async fn delete_global_custom_suite(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let workspace = state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace
-        .clone();
-    let result = if workspace_scope(&query) {
-        state
-            .settings_writer
-            .delete_workspace_custom_suite(&workspace.workspace_root, &id)
-    } else {
-        state.settings_writer.delete_custom_suite(&id, &workspace)
-    };
-    match result {
+    let workspace = default_workspace_layer(&daemon);
+    match daemon.settings_writer.delete_custom_suite(&id, &workspace) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "custom suite delete");
+            daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
     }
 }
 
-#[derive(Serialize)]
-struct McpDefItem {
-    id: String,
-    origin: ToolOrigin,
-    #[serde(flatten)]
-    def: McpServerDefinition,
-}
-
-#[derive(Serialize)]
-struct McpRuntimeView {
-    status: McpRunState,
-    tools: Vec<McpToolSchema>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
+// ---------------------------------------------------------------------------
+// Global MCP servers (definitions here, process in the default mount's pool)
+// ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
 struct McpServerItem {
@@ -652,16 +792,21 @@ struct McpServerItem {
     error: Option<String>,
 }
 
-fn mcp_pool(state: &ServeState) -> std::sync::Arc<McpConnectionPool> {
-    state.runtime.read().expect("runtime lock").mcp_pool.clone()
+#[derive(Serialize)]
+struct McpProbeResult {
+    ready: bool,
+    status: McpRunState,
+    tools: Vec<McpToolSchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
-fn mcp_pool_key(workspace: bool, id: &str) -> String {
-    if workspace {
-        format!("workspace:{id}")
-    } else {
-        format!("global:{id}")
-    }
+fn global_pool_key(id: &str) -> String {
+    format!("global:{id}")
+}
+
+fn workspace_pool_key(id: &str) -> String {
+    format!("workspace:{id}")
 }
 
 fn mcp_item(
@@ -680,270 +825,426 @@ fn mcp_item(
     }
 }
 
-#[derive(Serialize)]
-struct McpProbeResult {
-    ready: bool,
-    status: McpRunState,
-    tools: Vec<McpToolSchema>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+async fn list_global_mcp_servers(State(daemon): State<DaemonState>) -> Response {
+    let defs = match daemon.settings_writer.list_mcp_servers() {
+        Ok(defs) => defs,
+        Err(e) => return settings_error(e),
+    };
+    let Some(host) = default_mcp_host(&daemon) else {
+        return no_mcp_host();
+    };
+    let snaps = host.pool.snapshots().await;
+    let servers = defs
+        .into_iter()
+        .map(|(id, def)| {
+            let snap = snaps
+                .get(&global_pool_key(&id))
+                .cloned()
+                .unwrap_or_default();
+            mcp_item(id, ToolOrigin::Global, def, snap)
+        })
+        .collect();
+    ok_json(McpServersBody { servers })
 }
 
-fn mcp_cwd(state: &ServeState) -> std::path::PathBuf {
-    state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace_root()
-        .to_path_buf()
+async fn get_global_mcp_server(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let def = match daemon.settings_writer.get_mcp_server(&id) {
+        Ok(Some(def)) => def,
+        Ok(None) => return not_found(format!("MCP server not found: {id}")),
+        Err(e) => return settings_error(e),
+    };
+    let Some(host) = default_mcp_host(&daemon) else {
+        return no_mcp_host();
+    };
+    let snap = host.pool.snapshot(&global_pool_key(&id)).await;
+    ok_json(mcp_item(id, ToolOrigin::Global, def, snap))
 }
 
-fn workspace_root(state: &ServeState) -> std::path::PathBuf {
-    state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace_root()
-        .to_path_buf()
+async fn put_global_mcp_server(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<McpServerDefinition>,
+) -> Response {
+    match daemon.settings_writer.write_mcp_server(&id, body) {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
 }
 
-fn mcp_runtime_view(snap: McpServerSnapshot) -> McpRuntimeView {
-    McpRuntimeView {
+async fn delete_global_mcp_server(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Some(host) = default_mcp_host(&daemon) {
+        host.pool.stop(&global_pool_key(&id)).await;
+    }
+    let workspace = default_workspace_layer(&daemon);
+    match daemon.settings_writer.delete_mcp_server(&id, &workspace) {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn start_global_mcp_server(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(host) = default_mcp_host(&daemon) else {
+        return no_mcp_host();
+    };
+    let def = match daemon.settings_writer.get_mcp_server(&id) {
+        Ok(Some(def)) => def,
+        Ok(None) => return not_found(format!("MCP server not found: {id}")),
+        Err(e) => return settings_error(e),
+    };
+    let key = global_pool_key(&id);
+    let cwd = Some(host.root.clone());
+    mcp_lifecycle_result(host.pool.start(&key, &def, cwd).await, &key, &host.pool).await
+}
+
+async fn restart_global_mcp_server(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(host) = default_mcp_host(&daemon) else {
+        return no_mcp_host();
+    };
+    let def = match daemon.settings_writer.get_mcp_server(&id) {
+        Ok(Some(def)) => def,
+        Ok(None) => return not_found(format!("MCP server not found: {id}")),
+        Err(e) => return settings_error(e),
+    };
+    let key = global_pool_key(&id);
+    let cwd = Some(host.root.clone());
+    mcp_lifecycle_result(
+        host.pool.restart(&key, &def, cwd).await,
+        &key,
+        &host.pool,
+    )
+    .await
+}
+
+async fn stop_global_mcp_server(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(host) = default_mcp_host(&daemon) else {
+        return no_mcp_host();
+    };
+    let key = global_pool_key(&id);
+    host.pool.stop(&key).await;
+    let snap = host.pool.snapshot(&key).await;
+    ok_json(McpProbeResult {
+        ready: false,
         status: snap.status,
         tools: snap.tools,
         error: snap.error,
-    }
+    })
 }
 
-async fn list_mcp_servers(State(state): State<ServeState>) -> Response {
-    let root = workspace_root(&state);
-    let global = match state.settings_writer.list_mcp_servers() {
-        Ok(v) => v,
-        Err(e) => return settings_error(e),
-    };
-    let workspace_defs = match state.settings_writer.list_workspace_mcp_servers(&root) {
-        Ok(v) => v,
-        Err(e) => return settings_error(e),
-    };
-    let pool = mcp_pool(&state);
-    let snaps = pool.snapshots().await;
-    let mut global_runtime = HashMap::new();
-    let global_items: Vec<_> = global
-        .into_iter()
-        .map(|(id, def)| {
-            let snap = snaps
-                .get(&mcp_pool_key(false, &id))
-                .cloned()
-                .unwrap_or_default();
-            global_runtime.insert(id.clone(), mcp_runtime_view(snap));
-            McpDefItem {
-                id,
-                origin: ToolOrigin::Global,
-                def,
-            }
-        })
-        .collect();
-    let mut workspace_runtime = HashMap::new();
-    let workspace: Vec<_> = workspace_defs
-        .into_iter()
-        .map(|(id, def)| {
-            let snap = snaps
-                .get(&mcp_pool_key(true, &id))
-                .cloned()
-                .unwrap_or_default();
-            workspace_runtime.insert(id.clone(), mcp_runtime_view(snap));
-            McpDefItem {
-                id,
-                origin: ToolOrigin::Workspace,
-                def,
-            }
-        })
-        .collect();
-    ok_json(serde_json::json!({
-        "global": global_items,
-        "workspace": workspace,
-        "runtime": {
-            "global": global_runtime,
-            "workspace": workspace_runtime,
-        },
-    }))
-}
-
-async fn get_mcp_server(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
-) -> Response {
-    let workspace = workspace_scope(&query);
-    let key = mcp_pool_key(workspace, &id);
-    if workspace {
-        let root = workspace_root(&state);
-        let def = match state.settings_writer.get_workspace_mcp_server(&root, &id) {
-            Ok(v) => v,
-            Err(e) => return settings_error(e),
-        };
-        return match def {
-            Some(def) => {
-                let snap = mcp_pool(&state).snapshot(&key).await;
-                ok_json(mcp_item(id, ToolOrigin::Workspace, def, snap))
-            }
-            None => (
-                StatusCode::NOT_FOUND,
-                Json(ApiErr {
-                    ok: false,
-                    error: format!("MCP server not found: {id}"),
-                }),
-            )
-                .into_response(),
-        };
-    }
-    match state.settings_writer.get_mcp_server(&id) {
-        Ok(Some(def)) => {
-            let snap = mcp_pool(&state).snapshot(&key).await;
-            ok_json(mcp_item(id, ToolOrigin::Global, def, snap))
-        }
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(ApiErr {
-                ok: false,
-                error: format!("MCP server not found: {id}"),
-            }),
-        )
-            .into_response(),
+async fn get_log(State(daemon): State<DaemonState>) -> Response {
+    match daemon.settings_writer.load_settings() {
+        Ok(settings) => ok_json(settings.log),
         Err(e) => settings_error(e),
     }
 }
 
-async fn put_mcp_server(
+async fn put_log(State(daemon): State<DaemonState>, Json(body): Json<LogBody>) -> Response {
+    match daemon
+        .settings_writer
+        .write_log(LogSettings { level: body.level })
+    {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workspace handlers
+// ---------------------------------------------------------------------------
+
+fn workspace_root(state: &ServeState) -> PathBuf {
+    state
+        .runtime
+        .read()
+        .expect("runtime lock")
+        .workspace_root()
+        .to_path_buf()
+}
+
+fn mcp_pool(state: &ServeState) -> Arc<McpConnectionPool> {
+    Arc::clone(&state.runtime.read().expect("runtime lock").mcp_pool)
+}
+
+async fn list_workspace_custom_tools(State(state): State<ServeState>) -> Response {
+    let root = workspace_root(&state);
+    let resolved = state.runtime.read().expect("runtime lock").resolved.clone();
+    let tools = match state.settings_writer.list_workspace_custom_tools(&root) {
+        Ok(tools) => tools,
+        Err(e) => return settings_error(e),
+    };
+    let suites = match state.settings_writer.list_workspace_custom_suites(&root) {
+        Ok(suites) => suites.into_iter().collect(),
+        Err(e) => return settings_error(e),
+    };
+    let mut diagnostics = crate::tool::availability::custom_tool_diagnostics(&resolved);
+    diagnostics.retain(|diagnostic| diagnostic.source == "workspace");
+    ok_json(CustomToolsBody {
+        tools,
+        suites,
+        diagnostics,
+        code_rejections: crate::tool::availability::code_rejections_for(&resolved),
+    })
+}
+
+async fn get_workspace_custom_tool(
     State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let root = workspace_root(&state);
+    match state.settings_writer.get_workspace_custom_tool(&root, &id) {
+        Ok(Some(tool)) => ok_json(tool),
+        Ok(None) => not_found(format!("custom tool not found: {id}")),
+        Err(e) => settings_error(e),
+    }
+}
+
+async fn put_workspace_custom_tool(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let body: CustomToolDefinition = match serde_json::from_value(body) {
+        Ok(body) => body,
+        Err(error) => {
+            return settings_write_error(crate::types::LitecodeError::Config(format!(
+                "invalid custom tool body: {error}"
+            )));
+        }
+    };
+    let root = workspace_root(&state);
+    match state
+        .settings_writer
+        .write_workspace_custom_tool(&root, &id, body)
+    {
+        Ok(ack) => {
+            reload_workspace_after_write(&state, &ack, "custom tool write");
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn delete_workspace_custom_tool(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let root = workspace_root(&state);
+    match state.settings_writer.delete_workspace_custom_tool(&root, &id) {
+        Ok(ack) => {
+            reload_workspace_after_write(&state, &ack, "custom tool delete");
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn list_workspace_custom_suites(State(state): State<ServeState>) -> Response {
+    let root = workspace_root(&state);
+    match state.settings_writer.list_workspace_custom_suites(&root) {
+        Ok(suites) => ok_json(CustomSuitesBody {
+            suites: suites.into_iter().collect(),
+        }),
+        Err(e) => settings_error(e),
+    }
+}
+
+async fn get_workspace_custom_suite(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let root = workspace_root(&state);
+    match state.settings_writer.get_workspace_custom_suite(&root, &id) {
+        Ok(Some(suite)) => ok_json(suite),
+        Ok(None) => not_found(format!("custom suite not found: {id}")),
+        Err(e) => settings_error(e),
+    }
+}
+
+async fn put_workspace_custom_suite(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let body: CustomSuiteDefinition = match serde_json::from_value(body) {
+        Ok(body) => body,
+        Err(error) => {
+            return settings_write_error(crate::types::LitecodeError::Config(format!(
+                "invalid custom suite body: {error}"
+            )));
+        }
+    };
+    let root = workspace_root(&state);
+    match state
+        .settings_writer
+        .write_workspace_custom_suite(&root, &id, body)
+    {
+        Ok(ack) => {
+            reload_workspace_after_write(&state, &ack, "custom suite write");
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn delete_workspace_custom_suite(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let root = workspace_root(&state);
+    match state
+        .settings_writer
+        .delete_workspace_custom_suite(&root, &id)
+    {
+        Ok(ack) => {
+            reload_workspace_after_write(&state, &ack, "custom suite delete");
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn list_workspace_mcp_servers(State(state): State<ServeState>) -> Response {
+    let root = workspace_root(&state);
+    let defs = match state.settings_writer.list_workspace_mcp_servers(&root) {
+        Ok(defs) => defs,
+        Err(e) => return settings_error(e),
+    };
+    let pool = mcp_pool(&state);
+    let snaps = pool.snapshots().await;
+    let servers = defs
+        .into_iter()
+        .map(|(id, def)| {
+            let snap = snaps
+                .get(&workspace_pool_key(&id))
+                .cloned()
+                .unwrap_or_default();
+            mcp_item(id, ToolOrigin::Workspace, def, snap)
+        })
+        .collect();
+    ok_json(McpServersBody { servers })
+}
+
+async fn get_workspace_mcp_server(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let root = workspace_root(&state);
+    let def = match state.settings_writer.get_workspace_mcp_server(&root, &id) {
+        Ok(Some(def)) => def,
+        Ok(None) => return not_found(format!("MCP server not found: {id}")),
+        Err(e) => return settings_error(e),
+    };
+    let snap = mcp_pool(&state)
+        .snapshot(&workspace_pool_key(&id))
+        .await;
+    ok_json(mcp_item(id, ToolOrigin::Workspace, def, snap))
+}
+
+async fn put_workspace_mcp_server(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<McpServerDefinition>,
 ) -> Response {
-    let workspace = state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace
-        .clone();
-    let result = if workspace_scope(&query) {
-        state
-            .settings_writer
-            .write_workspace_mcp_server(&workspace.workspace_root, &id, body)
-    } else {
-        state.settings_writer.write_mcp_server(&id, body)
-    };
-    match result {
+    let root = workspace_root(&state);
+    match state
+        .settings_writer
+        .write_workspace_mcp_server(&root, &id, body)
+    {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "MCP server write");
+            reload_workspace_after_write(&state, &ack, "MCP server write");
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
     }
 }
 
-async fn delete_mcp_server(
+async fn delete_workspace_mcp_server(
     State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
+    AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let workspace = state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace
-        .clone();
-    let ws_scope = workspace_scope(&query);
-    mcp_pool(&state).stop(&mcp_pool_key(ws_scope, &id)).await;
-    let result = if ws_scope {
-        state
-            .settings_writer
-            .delete_workspace_mcp_server(&workspace.workspace_root, &id)
-    } else {
-        state.settings_writer.delete_mcp_server(&id, &workspace)
-    };
-    match result {
-        Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "MCP server delete");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn load_mcp_definition(
-    state: &ServeState,
-    id: &str,
-    workspace: bool,
-) -> Result<McpServerDefinition, Response> {
-    if workspace {
-        let root = workspace_root(state);
-        match state.settings_writer.get_workspace_mcp_server(&root, id) {
-            Ok(Some(def)) => Ok(def),
-            Ok(None) => Err((
-                StatusCode::NOT_FOUND,
-                Json(ApiErr {
-                    ok: false,
-                    error: format!("MCP server not found: {id}"),
-                }),
-            )
-                .into_response()),
-            Err(e) => Err(settings_error(e)),
-        }
-    } else {
-        match state.settings_writer.get_mcp_server(id) {
-            Ok(Some(def)) => Ok(def),
-            Ok(None) => Err((
-                StatusCode::NOT_FOUND,
-                Json(ApiErr {
-                    ok: false,
-                    error: format!("MCP server not found: {id}"),
-                }),
-            )
-                .into_response()),
-            Err(e) => Err(settings_error(e)),
-        }
-    }
-}
-
-async fn start_mcp_server(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
-) -> Response {
-    let workspace = workspace_scope(&query);
-    let def = match load_mcp_definition(&state, &id, workspace).await {
-        Ok(def) => def,
-        Err(resp) => return resp,
-    };
-    let key = mcp_pool_key(workspace, &id);
-    let cwd = Some(mcp_cwd(&state));
-    mcp_lifecycle_result(mcp_pool(&state).start(&key, &def, cwd).await, key, &state).await
-}
-
-async fn restart_mcp_server(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
-) -> Response {
-    let workspace = workspace_scope(&query);
-    let def = match load_mcp_definition(&state, &id, workspace).await {
-        Ok(def) => def,
-        Err(resp) => return resp,
-    };
-    let key = mcp_pool_key(workspace, &id);
-    let cwd = Some(mcp_cwd(&state));
-    mcp_lifecycle_result(mcp_pool(&state).restart(&key, &def, cwd).await, key, &state).await
-}
-
-async fn stop_mcp_server(
-    State(state): State<ServeState>,
-    Path(id): Path<String>,
-    Query(query): Query<ScopeQuery>,
-) -> Response {
-    let key = mcp_pool_key(workspace_scope(&query), &id);
+    let root = workspace_root(&state);
+    let key = workspace_pool_key(&id);
     mcp_pool(&state).stop(&key).await;
-    let snap = mcp_pool(&state).snapshot(&key).await;
+    match state.settings_writer.delete_workspace_mcp_server(&root, &id) {
+        Ok(ack) => {
+            reload_workspace_after_write(&state, &ack, "MCP server delete");
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn start_workspace_mcp_server(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let root = workspace_root(&state);
+    let def = match state.settings_writer.get_workspace_mcp_server(&root, &id) {
+        Ok(Some(def)) => def,
+        Ok(None) => return not_found(format!("MCP server not found: {id}")),
+        Err(e) => return settings_error(e),
+    };
+    let key = workspace_pool_key(&id);
+    let pool = mcp_pool(&state);
+    mcp_lifecycle_result(
+        pool.start(&key, &def, Some(root)).await,
+        &key,
+        &pool,
+    )
+    .await
+}
+
+async fn restart_workspace_mcp_server(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let root = workspace_root(&state);
+    let def = match state.settings_writer.get_workspace_mcp_server(&root, &id) {
+        Ok(Some(def)) => def,
+        Ok(None) => return not_found(format!("MCP server not found: {id}")),
+        Err(e) => return settings_error(e),
+    };
+    let key = workspace_pool_key(&id);
+    let pool = mcp_pool(&state);
+    mcp_lifecycle_result(
+        pool.restart(&key, &def, Some(root)).await,
+        &key,
+        &pool,
+    )
+    .await
+}
+
+async fn stop_workspace_mcp_server(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let key = workspace_pool_key(&id);
+    let pool = mcp_pool(&state);
+    pool.stop(&key).await;
+    let snap = pool.snapshot(&key).await;
     ok_json(McpProbeResult {
         ready: false,
         status: snap.status,
@@ -954,10 +1255,10 @@ async fn stop_mcp_server(
 
 async fn mcp_lifecycle_result(
     result: crate::types::Result<Vec<McpToolSchema>>,
-    id: String,
-    state: &ServeState,
+    key: &str,
+    pool: &Arc<McpConnectionPool>,
 ) -> Response {
-    let snap = mcp_pool(state).snapshot(&id).await;
+    let snap = pool.snapshot(key).await;
     match result {
         Ok(schemas) => ok_json(McpProbeResult {
             ready: true,
@@ -972,21 +1273,6 @@ async fn mcp_lifecycle_result(
             error: Some(e.to_string()),
         }),
     }
-}
-
-fn revision_body(ack: CommitAck) -> RevisionBody {
-    RevisionBody {
-        revision: ack.generation,
-        docs: ack.docs,
-    }
-}
-
-fn reload_runtime_after_settings_write(state: &ServeState, ack: &CommitAck, what: &str) {
-    let mut runtime = state.runtime.write().expect("runtime lock");
-    if let Err(e) = runtime.apply(&ack.docs) {
-        tracing::warn!(error = %e, "{what}: runtime apply failed");
-    }
-    runtime.sync_workspace_tool_readiness();
 }
 
 async fn get_excludes(State(state): State<ServeState>) -> Response {
@@ -1013,7 +1299,7 @@ async fn put_excludes(
     };
     match state.settings_writer.write_excludes(&root, file) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "excludes write");
+            reload_workspace_after_write(&state, &ack, "excludes write");
             state.workspace_engines.request_index_sync(&root);
             match state.settings_writer.get_excludes(&root) {
                 Ok(saved) => ok_json(WorkspaceExcludesView::from_file(&saved)),
@@ -1039,35 +1325,44 @@ async fn put_engines(
     let root = workspace_root(&state);
     match state.settings_writer.write_engines(&root, body) {
         Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "engines write");
+            reload_workspace_after_write(&state, &ack, "engines write");
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
     }
 }
 
-async fn get_log(State(state): State<ServeState>) -> Response {
-    match state.settings_writer.load_settings() {
-        Ok(settings) => ok_json(settings.log),
-        Err(e) => settings_error(e),
+// ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+
+fn revision_body(ack: CommitAck) -> RevisionBody {
+    RevisionBody {
+        revision: ack.generation,
+        docs: ack.docs,
     }
 }
 
-async fn put_log(State(state): State<ServeState>, Json(body): Json<LogBody>) -> Response {
-    match state
-        .settings_writer
-        .write_log(LogSettings { level: body.level })
-    {
-        Ok(ack) => {
-            reload_runtime_after_settings_write(&state, &ack, "log write");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
+/// Workspace commits answer their own runtime: the global domain is untouched.
+fn reload_workspace_after_write(state: &ServeState, ack: &CommitAck, what: &str) {
+    let mut runtime = state.runtime.write().expect("runtime lock");
+    let plan = DocId::apply_plan(&ack.docs);
+    if let Err(e) = runtime.apply_workspace(&ack.docs) {
+        tracing::warn!(error = %e, "{what}: runtime apply failed");
+    }
+    if plan.reload_workspace {
+        // The write was accepted, so no turn is running in this workspace: disk
+        // is the tool-definition truth and this is a safe reload point.
+        runtime.sync_workspace_tool_readiness();
     }
 }
 
 fn ok_json<T: Serialize>(data: T) -> Response {
     Json(ApiOk { ok: true, data }).into_response()
+}
+
+fn not_found(error: String) -> Response {
+    (StatusCode::NOT_FOUND, Json(ApiErr { ok: false, error })).into_response()
 }
 
 fn turn_blocked() -> Response {
@@ -1081,17 +1376,17 @@ fn turn_blocked() -> Response {
         .into_response()
 }
 
-fn settings_write_error(err: LitecodeError) -> Response {
-    if matches!(&err, LitecodeError::Config(msg) if msg == "turn_in_progress") {
+fn settings_write_error(err: crate::types::LitecodeError) -> Response {
+    if matches!(&err, crate::types::LitecodeError::Config(msg) if msg == "turn_in_progress") {
         return turn_blocked();
     }
-    if matches!(&err, LitecodeError::Config(_)) {
+    if matches!(&err, crate::types::LitecodeError::Config(_)) {
         return validation_error(err);
     }
     settings_error(err)
 }
 
-fn validation_error(err: LitecodeError) -> Response {
+fn validation_error(err: crate::types::LitecodeError) -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(ApiErr {
@@ -1102,7 +1397,7 @@ fn validation_error(err: LitecodeError) -> Response {
         .into_response()
 }
 
-fn settings_error(err: LitecodeError) -> Response {
+fn settings_error(err: crate::types::LitecodeError) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(ApiErr {

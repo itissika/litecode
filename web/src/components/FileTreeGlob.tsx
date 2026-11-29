@@ -4,8 +4,9 @@ import { MagnifyingGlass, X } from "@phosphor-icons/react";
 import { fetchGlob, type TreeEntry } from "../api/workspace";
 import i18n from "../i18n";
 import { gitFileLetters, gitStatusColor } from "../lib/gitStatus";
-import { useEditorStore } from "../stores/editorStore";
-import { useGitStore } from "../stores/gitStore";
+import { getEditorBucket, useEditorStore } from "../stores/editorStore";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
+import { getGitBucket, useGitStore } from "../stores/gitStore";
 import { useTreeStore } from "../stores/treeStore";
 import { getFileIcon, FolderIcon } from "../utils/fileIcon";
 import { parentPath } from "../utils/path";
@@ -65,7 +66,9 @@ export function FileTreeGlobHits({
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const gitStatus = useGitStore((s) => s.status);
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
+  const gitStatus = useGitStore((s) => getGitBucket(s, wsScope).status);
   const gitLetters = useMemo(() => gitFileLetters(gitStatus), [gitStatus]);
 
   useEffect(() => {
@@ -145,9 +148,12 @@ function GlobHitRow({
   gitLetter: string | null;
   onOpen: () => void;
 }) {
+  const dockWsId = useDockWorkspaceId();
   const isDir = entry.kind === "dir";
   const dir = parentPath(entry.path);
-  const activePath = useEditorStore((s) => s.activePath);
+  const activePath = useEditorStore(
+    (s) => getEditorBucket(s, dockWsId || undefined).activePath,
+  );
   const isActive = !isDir && activePath === entry.path;
   const Glyph = isDir ? FolderIcon : getFileIcon(entry.name);
 

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -12,18 +14,23 @@ use crate::client_protocol::connection::{self, SessionRequest, emit, ok_response
 use crate::client_protocol::controller::SessionController;
 use crate::client_protocol::permission_bridge::PendingPermission;
 use crate::client_protocol::project;
-use crate::client_protocol::protocol::{JsonRpcRequestEnvelope, TransportRequest, methods};
+use crate::client_protocol::protocol::{
+    JsonRpcErrorBody, JsonRpcRequestEnvelope, JsonRpcResponse, TransportRequest, methods,
+};
 use crate::client_protocol::workspace;
 use crate::serve::state::ServeState;
-use crate::telemetry;
+use crate::serve::{DaemonState, DaemonWorkspaceEvent};
 
-/// Transport-layer RFC 6455 Ping cadence for server-side half-open TCP detection.
 const WS_PROTOCOL_PING_INTERVAL: Duration = Duration::from_secs(15);
-/// Threshold above which a slow WebSocket sink write emits a diagnostic warning.
 const SLOW_WS_SEND_WARN: Duration = Duration::from_secs(2);
 
 enum WsControlFrame {
     Json(serde_json::Value),
+}
+
+struct OutboundFrame {
+    workspace_id: Option<String>,
+    payload: serde_json::Value,
 }
 
 fn is_ordered_terminal_method(method: &str) -> bool {
@@ -39,26 +46,22 @@ fn is_ordered_terminal_method(method: &str) -> bool {
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
     token: Option<String>,
-    /// Optional `?session=<id>` query param used as an initial subscribe hint.
-    /// When present, the connection auto-subscribes to that session after
-    /// handshake. Not a single-binding parameter.
+    /// Optional initial routed workspace hint (never locks the socket's lifetime).
+    pub workspace_id: Option<String>,
+    /// Optional `?session=<id>` initial subscribe hint on the initial workspace.
     #[serde(default)]
     session: Option<String>,
 }
 
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
-    State(state): State<ServeState>,
+    State(daemon): State<DaemonState>,
     Query(query): Query<WsQuery>,
     headers: axum::http::HeaderMap,
-) -> impl IntoResponse {
-    // G1: reject cross-origin / fabricated Origin on the WS handshake. Native
-    // clients omit the header (allowed); browsers always send Origin.
+) -> axum::response::Response {
     if let Some(origin) = headers.get(axum::http::header::ORIGIN)
         && let Ok(origin_str) = origin.to_str()
     {
-        // G1: only localhost origins may open the WS handshake (bracketed IPv6
-        // like `http://[::1]:3000` is normalized before the port split).
         let host = crate::serve::auth::origin_host(origin_str);
         if host != "localhost" && host != "127.0.0.1" && host != "::1" {
             return axum::http::StatusCode::FORBIDDEN.into_response();
@@ -66,97 +69,180 @@ pub async fn ws_handler(
     }
 
     let session_hint = query.session.clone();
-    if let Some(expected) = &state.auth_token
+    if let Some(expected) = &daemon.auth_token
         && query.token.as_deref() != Some(expected.as_str())
     {
         return axum::http::StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, state, session_hint))
+    let Some(initial_instance) = daemon.resolve_instance(query.workspace_id.as_deref()) else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({ "ok": false, "error": "unknown_workspace" })),
+        )
+            .into_response();
+    };
+    ws.on_upgrade(move |socket| handle_socket(socket, daemon, initial_instance, session_hint))
 }
 
-fn spawn_log_forwarder(response_tx: mpsc::UnboundedSender<serde_json::Value>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut rx = telemetry::subscribe_logs();
-        loop {
-            match rx.recv().await {
-                Ok(line) => {
-                    if response_tx.send(project::log_line(line)).is_err() {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
+fn with_workspace(mut frame: serde_json::Value, workspace_id: &str) -> serde_json::Value {
+    if let Some(obj) = frame.as_object_mut() {
+        obj.insert(
+            "workspace_id".to_string(),
+            serde_json::Value::String(workspace_id.to_string()),
+        );
+    }
+    frame
+}
+
+/// Stamp a lane frame with its owning workspace unless already explicitly tagged.
+fn tag_frame(frame: serde_json::Value, workspace_id: &str) -> serde_json::Value {
+    if frame.get("workspace_id").is_some() {
+        return frame;
+    }
+    with_workspace(frame, workspace_id)
+}
+
+fn emit_outbound(
+    tx: &mpsc::UnboundedSender<OutboundFrame>,
+    workspace_id: Option<String>,
+    payload: serde_json::Value,
+) {
+    let _ = tx.send(OutboundFrame {
+        workspace_id,
+        payload,
+    });
+}
+
+fn workspace_not_mounted_error(id: serde_json::Value, workspace_id: &str) -> serde_json::Value {
+    serde_json::to_value(JsonRpcResponse {
+        jsonrpc: "2.0".to_string(),
+        id,
+        result: None,
+        error: Some(JsonRpcErrorBody {
+            code: -32000,
+            message: format!("workspace {workspace_id} is not mounted"),
+            data: Some(serde_json::json!({
+                "code": "workspace_not_mounted",
+                "workspace_id": workspace_id,
+            })),
+        }),
     })
+    .unwrap()
+}
+
+fn registered_root(daemon: &DaemonState, workspace_id: &str) -> Option<PathBuf> {
+    crate::config::global_db::load_workspace_registry(&daemon.db_path)
+        .ok()?
+        .into_iter()
+        .find(|row| row.workspace_id == workspace_id)
+        .map(|row| PathBuf::from(row.root))
 }
 
 fn spawn_terminal_forwarder(
-    response_tx: mpsc::UnboundedSender<serde_json::Value>,
+    lane_tx: mpsc::UnboundedSender<serde_json::Value>,
     mut rx: mpsc::UnboundedReceiver<crate::terminal::TerminalEvent>,
+    workspace_id: String,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             let msg = match ev.kind {
                 crate::terminal::TerminalEventKind::Data(data) => {
-                    project::terminal_data(&ev.id, &data)
+                    with_workspace(project::terminal_data(&ev.id, &data), &workspace_id)
                 }
                 crate::terminal::TerminalEventKind::Exit { code } => {
-                    project::terminal_exit(&ev.id, code)
+                    with_workspace(project::terminal_exit(&ev.id, code), &workspace_id)
                 }
             };
-            if response_tx.send(msg).is_err() {
+            if lane_tx.send(msg).is_err() {
                 break;
             }
         }
     })
 }
 
-async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Option<String>) {
+/// Per-workspace multiplexed lane inside one Daemon WebSocket connection.
+struct WorkspaceLane {
+    instance: ServeState,
+    workspace_runtime: crate::runtime::RuntimeHandle,
+    conn_id: crate::terminal::ConnectionId,
+    request_tx: mpsc::UnboundedSender<SessionRequest>,
+    terminal_cmd_tx: mpsc::UnboundedSender<JsonRpcRequestEnvelope>,
+    lane_tx: mpsc::UnboundedSender<serde_json::Value>,
+    bg_tasks: Vec<JoinHandle<()>>,
+    loop_handle: JoinHandle<()>,
+    bridge_handle: JoinHandle<()>,
+}
+
+async fn spawn_lane(
+    daemon: &DaemonState,
+    instance: ServeState,
+    session_hint: Option<&str>,
+    out_tx: mpsc::UnboundedSender<OutboundFrame>,
+    emit_handshake: bool,
+) -> Option<(WorkspaceLane, Vec<serde_json::Value>)> {
     let conn_id = crate::terminal::ConnectionId::new();
-    let terminal_hub = state.terminal_hub.clone();
-    let mut runtime = state.runtime_snapshot();
+    let workspace_id = instance.workspace_id.clone();
+    let terminal_hub = instance.terminal_hub.clone();
+    let mut runtime = instance.runtime_snapshot();
     if let Err(e) = runtime.apply(crate::config::DocId::ALL) {
-        tracing::error!("runtime settings reload failed: {}", e);
-        return;
+        tracing::error!(workspace_id = %workspace_id, "runtime settings reload failed: {}", e);
+        return None;
     }
     let workspace_runtime = runtime.clone();
-    let mut session = match SessionController::with_service(runtime, state.service.clone()) {
+    let mut session = match SessionController::with_service(runtime, instance.service.clone()) {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("session init failed: {}", e);
-            return;
+            tracing::error!(workspace_id = %workspace_id, "session init failed: {}", e);
+            return None;
         }
     };
-    // If a session hint is provided, auto-subscribe to that session.
-    if let Some(ref sid) = session_hint {
+    if emit_handshake {
+        match daemon.list_workspaces() {
+            Ok(workspaces) => session.set_workspaces(workspaces),
+            Err(error) => tracing::warn!(%error, "handshake workspace list unavailable"),
+        }
+    }
+    if let Some(sid) = session_hint {
         session.subscribe(sid).await;
     }
-
-    tracing::info!(
-        hint = ?session_hint,
-        projections = session.projections.len(),
-        "websocket connected"
-    );
+    let handshake_frames = if emit_handshake {
+        session.handshake_frames()
+    } else {
+        Vec::new()
+    };
 
     let (perm_tx, perm_rx) = mpsc::unbounded_channel::<PendingPermission>();
     let (request_tx, request_rx) = mpsc::unbounded_channel::<SessionRequest>();
-    let (control_tx, mut control_rx) = mpsc::unbounded_channel::<WsControlFrame>();
-    let (response_tx, mut response_rx) = mpsc::unbounded_channel::<serde_json::Value>();
+    let (lane_tx, mut lane_rx) = mpsc::unbounded_channel::<serde_json::Value>();
     let (terminal_cmd_tx, mut terminal_cmd_rx) = mpsc::unbounded_channel::<JsonRpcRequestEnvelope>();
-    let mut settings_rx = state.subscribe_settings();
-    let mut stats_rx = state.subscribe_stats();
 
-    let mut bg_tasks: Vec<JoinHandle<()>> = Vec::with_capacity(8);
+    let bridge_ws = workspace_id.clone();
+    let bridge_out = out_tx.clone();
+    let bridge_handle = tokio::spawn(async move {
+        while let Some(payload) = lane_rx.recv().await {
+            if bridge_out
+                .send(OutboundFrame {
+                    workspace_id: Some(bridge_ws.clone()),
+                    payload,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let mut bg_tasks: Vec<JoinHandle<()>> = Vec::with_capacity(6);
     let terminal_rx = terminal_hub.attach_connection(conn_id.clone());
-    bg_tasks.push(spawn_terminal_forwarder(response_tx.clone(), terminal_rx));
-    let mut log_forwarder: Option<JoinHandle<()>> = None;
+    bg_tasks.push(spawn_terminal_forwarder(
+        lane_tx.clone(),
+        terminal_rx,
+        workspace_id.clone(),
+    ));
 
-    // Dedicated ordered terminal command lane: preserves keystroke/resize FIFO
-    // without ever blocking the WS reader loop.
     {
         let term_runtime = workspace_runtime.clone();
-        let term_tx = response_tx.clone();
+        let term_tx = lane_tx.clone();
         let term_hub = terminal_hub.clone();
         let term_conn = conn_id.clone();
         bg_tasks.push(tokio::spawn(async move {
@@ -167,64 +253,71 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
         }));
     }
 
-    let workspace = state.workspace.clone();
-    let workspace_tx = response_tx.clone();
-    bg_tasks.push(tokio::spawn(async move {
-        let mut broadcast_rx = workspace.subscribe_changes();
-        loop {
-            match broadcast_rx.recv().await {
-                Ok(change) => {
-                    // `.git` never reaches `workspace/changed`. `history` is a
-                    // branch-tip move (commit log). Index,
-                    // upstream refs, and a bare `.git` event only need status.
-                    if let Some(refresh) = crate::workspace::git_meta_refresh(&change) {
-                        let history = matches!(refresh, crate::workspace::GitMetaRefresh::History);
+    {
+        let workspace = instance.workspace.clone();
+        let workspace_root = workspace.sandbox().root().to_path_buf();
+        let workspace_tx = lane_tx.clone();
+        let change_ws = workspace_id.clone();
+        bg_tasks.push(tokio::spawn(async move {
+            let mut broadcast_rx = workspace.subscribe_changes();
+            loop {
+                match broadcast_rx.recv().await {
+                    Ok(change) => {
+                        if let Some(refresh) = crate::workspace::git_meta_refresh(&change) {
+                            let history =
+                                matches!(refresh, crate::workspace::GitMetaRefresh::History);
+                            if workspace_tx
+                                .send(project::notification_ws(
+                                    "git/head",
+                                    &change_ws,
+                                    serde_json::json!({ "history": history }),
+                                ))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        let Some(change) =
+                            crate::workspace::filter_change_for_ui(&workspace_root, change)
+                        else {
+                            continue;
+                        };
                         if workspace_tx
-                            .send(project::notification(
-                                "git/head",
-                                serde_json::json!({ "history": history }),
+                            .send(project::notification_ws(
+                                "workspace/changed",
+                                &change_ws,
+                                serde_json::json!({
+                                    "paths": change.paths,
+                                    "kind": change.kind,
+                                }),
                             ))
                             .is_err()
                         {
                             break;
                         }
                     }
-                    let Some(change) = crate::workspace::filter_change_for_ui(change) else {
-                        continue;
-                    };
-                    if workspace_tx
-                        .send(project::notification(
-                            "workspace/changed",
-                            serde_json::json!({
-                                "paths": change.paths,
-                                "kind": change.kind,
-                            }),
-                        ))
-                        .is_err()
-                    {
-                        break;
-                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
-        }
-    }));
+        }));
+    }
 
-    // `knowledge/changed`: the resident index published a new version.
     {
-        let root = state.workspace.sandbox().root().to_path_buf();
+        let root = instance.workspace.sandbox().root().to_path_buf();
         let index = crate::knowledge::index::registered(&root)
             .unwrap_or_else(|| crate::knowledge::index::start(&root));
-        let knowledge_tx = response_tx.clone();
+        let knowledge_tx = lane_tx.clone();
+        let knowledge_ws = workspace_id.clone();
         let mut knowledge_rx = index.subscribe();
         bg_tasks.push(tokio::spawn(async move {
             loop {
                 match knowledge_rx.recv().await {
                     Ok(changed) => {
                         if knowledge_tx
-                            .send(project::notification(
+                            .send(project::notification_ws(
                                 "knowledge/changed",
+                                &knowledge_ws,
                                 serde_json::json!({
                                     "version": changed.version,
                                     "epoch": &*changed.epoch,
@@ -236,12 +329,12 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
                             break;
                         }
                     }
-                    // Missed versions: the latest one still tells the client to refetch.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let snapshot = index.snapshot();
                         if knowledge_tx
-                            .send(project::notification(
+                            .send(project::notification_ws(
                                 "knowledge/changed",
+                                &knowledge_ws,
                                 serde_json::json!({
                                     "version": snapshot.version,
                                     "epoch": &*snapshot.epoch,
@@ -259,144 +352,60 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
         }));
     }
 
-    let settings_tx = response_tx.clone();
-    let settings_runtime = state.runtime.clone();
-    bg_tasks.push(tokio::spawn(async move {
-        loop {
-            match settings_rx.recv().await {
-                Ok(event) => {
-                    let msg = project::settings_changed(event.revision, &event.docs, event.summary);
-                    if settings_tx.send(msg).is_err() {
-                        break;
-                    }
-                    // Two documents feed pickers: a credential change moves the
-                    // selectable models, an agent edit moves the primary agents.
-                    let llm_changed = event.docs.contains(&crate::config::DocId::Llm);
-                    let agents_changed = event.docs.contains(&crate::config::DocId::Agents);
-                    if !llm_changed && !agents_changed {
-                        continue;
-                    }
-                    let (models, agents) = {
-                        let mut runtime = settings_runtime.write().expect("runtime lock");
-                        // The commit broadcasts before the REST handler reloads the
-                        // runtime, so apply this event's docs here. Without it these
-                        // pushes can project a pre-commit runtime and ship a stale
-                        // list that no later frame ever corrects. `apply` is
-                        // revision-guarded, so it is a no-op once reloaded.
-                        if let Err(error) = runtime.apply(&event.docs) {
-                            tracing::warn!(%error, "settings/changed: runtime apply failed");
-                        }
-                        (
-                            llm_changed.then(|| project::model_infos(&runtime.resolved)),
-                            agents_changed.then(|| project::primary_agent_infos(&runtime.resolved)),
-                        )
-                    };
-                    // Push the fresh projection so an open picker updates without a
-                    // reconnect; a document absent from this commit pushes nothing.
-                    if let Some(models) = models
-                        && settings_tx.send(project::models_changed(models)).is_err()
-                    {
-                        break;
-                    }
-                    if let Some(agents) = agents
-                        && settings_tx
-                            .send(project::primary_agents_changed(agents))
+    {
+        let lsp_hub = instance.workspace_engines.lsp_hub();
+        let mut lsp_diag_rx = lsp_hub.subscribe_diagnostics();
+        let lsp_diag_tx = lane_tx.clone();
+        let lsp_ws = workspace_id.clone();
+        bg_tasks.push(tokio::spawn(async move {
+            loop {
+                match lsp_diag_rx.recv().await {
+                    Ok(ev) => {
+                        if lsp_diag_tx
+                            .send(project::notification_ws(
+                                methods::LSP_DIAGNOSTICS,
+                                &lsp_ws,
+                                serde_json::json!({
+                                    "uri": ev.uri,
+                                    "version": ev.version,
+                                    "diagnostics": ev.diagnostics,
+                                }),
+                            ))
                             .is_err()
-                    {
-                        break;
+                        {
+                            break;
+                        }
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
-        }
-    }));
-
-    let lsp_hub = state.workspace_engines.lsp_hub();
-    let mut lsp_diag_rx = lsp_hub.subscribe_diagnostics();
-    let lsp_diag_tx = response_tx.clone();
-    bg_tasks.push(tokio::spawn(async move {
-        loop {
-            match lsp_diag_rx.recv().await {
-                Ok(ev) => {
-                    if lsp_diag_tx
-                        .send(project::notification(
-                            methods::LSP_DIAGNOSTICS,
-                            serde_json::json!({
-                                "uri": ev.uri,
-                                "version": ev.version,
-                                "diagnostics": ev.diagnostics,
-                            }),
-                        ))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    }));
-
-    // Bot directory changes are product-layer events, separate from the
-    // session lifecycle bus. Tool-created bots must appear without a refresh.
-    let bot_tx = response_tx.clone();
-    let mut bot_rx = state.bots.subscribe();
-    bg_tasks.push(tokio::spawn(async move {
-        loop {
-            match bot_rx.recv().await {
-                Ok(event) => {
-                    if bot_tx.send(project::bot_changed(&event)).is_err() {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    }));
-
-    // G0: forward session lifecycle events to this connection.
-    let lifecycle_tx = response_tx.clone();
-    let mut lifecycle_rx = state.service.subscribe_lifecycle();
-    let lifecycle_sessions = state.service.clone();
-    bg_tasks.push(tokio::spawn(async move {
-        // WP-091 R8: raw status on turn events; status_changed comes from
-        // the serve-level TurnStatusHook as SessionStatusChanged.
-        loop {
-            match lifecycle_rx.recv().await {
-                Ok(msg) => {
-                    let frame = crate::client_protocol::status_track::project_lifecycle(
-                        &lifecycle_sessions,
-                        &msg,
-                    );
-                    if lifecycle_tx.send(frame).is_err() {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(
-                        skipped,
-                        "session lifecycle receiver lagged; turn_started/finished may be missing"
-                    );
-                    continue;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    }));
-
-    for msg in session.handshake_frames() {
-        emit(&response_tx, msg);
+        }));
     }
 
-    let loop_session = session;
-    let loop_tx = response_tx.clone();
+    {
+        let bot_tx = lane_tx.clone();
+        let mut bot_rx = instance.bots.subscribe();
+        bg_tasks.push(tokio::spawn(async move {
+            loop {
+                match bot_rx.recv().await {
+                    Ok(event) => {
+                        if bot_tx.send(project::bot_changed(&event)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
+    }
+
+    let loop_tx = lane_tx.clone();
     let loop_perm_tx = perm_tx.clone();
     let loop_hub = terminal_hub.clone();
     let loop_handle = tokio::spawn(async move {
-        let mut session = loop_session;
+        let mut session = session;
         connection::run_session_loop(
             &mut session,
             request_rx,
@@ -408,11 +417,256 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
         .await;
     });
 
+    Some((
+        WorkspaceLane {
+            instance,
+            workspace_runtime,
+            conn_id,
+            request_tx,
+            terminal_cmd_tx,
+            lane_tx,
+            bg_tasks,
+            loop_handle,
+            bridge_handle,
+        },
+        handshake_frames,
+    ))
+}
+
+async fn teardown_lane(lane: WorkspaceLane) {
+    for handle in lane.bg_tasks {
+        handle.abort();
+    }
+    drop(lane.terminal_cmd_tx);
+    let cleanup_hub = lane.instance.terminal_hub.clone();
+    let cleanup_conn = lane.conn_id;
+    let _ = tokio::task::spawn_blocking(move || cleanup_hub.disconnect(&cleanup_conn)).await;
+    drop(lane.request_tx);
+    drop(lane.lane_tx);
+    let _ = lane.loop_handle.await;
+    lane.bridge_handle.abort();
+    drop(lane.instance);
+}
+
+async fn ensure_lane<'a>(
+    lanes: &'a mut HashMap<String, WorkspaceLane>,
+    daemon: &DaemonState,
+    workspace_id: &str,
+    out_tx: &mpsc::UnboundedSender<OutboundFrame>,
+) -> Option<&'a mut WorkspaceLane> {
+    if !lanes.contains_key(workspace_id) {
+        let mounted = daemon.get_mounted(workspace_id)?;
+        let (lane, _) = spawn_lane(daemon, mounted.state.clone(), None, out_tx.clone(), false).await?;
+        lanes.insert(workspace_id.to_string(), lane);
+    }
+    lanes.get_mut(workspace_id)
+}
+
+async fn handle_socket(
+    socket: WebSocket,
+    daemon: DaemonState,
+    initial_instance: ServeState,
+    session_hint: Option<String>,
+) {
+    let initial_ws = initial_instance.workspace_id.clone();
+    let (control_tx, mut control_rx) = mpsc::unbounded_channel::<WsControlFrame>();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutboundFrame>();
+    let (lane_unmount_tx, mut lane_unmount_rx) = mpsc::unbounded_channel::<String>();
+
+    let Some((initial_lane, handshake_frames)) = spawn_lane(
+        &daemon,
+        initial_instance,
+        session_hint.as_deref(),
+        out_tx.clone(),
+        true,
+    )
+    .await
+    else {
+        return;
+    };
+
+    tracing::info!(
+        initial_workspace = %initial_ws,
+        hint = ?session_hint,
+        "multiplexed daemon websocket connected"
+    );
+
+    let mut lanes: HashMap<String, WorkspaceLane> = HashMap::new();
+    lanes.insert(initial_ws.clone(), initial_lane);
+    let mut default_ws_id: Option<String> = Some(initial_ws.clone());
+
+    daemon.ensure_stats_sampler();
+    let mut stats_rx = daemon.subscribe_stats();
+    let mut daemon_tasks: Vec<JoinHandle<()>> = Vec::with_capacity(2);
+
+    // Daemon-wide control plane: mount/unmount and all mounted workspaces' session lifecycle.
+    {
+        let ev_tx = out_tx.clone();
+        let unmount_tx = lane_unmount_tx.clone();
+        let mut daemon_events = daemon.subscribe_workspace_events();
+        daemon_tasks.push(tokio::spawn(async move {
+            loop {
+                match daemon_events.recv().await {
+                    Ok(DaemonWorkspaceEvent::Mounted { workspace_id, root }) => {
+                        let frame = project::notification_ws(
+                            "workspace/mounted",
+                            &workspace_id,
+                            serde_json::json!({ "root": root }),
+                        );
+                        if ev_tx
+                            .send(OutboundFrame {
+                                workspace_id: None,
+                                payload: frame,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(DaemonWorkspaceEvent::Unmounted { workspace_id }) => {
+                        let frame = project::notification_ws(
+                            "workspace/unmounted",
+                            &workspace_id,
+                            serde_json::json!({}),
+                        );
+                        if ev_tx
+                            .send(OutboundFrame {
+                                workspace_id: None,
+                                payload: frame,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        let _ = unmount_tx.send(workspace_id);
+                    }
+                    Ok(DaemonWorkspaceEvent::SessionLifecycle {
+                        workspace_id,
+                        payload,
+                    }) => {
+                        let method = payload
+                            .get("method")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("session/lifecycle");
+                        let params = payload
+                            .get("params")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
+                        if ev_tx
+                            .send(OutboundFrame {
+                                workspace_id: None,
+                                payload: project::notification_ws(method, &workspace_id, params),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
+    }
+
+    // Daemon-wide settings fanout: global commits emit once; workspace commits tag their owner.
+    {
+        let settings_tx = out_tx.clone();
+        let settings_daemon = daemon.clone();
+        let mut settings_rx = daemon.settings_writer.subscribe();
+        daemon_tasks.push(tokio::spawn(async move {
+            loop {
+                match settings_rx.recv().await {
+                    Ok(event) => {
+                        if let Some(root) = &event.workspace_root {
+                            let Some(mounted) = settings_daemon.find_by_root(root) else {
+                                continue;
+                            };
+                            let msg = with_workspace(
+                                project::settings_changed(
+                                    event.revision,
+                                    &event.docs,
+                                    event.summary,
+                                ),
+                                mounted.workspace_id(),
+                            );
+                            if settings_tx
+                                .send(OutboundFrame {
+                                    workspace_id: None,
+                                    payload: msg,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+
+                        let msg =
+                            project::settings_changed(event.revision, &event.docs, event.summary);
+                        if settings_tx
+                            .send(OutboundFrame {
+                                workspace_id: None,
+                                payload: msg,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+
+                        let llm_changed = event.docs.contains(&crate::config::DocId::Llm);
+                        let agents_changed = event.docs.contains(&crate::config::DocId::Agents);
+                        if !llm_changed && !agents_changed {
+                            continue;
+                        }
+                        let Some(sample_instance) = settings_daemon.resolve_instance(None) else {
+                            continue;
+                        };
+                        let (models, agents) = {
+                            let mut runtime = sample_instance.runtime.write().expect("runtime lock");
+                            if let Err(error) = runtime.apply(&event.docs) {
+                                tracing::warn!(%error, "settings/changed: runtime apply failed");
+                            }
+                            (
+                                llm_changed.then(|| project::model_infos(&runtime.resolved)),
+                                agents_changed
+                                    .then(|| project::primary_agent_infos(&runtime.resolved)),
+                            )
+                        };
+                        if let Some(models) = models
+                            && settings_tx
+                                .send(OutboundFrame {
+                                    workspace_id: None,
+                                    payload: project::models_changed(models),
+                                })
+                                .is_err()
+                        {
+                            break;
+                        }
+                        if let Some(agents) = agents
+                            && settings_tx
+                                .send(OutboundFrame {
+                                    workspace_id: None,
+                                    payload: project::primary_agents_changed(agents),
+                                })
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
+    }
+
+    for msg in handshake_frames {
+        emit_outbound(&out_tx, Some(initial_ws.clone()), msg);
+    }
+
     let (mut ws_tx, mut ws_rx) = socket.split();
 
-    // Two-lane prioritized WS writer: control (`server/ping` replies), cached
-    // process-level `server/stats` (coalesced via `watch`), and RFC 6455 Ping
-    // strictly preempt the business data queue (`response_rx`).
     let writer = tokio::spawn(async move {
         async fn send_ws_msg(
             ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
@@ -489,9 +743,13 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
                     }
                 }
 
-                maybe_resp = response_rx.recv() => {
-                    let Some(resp) = maybe_resp else { break; };
-                    if !send_json(&mut ws_tx, &resp, "data").await {
+                maybe_frame = out_rx.recv() => {
+                    let Some(frame) = maybe_frame else { break; };
+                    let payload = match frame.workspace_id {
+                        Some(ref ws) => tag_frame(frame.payload, ws),
+                        None => frame.payload,
+                    };
+                    if !send_json(&mut ws_tx, &payload, "data").await {
                         break;
                     }
                 }
@@ -499,7 +757,20 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
         }
     });
 
-    while let Some(msg) = ws_rx.next().await {
+    loop {
+        let msg = tokio::select! {
+            Some(unmounted_ws) = lane_unmount_rx.recv() => {
+                if let Some(lane) = lanes.remove(&unmounted_ws) {
+                    teardown_lane(lane).await;
+                }
+                if default_ws_id.as_deref() == Some(unmounted_ws.as_str()) {
+                    default_ws_id = daemon.resolve_instance(None).map(|s| s.workspace_id);
+                }
+                continue;
+            }
+            msg = ws_rx.next() => msg,
+        };
+        let Some(msg) = msg else { break };
         let text = match msg {
             Ok(Message::Text(t)) => t.to_string(),
             Ok(Message::Close(_)) | Err(_) => break,
@@ -509,11 +780,9 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
             continue;
         }
 
-        // Try JSON-RPC 2.0 first
         if let Ok(rpc) = serde_json::from_str::<JsonRpcRequestEnvelope>(&text)
             && rpc.jsonrpc == "2.0"
         {
-            // Zero-lock liveness probe: answered immediately on the priority control lane.
             if rpc.method == methods::SERVER_PING {
                 let _ = control_tx.send(WsControlFrame::Json(
                     serde_json::to_value(ok_response(
@@ -524,28 +793,146 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
                 ));
                 continue;
             }
+
+            let target_ws = rpc
+                .target_workspace_id()
+                .map(str::to_string)
+                .or_else(|| default_ws_id.clone())
+                .or_else(|| daemon.resolve_instance(None).map(|s| s.workspace_id));
+
+            let Some(target_ws) = target_ws else {
+                emit_outbound(
+                    &out_tx,
+                    None,
+                    workspace_not_mounted_error(rpc.id.clone(), ""),
+                );
+                continue;
+            };
+
+            if rpc.method == methods::SESSION_LIST {
+                if let Some(mounted) = daemon.get_mounted(&target_ws) {
+                    let service = mounted.state.service.clone();
+                    let resolved = mounted
+                        .state
+                        .runtime
+                        .read()
+                        .expect("runtime lock")
+                        .resolved
+                        .clone();
+                    let list_out = out_tx.clone();
+                    let list_ws = target_ws.clone();
+                    let fallback_tx = lanes.get(&target_ws).map(|lane| lane.request_tx.clone());
+                    tokio::spawn(async move {
+                        match crate::client_protocol::controller::build_session_list(
+                            &service, &resolved,
+                        )
+                        .await
+                        {
+                            Ok(list) => {
+                                emit_outbound(
+                                    &list_out,
+                                    Some(list_ws),
+                                    serde_json::to_value(ok_response(
+                                        rpc.id.clone(),
+                                        serde_json::json!({
+                                            "sessions": list.sessions,
+                                            "folders": list.folders,
+                                        }),
+                                    ))
+                                    .unwrap(),
+                                );
+                                service.mark_startup_settled();
+                            }
+                            Err(error) => {
+                                tracing::debug!(%error, "session/list fast path failed");
+                                if let Some(tx) = fallback_tx {
+                                    let _ = tx.send(SessionRequest::JsonRpc(rpc));
+                                } else {
+                                    emit_outbound(
+                                        &list_out,
+                                        Some(list_ws),
+                                        serde_json::to_value(connection::err_response(
+                                            rpc.id.clone(),
+                                            -32000,
+                                            format!("{error:#}"),
+                                        ))
+                                        .unwrap(),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                } else if let Some(root) = registered_root(&daemon, &target_ws) {
+                    let catalog = crate::provider_catalog::shared_for_db(&daemon.db_path).ok();
+                    let list_out = out_tx.clone();
+                    let list_ws = target_ws.clone();
+                    tokio::spawn(async move {
+                        match crate::client_protocol::controller::build_session_list_cold(
+                            &root,
+                            catalog.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok(list) => emit_outbound(
+                                &list_out,
+                                Some(list_ws),
+                                serde_json::to_value(ok_response(
+                                    rpc.id.clone(),
+                                    serde_json::json!({
+                                        "sessions": list.sessions,
+                                        "folders": list.folders,
+                                    }),
+                                ))
+                                .unwrap(),
+                            ),
+                            Err(error) => emit_outbound(
+                                &list_out,
+                                Some(list_ws),
+                                serde_json::to_value(connection::err_response(
+                                    rpc.id.clone(),
+                                    -32000,
+                                    format!("{error:#}"),
+                                ))
+                                .unwrap(),
+                            ),
+                        }
+                    });
+                } else {
+                    emit_outbound(
+                        &out_tx,
+                        Some(target_ws.clone()),
+                        workspace_not_mounted_error(rpc.id.clone(), &target_ws),
+                    );
+                }
+                continue;
+            }
+
+            let Some(lane) = ensure_lane(&mut lanes, &daemon, &target_ws, &out_tx).await else {
+                emit_outbound(
+                    &out_tx,
+                    Some(target_ws.clone()),
+                    workspace_not_mounted_error(rpc.id.clone(), &target_ws),
+                );
+                continue;
+            };
+
             if workspace::is_workspace_method(&rpc.method) {
                 if is_ordered_terminal_method(&rpc.method) {
-                    if terminal_cmd_tx.send(rpc).is_err() {
+                    if lane.terminal_cmd_tx.send(rpc).is_err() {
                         break;
                     }
                 } else {
-                    // Run LSP / bash requests concurrently off the read loop so
-                    // a slow LSP call never stalls `server/ping`, `agent/cancel`,
-                    // or WS Pong/Close processing.
-                    let rt = workspace_runtime.clone();
-                    let tx = response_tx.clone();
-                    let hub = terminal_hub.clone();
-                    let cid = conn_id.clone();
+                    let rt = lane.workspace_runtime.clone();
+                    let tx = lane.lane_tx.clone();
+                    let hub = lane.instance.terminal_hub.clone();
+                    let cid = lane.conn_id.clone();
                     tokio::spawn(async move {
                         workspace::handle_jsonrpc(&rt, &tx, &hub, &cid, rpc).await;
                     });
                 }
                 continue;
             }
-            // Intercept agent/permission and convert to PermissionGrant.
-            // Enqueue acceptance is the JSON-RPC receipt (same pattern as
-            // subscribe_logs); grant application still happens asynchronously.
+
             if rpc.method == methods::AGENT_PERMISSION {
                 #[derive(serde::Deserialize)]
                 struct PermissionParams {
@@ -564,7 +951,8 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
                 match serde_json::from_value::<PermissionParams>(rpc.params.clone()) {
                     Ok(params) => {
                         let request_id = params.request_id.clone();
-                        if request_tx
+                        if lane
+                            .request_tx
                             .send(SessionRequest::PermissionGrant {
                                 request_id: params.request_id,
                                 tool: params.tool,
@@ -579,7 +967,7 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
                             break;
                         }
                         emit(
-                            &response_tx,
+                            &lane.lane_tx,
                             serde_json::to_value(ok_response(
                                 rpc.id.clone(),
                                 serde_json::json!({
@@ -593,7 +981,7 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
                     }
                     Err(error) => {
                         emit(
-                            &response_tx,
+                            &lane.lane_tx,
                             serde_json::to_value(connection::err_response(
                                 rpc.id.clone(),
                                 -32602,
@@ -605,81 +993,18 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
                     }
                 }
             }
-            // Intercept log subscription and convert to the log forwarder
-            // task, mirroring the AGENT_PERMISSION intercept above. This
-            // converges the log stream onto the unified JSON-RPC protocol
-            // (the frontend sends `subscribe_logs` as a JSON-RPC method).
-            if rpc.method == methods::SUBSCRIBE_LOGS {
-                if log_forwarder.is_none() {
-                    log_forwarder = Some(spawn_log_forwarder(response_tx.clone()));
-                }
-                emit(
-                    &response_tx,
-                    serde_json::to_value(ok_response(rpc.id.clone(), serde_json::json!({})))
-                        .unwrap(),
-                );
-                continue;
-            }
-            if rpc.method == methods::UNSUBSCRIBE_LOGS {
-                if let Some(handle) = log_forwarder.take() {
-                    handle.abort();
-                }
-                emit(
-                    &response_tx,
-                    serde_json::to_value(ok_response(rpc.id.clone(), serde_json::json!({})))
-                        .unwrap(),
-                );
-                continue;
-            }
-            // WP-166: answer session/list here, off the serial session loop, so
-            // the reply is never queued behind a subscribe/replay. The loop
-            // still owns subscribe/unsubscribe/send and every session frame;
-            // this path only reads. On failure the request falls back to the
-            // loop's SESSION_LIST branch so the error frames stay identical.
-            if rpc.method == methods::SESSION_LIST {
-                let service = state.service.clone();
-                let resolved = state.runtime.read().expect("runtime lock").resolved.clone();
-                let list_tx = response_tx.clone();
-                let fallback_tx = request_tx.clone();
-                tokio::spawn(async move {
-                    match crate::client_protocol::controller::build_session_list(
-                        &service, &resolved,
-                    )
-                    .await
-                    {
-                        Ok(list) => {
-                            emit(
-                                &list_tx,
-                                serde_json::to_value(ok_response(
-                                    rpc.id.clone(),
-                                    serde_json::json!({
-                                        "sessions": list.sessions,
-                                        "folders": list.folders,
-                                    }),
-                                ))
-                                .unwrap(),
-                            );
-                            service.mark_startup_settled();
-                        }
-                        Err(error) => {
-                            tracing::debug!(%error, "session/list fast path failed; using session loop");
-                            let _ = fallback_tx.send(SessionRequest::JsonRpc(rpc));
-                        }
-                    }
-                });
-                continue;
-            }
-            if request_tx.send(SessionRequest::JsonRpc(rpc)).is_err() {
+
+            if lane.request_tx.send(SessionRequest::JsonRpc(rpc)).is_err() {
                 break;
             }
             continue;
         }
 
-        // Fallback: try TransportRequest (only Quit remains a transport-level
-        // control with no JSON-RPC method equivalent).
         match serde_json::from_str::<TransportRequest>(&text) {
             Ok(TransportRequest::Quit) => {
-                let _ = request_tx.send(SessionRequest::Quit);
+                for lane in lanes.values() {
+                    let _ = lane.request_tx.send(SessionRequest::Quit);
+                }
                 break;
             }
             Err(e) => {
@@ -688,23 +1013,32 @@ async fn handle_socket(socket: WebSocket, state: ServeState, session_hint: Optio
         }
     }
 
-    if let Some(handle) = log_forwarder.take() {
+    for handle in daemon_tasks {
         handle.abort();
     }
-    for handle in bg_tasks {
-        handle.abort();
+    for (_, lane) in lanes.drain() {
+        teardown_lane(lane).await;
     }
-    drop(terminal_cmd_tx);
-    let cleanup_hub = state.terminal_hub.clone();
-    let cleanup_conn = conn_id.clone();
-    let _ = tokio::task::spawn_blocking(move || cleanup_hub.disconnect(&cleanup_conn)).await;
-    // Disconnecting a WebSocket no longer cancels the turn: turn lifecycle is
-    // owned by the process-level `SessionManager`. The connection's broadcast
-    // subscription is dropped when `session` is dropped (task exit), which
-    // detaches it from the session's event fan-out.
-    drop(request_tx);
-    let _ = loop_handle.await;
     writer.abort();
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+
+    #[test]
+    fn tag_frame_stamps_the_lane_workspace() {
+        let reply = serde_json::json!({"jsonrpc": "2.0", "id": 7, "result": {"ok": true}});
+        let tagged = tag_frame(reply, "ws_a");
+        assert_eq!(tagged["workspace_id"], "ws_a");
+        assert_eq!(tagged["result"]["ok"], true, "payload untouched");
+    }
+
+    #[test]
+    fn tag_frame_keeps_an_explicit_owner() {
+        let frame = project::notification_ws("workspace/mounted", "ws_b", serde_json::json!({}));
+        assert_eq!(tag_frame(frame, "ws_a")["workspace_id"], "ws_b");
+    }
 }
 
 #[cfg(test)]

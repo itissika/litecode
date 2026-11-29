@@ -363,8 +363,16 @@ impl Drop for McpConnectionPool {
                     guard.start_kill();
                 }
             }
+            self.shutdown.cancel();
+            return;
         }
-        self.shutdown.cancel();
+        // 锁被占用时不能放任子进程泄漏：交给 hub 收口，完成后才退出 hub 线程。
+        let inner = Arc::clone(&self.inner);
+        let shutdown = self.shutdown.clone();
+        self.handle.spawn(async move {
+            stop_all_inner(&inner).await;
+            shutdown.cancel();
+        });
     }
 }
 

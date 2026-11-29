@@ -13,6 +13,12 @@ const EDGE_OPTS: Record<
   bottom: { id: "sidebar-bottom", initialSize: 200, minimumSize: 100 },
 };
 
+/** Sidetabs live on the right now; the left rail is a fixed shell rail. */
+const REQUIRED_BY_RAIL: readonly (readonly [EdgeRail, string])[] = [
+  ["right", "filetree"],
+  ["bottom", "workspace-terminal"],
+];
+
 function liveApi(api?: DockviewApi | null): DockviewApi | null {
   return api ?? dockview();
 }
@@ -65,18 +71,22 @@ export function ensureDefaultEdges(api?: DockviewApi | null): void {
 }
 
 function hasRequiredRails(api: DockviewApi): boolean {
-  return !!(
-    (!appsAvailable() || api.getPanel("apps")) &&
-    api.getPanel("filetree") &&
-    api.getPanel("sessions") &&
-    api.getPanel("workspace-terminal")
-  );
+  if (appsAvailable() && !api.getPanel("apps")) return false;
+  for (const required of Object.values(REQUIRED_BY_RAIL)) {
+    if (!api.getPanel(required[1])) return false;
+  }
+  return true;
+}
+
+/** Only the active workspace may lose its layout; a kept-alive one is repaired in place. */
+function mayClear(api: DockviewApi): boolean {
+  return dockview() === api;
 }
 
 /**
  * Repair a broken workspace chrome without throwing. Prefer re-adding missing
  * default panels; if an edge is empty and its required panel is gone, recreate
- * that edge; last resort is `clear()` plus the three rails.
+ * that edge; last resort is `clear()` plus the rails, active workspace only.
  */
 export function recoverDefaultLayout(api?: DockviewApi | null): void {
   const live = liveApi(api);
@@ -85,9 +95,7 @@ export function recoverDefaultLayout(api?: DockviewApi | null): void {
     ensureDefaultEdges(live);
     if (hasRequiredRails(live)) return;
 
-    for (const rail of ["left", "right", "bottom"] as const) {
-      const required =
-        rail === "left" ? "filetree" : rail === "right" ? "sessions" : "workspace-terminal";
+    for (const [rail, required] of REQUIRED_BY_RAIL) {
       if (live.getPanel(required)) continue;
       try {
         if (live.getEdgeGroup(rail)) live.removeEdgeGroup(rail);
@@ -97,10 +105,12 @@ export function recoverDefaultLayout(api?: DockviewApi | null): void {
     }
     ensureDefaultEdges(live);
     if (hasRequiredRails(live)) return;
+    if (!mayClear(live)) return;
 
     live.clear();
     ensureDefaultEdges(live);
   } catch {
+    if (!mayClear(live)) return;
     try {
       live.clear();
     } catch {

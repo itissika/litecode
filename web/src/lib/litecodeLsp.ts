@@ -3,12 +3,9 @@ import type * as Monaco from "monaco-editor";
 import type { LspResult } from "../api/types";
 import type { WireEnvelope } from "../api/agentWs";
 import { readFile } from "../api/workspace";
-import {
-  useConnectionStore,
-  attachSiblingStores,
-} from "../stores/connectionStore";
+import { useConnectionStore } from "../stores/connectionStore";
 import { useEditorStore } from "../stores/editorStore";
-import { useEngineStore } from "../stores/engineStore";
+import { getEngineBucket, useEngineStore } from "../stores/engineStore";
 import { fileKindFromPath, isTextKind } from "./fileKind";
 import { languageFromPath } from "../utils/language";
 
@@ -88,18 +85,14 @@ export function monacoCompletionTriggerToLsp(monacoKind: number): number {
 
 /** Hub active: pool/config intent (`activate`), not a live language server. */
 export function isLspWarm(): boolean {
-  return useEngineStore.getState().engineStatuses.lsp?.state === "warm";
+  return getEngineBucket(useEngineStore.getState()).engineStatuses.lsp?.state === "warm";
 }
 
-/**
- * At least one language server has finished initialize (`Running`).
- * Hover/completion must not treat hub Warm as this.
- */
 export function isLspServerReady(): boolean {
   for (const ready of serverReadyByUri.values()) {
     if (ready) return true;
   }
-  const servers = useEngineStore.getState().lspServers;
+  const servers = getEngineBucket(useEngineStore.getState()).lspServers;
   return Array.isArray(servers) && servers.some((s) => s.state === "running");
 }
 
@@ -184,7 +177,7 @@ export function monacoChangeToLsp(change: {
   };
 }
 
-function handleLspWireEnvelope(env: WireEnvelope): boolean {
+export function handleLspWireEnvelope(env: WireEnvelope): boolean {
   if (env.method === "lsp/diagnostics") {
     handleLspDiagnosticsNotification(env.params ?? {});
     return true;
@@ -1760,5 +1753,3 @@ export function bindEditorLsp(
 export function getProjectRootFromStore(): string {
   return useConnectionStore.getState().project;
 }
-
-attachSiblingStores({ lsp: handleLspWireEnvelope });

@@ -82,8 +82,8 @@ afterEach(() => {
 describe("window registry", () => {
   it("registers the main window once", () => {
     const events = popoutEvents();
-    bindWindowRegistry(events.api);
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
+    bindWindowRegistry(events.api, "ws-a");
     expect(getWindows().filter((entry) => entry.dockId === null)).toHaveLength(1);
   });
 
@@ -93,7 +93,7 @@ describe("window registry", () => {
     const off = onDidRegisterWindow((entry) => {
       if (entry.dockId) seen.push(entry.dockId);
     });
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     const win = eventWindow();
     const item = popout(win, `/popout.html?dock=${DOCK}`);
     events.add(item);
@@ -107,7 +107,7 @@ describe("window registry", () => {
 
   it("waits for a dock id that arrives after the group", () => {
     const events = popoutEvents();
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     const win = eventWindow();
     const item = popout(win);
     events.add(item);
@@ -120,7 +120,7 @@ describe("window registry", () => {
 
   it("attaches a subscriber to each window and detaches it on unregister", () => {
     const events = popoutEvents();
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     let attached = 0;
     const stop = subscribeWindows(() => {
       attached += 1;
@@ -140,7 +140,7 @@ describe("window registry", () => {
 
   it("resolves a window from an event view and falls back to the main window", () => {
     const events = popoutEvents();
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     const child = eventWindow();
     expect(getWindow({ view: child } as unknown as Event)).toBe(child);
     expect(getWindow(null)).toBe(window);
@@ -155,7 +155,7 @@ describe("window registry", () => {
     bindDockview({
       getPanel: () => ({ api: { moveTo } }),
     } as never);
-    bindWindowRegistry(events.api);
+    bindWindowRegistry(events.api, "ws-a");
     events.add(item);
     joinPopoutWindow("src/a.ts", "group-1");
     expect(moveTo).not.toHaveBeenCalled();

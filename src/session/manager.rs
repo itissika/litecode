@@ -996,9 +996,7 @@ impl SessionManager {
                 }
             }
         }
-        let mut record = SessionRecord::from_meta(&meta, task_state, revision);
-        record.project = Some(project.to_string());
-        self.records.lock().unwrap().insert(sid.clone(), record);
+        self.record_opened_session(&sid, &meta, task_state, revision, project);
         Ok(sid)
     }
 
@@ -1045,10 +1043,35 @@ impl SessionManager {
                 }
             }
         }
-        let mut record = SessionRecord::from_meta(&meta, task_state, revision);
-        record.project = Some(project.to_string());
-        self.records.lock().unwrap().insert(sid.clone(), record);
+        self.record_opened_session(&sid, &meta, task_state, revision, project);
         Ok(sid)
+    }
+
+    /// Register a created row and announce it to the lifecycle bus.
+    fn record_opened_session(
+        &self,
+        sid: &str,
+        meta: &crate::session::model::SessionMeta,
+        task_state: TaskReminders,
+        revision: u64,
+        project: &str,
+    ) {
+        let mut record = SessionRecord::from_meta(meta, task_state, revision);
+        record.project = Some(project.to_string());
+        self.records
+            .lock()
+            .unwrap()
+            .insert(sid.to_string(), record);
+        // `created`: the only frame a sibling workspace sees.
+        self.emit_lifecycle(LifecycleEvent::SessionAdded {
+            session_id: sid.to_string(),
+            project: project.to_string(),
+            agent_id: meta.agent_id.clone(),
+            parent_session_id: meta.parent_session_id.clone(),
+            parent_call_id: meta.parent_call_id.clone(),
+            responsibility: meta.responsibility.clone(),
+            updated_at: meta.updated_at,
+        });
     }
 
     /// Open a durable child session linked to a parent `subagent_launch` call.
@@ -1118,18 +1141,7 @@ impl SessionManager {
                 }
             }
         }
-        let mut record = SessionRecord::from_meta(&meta, task_state, revision);
-        record.project = Some(project.to_string());
-        self.records.lock().unwrap().insert(sid.clone(), record);
-        self.emit_lifecycle(LifecycleEvent::SessionAdded {
-            session_id: sid.clone(),
-            project: project.to_string(),
-            agent_id: agent_id.to_string(),
-            parent_session_id: Some(parent_session_id.to_string()),
-            parent_call_id: Some(parent_call_id.to_string()),
-            responsibility: responsibility.to_string(),
-            updated_at: meta.updated_at,
-        });
+        self.record_opened_session(&sid, &meta, task_state, revision, project);
         Ok(sid)
     }
 
@@ -1450,9 +1462,8 @@ impl SessionManager {
     /// stops showing a plan that no longer exists. Persistence and publish
     /// failures are logged, never fatal — the caller still gets the settled state.
     ///
-    /// The plan directory is resolved from this manager's own data root, never
-    /// from thread-local `active_paths()`: manual compaction runs on shared
-    /// worker threads that have no workspace context.
+    /// The plan directory comes from this manager's data root; compaction runs
+    /// on shared workers that have no workspace context.
     pub async fn settle_stale_plan(&self, session_id: &str) -> anyhow::Result<TaskReminders> {
         let plan_dir = self.plan_dir_path();
         let (state, changed) = self.with_entry_task_state_mut(session_id, |s| {

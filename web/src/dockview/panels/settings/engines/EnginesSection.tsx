@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import {
   getEnginesDetail,
@@ -8,6 +9,9 @@ import {
   setEngineDetailPolling,
   useEngineStore,
 } from "../../../../stores/engineStore";
+import { EnginesSkeleton } from "../../../../components/ui/Skeleton";
+import { SettingsPageShell, SettingsSectionBlock } from "../shared";
+import { ENGINES_CHANGED_EVENT } from "./embedInstall";
 import { EngineView } from "./EngineView";
 import { retrievalBusy } from "./retrievalBar";
 
@@ -15,15 +19,22 @@ export const POLL_FAST_MS = 1000;
 export const POLL_IDLE_MS = 5000;
 /** After a refresh/rebuild click: poll at 1s for this many cycles. */
 export const FAST_CYCLES_AFTER_REFRESH = 3;
-import { ENGINES_CHANGED_EVENT } from "./embedInstall";
-import { EnginesSkeleton } from "../../../../components/ui/Skeleton";
-import { SettingsPageShell } from "../shared";
-import { useTranslation } from "react-i18next";
 
-export function EnginesSection() {
+/**
+ * One workspace's engines: enable/disable intent (`engines.json`), code-search
+ * index progress and counts, and that workspace's language-server status.
+ * The install-wide embedding model lives on the global Engines page.
+ */
+export function EnginesSection({
+  workspaceId,
+  embedded = false,
+}: {
+  workspaceId: string;
+  embedded?: boolean;
+}) {
   const { t } = useTranslation();
   const [detail, setDetail] = useState<EnginesDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   /** Bumps after every fetch settles, so polling re-arms even when the payload is identical. */
   const [pollTick, setPollTick] = useState(0);
   useEffect(() => {
@@ -31,25 +42,25 @@ export function EnginesSection() {
     return () => setEngineDetailPolling(false);
   }, []);
   const refresh = useCallback(() => {
-    void getEnginesDetail()
+    void getEnginesDetail(workspaceId)
       .then((next) => {
         setDetail(next);
-        setError(null);
-        useEngineStore.getState().applyFromDetail(next);
+        setLoadError(null);
+        useEngineStore.getState().applyFromDetail(next, workspaceId);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)))
       .finally(() => setPollTick((t) => t + 1));
-  }, []);
+  }, [workspaceId]);
   useEffect(() => {
+    setDetail(null);
     refresh();
-    // Embed model installed (from any view or Open Remote): refetch so the
-    // "model missing" state clears without reopening Settings.
+    // Embed model installed (from the global page or Open Remote): refetch so
+    // a "model missing" state clears without reopening Settings.
     window.addEventListener(ENGINES_CHANGED_EVENT, refresh);
     return () => window.removeEventListener(ENGINES_CHANGED_EVENT, refresh);
   }, [refresh]);
   // WP-136: poll the whole time Settings is visible — 1s while the backend is
   // refreshing / an engine warms / just after a refresh click, else ~5s.
-  // Fast cycles after a click only tighten polling; the bar follows the backend.
   const fastCycles = useRef(0);
   const [pollNonce, setPollNonce] = useState(0);
   const onRefreshRequested = useCallback(() => {
@@ -85,27 +96,27 @@ export function EnginesSection() {
     return () => window.clearTimeout(timer);
   }, [detail, refresh, pageVisible, pollNonce, pollTick]);
 
-  if (error) {
-    return (
-      <SettingsPageShell title={t("settings.engines.title")}>
-        <p className="text-sm text-(--_dk-red-500)">{error}</p>
-      </SettingsPageShell>
-    );
-  }
-  if (!detail) {
-    return (
-      <SettingsPageShell title={t("settings.engines.title")}>
-        <EnginesSkeleton />
-      </SettingsPageShell>
-    );
-  }
-  return (
-    <SettingsPageShell title={t("settings.engines.title")}>
-      <EngineView
-        detail={detail}
-        onChanged={refresh}
-        onRefreshRequested={onRefreshRequested}
-      />
-    </SettingsPageShell>
+  const title = t("settings.engines.title");
+
+  const body = loadError ? (
+    <p className="text-sm text-(--_dk-red-500)">{loadError}</p>
+  ) : !detail ? (
+    <EnginesSkeleton />
+  ) : (
+    <EngineView
+      workspaceId={workspaceId}
+      detail={detail}
+      onChanged={refresh}
+      onRefreshRequested={onRefreshRequested}
+    />
   );
+
+  if (embedded) {
+    return (
+      <SettingsSectionBlock title={title} docs={["engines"]}>
+        {body}
+      </SettingsSectionBlock>
+    );
+  }
+  return <SettingsPageShell title={title}>{body}</SettingsPageShell>;
 }

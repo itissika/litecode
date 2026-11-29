@@ -6,13 +6,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use serde_json::Value;
 use tokio::runtime::{Handle, Runtime};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 use tokio::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use crate::lsp::conn::LspDiagnosticEvent;
 use crate::lsp::deps;
@@ -128,12 +130,18 @@ struct LspHubInner {
 
 /// Shared LSP backend: lazy-spawned LS processes keyed by (command, project_root).
 pub struct LspHub {
-    inner: Mutex<LspHubInner>,
+    inner: Arc<Mutex<LspHubInner>>,
     // `ManuallyDrop` so `Drop` can leak the runtime instead of dropping it from
     // within an async context (which panics tokio). See `Drop for LspHub`.
     rt: std::mem::ManuallyDrop<Runtime>,
     handle: Handle,
     diag_tx: broadcast::Sender<LspDiagnosticEvent>,
+    /// Stops the idle reaper (drop / final shutdown).
+    shutdown: Mutex<CancellationToken>,
+    /// Cuts the current reaper sleep short after an interval change or stop.
+    reaper_wake: Arc<Notify>,
+    reaper_interval_ms: Arc<AtomicU64>,
+    reaper_alive: Arc<AtomicBool>,
     /// WP-167: every spawn waits for the orphan sweep (see [`crate::lsp::sweep_gate`]).
     sweep_gate: Arc<SweepGate>,
     /// WP-167: deferred availability probe for the configured commands. A
@@ -184,33 +192,153 @@ fn probe_commands(
     Ok(())
 }
 
+/// Default 30s; `LITECODE_LSP_REAPER_INTERVAL_SECS` overrides (tests use short).
+fn reaper_interval_millis() -> u64 {
+    std::env::var("LITECODE_LSP_REAPER_INTERVAL_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(30)
+        * 1000
+}
+
+/// Detach entries past `idle_timeout`; callers shut them down outside the lock.
+fn take_idle_servers(inner: &Mutex<LspHubInner>) -> Vec<Arc<LspServer>> {
+    let Ok(mut guard) = inner.lock() else {
+        return Vec::new();
+    };
+    if guard.idle_timeout.is_zero() {
+        return Vec::new();
+    }
+    let expired: Vec<ServerKey> = guard
+        .last_used
+        .iter()
+        .filter(|(_, used)| used.elapsed() > guard.idle_timeout)
+        .map(|(key, _)| key.clone())
+        .collect();
+    let mut idle = Vec::new();
+    for key in expired {
+        guard.last_used.remove(&key);
+        if let Some(server) = guard.servers.remove(&key) {
+            idle.push(server);
+        }
+    }
+    idle
+}
+
+/// Idle reaper: reclaims idle servers even without further requests.
+fn spawn_idle_reaper(
+    handle: Handle,
+    inner: Weak<Mutex<LspHubInner>>,
+    shutdown: CancellationToken,
+    interval_ms: Arc<AtomicU64>,
+    alive: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+) {
+    handle.spawn(async move {
+        loop {
+            let wait = Duration::from_millis(interval_ms.load(Ordering::Relaxed).max(1));
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = wake.notified() => continue,
+                _ = tokio::time::sleep(wait) => {}
+            }
+            let Some(inner) = inner.upgrade() else {
+                break;
+            };
+            for server in take_idle_servers(&inner) {
+                server.shutdown().await;
+            }
+        }
+        alive.store(false, Ordering::SeqCst);
+    });
+}
+
 impl LspHub {
     pub fn new() -> Self {
         let rt = Runtime::new().expect("lsp runtime");
         let handle = rt.handle().clone();
         let (diag_tx, _) = broadcast::channel(256);
+        let inner = Arc::new(Mutex::new(LspHubInner {
+            workspace_root: None,
+            servers: HashMap::new(),
+            configured_commands: HashSet::new(),
+            active: false,
+            last_used: HashMap::new(),
+            idle_timeout: Duration::from_secs(
+                std::env::var("LITECODE_LSP_IDLE_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(600),
+            ),
+        }));
+        let shutdown = Mutex::new(CancellationToken::new());
+        let reaper_wake = Arc::new(Notify::new());
+        let reaper_interval_ms = Arc::new(AtomicU64::new(reaper_interval_millis()));
+        let reaper_alive = Arc::new(AtomicBool::new(true));
+        spawn_idle_reaper(
+            handle.clone(),
+            Arc::downgrade(&inner),
+            shutdown
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            Arc::clone(&reaper_interval_ms),
+            Arc::clone(&reaper_alive),
+            Arc::clone(&reaper_wake),
+        );
         Self {
-            inner: Mutex::new(LspHubInner {
-                workspace_root: None,
-                servers: HashMap::new(),
-                configured_commands: HashSet::new(),
-                active: false,
-                last_used: HashMap::new(),
-                idle_timeout: Duration::from_secs(
-                    std::env::var("LITECODE_LSP_IDLE_TIMEOUT_SECS")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(600),
-                ),
-            }),
+            inner,
             rt: std::mem::ManuallyDrop::new(rt),
             handle,
             diag_tx,
+            shutdown,
+            reaper_wake,
+            reaper_interval_ms,
+            reaper_alive,
             sweep_gate: Arc::clone(crate::lsp::sweep_gate::global()),
             probe: Mutex::new(Arc::new(OnceLock::new())),
             probe_order: Mutex::new(Vec::new()),
             probe_failure_sink: Mutex::new(None),
         }
+    }
+
+    /// Stop the background reaper (idempotent); servers keep running.
+    pub fn shutdown_reaper(&self) {
+        self.shutdown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel();
+        self.reaper_wake.notify_one();
+    }
+
+    /// Respawn the reaper after a `stop` cancelled it.
+    fn ensure_reaper(&self) {
+        if self.reaper_alive.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let token = CancellationToken::new();
+        *self.shutdown.lock().unwrap_or_else(|e| e.into_inner()) = token.clone();
+        spawn_idle_reaper(
+            self.handle.clone(),
+            Arc::downgrade(&self.inner),
+            token,
+            Arc::clone(&self.reaper_interval_ms),
+            Arc::clone(&self.reaper_alive),
+            Arc::clone(&self.reaper_wake),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_reaper_interval_for_test(&self, interval: Duration) {
+        self.reaper_interval_ms
+            .store(interval.as_millis().max(1) as u64, Ordering::SeqCst);
+        self.reaper_wake.notify_one();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reaper_alive_for_test(&self) -> bool {
+        self.reaper_alive.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -322,6 +450,7 @@ impl LspHub {
         drop(inner);
         *self.probe_order.lock().unwrap_or_else(|e| e.into_inner()) = commands.to_vec();
         self.reset_probe();
+        self.ensure_reaper();
         Ok(())
     }
 
@@ -664,9 +793,12 @@ impl LspHub {
             };
             inner.active = false;
             inner.configured_commands.clear();
+            inner.last_used.clear();
+            inner.workspace_root = None;
             inner.servers.drain().map(|(_, s)| s).collect()
         };
         self.reset_probe();
+        self.shutdown_reaper();
         for server in servers {
             server.shutdown().await;
         }
@@ -1403,6 +1535,11 @@ impl Drop for LspHub {
         //   readers EOF.
         // - Inside a runtime: kill every child synchronously; the stderr reader
         //   tasks then reach EOF and finish on the (leaked) runtime.
+        self.shutdown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel();
+        self.reaper_wake.notify_one();
         let inside_runtime = tokio::runtime::Handle::try_current().is_ok();
         let servers: Vec<Arc<LspServer>> = self
             .inner
@@ -1465,5 +1602,40 @@ mod tests {
             effective_restart_count(2, Duration::from_millis(0), false),
             2
         );
+    }
+
+    #[test]
+    fn background_reaper_reaps_idle_entries_without_requests() {
+        let hub = Arc::new(LspHub::new());
+        hub.set_reaper_interval_for_test(Duration::from_millis(5));
+        let key = ServerKey {
+            command: "fake-ls".into(),
+            project_root: PathBuf::from("/fake/project"),
+        };
+        {
+            let mut inner = hub.inner.lock().expect("hub lock");
+            inner.idle_timeout = Duration::from_millis(10);
+            inner.last_used.insert(key, Instant::now());
+        }
+        // No hub request: reclaim must come solely from the background reaper.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !hub.inner.lock().expect("hub lock").last_used.is_empty() {
+            assert!(Instant::now() < deadline, "reaper left idle entry behind");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        hub.shutdown_reaper();
+    }
+
+    #[test]
+    fn reaper_exits_on_shutdown() {
+        let hub = LspHub::new();
+        hub.set_reaper_interval_for_test(Duration::from_millis(5));
+        assert!(hub.reaper_alive_for_test());
+        hub.shutdown_reaper();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while hub.reaper_alive_for_test() {
+            assert!(Instant::now() < deadline, "reaper task did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

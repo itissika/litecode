@@ -1,6 +1,7 @@
 import type { BotInfo, SessionBotIdentity } from "../api/types";
-import { useBotStore } from "../stores/botStore";
-import { useSessionStore } from "../stores/sessionStore";
+import { getBotBucket, useBotStore } from "../stores/botStore";
+import { findSessionById, useSessionStore } from "../stores/sessionStore";
+import { useDockWorkspaceId } from "./panelVisibility";
 import { botForSession } from "./botDirectory";
 
 export {
@@ -11,28 +12,27 @@ export {
   sessionDisplayTitle,
 } from "./botDirectory";
 
-/** React binding for the one bot-directory identity projection. */
-export function useBotForSession(sessionId: string | undefined): BotInfo | undefined {
-  return useBotStore((state) => botForSession(state.bots, sessionId));
+export function useBotForSession(
+  sessionId: string | undefined,
+  workspaceId?: string,
+): BotInfo | undefined {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = workspaceId || dockWsId || undefined;
+  return useBotStore((state) =>
+    botForSession(getBotBucket(state, wsScope).bots, sessionId),
+  );
 }
 
-/**
- * Session identity consumption. The server's `session.bot` field is primary;
- * the directory lookup is only a compatibility fallback for an older server or
- * an optimistic row that has not seen `session/list` yet.
- */
 export function useSessionBotIdentity(
   sessionId: string | undefined,
+  workspaceId?: string,
 ): SessionBotIdentity | BotInfo | undefined {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = workspaceId || dockWsId || undefined;
   const fromSession = useSessionStore((state) =>
-    sessionId
-      ? state.sessions.find((session) => session.id === sessionId)?.bot
-      : undefined,
+    sessionId ? findSessionById(state, sessionId, wsScope)?.bot : undefined,
   );
-  const fromDirectory = useBotForSession(sessionId);
-  // `null` is an explicit "ordinary/no-bot session"; only `undefined`
-  // (missing field, optimistic row, or older server) may fall back to the
-  // directory.
+  const fromDirectory = useBotForSession(sessionId, wsScope);
   if (fromSession === null) return undefined;
   return fromSession ?? fromDirectory;
 }

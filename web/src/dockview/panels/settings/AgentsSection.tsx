@@ -9,18 +9,21 @@ import {
   type AgentProfile,
   type AgentRole,
   type AgentToolBinding,
+  type AvailableTool,
   type CatalogModelDto,
 } from "../../../api/settings";
 import type { ModelInfo } from "../../../api/types";
 import { useSettingsStore } from "../../../stores/settingsStore";
-import { mergeLayeredMcp } from "../../../stores/settingsDocuments";
+import { useWorkspaceStore } from "../../../stores/workspaceStore";
 import { ModelSwitcher } from "../../../components/ModelSwitcher";
 import { Select } from "../../../components/ui/Select";
 import { AgentTypeIcon, agentColor } from "../../../components/agentIdentity";
 import {
   AgentToolsGrid,
   bindingFor,
+  type AgentToolServer,
 } from "../../../components/agent/AgentToolsGrid";
+import { pathBasename, mergeMcpServers } from "./scope";
 import {
   FieldLabel,
   SettingsPageShell,
@@ -81,12 +84,60 @@ export function AgentsSection() {
     () => activeModels.map(toSwitcherModel),
     [activeModels],
   );
-  const mcpDefs = useSettingsStore((s) => s.mcpDefs);
-  const mcpRuntime = useSettingsStore((s) => s.mcpRuntime);
+  const mcpDefs = useSettingsStore((s) => s.globalMcpDefs);
+  const mcpRuntime = useSettingsStore((s) => s.globalMcpRuntime);
+  const byWorkspace = useSettingsStore((s) => s.byWorkspace);
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  /**
+   * Every MCP server the catalog can offer, tagged with the layer it came
+   * from so the grid can print `mcp -- global` / `mcp -- <folder>`.
+   * Workspace layers win: they shadow a global server of the same id.
+   */
   const mcpList = useMemo(() => {
-    const layered = mergeLayeredMcp(mcpDefs, mcpRuntime);
-    return [...layered.global, ...layered.workspace];
-  }, [mcpDefs, mcpRuntime]);
+    type OriginTool = AvailableTool & {
+      workspace_id?: string | null;
+      workspace_name?: string | null;
+    };
+    const out: (AgentToolServer & { originLabel: string })[] = [];
+    const seen = new Set<string>();
+    const add = (
+      id: string,
+      tools: AgentToolServer["tools"],
+      label: string,
+    ) => {
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      out.push({ id, tools, originLabel: label });
+    };
+    const rowLabel = (workspaceId: string) => {
+      const row = workspaces.find((w) => w.workspace_id === workspaceId);
+      return row
+        ? row.display_name?.trim() || pathBasename(row.root)
+        : workspaceId;
+    };
+    for (const [workspaceId, bucket] of Object.entries(byWorkspace)) {
+      for (const server of mergeMcpServers(bucket.mcpDefs, bucket.mcpRuntime)) {
+        add(server.id, server.tools, rowLabel(workspaceId));
+      }
+    }
+    for (const server of mergeMcpServers(mcpDefs, mcpRuntime)) {
+      add(server.id, server.tools, t("common.global"));
+    }
+    // Workspace pages may never have been opened: the daemon's aggregate is the
+    // only place that still names those servers.
+    for (const tool of (availableTools ?? []) as OriginTool[]) {
+      if (tool.kind !== "mcp") continue;
+      const origin = tool.workspace_id
+        ? rowLabel(tool.workspace_id)
+        : (tool.workspace_name ?? t("common.global"));
+      add(
+        tool.id.replace(/^mcp_/, ""),
+        (tool.members ?? []).map((name) => ({ name, description: "" })),
+        origin,
+      );
+    }
+    return out;
+  }, [byWorkspace, workspaces, mcpDefs, mcpRuntime, availableTools, t]);
   const agentIds = useSettingsStore((s) => s.agentIds);
   const selectedAgentId = useSettingsStore((s) => s.selectedAgentId);
   const agents = useSettingsStore((s) => s.agents);

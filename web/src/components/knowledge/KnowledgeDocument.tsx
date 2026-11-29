@@ -21,9 +21,11 @@ import {
 import type { KnowledgeIssue } from "../../lib/knowledge/types";
 import { knowledgeTitleTone } from "../../lib/knowledge/validate";
 import {
+  getKnowledgeBucket,
   lookupKnowledgeNodeByPath,
   useKnowledgeStore,
 } from "../../stores/knowledgeStore";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { AgentMarkdown } from "../AgentMarkdown";
 import { CitationChip } from "../CitationChip";
 import { KnowledgeBodyEditor } from "./KnowledgeBodyEditor";
@@ -41,24 +43,37 @@ const NO_ISSUES: KnowledgeIssue[] = [];
  * Back/forward (Alt+←/→) walk the panel's node history.
  */
 export function KnowledgeDocument() {
-  const focusedId = useKnowledgeStore((s) => s.focusedId);
-  const node = useKnowledgeStore((s) =>
-    s.focusedId ? s.byId.get(s.focusedId) : undefined,
+  const wsScope = useDockWorkspaceId() || undefined;
+  const focusedId = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).focusedId,
   );
-  const nodes = useKnowledgeStore((s) => s.nodes);
-  const byKey = useKnowledgeStore((s) => s.byKey);
-  const issues = useKnowledgeStore((s) =>
-    s.focusedId ? (s.issuesByNode.get(s.focusedId) ?? NO_ISSUES) : NO_ISSUES,
-  );
-  const mentionSig = useKnowledgeStore((s) => mentionNodesSignature(s.nodes, s.root));
+  const node = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s, wsScope);
+    return kb.focusedId ? kb.byId.get(kb.focusedId) : undefined;
+  });
+  const nodes = useKnowledgeStore((s) => getKnowledgeBucket(s, wsScope).nodes);
+  const byKey = useKnowledgeStore((s) => getKnowledgeBucket(s, wsScope).byKey);
+  const issues = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s, wsScope);
+    return kb.focusedId ? (kb.issuesByNode.get(kb.focusedId) ?? NO_ISSUES) : NO_ISSUES;
+  });
+  const mentionSig = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s, wsScope);
+    return mentionNodesSignature(kb.nodes, kb.root);
+  });
   const saveNode = useKnowledgeStore((s) => s.saveNode);
   const focusCanvas = useKnowledgeStore((s) => s.focusCanvas);
   const clearCanvasFocus = useKnowledgeStore((s) => s.clearCanvasFocus);
   const revealInList = useKnowledgeStore((s) => s.revealInList);
   const goBack = useKnowledgeStore((s) => s.goBack);
   const goForward = useKnowledgeStore((s) => s.goForward);
-  const canGoBack = useKnowledgeStore((s) => s.historyIndex > 0);
-  const canGoForward = useKnowledgeStore((s) => s.historyIndex < s.history.length - 1);
+  const canGoBack = useKnowledgeStore(
+    (s) => getKnowledgeBucket(s, wsScope).historyIndex > 0,
+  );
+  const canGoForward = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s, wsScope);
+    return kb.historyIndex < kb.history.length - 1;
+  });
 
   const summaryId = useId();
   const nodeId = node?.id ?? null;
@@ -114,8 +129,8 @@ export function KnowledgeDocument() {
     if (!bodyDirtyRef.current && !summaryDirtyRef.current) {
       return Promise.resolve(true);
     }
-    // A rename or delete can remove the old id before unmount saves run.
-    if (!useKnowledgeStore.getState().byId.has(id)) return Promise.resolve(true);
+    if (!getKnowledgeBucket(useKnowledgeStore.getState(), wsScope).byId.has(id))
+      return Promise.resolve(true);
     if (mounted.current) {
       if (savedTimer.current != null) {
         window.clearTimeout(savedTimer.current);
@@ -123,20 +138,17 @@ export function KnowledgeDocument() {
       }
       setSaveMark("saving");
     }
-    // Serialize writes: blur + preview click can both ask for a save, and a
-    // second write must not overtake the first. Each run saves the newest
-    // drafts so a keystroke during the request is not dropped.
     const run = saveChain.current.then(async () => {
       const latestBody = draftRef.current;
       const latestSummary = summaryDraftRef.current.trim();
       const patch: Parameters<typeof saveNode>[1] = {};
       if (bodyDirtyRef.current) {
-        const store = useKnowledgeStore.getState();
-        const ownPath = store.byId.get(id)?.path;
+        const kb = getKnowledgeBucket(useKnowledgeStore.getState(), wsScope);
+        const ownPath = kb.byId.get(id)?.path;
         patch.value = latestBody;
         patch.relations = extractNodeRelations(
           latestBody,
-          (normPath) => lookupKnowledgeNodeByPath(store, normPath),
+          (normPath) => lookupKnowledgeNodeByPath(kb, normPath),
           ownPath,
         );
       }
@@ -246,7 +258,10 @@ export function KnowledgeDocument() {
     const id = node?.id;
     if (!id) return;
     if (!(await commitDrafts())) return;
-    const current = useKnowledgeStore.getState().byId.get(id);
+    const current = getKnowledgeBucket(
+      useKnowledgeStore.getState(),
+      wsScope,
+    ).byId.get(id);
     if (!current) return;
     await saveNode(current.id, {
       status: current.status === "enabled" ? "disabled" : "enabled",
@@ -297,7 +312,7 @@ export function KnowledgeDocument() {
                 aria-label={i18n.t("knowledge.back")}
                 title={`${i18n.t("knowledge.back")} (Alt+←)`}
                 disabled={!canGoBack}
-                onClick={goBack}
+                onClick={() => goBack(wsScope)}
                 className="flex h-6 w-6 items-center justify-center rounded text-(--_dk-text-muted) transition-colors hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary) disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ArrowLeft size={14} aria-hidden />
@@ -307,7 +322,7 @@ export function KnowledgeDocument() {
                 aria-label={i18n.t("knowledge.forward")}
                 title={`${i18n.t("knowledge.forward")} (Alt+→)`}
                 disabled={!canGoForward}
-                onClick={goForward}
+                onClick={() => goForward(wsScope)}
                 className="flex h-6 w-6 items-center justify-center rounded text-(--_dk-text-muted) transition-colors hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary) disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ArrowRight size={14} aria-hidden />

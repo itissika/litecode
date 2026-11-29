@@ -4,8 +4,26 @@ import { isCompactCutRow } from "../api/adapter";
 import type { SessionInfo, SessionSnapshot } from "../api/types";
 import { useConnectionStore } from "./connectionStore";
 import { useMessageStore } from "./messageStore";
-import { useSessionStore } from "./sessionStore";
+import {
+  EMPTY_SESSION_BUCKET,
+  getSessionBucket,
+  useSessionStore,
+} from "./sessionStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "./workspaceScope";
 import { useTurnStore } from "./turnStore";
+
+function seedSessions(sessions: SessionInfo[]) {
+  useSessionStore.setState({
+    byWorkspace: {
+      [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions },
+    },
+    deletedSessionIds: {},
+  });
+}
+
+function sessions() {
+  return getSessionBucket(useSessionStore.getState()).sessions;
+}
 
 vi.stubGlobal(
   "window",
@@ -21,28 +39,26 @@ vi.stubGlobal(
 describe("sessionStore lifecycle turn_finished", () => {
   beforeEach(() => {
     useTurnStore.setState({ byId: new Map() });
-    useSessionStore.setState({
-      sessions: [
-        {
-          id: "s1",
-          project: "/p",
-          updated_at: 1,
-          preview: "",
-          running: true,
-          turn: {
-            turn_id: "t1",
-            phase: "calling_llm",
-            step: 1,
-            step_max: 5,
-            started_at_ms: 1,
-          },
-          agent_id: "default",
-          model_id: null,
-          api_model_id: "m",
-          step_kinds: [],
-        } satisfies SessionInfo,
-      ],
-    } as never);
+    seedSessions([
+      {
+        id: "s1",
+        project: "/p",
+        updated_at: 1,
+        preview: "",
+        running: true,
+        turn: {
+          turn_id: "t1",
+          phase: "calling_llm",
+          step: 1,
+          step_max: 5,
+          started_at_ms: 1,
+        },
+        agent_id: "default",
+        model_id: null,
+        api_model_id: "m",
+        step_kinds: [],
+      } satisfies SessionInfo,
+    ]);
 
     useTurnStore.getState().applySnapshotTurn("s1", {
       turn_id: "t1",
@@ -54,14 +70,16 @@ describe("sessionStore lifecycle turn_finished", () => {
   });
 
   it("turn_finished forces turnStore idle and clears list running", () => {
-    useSessionStore.getState().onSessionLifecycle({
-      session_id: "s1",
-      event: "turn_finished",
-      turn: null,
-    });
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "s1",
+        event: "turn_finished",
+        turn: null,
+      });
 
-    expect(useSessionStore.getState().sessions[0].running).toBe(false);
-    expect(useSessionStore.getState().sessions[0].turn).toBeNull();
+    expect(sessions()[0].running).toBe(false);
+    expect(sessions()[0].turn).toBeNull();
     expect(useTurnStore.getState().byId.get("s1")!.runState).toBe("idle");
     expect(useTurnStore.getState().byId.get("s1")!.currentTurnId).toBeNull();
   });
@@ -79,20 +97,22 @@ describe("sessionStore lifecycle turn_finished", () => {
         ],
       ]),
     });
-    useSessionStore.getState().onSessionLifecycle({
-      session_id: "s1",
-      event: "turn_finished",
-      turn: {
-        turn_id: "t1",
-        phase: "idle",
-        step: 1,
-        step_max: 5,
-        started_at_ms: 1,
-      },
-    });
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "s1",
+        event: "turn_finished",
+        turn: {
+          turn_id: "t1",
+          phase: "idle",
+          step: 1,
+          step_max: 5,
+          started_at_ms: 1,
+        },
+      });
     expect(useTurnStore.getState().byId.get("s1")!.runState).toBe("running");
     expect(useTurnStore.getState().byId.get("s1")!.currentTurnId).toBeNull();
-    expect(useSessionStore.getState().sessions[0].running).toBe(false);
+    expect(sessions()[0].running).toBe(false);
   });
 });
 
@@ -112,55 +132,45 @@ describe("sessionStore session list ordering", () => {
     };
   }
 
-  // Minute-spaced activity: the ordering granularity is a minute (see
-  // `ORDER_BUCKET_MS`), so sub-minute deltas must not reorder anything.
   const MIN = 60_000;
 
   beforeEach(() => {
-    useSessionStore.setState({
-      sessions: [
-        info("s-old", MIN, "old"),
-        info("s-new", 2 * MIN, "new"),
-      ],
-    } as never);
+    seedSessions([info("s-old", MIN, "old"), info("s-new", 2 * MIN, "new")]);
   });
 
   it("keeps sessions sorted by updated_at desc on preview_updated", () => {
-    // A session lower in the list gets new activity a minute later → bubbles up.
-    useSessionStore.getState().onSessionLifecycle({
-      session_id: "s-old",
-      event: "preview_updated",
-      turn: null,
-      preview: "fresh",
-      updated_at: 3 * MIN,
-    });
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual([
-      "s-old",
-      "s-new",
-    ]);
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "s-old",
+        event: "preview_updated",
+        turn: null,
+        preview: "fresh",
+        updated_at: 3 * MIN,
+      });
+    expect(sessions().map((s) => s.id)).toEqual(["s-old", "s-new"]);
   });
 
   it("does not reorder sessions whose activity is inside the same minute", () => {
-    // Start from a sorted list: `s-new` is a minute newer, so it sits on top.
     useSessionStore
       .getState()
-      .onSessionList([info("s-old", MIN), info("s-new", 2 * MIN)]);
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual([
-      "s-new",
-      "s-old",
-    ]);
+      .onWorkspaceSessionList(
+        FALLBACK_WORKSPACE_BUCKET,
+        [info("s-old", MIN), info("s-new", 2 * MIN)],
+        [],
+      );
+    expect(sessions().map((s) => s.id)).toEqual(["s-new", "s-old"]);
 
-    // Both sessions flush every 80ms in an arbitrary interleaving: whichever
-    // flushed last owns the newest timestamp. Not one of those events may move
-    // a row — only minute-level activity does.
     const flush = (sessionId: string, ms: number) =>
-      useSessionStore.getState().onSessionLifecycle({
-        session_id: sessionId,
-        event: "preview_updated",
-        turn: null,
-        assistant_preview: `${sessionId} token ${ms}`,
-        updated_at: 2 * MIN + 1000 + ms,
-      });
+      useSessionStore
+        .getState()
+        .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+          session_id: sessionId,
+          event: "preview_updated",
+          turn: null,
+          assistant_preview: `${sessionId} token ${ms}`,
+          updated_at: 2 * MIN + 1000 + ms,
+        });
     const ticks: Array<[string, number]> = [];
     for (let i = 0; i < 8; i++) {
       const ms = i * 160;
@@ -172,49 +182,44 @@ describe("sessionStore session list ordering", () => {
 
     for (const [sessionId, ms] of ticks) {
       flush(sessionId, ms);
-      expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual([
-        "s-new",
-        "s-old",
-      ]);
+      expect(sessions().map((s) => s.id)).toEqual(["s-new", "s-old"]);
     }
   });
 
   it("sorts an upserted new session into place instead of appending", () => {
-    useSessionStore.getState().onSessionLifecycle({
-      session_id: "s-brand",
-      event: "turn_started",
-      turn: {
-        turn_id: "t1",
-        phase: "calling_llm",
-        step: 1,
-        step_max: 5,
-        started_at_ms: 1,
-      },
-      // A minute older than `s-old`: strictly last, not an appended tie.
-      updated_at: 0,
-    });
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual([
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "s-brand",
+        event: "turn_started",
+        turn: {
+          turn_id: "t1",
+          phase: "calling_llm",
+          step: 1,
+          step_max: 5,
+          started_at_ms: 1,
+        },
+        updated_at: 0,
+      });
+    expect(sessions().map((s) => s.id)).toEqual([
       "s-new",
       "s-old",
       "s-brand",
     ]);
-    // Live-only row: list-projection fields stay unset until a list refresh.
-    const fresh = useSessionStore
-      .getState()
-      .sessions.find((s) => s.id === "s-brand");
+    const fresh = sessions().find((s) => s.id === "s-brand");
     expect(fresh?.title).toBeNull();
     expect(fresh?.folder_id).toBeNull();
   });
 
-  it("sorts the list handed to onSessionList", () => {
+  it("sorts the list handed to onWorkspaceSessionList", () => {
     useSessionStore
       .getState()
-      .onSessionList([info("a", 0), info("b", 2 * MIN), info("c", MIN)]);
-    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual([
-      "b",
-      "c",
-      "a",
-    ]);
+      .onWorkspaceSessionList(
+        FALLBACK_WORKSPACE_BUCKET,
+        [info("a", 0), info("b", 2 * MIN), info("c", MIN)],
+        [],
+      );
+    expect(sessions().map((s) => s.id)).toEqual(["b", "c", "a"]);
   });
 });
 
@@ -530,76 +535,72 @@ describe("sessionStore applySnapshot transcript hydrate", () => {
 
 describe("sessionStore lifecycle — subagent child metadata (P7)", () => {
   beforeEach(() => {
-    useSessionStore.setState({ sessions: [], byId: new Map() } as never);
+    useSessionStore.setState({ byWorkspace: {}, byId: new Map(), deletedSessionIds: {} });
   });
 
   it("keeps the parent ids when a subagent `created` event upserts the child", () => {
-    useSessionStore.getState().onSessionLifecycle({
-      session_id: "child-1",
-      event: "created",
-      project: "/p",
-      agent_id: "researcher",
-      parent_session_id: "parent-1",
-      parent_call_id: "call_a",
-      updated_at: 123,
-      turn: null,
-    });
-
-    const entry = useSessionStore
+    useSessionStore
       .getState()
-      .sessions.find((s) => s.id === "child-1");
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "child-1",
+        event: "created",
+        project: "/p",
+        agent_id: "researcher",
+        parent_session_id: "parent-1",
+        parent_call_id: "call_a",
+        updated_at: 123,
+        turn: null,
+      });
+
+    const entry = sessions().find((s) => s.id === "child-1");
     expect(entry?.parent_session_id).toBe("parent-1");
     expect(entry?.parent_call_id).toBe("call_a");
-    // The label must be usable without a subscribe — this is the only source
-    // that knows the child's agent before its first snapshot.
     expect(entry?.agent_id).toBe("researcher");
   });
 
   it("leaves a root's parent ids empty so the sidebar keeps listing it", () => {
-    useSessionStore.getState().onSessionLifecycle({
-      session_id: "root-1",
-      event: "created",
-      project: "/p",
-      agent_id: "default",
-      updated_at: 1,
-      turn: null,
-    });
-
-    const entry = useSessionStore
+    useSessionStore
       .getState()
-      .sessions.find((s) => s.id === "root-1");
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "root-1",
+        event: "created",
+        project: "/p",
+        agent_id: "default",
+        updated_at: 1,
+        turn: null,
+      });
+
+    const entry = sessions().find((s) => s.id === "root-1");
     expect(entry?.parent_session_id).toBeNull();
   });
 
   it("patches assistant_preview on preview_updated", () => {
-    useSessionStore.setState({
-      sessions: [
-        {
-          id: "child-1",
-          project: "/p",
-          updated_at: 0,
-          preview: "user prompt",
-          running: false,
-          turn: null,
-          agent_id: "researcher",
-          api_model_id: "m",
-          parent_session_id: "parent-1",
-        },
-      ],
-    } as never);
+    seedSessions([
+      {
+        id: "child-1",
+        project: "/p",
+        updated_at: 0,
+        preview: "user prompt",
+        running: false,
+        turn: null,
+        agent_id: "researcher",
+        api_model_id: "m",
+        parent_session_id: "parent-1",
+      },
+    ]);
 
-    useSessionStore.getState().onSessionLifecycle({
-      session_id: "child-1",
-      event: "preview_updated",
-      preview: "user prompt",
-      assistant_preview: "read the panel wiring",
-      updated_at: 5,
-      turn: null,
-    });
-
-    const entry = useSessionStore
+    useSessionStore
       .getState()
-      .sessions.find((s) => s.id === "child-1");
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "child-1",
+        event: "preview_updated",
+        preview: "user prompt",
+        assistant_preview: "read the panel wiring",
+        updated_at: 5,
+        turn: null,
+      });
+
+    const entry = sessions().find((s) => s.id === "child-1");
     expect(entry?.assistant_preview).toBe("read the panel wiring");
     expect(entry?.updated_at).toBe(5);
   });

@@ -10,7 +10,6 @@ use litecode::config::ResolvedConfig;
 use litecode::config::TurnGuard;
 use litecode::config::resolved::resolve;
 use litecode::config::schema::{AgentProfile, AgentRole};
-use litecode::config::workspace::set_runtime_paths;
 use litecode::engines::WorkspaceEngines;
 use litecode::llm::LlmProvider;
 use litecode::optional::EngineManager;
@@ -57,7 +56,6 @@ impl SubagentHarness {
     ) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let workspace = test_workspace(dir.path());
-        set_runtime_paths(workspace.paths.clone());
 
         let base = test_resolved(PARENT_AGENT, &["subagent_tools".into()]);
         let mut global = base.global().clone();

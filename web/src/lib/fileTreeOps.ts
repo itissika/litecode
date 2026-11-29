@@ -8,9 +8,9 @@ import {
 } from "../api/workspace";
 import i18n from "../i18n";
 import { useEditorStore } from "../stores/editorStore";
-import { useExplorerStore } from "../stores/explorerStore";
+import { getExplorerBucket, useExplorerStore } from "../stores/explorerStore";
 import { useToastStore } from "../stores/toastStore";
-import { useTreeStore } from "../stores/treeStore";
+import { getTreeBucket, useTreeStore } from "../stores/treeStore";
 import { fileNameFromPath } from "../utils/language";
 import {
   isSelfOrDescendant,
@@ -42,6 +42,7 @@ function isConflict(err: unknown): boolean {
 
 async function refreshParents(paths: string[]): Promise<void> {
   const tree = useTreeStore.getState();
+  const bucket = getTreeBucket(tree);
   const keys = new Set<string>();
   for (const p of paths) {
     keys.add(parentPath(p));
@@ -52,7 +53,7 @@ async function refreshParents(paths: string[]): Promise<void> {
     tree.invalidate(key);
   }
   const reloads = [...keys].filter(
-    (key) => key === "" || tree.expanded.has(key),
+    (key) => key === "" || bucket.expanded.has(key),
   );
   await Promise.all(
     reloads.map((key) => useTreeStore.getState().loadChildren(key)),
@@ -135,7 +136,7 @@ export async function deleteEntries(
 
   await withBusy(unique, async () => {
     for (const path of unique) {
-      const tree = useTreeStore.getState();
+      const tree = getTreeBucket(useTreeStore.getState());
       const isDir =
         tree.children[parentPath(path)]?.find((e) => e.path === path)?.kind ===
           "dir" || Boolean(tree.children[path]);
@@ -149,12 +150,11 @@ export async function deleteEntries(
 }
 
 export async function duplicateEntries(paths: string[]): Promise<void> {
-  const tree = useTreeStore.getState();
   await withBusy(paths, async () => {
     for (const from of paths) {
       const parent = parentPath(from);
       const name = uniqueChildName(
-        childNamesAt(tree.children, parent),
+        childNamesAt(getTreeBucket(useTreeStore.getState()).children, parent),
         fileNameFromPath(from),
       );
       const to = joinWorkspacePath(parent, name);
@@ -173,14 +173,23 @@ function destForPaste(
   return joinWorkspacePath(targetDir, name);
 }
 
-export async function pasteEntries(targetDir: string): Promise<void> {
-  const clip = useExplorerStore.getState().clipboard;
+export async function pasteEntries(
+  targetDir: string,
+  workspaceId?: string,
+): Promise<void> {
+  const clip = getExplorerBucket(
+    useExplorerStore.getState(),
+    workspaceId,
+  ).clipboard;
   if (!clip || clip.paths.length === 0) return;
   const tree = useTreeStore.getState();
-  if (targetDir) await tree.expandDir(targetDir);
+  if (targetDir) await tree.expandDir(targetDir, workspaceId);
 
   const existing = () =>
-    childNamesAt(useTreeStore.getState().children, targetDir);
+    childNamesAt(
+      getTreeBucket(useTreeStore.getState(), workspaceId).children,
+      targetDir,
+    );
 
   await withBusy([...clip.paths, targetDir], async () => {
     for (const from of clip.paths) {
@@ -221,7 +230,7 @@ export async function pasteEntries(targetDir: string): Promise<void> {
       }
     }
     if (clip.mode === "cut") {
-      useExplorerStore.getState().setClipboard(null);
+      useExplorerStore.getState().setClipboard(null, workspaceId);
     }
     await refreshParents([...clip.paths, targetDir]);
   });
@@ -240,7 +249,7 @@ export async function moveOrCopyEntries(
     for (const from of filtered) {
       if (parentPath(from) === targetDir && !copy) continue;
       const existing = childNamesAt(
-        useTreeStore.getState().children,
+        getTreeBucket(useTreeStore.getState()).children,
         targetDir,
       );
       const collision = existing.some(
@@ -285,7 +294,7 @@ export async function importOsFiles(
         continue;
       }
       const existing = childNamesAt(
-        useTreeStore.getState().children,
+        getTreeBucket(useTreeStore.getState()).children,
         targetDir,
       );
       const name = uniqueChildName(existing, file.name);

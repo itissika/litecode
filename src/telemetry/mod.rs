@@ -1,34 +1,6 @@
-//! Process stats and live tracing broadcast for Web status bar.
+//! Process RSS sampling for the Web status bar.
 
 pub mod latency;
-mod log_broadcast;
-
-use std::sync::OnceLock;
-
-pub use log_broadcast::log_broadcast_layer;
-use tokio::sync::broadcast;
-
-use crate::client_protocol::protocol::LogLine;
-
-const LOG_CHANNEL_CAPACITY: usize = 256;
-
-static LOG_TX: OnceLock<broadcast::Sender<LogLine>> = OnceLock::new();
-
-fn log_sender() -> &'static broadcast::Sender<LogLine> {
-    LOG_TX.get_or_init(|| {
-        let (tx, _) = broadcast::channel(LOG_CHANNEL_CAPACITY);
-        tx
-    })
-}
-
-/// Subscribe to live tracing events (used when a Web client expands the log panel).
-pub fn subscribe_logs() -> broadcast::Receiver<LogLine> {
-    log_sender().subscribe()
-}
-
-pub(crate) fn publish_log(line: LogLine) {
-    let _ = log_sender().send(line);
-}
 
 /// Best-effort return of freed heap pages to the OS (glibc `malloc_trim`).
 pub fn release_heap_to_os() {
@@ -310,6 +282,3 @@ fn windows_private_kb(pid: u32) -> Option<u64> {
         Some((counters.PrivateUsage as u64) / 1024)
     }
 }
-
-#[cfg(test)]
-mod tests {}

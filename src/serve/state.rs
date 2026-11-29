@@ -1,9 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
 
 use axum::extract::FromRef;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::Mutex;
 
 use crate::apps::AppService;
 use crate::config::settings_writer::SettingsChangedEvent;
@@ -13,11 +11,15 @@ use crate::ide_base::IdeBaseHandle;
 use crate::optional::EngineManager;
 use crate::runtime::RuntimeHandle;
 use crate::session::{SessionManager, SessionService, WorkspaceWriteLease};
-use crate::terminal::{TerminalHub, install_hub};
+use crate::terminal::TerminalHub;
 use crate::workspace::{WorkspaceService, WorkspaceWatcher};
 
 #[derive(Clone)]
 pub struct ServeState {
+    /// Stable workspace identity this instance serves.
+    pub workspace_id: String,
+    /// Normalized root this instance owns.
+    pub workspace_root: std::path::PathBuf,
     /// Shared IDE service graph; the single ownership boundary for IDE services.
     pub ide: Arc<IdeBaseHandle>,
     pub runtime: Arc<RwLock<RuntimeHandle>>,
@@ -37,12 +39,8 @@ pub struct ServeState {
     /// injection; this field is the websocket/event and RPC entry point.
     pub bots: Arc<crate::bot::BotService>,
     pub watcher: Arc<Mutex<Option<Arc<WorkspaceWatcher>>>>,
-    /// Cross-process exclusive write lease held for the lifetime of this serve process.
-    pub workspace_lock: Arc<std::sync::Mutex<WorkspaceWriteLease>>,
-    /// Process-level shared memory telemetry stream (1 background sampler per
-    /// serve process on `spawn_blocking`, fanned out to all WS connections).
-    stats_tx: Arc<watch::Sender<Option<crate::telemetry::MemorySample>>>,
-    stats_sampler_started: Arc<AtomicBool>,
+    /// Cross-process exclusive write lease; `shutdown` takes it out.
+    pub workspace_lock: Arc<std::sync::Mutex<Option<WorkspaceWriteLease>>>,
 }
 
 impl ServeState {
@@ -87,6 +85,8 @@ impl ServeState {
     ) -> anyhow::Result<Self> {
         // Snapshot the sessions DB path up front: `workspace_state` is moved
         // into `RuntimeHandle::new` below, so we cannot borrow it afterwards.
+        let workspace_id = workspace_state.workspace_id.clone();
+        let workspace_root = workspace_state.workspace_root.clone();
         let sessions_db_path = workspace_state.paths.sessions_db.clone();
         let litecode_dir = sessions_db_path
             .parent()
@@ -117,13 +117,13 @@ impl ServeState {
             .unwrap_or_else(|| project.join(".litecode").join("apps-global"));
         let apps = AppService::new(project.clone(), app_global_data);
         let terminal_hub = Arc::new(TerminalHub::new());
-        install_hub(Arc::clone(&terminal_hub));
         let ide = IdeBaseHandle::new(
             Arc::clone(&workspace),
             Arc::clone(&workspace_engines),
             Arc::clone(&terminal_hub),
         );
-        let settings_revision = settings_writer.revision_handle();
+        let global_revision = settings_writer.global_revision_handle();
+        let workspace_revision = settings_writer.workspace_revision_handle(&project);
         let runtime = RuntimeHandle::new(
             resolved,
             agent_name,
@@ -131,13 +131,14 @@ impl ServeState {
             Arc::clone(&engine_manager),
             Arc::clone(&workspace_engines),
             Arc::clone(&ide),
-            settings_revision,
+            global_revision,
             settings_writer.db_path().to_path_buf(),
-        );
+        )
+        .with_workspace_revision(workspace_revision);
         runtime.set_apps(Arc::clone(&apps));
         let subagent_hub = Arc::clone(&runtime.subagent_hub);
         let runtime = Arc::new(RwLock::new(runtime));
-        settings_writer.set_runtime(Arc::clone(&runtime));
+        settings_writer.register_runtime(&project, Arc::downgrade(&runtime));
         let sessions = Arc::new(SessionManager::from_data(turn_guard.clone(), session_data));
         let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
         // Bot identities are a workspace-local product layer above the session
@@ -220,8 +221,9 @@ impl ServeState {
                     );
                 }));
         }
-        let (stats_tx, _stats_rx) = watch::channel(None);
         Ok(Self {
+            workspace_id,
+            workspace_root,
             ide,
             runtime,
             engine_manager,
@@ -237,65 +239,8 @@ impl ServeState {
             settings_writer,
             bots,
             watcher: Arc::new(Mutex::new(None)),
-            workspace_lock: Arc::new(std::sync::Mutex::new(workspace_lock)),
-            stats_tx: Arc::new(stats_tx),
-            stats_sampler_started: Arc::new(AtomicBool::new(false)),
+            workspace_lock: Arc::new(std::sync::Mutex::new(Some(workspace_lock))),
         })
-    }
-
-    /// Subscribe to the process-wide shared memory telemetry stream.
-    ///
-    /// Lazily starts a single background sampler task (offloaded to
-    /// `spawn_blocking` every 2s only while at least one WS subscriber is
-    /// connected). Exits automatically when `ServeState` is dropped.
-    pub fn subscribe_stats(&self) -> watch::Receiver<Option<crate::telemetry::MemorySample>> {
-        let rx = self.stats_tx.subscribe();
-        self.ensure_stats_sampler();
-        rx
-    }
-
-    fn ensure_stats_sampler(&self) {
-        if self
-            .stats_sampler_started
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            self.stats_sampler_started.store(false, Ordering::SeqCst);
-            return;
-        };
-        let weak_tx = Arc::downgrade(&self.stats_tx);
-        let engines = Arc::clone(&self.workspace_engines);
-        handle.spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(2));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                interval.tick().await;
-                let Some(tx) = weak_tx.upgrade() else {
-                    break;
-                };
-                if tx.receiver_count() == 0 {
-                    continue;
-                }
-                let engines = Arc::clone(&engines);
-                let started = Instant::now();
-                let Ok(sample) =
-                    tokio::task::spawn_blocking(move || engines.memory_sample()).await
-                else {
-                    continue;
-                };
-                let elapsed = started.elapsed();
-                if elapsed > Duration::from_millis(500) {
-                    tracing::warn!(
-                        elapsed_ms = elapsed.as_millis() as u64,
-                        "shared memory_sample took longer than 500ms"
-                    );
-                }
-                let _ = tx.send(Some(sample));
-            }
-        });
     }
 
     pub fn settings_revision(&self) -> u64 {
@@ -308,6 +253,23 @@ impl ServeState {
 
     pub fn runtime_snapshot(&self) -> RuntimeHandle {
         self.runtime.read().expect("runtime lock").clone()
+    }
+
+    /// Close every resource this workspace owns, then release the lease.
+    pub async fn shutdown(&self) {
+        if let Some(watcher) = self.watcher.lock().await.take() {
+            drop(watcher);
+        }
+        self.service.shutdown_cleanup().await;
+        let mcp_pool = self.runtime.read().expect("runtime lock").mcp_pool.clone();
+        mcp_pool.stop_all().await;
+        self.workspace_engines.shutdown_workspace();
+        self.apps.stop_all();
+        self.settings_writer.unregister_runtime(&self.workspace_root);
+        // Lease first: remounting the same folder must not wait for Arc drops.
+        if let Ok(mut lease) = self.workspace_lock.lock() {
+            let _ = lease.take();
+        }
     }
 }
 

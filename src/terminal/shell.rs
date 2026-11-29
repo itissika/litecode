@@ -109,12 +109,9 @@ pub fn shell_label(spec: &ShellSpec) -> String {
     }
 }
 
-/// Resolve working directory for a session (LAP workspace root when unset).
-pub fn resolve_cwd(workdir: Option<&Path>) -> PathBuf {
-    match workdir {
-        Some(p) if !p.as_os_str().is_empty() => crate::config::path::canon_abs_lossy(p),
-        _ => crate::config::workspace::workspace_root_lap(),
-    }
+/// Canonical LAP form of the caller-supplied session working directory.
+pub fn resolve_cwd(cwd: &Path) -> PathBuf {
+    crate::config::path::canon_abs_lossy(cwd)
 }
 
 #[cfg(test)]

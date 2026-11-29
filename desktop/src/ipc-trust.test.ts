@@ -2,14 +2,22 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  allowedSurfaceForChannel,
   assertIpcSurface,
   classifyIpcSender,
   exactHttpOrigin,
   isAllowedNavigation,
+  OPEN_WORKSPACE_CHANNEL,
   resolveWindowOpen,
   workbenchPopoutDockId,
   type IpcTrustContext,
 } from "./ipc-trust";
+import {
+  LIST_LOCAL_WORKSPACES_CHANNEL,
+  LIST_REMOTE_HISTORY_CHANNEL,
+  PICK_WORKSPACE_FOLDER_CHANNEL,
+  RECONNECT_REMOTE_CHANNEL,
+} from "./bridge-contract";
 
 const hubUrl = "file:///C:/Users/test/AppData/Roaming/Litecode/hub-index.html";
 
@@ -118,6 +126,168 @@ describe("Electron IPC trust classification", () => {
         context("workbench"),
       ).trusted,
       false,
+    );
+  });
+});
+
+describe("folder picker channel surfaces", () => {
+  const channel = PICK_WORKSPACE_FOLDER_CHANNEL;
+
+  it("keeps workbench-only by default and lifts the folder picker", () => {
+    assert.equal(allowedSurfaceForChannel(channel), "both");
+    assert.equal(allowedSurfaceForChannel("litecode:save-layout"), "workbench");
+  });
+
+  it("accepts hub and workbench senders, still rejects fine frames", () => {
+    const hubSender = sender(hubUrl);
+    assert.equal(
+      assertIpcSurface(
+        { sender: hubSender, senderFrame: hubSender.mainFrame },
+        hubSender,
+        context("hub"),
+        allowedSurfaceForChannel(channel),
+      ),
+      "hub",
+    );
+
+    const workbenchSender = sender("https://workbench.example/project");
+    assert.equal(
+      assertIpcSurface(
+        { sender: workbenchSender, senderFrame: workbenchSender.mainFrame },
+        workbenchSender,
+        context("workbench"),
+        allowedSurfaceForChannel(channel),
+      ),
+      "workbench",
+    );
+
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: hubSender, senderFrame: { url: hubUrl } },
+          hubSender,
+          context(),
+          allowedSurfaceForChannel(channel),
+        ),
+      /subframe/,
+    );
+  });
+
+  it("denies the folder picker from the popout document", () => {
+    const popoutSender = sender(
+      "https://workbench.example/popout.html?dock=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: popoutSender, senderFrame: popoutSender.mainFrame },
+          popoutSender,
+          context("workbench"),
+          allowedSurfaceForChannel(channel),
+        ),
+      /popout/,
+    );
+  });
+});
+
+describe("open workspace channel surfaces", () => {
+  it("lifts menu-bar open-workspace for the aggregated workbench", () => {
+    assert.equal(OPEN_WORKSPACE_CHANNEL, "litecode:open-workspace");
+    assert.equal(allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL), "both");
+  });
+
+  it("mounts from the workbench and still rejects a popout sender", () => {
+    const workbench = sender("https://workbench.example/project");
+    assert.equal(
+      assertIpcSurface(
+        { sender: workbench, senderFrame: workbench.mainFrame },
+        workbench,
+        context("workbench"),
+        allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL),
+      ),
+      "workbench",
+    );
+
+    const popout = sender(
+      "https://workbench.example/popout.html?dock=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: popout, senderFrame: popout.mainFrame },
+          popout,
+          context("workbench"),
+          allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL),
+        ),
+      /popout/,
+    );
+  });
+});
+
+describe("remote rail channel surfaces", () => {
+  const channels = [
+    LIST_REMOTE_HISTORY_CHANNEL,
+    RECONNECT_REMOTE_CHANNEL,
+    LIST_LOCAL_WORKSPACES_CHANNEL,
+  ];
+
+  it("lifts the rail channels for hub and workbench", () => {
+    for (const channel of channels) {
+      assert.equal(allowedSurfaceForChannel(channel), "both");
+    }
+    assert.equal(allowedSurfaceForChannel("litecode:connect-remote"), "workbench");
+  });
+
+  it("keeps unlisted channels workbench-only", () => {
+    const workbench = sender("https://workbench.example/project");
+    assert.equal(allowedSurfaceForChannel("litecode:list-recents"), "workbench");
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: workbench, senderFrame: workbench.mainFrame },
+          workbench,
+          context("workbench"),
+          "hub",
+        ),
+      /hub surface required/,
+    );
+  });
+
+  it("accepts either surface and still denies popouts", () => {
+    const hubSender = sender(hubUrl);
+    assert.equal(
+      assertIpcSurface(
+        { sender: hubSender, senderFrame: hubSender.mainFrame },
+        hubSender,
+        context("hub"),
+        allowedSurfaceForChannel(LIST_REMOTE_HISTORY_CHANNEL),
+      ),
+      "hub",
+    );
+
+    const workbenchSender = sender("https://workbench.example/project");
+    assert.equal(
+      assertIpcSurface(
+        { sender: workbenchSender, senderFrame: workbenchSender.mainFrame },
+        workbenchSender,
+        context("workbench"),
+        allowedSurfaceForChannel(RECONNECT_REMOTE_CHANNEL),
+      ),
+      "workbench",
+    );
+
+    const popout = sender(
+      "https://workbench.example/popout.html?dock=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: popout, senderFrame: popout.mainFrame },
+          popout,
+          context("workbench"),
+          allowedSurfaceForChannel(LIST_LOCAL_WORKSPACES_CHANNEL),
+        ),
+      /popout/,
     );
   });
 });

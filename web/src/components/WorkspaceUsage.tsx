@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,6 +14,7 @@ import type {
   WorkspaceUsageReport,
 } from "../api/types";
 import { useWorkspaceUsage } from "../api/usage";
+import { workspaceUsage } from "../api/workspaces";
 import { useSettingsStore } from "../stores/settingsStore";
 import { formatToken } from "../lib/tokens";
 import { ChartTooltip, TooltipRow, tooltipLeft } from "./ChartTooltip";
@@ -917,13 +919,69 @@ export function WorkspaceUsageView({ report }: { report: WorkspaceUsageReport })
   );
 }
 
-/** Popover body: reads the workspace once per open, then renders it. */
-export function WorkspaceUsage() {
-  const { report, failed } = useWorkspaceUsage();
+function noteFor(
+  report: WorkspaceUsageReport | null,
+  failed: boolean,
+): ReactNode {
   if (failed) return <Note>{i18n.t("usage.unavailable")}</Note>;
   if (!report) return <div style={{ height: 64 }} aria-hidden />;
   if (report.days.length === 0 && report.hours.length === 0) {
     return <Note>{i18n.t("usage.noRecords")}</Note>;
   }
   return <WorkspaceUsageView report={report} />;
+}
+
+/** The active workspace: read over the workspace-scoped RPC, as before. */
+function ActiveWorkspaceUsage() {
+  const { report, failed } = useWorkspaceUsage();
+  return <>{noteFor(report, failed)}</>;
+}
+
+/** Another workspace's bills come from its own REST route, never the active RPC. */
+function ScopedWorkspaceUsage({ workspaceId }: { workspaceId: string }) {
+  const [report, setReport] = useState<WorkspaceUsageReport | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    workspaceUsage(workspaceId)
+      .then((body) => {
+        if (cancelled) return;
+        const usage = body.usage ?? {};
+        setReport({
+          days: (usage.days ?? []) as WorkspaceUsageDay[],
+          hours: (usage.hours ?? []) as WorkspaceUsageHour[],
+          today: usage.today ?? "",
+          totals: {
+            prompt_tokens: usage.totals?.prompt_tokens ?? 0,
+            completion_tokens: usage.totals?.completion_tokens ?? 0,
+            cache_hit_tokens: usage.totals?.cache_hit_tokens ?? 0,
+            cache_miss_tokens: usage.totals?.cache_miss_tokens ?? 0,
+          },
+          requests: usage.requests ?? 0,
+          providers: (usage.providers ?? []) as WorkspaceUsageProvider[],
+          session_count: usage.session_count ?? 0,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setReport(null);
+        setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId]);
+
+  return <>{noteFor(report, failed)}</>;
+}
+
+/** Popover body: reads one workspace once per open, then renders it. */
+export function WorkspaceUsage({ workspaceId }: { workspaceId?: string } = {}) {
+  return workspaceId ? (
+    <ScopedWorkspaceUsage key={workspaceId} workspaceId={workspaceId} />
+  ) : (
+    <ActiveWorkspaceUsage />
+  );
 }

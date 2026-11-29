@@ -1,5 +1,6 @@
 import { dockIdFromPopoutUrl } from "../config/popoutUrl";
 import { dockIdFromLocation } from "../popout/location";
+import { activeDockviewWorkspace } from "./host";
 import type { GroupLike } from "./readGroup";
 
 /**
@@ -10,12 +11,16 @@ import type { GroupLike } from "./readGroup";
  * A handle may exist on the other side before this record does. Callers that
  * need the OS window fail closed; they do not wait.
  */
-interface WorkbenchWindow {
+export interface WorkbenchWindow {
   dockId: string | null;
   window: Window;
   groupId: string | null;
   group: GroupLike | null;
+  /** Owning workspace; null for the shared main window every workspace paints in. */
+  workspaceId: string | null;
 }
+
+type WindowSeed = Omit<WorkbenchWindow, "workspaceId">;
 
 interface PopoutRef {
   id: string;
@@ -29,16 +34,27 @@ interface PopoutApi {
   getPopouts?: () => PopoutRef[];
 }
 
-const MAIN_KEY = "";
+/** One workspace's binding. Stopping it never touches a sibling workspace. */
+interface WorkspaceRegistry {
+  workspaceId: string;
+  /** This workspace's main window; a popout never stands in for it. */
+  mainWindow: Window;
+  readPopouts: (() => PopoutRef[]) | null;
+  pending: Map<string, { stop: () => void }>;
+  owned: Set<string>;
+  stop: () => void;
+}
 
+const MAIN_KEY = "";
+const MAIN_OWNER = "*";
+
+const registries = new Map<string, WorkspaceRegistry>();
+/** Flat across workspaces: dock ids are globally unique. */
 const windows = new Map<string, WorkbenchWindow>();
-const pending = new Map<string, { stop: () => void }>();
+const owners = new Map<string, string>();
 const registerListeners = new Set<(entry: WorkbenchWindow) => void>();
 const unregisterListeners = new Set<(entry: WorkbenchWindow) => void>();
-
-let mainWindow: Window = window;
-let activeStop: (() => void) | null = null;
-let readPopouts: (() => PopoutRef[]) | null = null;
+const countListeners = new Set<(workspaceId: string, count: number) => void>();
 
 function keyOf(dockId: string | null): string {
   return dockId ?? MAIN_KEY;
@@ -52,18 +68,54 @@ function emitUnregister(entry: WorkbenchWindow): void {
   for (const listener of unregisterListeners) listener(entry);
 }
 
-function admit(entry: WorkbenchWindow): void {
-  const key = keyOf(entry.dockId);
+function notifyCount(workspaceId: string): void {
+  if (!countListeners.size) return;
+  const count = popoutCountFor(workspaceId);
+  for (const listener of countListeners) listener(workspaceId, count);
+}
+
+/**
+ * Drop windows the OS closed without a Dockview event, so a workspace is never
+ * left pinned at tier 1. Every drop emits its own count.
+ */
+let reconciling = false;
+
+export function reconcilePopouts(): void {
+  if (reconciling) return;
+  reconciling = true;
+  try {
+    for (const entry of [...windows.values()]) {
+      if (entry.dockId === null || scriptable(entry.window)) continue;
+      dropEntry(entry);
+    }
+  } finally {
+    reconciling = false;
+  }
+}
+
+function admit(seed: WindowSeed, owner: string): void {
+  const key = keyOf(seed.dockId);
   if (windows.has(key)) return;
+  const entry: WorkbenchWindow = {
+    ...seed,
+    workspaceId: owner === MAIN_OWNER ? null : owner,
+  };
   windows.set(key, entry);
+  owners.set(key, owner);
+  registries.get(owner)?.owned.add(key);
   emitRegister(entry);
+  if (owner !== MAIN_OWNER) notifyCount(owner);
 }
 
 function dropEntry(entry: WorkbenchWindow): void {
   const key = keyOf(entry.dockId);
   if (windows.get(key) !== entry) return;
   windows.delete(key);
+  const owner = owners.get(key);
+  owners.delete(key);
+  if (owner && owner !== MAIN_OWNER) registries.get(owner)?.owned.delete(key);
   emitUnregister(entry);
+  if (owner && owner !== MAIN_OWNER) notifyCount(owner);
 }
 
 export function onDidRegisterWindow(
@@ -82,6 +134,43 @@ function onDidUnregisterWindow(
   return () => {
     unregisterListeners.delete(listener);
   };
+}
+
+/** Popout count changes, per workspace. Tier 2 eviction reads this. */
+export function onPopoutCountChange(
+  listener: (workspaceId: string, count: number) => void,
+): () => void {
+  countListeners.add(listener);
+  return () => {
+    countListeners.delete(listener);
+  };
+}
+
+function scriptable(win: Window): boolean {
+  try {
+    return win.closed !== true && win.document != null;
+  } catch {
+    return false;
+  }
+}
+
+/** Live popout windows of one workspace, plus groups still identifying. */
+export function popoutCountFor(workspaceId: string): number {
+  reconcilePopouts();
+  const registry = registries.get(workspaceId);
+  if (!registry) return 0;
+  let count = registry.pending.size;
+  for (const key of registry.owned) {
+    const entry = windows.get(key);
+    if (!entry || entry.dockId === null) continue;
+    if (scriptable(entry.window)) count += 1;
+  }
+  return count;
+}
+
+/** Hard ban for Tier 2: a workspace with open popouts is never evicted. */
+export function hasOpenPopouts(workspaceId: string): boolean {
+  return popoutCountFor(workspaceId) > 0;
 }
 
 /** Attach to every current window, and to each one that registers later. */
@@ -111,22 +200,33 @@ export function subscribeWindows(
 }
 
 export function getWindows(): readonly WorkbenchWindow[] {
-  const listed = readPopouts?.() ?? [];
-  for (const popout of listed) {
-    if (!scriptable(popout.window)) continue;
-    const dockId = dockIdOf(popout);
-    if (!dockId) continue;
-    const entry = windows.get(dockId);
-    if (!entry) continue;
-    entry.group = popout.group;
-    entry.groupId = popout.group.api.id ?? popout.id;
-    entry.window = popout.window;
+  for (const registry of registries.values()) {
+    for (const popout of registry.readPopouts?.() ?? []) {
+      if (!scriptable(popout.window)) continue;
+      const dockId = dockIdOf(popout);
+      if (!dockId) continue;
+      const entry = windows.get(dockId);
+      if (!entry) continue;
+      entry.group = popout.group;
+      entry.groupId = popout.group.api.id ?? popout.id;
+      entry.window = popout.window;
+    }
   }
   return [...windows.values()];
 }
 
-/** The window that owns `node`, or the main window when it cannot be resolved. */
-export function getWindow(node: Node | Event | null | undefined): Window {
+/** The main window of one workspace; `window` when none is bound. */
+function mainWindowOf(workspaceId?: string | null): Window {
+  const id = workspaceId ?? activeDockviewWorkspace();
+  const registry = id ? registries.get(id) : undefined;
+  return registry?.mainWindow ?? window;
+}
+
+/** The window that owns `node`, or the owning workspace's main window. */
+export function getWindow(
+  node: Node | Event | null | undefined,
+  workspaceId?: string | null,
+): Window {
   if (node && typeof node === "object" && "ownerDocument" in node) {
     const view = (node as Node).ownerDocument?.defaultView;
     if (view) return view;
@@ -135,7 +235,16 @@ export function getWindow(node: Node | Event | null | undefined): Window {
     const view = (node as Event & { view?: Window | null }).view;
     if (view) return view;
   }
-  return mainWindow;
+  return mainWindowOf(workspaceId);
+}
+
+/** Workspace that registered `dockId`; null for the shared main window. */
+export function ownerOfDockId(
+  dockId: string | null | undefined,
+): string | null {
+  if (!dockId) return null;
+  const owner = owners.get(keyOf(dockId));
+  return owner && owner !== MAIN_OWNER ? owner : null;
 }
 
 export function registeredDocuments(): Document[] {
@@ -148,14 +257,6 @@ export function registeredDocuments(): Document[] {
     }
   }
   return docs;
-}
-
-function scriptable(win: Window): boolean {
-  try {
-    return win.closed !== true && win.document != null;
-  } catch {
-    return false;
-  }
 }
 
 function pendingKey(popout: PopoutRef): string {
@@ -174,42 +275,47 @@ function dockIdOf(popout: PopoutRef): string | null {
   }
 }
 
-function dropPending(popout: PopoutRef): void {
-  const item = pending.get(pendingKey(popout));
+function dropPending(popout: PopoutRef, registry: WorkspaceRegistry): void {
+  const key = pendingKey(popout);
+  const item = registry.pending.get(key);
   if (!item) return;
-  pending.delete(pendingKey(popout));
+  registry.pending.delete(key);
   item.stop();
+  notifyCount(registry.workspaceId);
 }
 
 /**
  * Returns true when the popout is registered, already registered, or cannot
  * be registered. False means the dock id is not on the group yet.
  */
-function admitPopout(popout: PopoutRef): boolean {
+function admitPopout(popout: PopoutRef, registry: WorkspaceRegistry): boolean {
   if (!scriptable(popout.window)) {
-    dropPending(popout);
+    dropPending(popout, registry);
     return true;
   }
   const dockId = dockIdOf(popout);
   if (!dockId) return false;
-  dropPending(popout);
+  dropPending(popout, registry);
   if (windows.has(dockId)) return true;
-  admit({
-    dockId,
-    window: popout.window,
-    groupId: popout.group.api.id ?? popout.id,
-    group: popout.group,
-  });
+  admit(
+    {
+      dockId,
+      window: popout.window,
+      groupId: popout.group.api.id ?? popout.id,
+      group: popout.group,
+    },
+    registry.workspaceId,
+  );
   return true;
 }
 
-function watchUntilIdentified(popout: PopoutRef): void {
+function watchUntilIdentified(popout: PopoutRef, registry: WorkspaceRegistry): void {
   const key = pendingKey(popout);
-  if (pending.has(key)) return;
+  if (registry.pending.has(key)) return;
   let stopLoad = () => {};
   try {
     const onLoad = () => {
-      admitPopout(popout);
+      admitPopout(popout, registry);
     };
     popout.window.addEventListener("load", onLoad);
     stopLoad = () => {
@@ -223,57 +329,77 @@ function watchUntilIdentified(popout: PopoutRef): void {
     // The load event is unreachable. The timer below is the other chance.
   }
   const timer = setTimeout(() => {
-    admitPopout(popout);
+    admitPopout(popout, registry);
   }, 0);
-  pending.set(key, {
+  registry.pending.set(key, {
     stop: () => {
       clearTimeout(timer);
       stopLoad();
     },
   });
+  notifyCount(registry.workspaceId);
 }
 
-function removePopout(popout: PopoutRef): void {
-  dropPending(popout);
+function removePopout(popout: PopoutRef, registry: WorkspaceRegistry): void {
+  dropPending(popout, registry);
   const dockId = scriptable(popout.window) ? dockIdOf(popout) : null;
   const entry =
     (dockId ? windows.get(dockId) : undefined) ??
-    [...windows.values()].find((item) => item.dockId !== null && item.window === popout.window);
+    [...windows.values()].find(
+      (item) => item.dockId !== null && item.window === popout.window,
+    );
   if (entry?.dockId) dropEntry(entry);
 }
 
 /**
- * Register the main window and every popout Dockview opens.
- * Safe to call again: the previous binding is released first, so the main
- * window stays a single record.
+ * Register one workspace's windows. Sibling workspaces keep their bindings and
+ * their open popouts: only this workspace's previous binding is released.
  */
-export function bindWindowRegistry(api: PopoutApi, main: Window = window): () => void {
-  activeStop?.();
-  mainWindow = main;
-  readPopouts = typeof api.getPopouts === "function" ? () => api.getPopouts?.() ?? [] : null;
-  admit({ dockId: null, window: main, groupId: null, group: null });
+export function bindWindowRegistry(
+  api: PopoutApi,
+  workspaceId: string,
+  main: Window = window,
+): () => void {
+  registries.get(workspaceId)?.stop();
+  admit({ dockId: null, window: main, groupId: null, group: null }, MAIN_OWNER);
+  const registry: WorkspaceRegistry = {
+    workspaceId,
+    mainWindow: main,
+    readPopouts:
+      typeof api.getPopouts === "function" ? () => api.getPopouts?.() ?? [] : null,
+    pending: new Map(),
+    owned: new Set(),
+    stop: () => {},
+  };
   const addSub = api.onDidAddPopoutGroup((popout) => {
-    if (!admitPopout(popout)) watchUntilIdentified(popout);
+    if (!admitPopout(popout, registry)) watchUntilIdentified(popout, registry);
   });
   const removeSub = api.onDidRemovePopoutGroup((popout) => {
-    removePopout(popout);
+    removePopout(popout, registry);
   });
   const stop = () => {
-    if (activeStop !== stop) return;
-    activeStop = null;
-    readPopouts = null;
+    if (registries.get(workspaceId) !== registry) return;
+    registries.delete(workspaceId);
     addSub.dispose();
     removeSub.dispose();
-    for (const item of pending.values()) item.stop();
-    pending.clear();
-    for (const entry of [...windows.values()]) dropEntry(entry);
-  };
-  activeStop = stop;
+    for (const item of registry.pending.values()) item.stop();
+    registry.pending.clear();
+    for (const key of [...registry.owned]) {
+      const entry = windows.get(key);
+      if (entry) dropEntry(entry);
+    }
+    registry.owned.clear();
+    notifyCount(workspaceId);
+  };  registry.stop = stop;
+  registries.set(workspaceId, registry);
+  notifyCount(workspaceId);
   return stop;
 }
 
-/** Drop every window and the active binding. Subscriptions stay in place. */
+/** Drop every window and every binding. Subscriptions stay in place. */
 export function resetWindowsForTests(): void {
-  activeStop?.();
-  mainWindow = window;
+  for (const registry of [...registries.values()]) registry.stop();
+  registries.clear();
+  windows.clear();
+  owners.clear();
 }

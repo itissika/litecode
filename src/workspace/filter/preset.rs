@@ -2,10 +2,12 @@
 //!
 //! Three user-facing faces (VS Code): Explorer, Search, Watcher. Plus
 //! [`FilterPreset::Unfiltered`] (tests / raw walks) and [`FilterPreset::NoIgnore`]
-//! (agent grep/glob `-u`).
+//! (agent grep/glob `-u`). Every list comes from the owning workspace shard.
+
+use std::path::Path;
 
 use super::layers::FilterLayers;
-use super::workspace_excludes::active_workspace_excludes;
+use super::workspace_excludes::workspace_excludes_for;
 
 /// Consumer-facing filter presets. Semantics follow VS Code — not ad-hoc denylists.
 ///
@@ -35,7 +37,7 @@ pub enum FilterPreset {
 }
 
 impl FilterPreset {
-    pub fn layers(self) -> FilterLayers {
+    pub fn layers(self, workspace_root: &Path) -> FilterLayers {
         let mut layers = match self {
             Self::Explorer => FilterLayers {
                 files_exclude: true,
@@ -84,7 +86,7 @@ impl FilterPreset {
                 skip_binary: false,
             },
         };
-        let cfg = active_workspace_excludes();
+        let cfg = workspace_excludes_for(workspace_root);
         // Browse-only split: explorer honors `.gitignore` independently from
         // the search corpora switch (`git_ignore`). Watcher / Unfiltered /
         // NoIgnore layers already bake `git_ignore: false`; the override only
@@ -111,8 +113,8 @@ impl FilterPreset {
 }
 
 /// VS Code `getExcludes(includeSearchExcludes=true)`: files ∪ search.
-pub fn search_and_files_exclude_globs() -> Vec<String> {
-    let cfg = active_workspace_excludes();
+pub fn search_and_files_exclude_globs(workspace_root: &Path) -> Vec<String> {
+    let cfg = workspace_excludes_for(workspace_root);
     let mut out = Vec::with_capacity(cfg.files_exclude.len() + cfg.search_exclude.len());
     out.extend(cfg.files_exclude);
     out.extend(cfg.search_exclude);
@@ -120,15 +122,15 @@ pub fn search_and_files_exclude_globs() -> Vec<String> {
 }
 
 /// Glob patterns active for a preset's exclude expression (path matching).
-pub fn exclude_globs(preset: FilterPreset) -> Vec<String> {
-    let cfg = active_workspace_excludes();
-    let layers = preset.layers();
+pub fn exclude_globs(workspace_root: &Path, preset: FilterPreset) -> Vec<String> {
+    let cfg = workspace_excludes_for(workspace_root);
+    let layers = preset.layers(workspace_root);
     let mut out = Vec::new();
     if layers.watcher_exclude {
         out.extend(cfg.watcher_exclude);
     }
     if layers.search_exclude {
-        out.extend(search_and_files_exclude_globs());
+        out.extend(search_and_files_exclude_globs(workspace_root));
     } else if layers.files_exclude {
         out.extend(cfg.files_exclude);
     }

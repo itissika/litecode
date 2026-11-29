@@ -14,8 +14,11 @@ import {
   trackCommandLine,
   useTerminalTabs,
 } from "../../../lib/litecodeTerminal";
-import { useConnectionStore } from "../../../stores/connectionStore";
 import { THEME_CHANGE_EVENT } from "../../../lib/theme";
+import { isElementVisible } from "../../../lib/overlayGeometry";
+import { useDockWorkspaceId, useWorkspaceVisible } from "../../../lib/panelVisibility";
+import { useConnectionStore } from "../../../stores/connectionStore";
+import { useTerminalSessionStore } from "../../../stores/terminalSessionStore";
 
 // Above this buffer length a column change becomes an expensive reflow, so the
 // horizontal axis gets debounced. Below it both axes resize atomically on every
@@ -52,12 +55,14 @@ export function TerminalInstance({
   cwd,
   active,
   expanded,
+  workspaceId,
   onExited,
 }: {
   tabKey: string;
   cwd?: string;
   active: boolean;
   expanded: boolean;
+  workspaceId?: string;
   onExited: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -100,6 +105,13 @@ export function TerminalInstance({
   const prevConnectionRef = useRef(connection);
   connectionRef.current = connection;
 
+  // Tier 1 workspaces are display:none: no fit, no spawn, no unmount kill.
+  const workspaceVisible = useWorkspaceVisible();
+  const workspaceVisibleRef = useRef(workspaceVisible);
+  workspaceVisibleRef.current = workspaceVisible;
+  const activeWsId = useDockWorkspaceId();
+  const wsIdRef = useRef(workspaceId ?? activeWsId);
+
   const clearResizeTimers = useCallback(() => {
     if (colsTimerRef.current != null) {
       clearTimeout(colsTimerRef.current);
@@ -129,15 +141,43 @@ export function TerminalInstance({
     idRef.current = null;
   }, [clearResizeTimers]);
 
-  const killTerminal = useCallback(() => {
-    const id = idRef.current;
-    detachLocal();
-    hadSessionRef.current = false;
-    if (id) {
-      discardTerminal(id);
-      void terminalClose(id).catch(() => {});
-    }
-  }, [detachLocal]);
+  // Attach the view to a pty id. Reused for fresh spawns and re-binds.
+  const bindLocal = useCallback(
+    (id: string) => {
+      const term = termRef.current;
+      if (!term) return;
+      idRef.current = id;
+      hadSessionRef.current = true;
+      unbindRef.current?.();
+      // ConPTY consumes the shell's `\x1b[?2004h`, so xterm never learns that
+      // readline already has bracketed paste on. Arm it once after the first
+      // parsed chunk; a later real report from the shell still wins.
+      let armPaste = true;
+      unbindRef.current = bindTerminal(
+        id,
+        {
+          onData: (data) => {
+            term.write(data, () => {
+              if (!armPaste) return;
+              armPaste = false;
+              if (!term.modes.bracketedPasteMode) term.write("\x1b[?2004h");
+            });
+          },
+          onExit: () => {
+            if (idRef.current !== id) return;
+            detachLocal();
+            // Natural exit: the pty is gone, so release its ownership slot.
+            useTerminalSessionStore
+              .getState()
+              .clearPty(wsIdRef.current, tabKeyRef.current);
+            onExitedRef.current();
+          },
+        },
+        wsIdRef.current || undefined,
+      );
+    },
+    [detachLocal],
+  );
 
   // Push a geometry change to the backend PTY only when the grid changed.
   const pushResize = useCallback((cols: number, rows: number) => {
@@ -145,7 +185,7 @@ export function TerminalInstance({
     lastColsRef.current = cols;
     lastRowsRef.current = rows;
     const id = idRef.current;
-    if (id) void terminalResize(id, cols, rows);
+    if (id) void terminalResize(id, cols, rows, wsIdRef.current || undefined);
   }, []);
 
   // Proposed grid size, or null when the host has no usable layout.
@@ -225,6 +265,10 @@ export function TerminalInstance({
     (immediate = false) => {
       const term = termRef.current;
       if (!term) return;
+      // Tier 1 / inactive tab: never fit a stale or zero-size box.
+      const host = hostRef.current;
+      if (!workspaceVisibleRef.current || !host) return;
+      if (!isElementVisible(host)) return;
       const dims = measureGeometry();
       if (!dims) return;
 
@@ -256,15 +300,45 @@ export function TerminalInstance({
     [measureGeometry, resizeTo, resizeXterm],
   );
 
+  // Settle the grid, then push the final size to the pty once.
+  const settleGeometry = useCallback(() => {
+    const term = termRef.current;
+    if (!term) return;
+    const settled = measureGeometry();
+    if (settled && (settled.cols !== term.cols || settled.rows !== term.rows)) {
+      resizeTo(settled.cols, settled.rows);
+    }
+    if (ptyTimerRef.current != null) {
+      clearTimeout(ptyTimerRef.current);
+      ptyTimerRef.current = null;
+    }
+    pushResize(term.cols, term.rows);
+  }, [measureGeometry, pushResize, resizeTo]);
+
   const createTerminal = useCallback(async () => {
     const term = termRef.current;
     if (!term) return;
     if (creatingRef.current || idRef.current) return;
     if (!expandedRef.current) return;
+    // A hidden workspace never spawns a shell.
+    if (!workspaceVisibleRef.current) return;
     if (connectionRef.current !== "connected") return;
     const dims = measureGeometry();
     if (!dims || dims.cols < MIN_SPAWN_COLS || dims.rows < MIN_SPAWN_ROWS)
       return;
+
+    // Tab still owns a live pty (Tier 2 remount): re-bind, never fork.
+    const ptyId = useTerminalSessionStore
+      .getState()
+      .getPtyId(wsIdRef.current, tabKeyRef.current);
+    if (ptyId) {
+      bindLocal(ptyId);
+      resizeTo(dims.cols, dims.rows);
+      settleGeometry();
+      if (activeRef.current) term.focus();
+      return;
+    }
+
     creatingRef.current = true;
     const myReq = ++reqRef.current;
     try {
@@ -273,49 +347,22 @@ export function TerminalInstance({
         cols: dims.cols,
         rows: dims.rows,
         cwd: cwdRef.current,
+        workspaceId: wsIdRef.current || undefined,
       });
       const id = created.id;
       if (myReq !== reqRef.current) {
-        discardTerminal(id);
-        await terminalClose(id).catch(() => {});
+        discardTerminal(id, wsIdRef.current || undefined);
+        await terminalClose(id, wsIdRef.current || undefined).catch(() => {});
         return;
       }
-      idRef.current = id;
-      hadSessionRef.current = true;
+      useTerminalSessionStore
+        .getState()
+        .setPtyId(wsIdRef.current, tabKeyRef.current, id);
       if (created.shell) {
         useTerminalTabs.getState().noteShell(tabKeyRef.current, created.shell);
       }
-      unbindRef.current?.();
-      // ConPTY consumes the shell's `\x1b[?2004h`, so xterm never learns that
-      // readline already has bracketed paste on. Arm it once after the first
-      // parsed chunk; a later real report from the shell still wins.
-      let armPaste = true;
-      unbindRef.current = bindTerminal(id, {
-        onData: (data) => {
-          term.write(data, () => {
-            if (!armPaste) return;
-            armPaste = false;
-            if (!term.modes.bracketedPasteMode) term.write("\x1b[?2004h");
-          });
-        },
-        onExit: () => {
-          if (idRef.current !== id) return;
-          detachLocal();
-          onExitedRef.current();
-        },
-      });
-      const settled = measureGeometry();
-      if (
-        settled &&
-        (settled.cols !== term.cols || settled.rows !== term.rows)
-      ) {
-        resizeTo(settled.cols, settled.rows);
-      }
-      if (ptyTimerRef.current != null) {
-        clearTimeout(ptyTimerRef.current);
-        ptyTimerRef.current = null;
-      }
-      pushResize(term.cols, term.rows);
+      bindLocal(id);
+      settleGeometry();
       if (activeRef.current) term.focus();
     } catch (e) {
       if (
@@ -330,10 +377,11 @@ export function TerminalInstance({
     } finally {
       if (myReq === reqRef.current) creatingRef.current = false;
     }
-  }, [detachLocal, measureGeometry, pushResize, resizeTo]);
+  }, [bindLocal, measureGeometry, resizeTo, settleGeometry]);
 
   const ensureTerminal = useCallback(() => {
     if (!expandedRef.current) return;
+    if (!workspaceVisibleRef.current) return;
     if (idRef.current || creatingRef.current) return;
     if (connectionRef.current !== "connected") return;
     void createTerminal();
@@ -391,7 +439,7 @@ export function TerminalInstance({
       }
       const id = idRef.current;
       if (!id) return;
-      void terminalWrite(id, data).catch((e) => {
+      void terminalWrite(id, data, wsIdRef.current || undefined).catch((e) => {
         term.writeln(
           `\r\n[write error] ${e instanceof Error ? e.message : String(e)}`,
         );
@@ -414,12 +462,13 @@ export function TerminalInstance({
       observer.disconnect();
       window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
       onData.dispose();
-      killTerminal();
+      // Tier 2 unmount detaches the view; the user's pty keeps running.
+      detachLocal();
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [killTerminal, scheduleFrame]);
+  }, [detachLocal, scheduleFrame]);
 
   // Expand refits immediately. Collapse leaves the pty running.
   useEffect(() => {
@@ -429,6 +478,16 @@ export function TerminalInstance({
     if (active) termRef.current?.focus();
   }, [expanded, active, applyFit, ensureTerminal]);
 
+  // Back from Tier 1: refit and reattach, exactly like a fresh expand.
+  const wasWorkspaceVisible = useRef(workspaceVisible);
+  useEffect(() => {
+    const was = wasWorkspaceVisible.current;
+    wasWorkspaceVisible.current = workspaceVisible;
+    if (was || !workspaceVisible || !expandedRef.current) return;
+    applyFit(true);
+    ensureTerminal();
+  }, [workspaceVisible, applyFit, ensureTerminal]);
+
   // Socket drop kills the pty on the server. Reconnect starts a new shell
   // in the same xterm and keeps the scrollback.
   useEffect(() => {
@@ -436,6 +495,10 @@ export function TerminalInstance({
     prevConnectionRef.current = connection;
     if (prev === "connected" && connection !== "connected") {
       if (idRef.current || creatingRef.current) detachLocal();
+      // The server killed the pty with the socket: drop the stale authority.
+      useTerminalSessionStore
+        .getState()
+        .clearPty(wsIdRef.current, tabKeyRef.current);
       return;
     }
     if (connection === "connected" && prev !== "connected") {

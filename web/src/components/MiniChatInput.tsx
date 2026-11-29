@@ -11,7 +11,11 @@ import {
   mentionNodesSignature,
   parseMentionCandidates,
 } from "../lib/knowledge/flowProjection";
-import { useKnowledgeStore } from "../stores/knowledgeStore";
+import {
+  getKnowledgeBucket,
+  useKnowledgeStore,
+} from "../stores/knowledgeStore";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 import { useSessionStore } from "../stores/sessionStore";
 import { useToastStore } from "../stores/toastStore";
 import { actionButtonGlass, composerCardClass } from "./composerCard";
@@ -49,9 +53,14 @@ export function MiniChatInput({
   onChange: (draft: string, settings: MiniChatInputSettings) => void;
   onSubmit: (input: string, settings: MiniChatInputSettings) => void;
 }) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = dockWsId || undefined;
   const primaryAgents = useSessionStore((s) => s.primaryAgents);
   const editorRef = useRef<MentionEditorHandle>(null);
-  const mentionSig = useKnowledgeStore((s) => mentionNodesSignature(s.nodes, s.root));
+  const mentionSig = useKnowledgeStore((s) => {
+    const kb = getKnowledgeBucket(s, wsScope);
+    return mentionNodesSignature(kb.nodes, kb.root);
+  });
   const candidates = useMemo(() => parseMentionCandidates(mentionSig), [mentionSig]);
 
   useEffect(() => {
