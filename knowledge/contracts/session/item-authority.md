@@ -1,6 +1,6 @@
 ```node
 node : item-authority
-status : pending
+status : enabled
 summary : 会话原子唯一权威：Responses Item / StreamEvents；禁止平行 Message/ContentBlock 方言。
 x : 5094
 y : 1062
