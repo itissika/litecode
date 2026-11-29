@@ -164,6 +164,7 @@ export function ShellRail() {
         <>
           <div
             data-testid="shell-rail-drawer"
+            data-overlay-boundary=""
             className="h-full shrink-0 overflow-hidden bg-(--_dk-sidepanel)"
             style={{ width: drawerWidth }}
           >

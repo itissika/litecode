@@ -5,7 +5,6 @@ import {
   FolderSimple,
   Info,
   Plus,
-  Power,
   Robot,
   Terminal,
 } from "@phosphor-icons/react";
@@ -28,6 +27,7 @@ import { useWorkspaceStore } from "../stores/workspaceStore";
 import { BotDialog, type BotDialogMode } from "./BotDialog";
 import { SessionList } from "./SessionList";
 import { WorkspaceUsage } from "./WorkspaceUsage";
+import { ContextMenu, type ContextMenuItem } from "./ui/ContextMenu";
 import { ListRow } from "./ui/ListRow";
 import { Popover } from "./ui/Popover";
 import { useConfirmDialog } from "./ui/useConfirmDialog";
@@ -166,6 +166,11 @@ export function WorkspaceList() {
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
   const [botDialog, setBotDialog] = useState<BotDialogMode | null>(null);
   const [botWorkspaceId, setBotWorkspaceId] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+  } | null>(null);
 
   useEffect(() => {
     // Non-blocking: browser mode resolves to a no-op.
@@ -277,6 +282,34 @@ export function WorkspaceList() {
           size="section"
           depth={0}
           data-remote-active={remoteActive ? "true" : undefined}
+          onContextMenu={(event) => {
+            const items: ContextMenuItem[] = [];
+            if (remoteActive) {
+              items.push({
+                id: "disconnect-ssh",
+                label: "Disconnect SSH",
+                onClick: () => {
+                  void useRemoteRailStore.getState().switchBackToLocal();
+                },
+              });
+            }
+            if (removable) {
+              items.push({
+                id: "unmount",
+                label: busy
+                  ? "Unmount blocked: workspace has active turns"
+                  : "Unmount workspace",
+                disabled: busy,
+                danger: true,
+                onClick: () => {
+                  void removeWorkspace(ws);
+                },
+              });
+            }
+            if (items.length === 0) return;
+            event.preventDefault();
+            setMenu({ x: event.clientX, y: event.clientY, items });
+          }}
           className={
             isActive
               ? "bg-(--_dk-ix-bg-selected) text-(--_dk-text-primary)"
@@ -328,20 +361,6 @@ export function WorkspaceList() {
             >
               <WorkspaceUsage workspaceId={ws.workspace_id} />
             </Popover>
-            {removable && (
-              <IconAction
-                label={
-                  busy
-                    ? "Unmount blocked: workspace has active turns"
-                    : "Unmount workspace"
-                }
-                disabled={busy}
-                danger
-                onClick={() => void removeWorkspace(ws)}
-              >
-                <Power size={12} />
-              </IconAction>
-            )}
           </div>
         </ListRow>
         {open && <SessionList workspaceId={ws.workspace_id} depth={1} />}
@@ -379,6 +398,14 @@ export function WorkspaceList() {
         {sessionMode === "remote" && localWorkspaces.map(renderLocalWorkspaceRow)}
         {sessionMode === "local" && remoteTargets.map(renderRemoteWorkspaceRow)}
       </div>
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={menu.items}
+          onClose={() => setMenu(null)}
+        />
+      )}
       {dialog}
       {botDialog && (
         <BotDialog

@@ -85,14 +85,37 @@ describe("WorkspaceList unified roster", () => {
     expect(lists[0].parentElement?.className ?? "").not.toContain("h-[min(");
   });
 
-  it("hides the unmount button for the permanent default workspace only", () => {
+  it("moves workspace unmount to right-click context menu with no inline button", () => {
     render(<WorkspaceList />);
 
-    expect(screen.queryByLabelText("Unmount workspace")).toBeTruthy();
-    expect(screen.getAllByLabelText("Unmount workspace")).toHaveLength(1);
-    expect(
-      screen.queryByLabelText("Unmount blocked: workspace has active turns"),
-    ).toBeNull();
+    expect(screen.queryByLabelText("Unmount workspace")).toBeNull();
+
+    // Right-clicking the permanent default workspace offers no unmount action.
+    fireEvent.contextMenu(screen.getByTitle("/repo/ws-def"));
+    expect(screen.queryByRole("menuitem", { name: "Unmount workspace" })).toBeNull();
+
+    // Right-clicking a non-default workspace opens the unmount menu item.
+    fireEvent.contextMenu(screen.getByTitle("/repo/ws-other"));
+    expect(screen.getByRole("menuitem", { name: "Unmount workspace" })).toBeTruthy();
+  });
+
+  it("offers Disconnect SSH in the right-click menu for active remote SSH workspaces", () => {
+    const switchBackToLocal = vi.fn(async () => {});
+    useRemoteRailStore.setState({
+      sessionMode: "remote",
+      remoteTargets: [],
+      localWorkspaces: [],
+      connectingId: null,
+      error: null,
+      refresh: vi.fn(async () => {}),
+      switchBackToLocal,
+    });
+
+    render(<WorkspaceList />);
+    fireEvent.contextMenu(screen.getByTitle("/repo/ws-def"));
+    const disconnect = screen.getByRole("menuitem", { name: "Disconnect SSH" });
+    fireEvent.click(disconnect);
+    expect(switchBackToLocal).toHaveBeenCalledTimes(1);
   });
 
   it("renders no zero-mount hint when the roster is populated", () => {

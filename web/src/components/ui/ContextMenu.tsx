@@ -81,7 +81,7 @@ export function ContextMenu({
     const panel = panelRef.current;
     if (!panel) return;
     const view = viewOf(panel);
-    const box = visibleBox(panel, view.innerWidth, view.innerHeight);
+    const box = visibleBox(anchorRef.current ?? panel, view.innerWidth, view.innerHeight);
     const maxWidth = Math.max(0, box.right - box.left - VIEWPORT_MARGIN * 2);
     const maxHeight = Math.max(0, box.bottom - box.top - VIEWPORT_MARGIN * 2);
 

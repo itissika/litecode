@@ -13,6 +13,11 @@ export const VIEWPORT_MARGIN = 8;
  * that was not relocated.
  */
 export function dockPane(el: HTMLElement): HTMLElement | null {
+  const boundary = el.closest<HTMLElement>("[data-overlay-boundary]");
+  if (boundary) {
+    const rect = boundary.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return boundary;
+  }
   const overlay = el.closest<HTMLElement>(".dv-render-overlay");
   if (overlay) {
     const rect = overlay.getBoundingClientRect();
