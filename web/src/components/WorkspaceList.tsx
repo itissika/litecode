@@ -1,15 +1,16 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   CaretDown,
   CaretRight,
+  Cloud,
   FolderSimple,
-  Info,
   Plus,
   Robot,
-  Terminal,
+  SidebarSimple,
 } from "@phosphor-icons/react";
 
 import type { WorkspaceListEntry } from "../api/workspaces";
+import i18n from "../i18n";
 import { openSessionPanel } from "../lib/sessionPanelNav";
 import { useBotStore } from "../stores/botStore";
 import {
@@ -96,7 +97,7 @@ function Indicator({ tone, count }: { tone: "running" | "ask" | "unread"; count:
       ? "bg-(--_dk-amber-500)"
       : tone === "unread"
         ? "bg-(--_dk-accent-hover)"
-        : "bg-(--_dk-cat-blue)";
+        : "bg-(--_dk-emerald-500)";
   const label =
     tone === "ask" ? "waiting for you" : tone === "unread" ? "unread" : "running";
   return (
@@ -133,15 +134,7 @@ function IconAction({
         event.stopPropagation();
         onClick();
       }}
-      className={[
-        "flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors",
-        disabled
-          ? "cursor-not-allowed text-(--_dk-text-disabled) opacity-50"
-          : "text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary)",
-        !disabled && danger ? "hover:text-(--_dk-red-500)" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
+      className={`panel-head-button${!disabled && danger ? " is-danger" : ""}`}
     >
       {children}
     </button>
@@ -149,7 +142,13 @@ function IconAction({
 }
 
 /** Left drawer: one folder row per workspace, with its own actions and roster. */
-export function WorkspaceList() {
+export function WorkspaceList({
+  collapsed = false,
+  onToggle,
+}: {
+  collapsed?: boolean;
+  onToggle?: () => void;
+} = {}) {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const loading = useWorkspaceStore((s) => s.loading);
@@ -171,6 +170,8 @@ export function WorkspaceList() {
     y: number;
     items: ContextMenuItem[];
   } | null>(null);
+  /** Hidden per-row Popover triggers; the context-menu Usage item clicks them. */
+  const usageTriggers = useRef(new Map<string, HTMLButtonElement>());
 
   useEffect(() => {
     // Non-blocking: browser mode resolves to a no-op.
@@ -252,11 +253,8 @@ export function WorkspaceList() {
         if (connectingId !== target.id) connectRemote(target);
       }}
     >
-      <Terminal size={13} className="shrink-0 text-(--_dk-text-muted)" />
+      <Cloud size={13} className="shrink-0 text-(--_dk-text-muted)" />
       <span className="min-w-0 truncate text-[11px]">{target.label}</span>
-      <span className="ml-auto shrink-0 text-[10px] text-(--_dk-text-muted)">
-        {target.host ? `SSH · ${target.host}` : "SSH"}
-      </span>
       {connectingId === target.id && (
         <span className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent" />
       )}
@@ -265,7 +263,8 @@ export function WorkspaceList() {
 
   const renderWorkspace = (ws: WorkspaceListEntry) => {
     const isActive = ws.workspace_id === activeId;
-    const remoteActive = sessionMode === "remote" && isActive;
+    const isRemote = sessionMode === "remote";
+    const remoteActive = isRemote && isActive;
     const open = openIds[ws.workspace_id] ?? isActive;
     // The permanent default workspace cannot be unmounted (daemon rejects it).
     const removable = ws.is_default !== true;
@@ -284,6 +283,11 @@ export function WorkspaceList() {
           data-remote-active={remoteActive ? "true" : undefined}
           onContextMenu={(event) => {
             const items: ContextMenuItem[] = [];
+            items.push({
+              id: "usage",
+              label: "Usage",
+              onClick: () => usageTriggers.current.get(ws.workspace_id)?.click(),
+            });
             if (remoteActive) {
               items.push({
                 id: "disconnect-ssh",
@@ -306,7 +310,6 @@ export function WorkspaceList() {
                 },
               });
             }
-            if (items.length === 0) return;
             event.preventDefault();
             setMenu({ x: event.clientX, y: event.clientY, items });
           }}
@@ -330,13 +333,12 @@ export function WorkspaceList() {
             ) : (
               <CaretRight size={10} weight="bold" className="shrink-0" />
             )}
-            <FolderSimple size={13} className="shrink-0 text-(--_dk-text-muted)" />
-            <span className="min-w-0 truncate text-[11px]">{titleOf(ws)}</span>
-            {remoteActive && (
-              <span className="shrink-0 text-[10px] tracking-wide text-(--_dk-text-muted)">
-                SSH
-              </span>
+            {isRemote ? (
+              <Cloud size={13} className="shrink-0 text-(--_dk-text-muted)" />
+            ) : (
+              <FolderSimple size={13} className="shrink-0 text-(--_dk-text-muted)" />
             )}
+            <span className="min-w-0 truncate text-[11px]">{titleOf(ws)}</span>
           </button>
           <span className="ml-auto flex shrink-0 items-center gap-1">
             {running > 0 && <Indicator tone="running" count={running} />}
@@ -344,41 +346,89 @@ export function WorkspaceList() {
             {unreadCount > 0 && <Indicator tone="unread" count={unreadCount} />}
           </span>
           <div className="flex shrink-0 items-center gap-0.5">
-            <IconAction label="New session" onClick={() => void newSession(ws.workspace_id)}>
+            <IconAction
+              label={i18n.t("session.newSession")}
+              onClick={() => void newSession(ws.workspace_id)}
+            >
               <Plus size={12} />
             </IconAction>
-            <IconAction label="New bot" onClick={() => void newBot(ws.workspace_id)}>
+            <IconAction
+              label={i18n.t("bot.new")}
+              onClick={() => void newBot(ws.workspace_id)}
+            >
               <Robot size={12} />
             </IconAction>
+          </div>
+          <span className="absolute top-1/2 right-2 -translate-y-1/2">
             <Popover
               width="auto"
               placement="down-right"
               trigger={({ toggle }) => (
-                <IconAction label="Usage" onClick={toggle}>
-                  <Info size={12} />
-                </IconAction>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-hidden
+                  ref={(el) => {
+                    if (el) usageTriggers.current.set(ws.workspace_id, el);
+                    else usageTriggers.current.delete(ws.workspace_id);
+                  }}
+                  onClick={toggle}
+                  className="block h-0 w-0 cursor-default opacity-0"
+                />
               )}
             >
               <WorkspaceUsage workspaceId={ws.workspace_id} />
             </Popover>
-          </div>
+          </span>
         </ListRow>
         {open && <SessionList workspaceId={ws.workspace_id} depth={1} />}
       </div>
     );
   };
 
+  const toggleLabel = collapsed
+    ? i18n.t("session.expandSidebar")
+    : i18n.t("session.collapseSidebar");
+  const toggleButton = onToggle ? (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={!collapsed}
+      aria-label={toggleLabel}
+      title={toggleLabel}
+      className={
+        collapsed
+          ? "flex h-[34px] w-full shrink-0 items-center justify-center bg-(--_dk-side) text-(--_dk-text-muted) hover:brightness-125 active:brightness-75"
+          : "panel-head-button"
+      }
+    >
+      <SidebarSimple size={collapsed ? 16 : 13} />
+    </button>
+  ) : null;
+
+  if (collapsed) {
+    return (
+      <div className="flex h-full flex-col bg-(--_dk-side)">
+        {toggleButton}
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col bg-(--_dk-sidepanel)">
-      <div className="flex h-[34px] shrink-0 items-center justify-between border-b border-(--_dk-line) px-2">
-        <span className="text-[10px] font-medium uppercase tracking-wide text-(--_dk-text-muted)">
-          Workspaces
+      <div className="panel-head">
+        {toggleButton}
+        <span className="panel-head-title">
+          {i18n.t("session.workspacesTitle")}
         </span>
-        <span className="flex items-center gap-1">
+        <span className="flex shrink-0 items-center gap-0.5">
           {loading && (
             <span className="h-3 w-3 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent" />
           )}
-          <IconAction label="Add workspace" onClick={() => void addWorkspace()}>
+          <IconAction
+            label={i18n.t("session.addWorkspace")}
+            onClick={() => void addWorkspace()}
+          >
             <Plus size={13} />
           </IconAction>
         </span>

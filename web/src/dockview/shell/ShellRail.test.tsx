@@ -2,7 +2,20 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../components/WorkspaceList", () => ({
-  WorkspaceList: () => <div data-testid="workspace-list" />,
+  WorkspaceList: ({
+    collapsed = false,
+    onToggle,
+  }: {
+    collapsed?: boolean;
+    onToggle?: () => void;
+  }) => (
+    <div
+      data-testid="workspace-list"
+      data-collapsed={collapsed ? "true" : "false"}
+    >
+      <button type="button" aria-expanded={!collapsed} onClick={onToggle} />
+    </div>
+  ),
 }));
 
 import { useUnreadStore } from "../../stores/unreadStore";
@@ -23,6 +36,12 @@ function toggle(): HTMLElement {
 
 function drawer(): Element | null {
   return document.querySelector("[data-testid='workspace-list']");
+}
+
+function drawerShell(): HTMLElement {
+  const element = document.querySelector("[data-testid='shell-rail-drawer']");
+  if (!element) throw new Error("shell rail drawer missing");
+  return element as HTMLElement;
 }
 
 beforeEach(() => {
@@ -47,7 +66,23 @@ describe("ShellRail shell contract", () => {
   it("starts expanded when nothing is persisted", () => {
     render(<ShellRail />);
     expect(drawer()).toBeTruthy();
+    expect(drawer()?.getAttribute("data-collapsed")).toBe("false");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("renders no activity count badge on the rail tab", () => {
+    useWorkspaceBadgesStore.setState({
+      byWorkspace: {
+        ws: { running: ["s-1"], asking: [], updatedAt: 1 },
+      },
+    });
+    useUnreadStore.setState({
+      unread: { "s-2": true },
+      wsBySession: { "s-2": "ws" },
+    });
+
+    render(<ShellRail />);
+    expect(toggle().textContent).toBe("");
   });
 });
 
@@ -55,7 +90,9 @@ describe("ShellRail drawer toggle", () => {
   it("collapses and persists the closed state", () => {
     render(<ShellRail />);
     fireEvent.click(toggle());
-    expect(drawer()).toBeNull();
+    expect(drawer()?.getAttribute("data-collapsed")).toBe("true");
+    expect(drawerShell().style.width).toBe("34px");
+    expect(drawerShell().style.transition).toBe("");
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(window.localStorage.getItem(KEY)).toBe("1");
   });
@@ -71,7 +108,8 @@ describe("ShellRail drawer toggle", () => {
   it("honours a persisted collapsed rail on mount", () => {
     window.localStorage.setItem(KEY, "1");
     render(<ShellRail />);
-    expect(drawer()).toBeNull();
+    expect(drawer()?.getAttribute("data-collapsed")).toBe("true");
+    expect(drawerShell().style.width).toBe("34px");
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
   });
 });

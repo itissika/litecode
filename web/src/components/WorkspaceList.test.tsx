@@ -18,6 +18,10 @@ vi.mock("./SessionList", () => ({
   },
 }));
 
+vi.mock("./WorkspaceUsage", () => ({
+  WorkspaceUsage: () => <div data-testid="workspace-usage" />,
+}));
+
 function entry(
   id: string,
   patch: Partial<WorkspaceListEntry> = {},
@@ -118,11 +122,63 @@ describe("WorkspaceList unified roster", () => {
     expect(switchBackToLocal).toHaveBeenCalledTimes(1);
   });
 
+  it("moves workspace usage into the right-click menu with no inline button", () => {
+    render(<WorkspaceList />);
+
+    expect(screen.queryByLabelText("Usage")).toBeNull();
+
+    fireEvent.contextMenu(screen.getByTitle("/repo/ws-def"));
+    expect(screen.getByRole("menuitem", { name: "Usage" })).toBeTruthy();
+  });
+
+  it("opens workspace usage from the context menu", () => {
+    render(<WorkspaceList />);
+
+    fireEvent.contextMenu(screen.getByTitle("/repo/ws-def"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Usage" }));
+    expect(screen.getByTestId("workspace-usage")).toBeTruthy();
+  });
+
+  it("renders the aggregated running count in green", () => {
+    useWorkspaceBadgesStore.setState({
+      byWorkspace: {
+        "ws-def": { running: ["s-1"], asking: [], updatedAt: 1 },
+      },
+    });
+
+    render(<WorkspaceList />);
+    expect(screen.getByLabelText("1 running").className).toContain(
+      "bg-(--_dk-emerald-500)",
+    );
+  });
+
   it("renders no zero-mount hint when the roster is populated", () => {
     render(<WorkspaceList />);
 
     expect(screen.queryByTestId("rail-empty-hint")).toBeNull();
     expect(screen.getByText("Workspaces")).toBeTruthy();
+  });
+
+  it("puts the sidebar toggle left of the Workspaces title", () => {
+    const onToggle = vi.fn();
+    render(<WorkspaceList onToggle={onToggle} />);
+
+    const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.nextElementSibling?.textContent).toBe("Workspaces");
+
+    fireEvent.click(toggle);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders only the expand toggle when collapsed", () => {
+    render(<WorkspaceList collapsed onToggle={() => {}} />);
+
+    expect(
+      screen.getByRole("button", { name: "Expand sidebar" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Workspaces")).toBeNull();
+    expect(screen.queryByTestId("session-list")).toBeNull();
   });
 
   it("renders remote SSH targets as peer top-level workspace rows without a separate section", () => {
@@ -140,6 +196,7 @@ describe("WorkspaceList unified roster", () => {
     expect(screen.queryByTestId("rail-remote-targets")).toBeNull();
     expect(screen.queryByTestId("rail-local-bridges")).toBeNull();
     expect(screen.getByText("devbox")).toBeTruthy();
-    expect(screen.getByText("SSH · 10.0.0.2")).toBeTruthy();
+    // The remote icon carries the distinction; no SSH text is repeated.
+    expect(screen.queryByText("SSH · 10.0.0.2")).toBeNull();
   });
 });
