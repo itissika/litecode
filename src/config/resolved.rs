@@ -374,6 +374,10 @@ impl ResolvedConfig {
         &self.global.websearch
     }
 
+    pub fn global_retrieval_enabled(&self) -> bool {
+        self.global.retrieval.enabled
+    }
+
     // --- Workspace-layer read-only accessors ---
 
     pub fn workspace_root(&self) -> &Path {

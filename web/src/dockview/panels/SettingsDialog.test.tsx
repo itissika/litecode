@@ -23,7 +23,6 @@ vi.mock("../../api/workspace", async (importOriginal) => {
     getDaemonEngines: vi.fn(async () => ({
       embedding_model: null,
       embed_worker: { alive: false, pid: null },
-      shared_engines: {},
     })),
   };
 });

@@ -72,4 +72,23 @@ describe("workbench guard", () => {
     const agentTab = readFileSync(path.join(tabsDir, "AgentTab.tsx"), "utf8");
     expect(agentTab).not.toMatch(/botIdentity|sessionDisplayTitle|fallbackSessionTitle/);
   });
+
+  it("keeps sidebar flat at workspace root, wraps ungrouped items, and decouples workspace retrieval toggle", () => {
+    const wsList = readFileSync(path.join(SRC, "components/WorkspaceList.tsx"), "utf8");
+    expect(wsList).not.toMatch(/rail-remote-targets|rail-local-bridges|renderRemoteTargets|renderLocalBridges/);
+    const sessionList = readFileSync(path.join(SRC, "components/SessionList.tsx"), "utf8");
+    expect(sessionList).not.toMatch(/function SectionHeader/);
+    const engineView = readFileSync(path.join(SRC, "dockview/panels/settings/engines/EngineView.tsx"), "utf8");
+    const retrievalSection = engineView.slice(
+      engineView.indexOf("function RetrievalSection"),
+      engineView.indexOf("/* LSP section"),
+    );
+    expect(retrievalSection).toMatch(/workspace-retrieval-toggle/);
+    expect(retrievalSection).not.toMatch(/intentControl|onEngineClick/);
+    const globalEngines = readFileSync(
+      path.join(SRC, "dockview/panels/settings/engines/GlobalEnginesSection.tsx"),
+      "utf8",
+    );
+    expect(globalEngines).not.toMatch(/shared_engines|sharedEngines|webfetch|websearch/);
+  });
 });

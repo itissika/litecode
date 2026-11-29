@@ -358,4 +358,44 @@ describe("EngineView embed model (moved to the global page)", () => {
     ).toBeGreaterThanOrEqual(1);
     expect(view.getByText("needs model")).toBeTruthy();
   });
+
+  it("disables workspace retrieval toggle when global engine does not accept desire, and toggles when accepted", async () => {
+    const { rerender } = render(
+      <EngineView
+        workspaceId={WS}
+        detail={{
+          ...detailFixture(),
+          retrieval: {
+            ...detailFixture().retrieval,
+            model_ready: false,
+            global_enabled: true,
+            global_accepted: false,
+          },
+        }}
+        onChanged={() => {}}
+      />,
+    );
+    const toggle = screen.getByTestId("workspace-retrieval-toggle") as HTMLButtonElement;
+    expect(toggle.disabled).toBe(true);
+
+    rerender(
+      <EngineView
+        workspaceId={WS}
+        detail={{
+          ...detailFixture(),
+          retrieval: {
+            ...detailFixture().retrieval,
+            model_ready: true,
+            global_enabled: true,
+            global_accepted: true,
+          },
+        }}
+        onChanged={() => {}}
+      />,
+    );
+    expect(toggle.disabled).toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(saveEngines).toHaveBeenCalledTimes(1));
+    expect(saveEngines.mock.calls[0][0].retrieval.desired).toBe(true);
+  });
 });

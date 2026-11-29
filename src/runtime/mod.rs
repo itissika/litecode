@@ -220,7 +220,6 @@ impl RuntimeHandle {
             self.workspace = workspace;
         }
         if plan.reconcile_engines {
-            self.engine_manager.reconcile(&self.resolved);
             self.workspace_engines.reconcile(&self.resolved);
         }
         self.ensure_valid_desired_primary();

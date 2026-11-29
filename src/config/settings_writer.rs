@@ -363,10 +363,8 @@ impl SettingsWriter {
             if let Err(error) = runtime.apply_global(docs) {
                 tracing::warn!(%error, "global settings write: runtime apply failed");
             }
-            // Shared web engines follow global settings only; workspace engines
-            // reconcile from their own commit.
             if let Some(engine_manager) = &engine_manager {
-                engine_manager.defer_reconcile(&runtime.resolved);
+                engine_manager.reconcile(&runtime.resolved);
             }
         }
     }
@@ -795,6 +793,16 @@ impl SettingsWriter {
     pub fn write_websearch(&self, websearch: WebSearchSettings) -> Result<CommitAck> {
         self.commit_partial(&[DocId::Websearch], |settings| {
             settings.websearch = websearch;
+            Ok(false)
+        })
+    }
+
+    pub fn write_global_retrieval(
+        &self,
+        retrieval: crate::config::schema::GlobalRetrievalSettings,
+    ) -> Result<CommitAck> {
+        self.commit_partial(&[DocId::Websearch], |settings| {
+            settings.retrieval = retrieval;
             Ok(false)
         })
     }

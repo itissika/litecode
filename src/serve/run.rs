@@ -99,6 +99,7 @@ pub fn run(
     let global_db_path = resolve_global_db_path(options.state_dir.as_deref())?;
     let mut settings_writer = SettingsWriter::with_registry(global_db_path, Arc::clone(&turn_guards));
     let engine_manager = Arc::new(EngineManager::new());
+    engine_manager.reconcile(&resolved);
     let workspace_engines = Arc::new(WorkspaceEngines::new());
     // Shared embed broker first: the worker inherits it at spawn time.
     if let Some(broker) = engine_manager.embed_broker() {
@@ -107,9 +108,6 @@ pub fn run(
     }
     settings_writer.set_engine_manager(Arc::clone(&engine_manager));
     let settings_writer = Arc::new(settings_writer);
-
-    // WP-167: web clients are built on first use (P2), not before READY.
-    engine_manager.defer_reconcile(&resolved);
     workspace_engines.reconcile(&resolved);
     workspace_engines
         .path_index()

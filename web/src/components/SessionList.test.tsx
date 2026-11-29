@@ -305,8 +305,8 @@ describe("SessionList — bots share the sidebar tree", () => {
     expect(await screen.findByText("Researcher")).toBeTruthy();
     expect(screen.queryByText("hidden bot preview")).toBeNull();
     expect(screen.getByText("normal work")).toBeTruthy();
-    expect(screen.getByText("Bots")).toBeTruthy();
-    expect(screen.getByText("Sessions")).toBeTruthy();
+    expect(screen.queryByText("Bots")).toBeNull();
+    expect(screen.queryByText("Sessions")).toBeNull();
     expect(screen.getByText("Bot work")).toBeTruthy();
     expect(screen.getByText("Work")).toBeTruthy();
 

@@ -166,7 +166,6 @@ export function WorkspaceList() {
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
   const [botDialog, setBotDialog] = useState<BotDialogMode | null>(null);
   const [botWorkspaceId, setBotWorkspaceId] = useState<string | null>(null);
-  const [remoteOpen, setRemoteOpen] = useState(true);
 
   useEffect(() => {
     // Non-blocking: browser mode resolves to a no-op.
@@ -217,78 +216,46 @@ export function WorkspaceList() {
     void useRemoteRailStore.getState().switchBackToLocal(ws.root);
   };
 
-  /** Remote mode: the surviving local daemon roster, one click away. */
-  const renderLocalBridges = () => (
-    <div className="border-t border-(--_dk-line)" data-testid="rail-local-bridges">
-      <div className="flex h-7 items-center px-2 text-[10px] font-medium uppercase tracking-wide text-(--_dk-text-muted)">
-        Local Workspaces
-      </div>
-      {localWorkspaces.length === 0 ? (
-        <p className="px-3 py-1 text-[10px] text-(--_dk-text-disabled)">No local daemon</p>
-      ) : (
-        localWorkspaces.map((ws) => (
-          <ListRow
-            key={ws.workspaceId}
-            as="button"
-            size="section"
-            title={ws.root}
-            className="text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover)"
-            onClick={() => returnToLocal(ws)}
-          >
-            <FolderSimple size={13} className="shrink-0 text-(--_dk-text-muted)" />
-            <span className="min-w-0 truncate text-[11px]">{ws.displayName}</span>
-            {ws.activeTurns && (
-              <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-(--_dk-cat-blue)" />
-            )}
-          </ListRow>
-        ))
+  const renderLocalWorkspaceRow = (ws: LocalWorkspaceSummary) => (
+    <ListRow
+      key={`local:${ws.workspaceId}`}
+      as="button"
+      size="section"
+      depth={0}
+      title={ws.root}
+      className="text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover)"
+      onClick={() => returnToLocal(ws)}
+    >
+      <FolderSimple size={13} className="shrink-0 text-(--_dk-text-muted)" />
+      <span className="min-w-0 truncate text-[11px]">{ws.displayName}</span>
+      {ws.activeTurns && (
+        <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-(--_dk-cat-blue)" />
       )}
-    </div>
+    </ListRow>
   );
 
-  /** Local mode: saved SSH targets; connecting keeps this daemon alive. */
-  const renderRemoteTargets = () => (
-    <div className="border-t border-(--_dk-line)" data-testid="rail-remote-targets">
-      <button
-        type="button"
-        aria-expanded={remoteOpen}
-        onClick={() => setRemoteOpen((value) => !value)}
-        className="flex w-full items-center gap-1 px-2 py-1.5 text-[10px] font-medium uppercase tracking-wide text-(--_dk-text-muted) hover:bg-(--_dk-ix-bg-hover)"
-      >
-        {remoteOpen ? (
-          <CaretDown size={10} weight="bold" />
-        ) : (
-          <CaretRight size={10} weight="bold" />
-        )}
-        <span className="truncate">Remote / SSH</span>
-        <span className="ml-auto">{remoteTargets.length}</span>
-      </button>
-      {remoteOpen &&
-        remoteTargets.map((target) => (
-          <ListRow
-            key={target.id}
-            as="button"
-            size="section"
-            title={target.workspace ?? target.host ?? target.label}
-            aria-disabled={connectingId === target.id}
-            className="text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover)"
-            onClick={() => {
-              if (connectingId !== target.id) connectRemote(target);
-            }}
-          >
-            <Terminal size={13} className="shrink-0 text-(--_dk-text-muted)" />
-            <span className="min-w-0 truncate text-[11px]">{target.label}</span>
-            {target.host && (
-              <span className="ml-auto shrink-0 text-[10px] text-(--_dk-text-muted)">
-                SSH · {target.host}
-              </span>
-            )}
-            {connectingId === target.id && (
-              <span className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent" />
-            )}
-          </ListRow>
-        ))}
-    </div>
+  const renderRemoteWorkspaceRow = (target: RemoteRailTarget) => (
+    <ListRow
+      key={`remote:${target.id}`}
+      as="button"
+      size="section"
+      depth={0}
+      title={target.workspace ?? target.host ?? target.label}
+      aria-disabled={connectingId === target.id}
+      className="text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover)"
+      onClick={() => {
+        if (connectingId !== target.id) connectRemote(target);
+      }}
+    >
+      <Terminal size={13} className="shrink-0 text-(--_dk-text-muted)" />
+      <span className="min-w-0 truncate text-[11px]">{target.label}</span>
+      <span className="ml-auto shrink-0 text-[10px] text-(--_dk-text-muted)">
+        {target.host ? `SSH · ${target.host}` : "SSH"}
+      </span>
+      {connectingId === target.id && (
+        <span className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent" />
+      )}
+    </ListRow>
   );
 
   const renderWorkspace = (ws: WorkspaceListEntry) => {
@@ -409,8 +376,8 @@ export function WorkspaceList() {
             {railError}
           </p>
         )}
-        {sessionMode === "remote" && renderLocalBridges()}
-        {sessionMode === "local" && remoteTargets.length > 0 && renderRemoteTargets()}
+        {sessionMode === "remote" && localWorkspaces.map(renderLocalWorkspaceRow)}
+        {sessionMode === "local" && remoteTargets.map(renderRemoteWorkspaceRow)}
       </div>
       {dialog}
       {botDialog && (

@@ -76,6 +76,8 @@ const PRIMARY_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("memory", None),
     ("ask_user", None),
     ("knowledge", None),
+    ("code_search", None),
+    ("lsp", None),
     ("subagent_tools", None),
 ];
 
@@ -93,6 +95,8 @@ const PLAN_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("memory", None),
     ("ask_user", None),
     ("knowledge", None),
+    ("code_search", None),
+    ("lsp", None),
     ("subagent_tools", None),
 ];
 
@@ -106,6 +110,8 @@ const GENERAL_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("session_search", None),
     ("litecode_workspace", Some(ToolPreset::All)),
     ("knowledge", None),
+    ("code_search", None),
+    ("lsp", None),
 ];
 
 const EXPLORE_CORE: &[(&str, Option<ToolPreset>)] = &[
@@ -116,6 +122,8 @@ const EXPLORE_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("exec", Some(ToolPreset::Safe)),
     ("litecode_workspace", Some(ToolPreset::Safe)),
     ("knowledge", None),
+    ("code_search", None),
+    ("lsp", None),
 ];
 
 const VERIFICATION_CORE: &[(&str, Option<ToolPreset>)] = &[
@@ -124,19 +132,11 @@ const VERIFICATION_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("glob", Some(ToolPreset::All)),
     ("exec", Some(ToolPreset::All)),
     ("knowledge", None),
-];
-
-/// Optional defaults for the five agents that bind `code_search` plus the two
-/// web engines. On by default, user-toggleable, and protected from custom/MCP
-/// name reuse by `is_reserved_builtin`.
-const CODE_SEARCH_AND_WEB_OPTIONAL: &[(&str, Option<ToolPreset>)] = &[
     ("code_search", None),
-    ("webfetch", None),
-    ("websearch", None),
+    ("lsp", None),
 ];
 
-/// `verification` never binds `code_search`, but it does get the web engines.
-const WEB_ONLY_OPTIONAL: &[(&str, Option<ToolPreset>)] = &[("webfetch", None), ("websearch", None)];
+const WEB_OPTIONAL: &[(&str, Option<ToolPreset>)] = &[("webfetch", None), ("websearch", None)];
 
 /// The built-in agent set. Order is stable: it is the seed order.
 static BUILTIN_AGENTS: [BuiltinAgentSpec; 6] = [
@@ -147,7 +147,7 @@ static BUILTIN_AGENTS: [BuiltinAgentSpec; 6] = [
         prompt: DEFAULT_PROMPT,
         allowed_subagents: &["explore"],
         core: PRIMARY_CORE,
-        default_optional: CODE_SEARCH_AND_WEB_OPTIONAL,
+        default_optional: WEB_OPTIONAL,
     },
     BuiltinAgentSpec {
         id: "plan",
@@ -156,7 +156,7 @@ static BUILTIN_AGENTS: [BuiltinAgentSpec; 6] = [
         prompt: PLAN_PROMPT,
         allowed_subagents: &["explore"],
         core: PLAN_CORE,
-        default_optional: CODE_SEARCH_AND_WEB_OPTIONAL,
+        default_optional: WEB_OPTIONAL,
     },
     BuiltinAgentSpec {
         id: "orchestrator",
@@ -165,7 +165,7 @@ static BUILTIN_AGENTS: [BuiltinAgentSpec; 6] = [
         prompt: ORCHESTRATOR_PROMPT,
         allowed_subagents: &["explore", "general", "verification"],
         core: PRIMARY_CORE,
-        default_optional: CODE_SEARCH_AND_WEB_OPTIONAL,
+        default_optional: WEB_OPTIONAL,
     },
     BuiltinAgentSpec {
         id: "explore",
@@ -174,7 +174,7 @@ static BUILTIN_AGENTS: [BuiltinAgentSpec; 6] = [
         prompt: EXPLORE_PROMPT,
         allowed_subagents: &[],
         core: EXPLORE_CORE,
-        default_optional: CODE_SEARCH_AND_WEB_OPTIONAL,
+        default_optional: WEB_OPTIONAL,
     },
     BuiltinAgentSpec {
         id: "general",
@@ -183,7 +183,7 @@ static BUILTIN_AGENTS: [BuiltinAgentSpec; 6] = [
         prompt: GENERAL_PROMPT,
         allowed_subagents: &[],
         core: GENERAL_CORE,
-        default_optional: CODE_SEARCH_AND_WEB_OPTIONAL,
+        default_optional: WEB_OPTIONAL,
     },
     BuiltinAgentSpec {
         id: "verification",
@@ -192,7 +192,7 @@ static BUILTIN_AGENTS: [BuiltinAgentSpec; 6] = [
         prompt: VERIFICATION_PROMPT,
         allowed_subagents: &[],
         core: VERIFICATION_CORE,
-        default_optional: WEB_ONLY_OPTIONAL,
+        default_optional: WEB_OPTIONAL,
     },
 ];
 
@@ -340,20 +340,17 @@ mod tests {
         }
     }
 
-    /// `code_search` is on for every agent except `verification`.
+    /// `code_search` and `lsp` are pinned as core capabilities on every built-in agent.
     #[test]
-    fn code_search_defaults_are_unchanged() {
+    fn code_search_and_lsp_are_pinned_in_core() {
         for spec in builtin_agents() {
-            let has = spec
-                .default_optional
-                .iter()
-                .any(|(tool, _)| *tool == "code_search");
-            assert_eq!(
-                has,
-                spec.id != "verification",
-                "{}: code_search default drifted",
-                spec.id
-            );
+            for id in ["code_search", "lsp"] {
+                assert!(
+                    spec.core.iter().any(|(tool, _)| *tool == id),
+                    "{}: {id} must be pinned in core",
+                    spec.id
+                );
+            }
         }
     }
 }

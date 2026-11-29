@@ -7,7 +7,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Robot, StackSimple } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, FolderSimple, Robot } from "@phosphor-icons/react";
 
 import type { BotInfo, SessionFolder, SessionInfo } from "../api/types";
 import { useConnectionStore } from "../stores/connectionStore";
@@ -60,29 +60,41 @@ function loadCollapsed(key: string): Record<string, boolean> {
   }
 }
 
-function SectionHeader({
+const DEFAULT_BOT_GROUP_KEY = "__default_bots__";
+const DEFAULT_SESSION_GROUP_KEY = "__default_sessions__";
+
+function DefaultGroupHeader({
   icon,
   label,
   count,
+  collapsed,
   depth = 0,
+  onToggle,
 }: {
   icon: ReactNode;
   label: string;
   count: number;
+  collapsed: boolean;
   depth?: number;
+  onToggle: () => void;
 }) {
   return (
     <ListRow
-      as="div"
+      as="button"
       size="section"
       depth={depth}
       guides={depth > 0}
-      className="text-(--_dk-text-secondary)"
+      aria-expanded={!collapsed}
+      onClick={onToggle}
+      className="cursor-pointer text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover)"
     >
+      {collapsed ? (
+        <CaretRight size={10} className="shrink-0 text-(--_dk-text-muted)" />
+      ) : (
+        <CaretDown size={10} className="shrink-0 text-(--_dk-text-muted)" />
+      )}
       {icon}
-      <span className="min-w-0 flex-1 truncate text-[10px] font-medium uppercase tracking-wide text-(--_dk-text-muted)">
-        {label}
-      </span>
+      <span className="min-w-0 flex-1 truncate text-left">{label}</span>
       <span className="ml-auto shrink-0 text-[10px] text-(--_dk-text-disabled)">
         {count}
       </span>
@@ -806,13 +818,18 @@ export function SessionList({
         </p>
       );
     }
-    const hasBots = orderedBots.length > 0 || botFolders.length > 0;
-    const hasSessions = roots.length > 0 || sessionFolders.length > 0;
+    const botsCollapsed = Boolean(collapsed[DEFAULT_BOT_GROUP_KEY]);
+    const sessionsCollapsed = Boolean(collapsed[DEFAULT_SESSION_GROUP_KEY]);
+    const ungroupedBotCount = botUngrouped.reduce(
+      (total, bot) => total + botSubtree(bot, botChildrenById).length,
+      0,
+    );
     return (
       <div>
-        {hasBots && (
+        {botFolders.map((folder) => renderFolder(folder, "bot"))}
+        {botUngrouped.length > 0 && (
           <div>
-            <SectionHeader
+            <DefaultGroupHeader
               icon={
                 <Robot
                   size={13}
@@ -821,32 +838,32 @@ export function SessionList({
                 />
               }
               label={i18n.t("bot.title")}
-              count={orderedBots.length}
+              count={ungroupedBotCount}
+              collapsed={botsCollapsed}
               depth={depth}
+              onToggle={() => toggle(DEFAULT_BOT_GROUP_KEY)}
             />
-            {botFolders.map((folder) => renderFolder(folder, "bot"))}
-            {renderBotEntries(botUngrouped)}
+            {!botsCollapsed && renderBotEntries(botUngrouped, true)}
           </div>
         )}
-        {hasBots && hasSessions && (
-          <div className="mx-3 my-2 border-t border-(--_dk-line)" />
-        )}
-        {hasSessions && (
+        {sessionFolders.map((folder) => renderFolder(folder, "session"))}
+        {sessionUngrouped.length > 0 && (
           <div>
-            <SectionHeader
+            <DefaultGroupHeader
               icon={
-                <StackSimple
+                <FolderSimple
                   size={13}
                   className="shrink-0 text-(--_dk-text-muted)"
                   aria-hidden
                 />
               }
               label={i18n.t("session.sectionTitle")}
-              count={roots.length}
+              count={sessionUngrouped.length}
+              collapsed={sessionsCollapsed}
               depth={depth}
+              onToggle={() => toggle(DEFAULT_SESSION_GROUP_KEY)}
             />
-            {sessionFolders.map((folder) => renderFolder(folder, "session"))}
-            {renderSessionEntries(sessionUngrouped)}
+            {!sessionsCollapsed && renderSessionEntries(sessionUngrouped, true)}
           </div>
         )}
       </div>

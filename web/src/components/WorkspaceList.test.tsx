@@ -101,4 +101,22 @@ describe("WorkspaceList unified roster", () => {
     expect(screen.queryByTestId("rail-empty-hint")).toBeNull();
     expect(screen.getByText("Workspaces")).toBeTruthy();
   });
+
+  it("renders remote SSH targets as peer top-level workspace rows without a separate section", () => {
+    useRemoteRailStore.setState({
+      sessionMode: "local",
+      remoteTargets: [{ id: "ssh-1", label: "devbox", host: "10.0.0.2" }],
+      localWorkspaces: [],
+      connectingId: null,
+      error: null,
+      refresh: vi.fn(async () => {}),
+    });
+
+    render(<WorkspaceList />);
+
+    expect(screen.queryByTestId("rail-remote-targets")).toBeNull();
+    expect(screen.queryByTestId("rail-local-bridges")).toBeNull();
+    expect(screen.getByText("devbox")).toBeTruthy();
+    expect(screen.getByText("SSH · 10.0.0.2")).toBeTruthy();
+  });
 });

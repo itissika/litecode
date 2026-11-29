@@ -928,9 +928,7 @@ async fn an_illegal_value_names_the_legal_ones() {
     let dir = tempfile::tempdir().unwrap();
     let result = run_program(
         dir.path(),
-        vec![Arc::new(crate::tools::webfetch::WebFetchTool::new(Arc::new(
-            std::sync::RwLock::new(None),
-        )))],
+        vec![Arc::new(crate::tools::webfetch::WebFetchTool::new())],
         r#"
         const format = "pdf";
         try {

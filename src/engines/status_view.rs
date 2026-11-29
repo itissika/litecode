@@ -16,7 +16,7 @@ pub struct EngineUsability {
 
 impl WorkspaceEngines {
     /// Compute retrieval + LSP detail payloads used by HTTP and other adapters.
-    pub fn engines_detail_view(&self, workspace_root: &Path) -> Value {
+    pub fn engines_detail_view(&self, workspace_root: &Path, global_retrieval_enabled: bool) -> Value {
         // WP-167: the detail view is a first need for the deferred LSP probe,
         // so state/error/usable read exactly as with the former eager probe.
         let _ = self.ensure_lsp_probed_blocking();
@@ -35,7 +35,7 @@ impl WorkspaceEngines {
             error: None,
         });
 
-        let retrieval = self.retrieval_detail(workspace_root, &retrieval_status);
+        let retrieval = self.retrieval_detail(workspace_root, &retrieval_status, global_retrieval_enabled);
         // Probing starts child processes and may take seconds. Keep one probe
         // result per detail response rather than running it again via
         // `lsp_usability`.
@@ -93,7 +93,12 @@ impl WorkspaceEngines {
         EngineUsability { usable, status }
     }
 
-    fn retrieval_detail(&self, workspace_root: &Path, retrieval_status: &EngineStatus) -> Value {
+    fn retrieval_detail(
+        &self,
+        workspace_root: &Path,
+        retrieval_status: &EngineStatus,
+        global_enabled: bool,
+    ) -> Value {
         // Global model install state is owned by `/api/daemon/engines`; the
         // workspace view keeps only the boolean it needs for usability.
         let model_ready = crate::engines::code_search::probe_embedding_model()
@@ -118,8 +123,9 @@ impl WorkspaceEngines {
             .error
             .clone()
             .or_else(|| index_view.job_error.clone());
+        let global_accepted = global_enabled && model_ready;
         let retrieval_usable = retrieval_usable_label(
-            retrieval_status.desired,
+            retrieval_status.desired && global_enabled,
             model_ready,
             retrieval_status.state,
         );
@@ -155,6 +161,8 @@ impl WorkspaceEngines {
         });
         serde_json::json!({
             "desired": retrieval_status.desired,
+            "global_enabled": global_enabled,
+            "global_accepted": global_accepted,
             "state": retrieval_status.state,
             "error": retrieval_error,
             "usable": retrieval_usable,

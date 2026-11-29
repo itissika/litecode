@@ -884,11 +884,20 @@ impl WorkspaceEngines {
         }
     }
 
-    /// Reconcile runtime engines from `.litecode/engines.json` only.
     pub fn reconcile(&self, resolved: &ResolvedConfig) {
         let root = resolved.workspace_root();
+        let retrieval_accepted = resolved.global_retrieval_enabled()
+            && crate::engines::code_search::probe_embedding_model()
+                .ok()
+                .is_some_and(|m| m.ready);
         for id in ["code_search", "lsp"] {
-            if crate::config::workspace::workspace_engine_desired(root, id) {
+            let desired = crate::config::workspace::workspace_engine_desired(root, id);
+            let run = if id == "code_search" {
+                retrieval_accepted && desired
+            } else {
+                desired
+            };
+            if run {
                 self.start(id, resolved);
             } else {
                 self.stop(id);

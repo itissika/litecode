@@ -9,7 +9,6 @@ use crate::config::schema::AgentProfile;
 use crate::engines::WorkspaceEngines;
 use crate::ide_base::IdeBaseHandle;
 use crate::mcp::McpToolSchema;
-use crate::optional::EngineManager;
 use crate::runtime::RuntimeHandle;
 use crate::session::SessionService;
 use crate::session::manager::SessionManager;
@@ -79,7 +78,6 @@ fn instantiate_builtin_member(
     runtime: &RuntimeHandle,
     agent_id: &str,
     member: &str,
-    engines: &EngineManager,
     workspace_engines: &WorkspaceEngines,
     ide: Arc<IdeBaseHandle>,
     sessions: &Arc<SessionManager>,
@@ -93,14 +91,10 @@ fn instantiate_builtin_member(
     }
 
     let tool: Arc<dyn Tool> = match member {
-        "webfetch" => Arc::new(
-            WebFetchTool::new(engines.webfetch_client())
-                .with_warm_hook(engines.warm_hook("webfetch")),
-        ),
-        "websearch" => Arc::new(
-            WebSearchTool::new(engines.websearch_client(), engines.websearch_endpoint())
-                .with_warm_hook(engines.warm_hook("websearch")),
-        ),
+        "webfetch" => Arc::new(WebFetchTool::new()),
+        "websearch" => Arc::new(WebSearchTool::new(Some(
+            crate::optional::exa_mcp::mcp_url(runtime.resolved.websearch().api_key.as_deref()),
+        ))),
         "code_search" => Arc::new(CodeSearchTool::new(workspace_engines.clone())),
         "session_search" => Arc::new(SessionSearchTool::with_owners(
             workspace_engines.clone(),
@@ -421,7 +415,6 @@ pub async fn build_tool_list_with_resolution(
     code_host: Option<Arc<CodeToolHost>>,
 ) -> crate::types::Result<Vec<Arc<dyn Tool>>> {
     let resolved = &runtime.resolved;
-    let engines = &runtime.engine_manager;
     let workspace_engines = &runtime.workspace_engines;
     let mcp_pool = &runtime.mcp_pool;
 
@@ -436,7 +429,24 @@ pub async fn build_tool_list_with_resolution(
         Some(resolution) => (resolution.profile, resolution.bot),
         None => (crate::config::schema::AgentProfile::default(), None),
     };
-    let selected = catalog.selected_for_profile(&profile, depth);
+    let code_search_intended = resolved.global_retrieval_enabled()
+        && crate::config::workspace::workspace_engine_desired(
+            resolved.workspace_root(),
+            "code_search",
+        );
+    let lsp_intended = crate::config::workspace::workspace_engine_desired(
+        resolved.workspace_root(),
+        "lsp",
+    );
+    let selected: Vec<_> = catalog
+        .selected_for_profile(&profile, depth)
+        .into_iter()
+        .filter(|capability| match capability.id.as_str() {
+            "code_search" => code_search_intended,
+            "lsp" => lsp_intended,
+            _ => true,
+        })
+        .collect();
 
     let mut mcp_schemas: HashMap<String, Vec<McpToolSchema>> = HashMap::new();
     let mcp_defs = resolved.mcp_servers();
@@ -518,7 +528,6 @@ pub async fn build_tool_list_with_resolution(
                         runtime,
                         agent_id,
                         member,
-                        engines,
                         workspace_engines,
                         Arc::clone(&runtime.ide),
                         &sessions,
@@ -638,12 +647,9 @@ pub fn builtin_code_surface_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(ExecCommandTool::new(Arc::new(
             crate::terminal::AgentJobRegistry::new(),
         ))),
-        // Network tools are Code-only (cold stubs for settings admission).
-        Arc::new(WebFetchTool::new(Arc::new(std::sync::RwLock::new(None)))),
-        Arc::new(WebSearchTool::new(
-            Arc::new(std::sync::RwLock::new(None)),
-            Arc::new(std::sync::RwLock::new(None)),
-        )),
+        // Network tools are Code-only.
+        Arc::new(WebFetchTool::new()),
+        Arc::new(WebSearchTool::new(None)),
         // Session-scoped memory is Code-only; cold tools carry contracts for
         // settings admission and the generated SDK.
         Arc::new(MemoryListTool::cold()),
@@ -1620,19 +1626,12 @@ mod tests {
         use crate::tool::project::project_tools;
         use crate::tools::code::CodeToolHost;
 
-        assert!(!WebFetchTool::new(Arc::new(std::sync::RwLock::new(None))).is_code_transport());
-        assert!(!WebSearchTool::new(
-            Arc::new(std::sync::RwLock::new(None)),
-            Arc::new(std::sync::RwLock::new(None)),
-        )
-        .is_code_transport());
+        assert!(!WebFetchTool::new().is_code_transport());
+        assert!(!WebSearchTool::new(None).is_code_transport());
 
         let projected = project_tools(vec![
-            Arc::new(WebFetchTool::new(Arc::new(std::sync::RwLock::new(None)))) as Arc<dyn Tool>,
-            Arc::new(WebSearchTool::new(
-                Arc::new(std::sync::RwLock::new(None)),
-                Arc::new(std::sync::RwLock::new(None)),
-            )) as Arc<dyn Tool>,
+            Arc::new(WebFetchTool::new()) as Arc<dyn Tool>,
+            Arc::new(WebSearchTool::new(None)) as Arc<dyn Tool>,
         ]);
         assert!(
             projected.whitelist().iter().any(|n| n == "webfetch")
@@ -1660,12 +1659,8 @@ mod tests {
         ));
         let assembled = assemble_projected_tools(
             vec![
-                Arc::new(WebFetchTool::new(Arc::new(std::sync::RwLock::new(None))))
-                    as Arc<dyn Tool>,
-                Arc::new(WebSearchTool::new(
-                    Arc::new(std::sync::RwLock::new(None)),
-                    Arc::new(std::sync::RwLock::new(None)),
-                )) as Arc<dyn Tool>,
+                Arc::new(WebFetchTool::new()) as Arc<dyn Tool>,
+                Arc::new(WebSearchTool::new(None)) as Arc<dyn Tool>,
             ],
             Some(host),
         );

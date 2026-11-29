@@ -340,7 +340,6 @@
       "workerRunning": "运行中",
       "workerIdle": "空闲",
       "pid": "进程 {{pid}}",
-      "sharedEngines": "共享引擎",
       "workspaceScopedHint": "索引、语言服务器与排除规则按工作区独立 — 在下方选择工作区。",
       "modelMissingGlobal": "缺少嵌入模型 — 请在 全局 › 引擎 中安装。",
       "rebuildIndex": "重建",

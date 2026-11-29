@@ -1,49 +1,33 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowsClockwise, Cpu, WarningCircle } from "@phosphor-icons/react";
+import { ArrowsClockwise, WarningCircle } from "@phosphor-icons/react";
 
-import { getDaemonEngines, type DaemonEngines } from "../../../../api/workspace";
-import type { EngineStatus } from "../../../../api/settings";
+import {
+  getDaemonEngines,
+  setGlobalRetrievalEnabled,
+  type DaemonEngines,
+} from "../../../../api/workspace";
 import { EnginesSkeleton } from "../../../../components/ui/Skeleton";
 import { EmbedModelDownloadCard, useEmbedModelDownload } from "./EmbedModelDownload";
 import { ENGINES_CHANGED_EVENT, restartRetrievalAfterEmbedInstall } from "./embedInstall";
 import { SectionHeader, SettingsPageShell } from "../shared";
 
-/** Shared assets change on install / warmup, not per keystroke. */
+/** Shared assets change on install / toggle, not per keystroke. */
 export const DAEMON_POLL_MS = 5000;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function engineTone(engine: EngineStatus | undefined): {
-  labelKey: string;
-  tone: "ok" | "warn" | "neutral" | "danger";
-} {
-  if (!engine) return { labelKey: "settings.engines.stopped", tone: "neutral" };
-  if (engine.state === "warm") {
-    return { labelKey: "settings.engines.ready", tone: "ok" };
-  }
-  if (engine.state === "warming") {
-    return { labelKey: "settings.engines.warming", tone: "warn" };
-  }
-  if (engine.state === "failed") {
-    return { labelKey: "settings.engines.unavailable", tone: "danger" };
-  }
-  return { labelKey: "settings.engines.stopped", tone: "neutral" };
-}
-
 /**
- * Global engines page: the install-wide substrate shared by every workspace.
- *
- * The embedding model and the single `embed-worker` process are daemon assets,
- * not workspace state; `webfetch` / `websearch` are shared engine instances. The
- * per-workspace index and language servers live on the workspace pages.
+ * Global engines page: the install-wide semantic retrieval substrate shared by
+ * every workspace (embedding model and the single `embed-worker` process).
  */
 export function GlobalEnginesSection() {
   const { t } = useTranslation();
   const [detail, setDetail] = useState<DaemonEngines | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [toggling, setToggling] = useState(false);
 
   const refresh = useCallback(() => {
     void getDaemonEngines()
@@ -56,8 +40,6 @@ export function GlobalEnginesSection() {
 
   useEffect(() => {
     refresh();
-    // The model can land from the Start button, Open Remote, or the desktop
-    // bridge; the install watcher broadcasts so this card never goes stale.
     window.addEventListener(ENGINES_CHANGED_EVENT, refresh);
     const timer = window.setInterval(refresh, DAEMON_POLL_MS);
     return () => {
@@ -88,10 +70,19 @@ export function GlobalEnginesSection() {
 
   const model = detail.embedding_model;
   const modelReady = model?.ready === true;
+  const retrievalEnabled = detail.retrieval_enabled ?? true;
   const worker = detail.embed_worker;
-  const shared = Object.entries(detail.shared_engines ?? {}).sort(([a], [b]) =>
-    a.localeCompare(b),
-  );
+  const toggleGlobalRetrieval = () => {
+    setToggling(true);
+    void setGlobalRetrievalEnabled(!retrievalEnabled)
+      .then((next) => {
+        setDetail(next);
+        setError(null);
+        window.dispatchEvent(new Event(ENGINES_CHANGED_EVENT));
+      })
+      .catch((e) => setError(messageOf(e)))
+      .finally(() => setToggling(false));
+  };
 
   return (
     <SettingsPageShell
@@ -141,13 +132,34 @@ export function GlobalEnginesSection() {
 
         <section className="space-y-3">
           <SectionHeader title={t("settings.engines.embedWorker")} divider>
-            <span
-              className={`tag tag-${worker?.alive ? "ok" : "neutral"} tag-md`}
-            >
-              {worker?.alive
-                ? t("settings.engines.workerRunning")
-                : t("settings.engines.workerIdle")}
-            </span>
+            <div className="flex items-center gap-2">
+              <span
+                className={`tag tag-${!retrievalEnabled ? "neutral" : worker?.alive ? "ok" : "neutral"} tag-md`}
+              >
+                {!retrievalEnabled
+                  ? t("settings.engines.stopped")
+                  : worker?.alive
+                    ? t("settings.engines.workerRunning")
+                    : t("settings.engines.workerIdle")}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={retrievalEnabled}
+                aria-label={t("settings.engines.semanticRetrieval")}
+                disabled={toggling}
+                onClick={toggleGlobalRetrieval}
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  retrievalEnabled ? "bg-(--_dk-accent)" : "bg-(--_dk-line-visible)"
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                    retrievalEnabled ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </div>
           </SectionHeader>
           <div className="space-y-1 pl-4">
             <p className="text-dk-xs text-(--_dk-text-muted)">
@@ -159,37 +171,6 @@ export function GlobalEnginesSection() {
               </p>
             ) : null}
           </div>
-        </section>
-
-        <section className="space-y-3">
-          <SectionHeader title={t("settings.engines.sharedEngines")} divider />
-          {shared.length === 0 ? (
-            <p className="pl-4 text-dk-xs text-(--_dk-text-muted)">
-              {t("common.none")}
-            </p>
-          ) : (
-            <ul className="space-y-1.5 pl-4">
-              {shared.map(([id, engine]) => {
-                const tag = engineTone(engine);
-                return (
-                  <li
-                    key={id}
-                    className="flex min-w-0 items-center justify-between gap-2"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <Cpu size={13} aria-hidden />
-                      <span className="truncate font-mono text-sm text-(--_dk-text-secondary)">
-                        {id}
-                      </span>
-                    </span>
-                    <span className={`tag tag-${tag.tone} tag-sm tag-outline`}>
-                      {t(tag.labelKey)}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
         </section>
 
         {error ? (

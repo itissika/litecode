@@ -1,4 +1,5 @@
-use std::sync::{Arc, RwLock};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -14,79 +15,47 @@ use crate::types::ToolCallResult;
 const DEFAULT_TOP_K: u32 = 10;
 const MAX_TOP_K: u32 = 100;
 
+fn shared_http_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::limited(5))
+                .build()
+                .map_err(|e| format!("websearch client build: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+#[derive(Clone)]
 pub struct WebSearchTool {
-    client: Arc<RwLock<Option<reqwest::blocking::Client>>>,
-    endpoint: Arc<RwLock<Option<String>>>,
-    /// WP-167: builds the client on first use (startup no longer does).
-    warm: Option<crate::optional::WarmHook>,
+    endpoint: Option<String>,
 }
 
 impl WebSearchTool {
-    pub fn new(
-        client: Arc<RwLock<Option<reqwest::blocking::Client>>>,
-        endpoint: Arc<RwLock<Option<String>>>,
-    ) -> Self {
-        Self {
-            client,
-            endpoint,
-            warm: None,
-        }
-    }
-
-    pub fn with_warm_hook(mut self, warm: crate::optional::WarmHook) -> Self {
-        self.warm = Some(warm);
-        self
+    pub fn new(endpoint: Option<String>) -> Self {
+        Self { endpoint }
     }
 
     fn search_outcome(&self, query: &str, top_k: u32) -> SearchOutcome {
-        // WP-167: one ensure_warm per call (builds on first use, reuses after,
-        // retries after a failed build). Runs on the blocking pool (see
-        // `call_async`). A failed build is returned as is.
-        if let Some(warm) = &self.warm
-            && let Err(e) = warm()
-        {
-            return SearchOutcome::Hard {
-                code: "unavailable",
-                message: format!(
-                    "websearch engine failed to start: {e}. The user has to set an Exa API key in Settings → Advanced, or EXA_API_KEY in the environment"
-                ),
-            };
-        }
-        let client = match self.client.read() {
-            Ok(guard) => guard.clone(),
-            Err(e) => {
-                return SearchOutcome::Hard {
-                    code: "unavailable",
-                    message: format!("websearch engine lock: {e}"),
-                };
-            }
-        };
-        let client = match client {
-            Some(c) => c,
-            None => {
-                return SearchOutcome::Hard {
-                    code: "unavailable",
-                    message: "websearch engine not warmed. The user has to set an Exa API key in Settings → Advanced, or EXA_API_KEY in the environment"
-                        .to_string(),
-                };
-            }
-        };
-        let endpoint = match self.endpoint.read() {
-            Ok(guard) => guard.clone(),
-            Err(e) => {
-                return SearchOutcome::Hard {
-                    code: "unavailable",
-                    message: format!("websearch endpoint lock: {e}"),
-                };
-            }
-        };
-        let endpoint = match endpoint.filter(|s| !s.is_empty()) {
+        let endpoint = match self.endpoint.clone().filter(|s| !s.is_empty()) {
             Some(ep) => ep,
             None => {
                 return SearchOutcome::Hard {
                     code: "unavailable",
                     message: "websearch is not configured. The user has to set an Exa API key in Settings → Advanced, or EXA_API_KEY in the environment"
                         .to_string(),
+                };
+            }
+        };
+        let client = match shared_http_client() {
+            Ok(c) => c.clone(),
+            Err(e) => {
+                return SearchOutcome::Hard {
+                    code: "unavailable",
+                    message: e,
                 };
             }
         };
@@ -248,14 +217,7 @@ impl Tool for WebSearchTool {
         &self,
         input: Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolCallResult> + Send + '_>> {
-        // WP-167: the client build (first call) and the search are blocking;
-        // run them in `spawn_blocking`, as webfetch does. `call` keeps the
-        // default path's `finalize_signals`.
-        let tool = WebSearchTool {
-            client: Arc::clone(&self.client),
-            endpoint: Arc::clone(&self.endpoint),
-            warm: self.warm.clone(),
-        };
+        let tool = self.clone();
         Box::pin(async move {
             let join = tokio::task::spawn_blocking(move || tool.call(input));
             match join.await {
@@ -306,7 +268,7 @@ mod tests {
     use crate::types::ToolSignalLevel;
 
     fn cold_tool() -> WebSearchTool {
-        WebSearchTool::new(Arc::new(RwLock::new(None)), Arc::new(RwLock::new(None)))
+        WebSearchTool::new(None)
     }
 
     #[test]
@@ -396,10 +358,8 @@ mod tests {
                 applied: serde_json::json!(1),
             }]
         );
-        let tool: std::sync::Arc<dyn crate::tool::Tool> = Arc::new(WebSearchTool::new(
-            Arc::new(RwLock::new(None)),
-            Arc::new(RwLock::new(None)),
-        ));
+        let tool: std::sync::Arc<dyn crate::tool::Tool> =
+            std::sync::Arc::new(WebSearchTool::new(None));
         let surface = crate::tool::code_contract::build_surface(&[tool])
             .expect("websearch JS contract surface");
         assert!(

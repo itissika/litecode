@@ -1,4 +1,4 @@
-import type { EngineStatus, EngineWarmupState } from "./settings";
+import type { EngineWarmupState } from "./settings";
 import { apiFetch } from "./auth";
 import { WorkspaceRequestError } from "../lib/workspaceError";
 
@@ -493,6 +493,8 @@ export async function getInstallStatus(taskId: string): Promise<InstallTask> {
 
 export interface RetrievalEngineDetail {
   desired: boolean;
+  global_enabled?: boolean;
+  global_accepted?: boolean;
   state?: EngineWarmupState | null;
   error?: string | null;
   usable: "stopped" | "unavailable" | "warming" | "ready";
@@ -692,15 +694,27 @@ export interface EmbeddingModelStatus {
 
 /** `GET /api/daemon/engines`: install-wide assets, not a workspace view. */
 export interface DaemonEngines {
-  /** `null` when the model directory cannot be resolved at all. */
   embedding_model: EmbeddingModelStatus | null;
   embed_worker: { alive: boolean; pid?: number | null };
-  /** Keyed by tool id: `webfetch`, `websearch`. */
-  shared_engines: Record<string, EngineStatus>;
+  retrieval_enabled?: boolean;
+  retrieval_accepted?: boolean;
 }
 
 export async function getDaemonEngines(): Promise<DaemonEngines> {
   const res = await apiFetch("/api/daemon/engines", undefined, { global: true });
+  return parseJson<DaemonEngines>(res);
+}
+
+export async function setGlobalRetrievalEnabled(enabled: boolean): Promise<DaemonEngines> {
+  const res = await apiFetch(
+    "/api/daemon/engines/retrieval",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+    { global: true },
+  );
   return parseJson<DaemonEngines>(res);
 }
 

@@ -33,6 +33,8 @@ pub fn core_none_tools() -> &'static [&'static str] {
         "memory",
         "ask_user",
         "knowledge",
+        "code_search",
+        "lsp",
         crate::config::schema::SUBAGENT_CAPABILITY_ID,
     ]
 }
@@ -59,12 +61,12 @@ pub fn is_core_tool(id: &str) -> bool {
 }
 
 pub fn optional_builtin_ids() -> &'static [&'static str] {
-    &["code_search", "lsp", "browser", "webfetch", "websearch"]
+    &["browser", "webfetch", "websearch"]
 }
 
 /// Optional builtins that primary-role agents bind by default.
 pub fn default_bound_optional_builtins() -> &'static [&'static str] {
-    &["code_search"]
+    &[]
 }
 
 pub fn is_optional_builtin(id: &str) -> bool {
@@ -113,10 +115,6 @@ pub fn is_custom_tool_identity(key: &str, body_name: &str) -> bool {
     !key.is_empty() && key == body_name && !is_reserved_builtin(key)
 }
 
-pub fn is_workspace_optional(id: &str) -> bool {
-    matches!(id, "code_search" | "lsp")
-}
-
 pub fn mcp_catalog_id(server_id: &str) -> String {
     format!("mcp_{server_id}")
 }
@@ -156,10 +154,6 @@ mod tests {
             assert!(
                 !core_tool_ids().iter().any(|core| core == id),
                 "{id} must not be in core_tool_ids"
-            );
-            assert!(
-                !is_workspace_optional(id),
-                "{id} is an install-level engine, not workspace-level"
             );
         }
     }

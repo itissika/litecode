@@ -28,10 +28,8 @@ function daemon(patch: Partial<DaemonEngines> = {}): DaemonEngines {
       ready: true,
     },
     embed_worker: { alive: true, pid: 4242 },
-    shared_engines: {
-      webfetch: { state: "warm", usable: "ready" } as never,
-      websearch: { state: "stopped", usable: "stopped" } as never,
-    },
+    retrieval_enabled: true,
+    retrieval_accepted: true,
     ...patch,
   };
 }
@@ -52,14 +50,12 @@ describe("GlobalEnginesSection", () => {
     render(<GlobalEnginesSection />);
     expect(await screen.findByText("Embedding model")).toBeTruthy();
     expect(mockedDaemonEngines).toHaveBeenCalledTimes(1);
-    // The model status tag, and separately the shared webfetch engine.
-    expect(screen.getAllByText("ready").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("ready")).toBeTruthy();
   });
 
   it("shows the shared embed-worker process and its pid", async () => {
     render(<GlobalEnginesSection />);
     expect(await screen.findByText("Embed worker")).toBeTruthy();
-    // One worker serves every workspace.
     expect(
       screen.getByText(
         "One shared worker serves the embedding model for every workspace.",
@@ -86,18 +82,12 @@ describe("GlobalEnginesSection", () => {
     render(<GlobalEnginesSection />);
     expect(await screen.findByText("Embedding model")).toBeTruthy();
     expect(screen.getByText("not installed")).toBeTruthy();
-    expect(screen.getByText("idle")).toBeTruthy();    expect(
+    expect(screen.getByText("idle")).toBeTruthy();
+    expect(
       screen.getByText(
         "Semantic retrieval needs a one-time download from the Litecode GitHub release (sha256-verified).",
       ),
     ).toBeTruthy();
-  });
-
-  it("lists the shared webfetch / websearch engines", async () => {
-    render(<GlobalEnginesSection />);
-    expect(await screen.findByText("Shared engines")).toBeTruthy();
-    expect(screen.getByText("webfetch")).toBeTruthy();
-    expect(screen.getByText("websearch")).toBeTruthy();
   });
 
   it("refetches on the shared engines-changed event", async () => {

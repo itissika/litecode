@@ -314,14 +314,18 @@ async fn get_lsp_probe(State(state): State<ServeState>) -> Response {
 }
 
 async fn get_engines_detail(State(state): State<ServeState>) -> Response {
-    let root = state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace_root()
-        .to_path_buf();
+    let (root, global_enabled) = {
+        let rt = state.runtime.read().expect("runtime lock");
+        (
+            rt.workspace_root().to_path_buf(),
+            rt.resolved.global_retrieval_enabled(),
+        )
+    };
     let engines = state.ide.engines.clone();
-    let detail = match tokio::task::spawn_blocking(move || engines.engines_detail_view(&root)).await
+    let detail = match tokio::task::spawn_blocking(move || {
+        engines.engines_detail_view(&root, global_enabled)
+    })
+    .await
     {
         Ok(detail) => detail,
         Err(err) => {

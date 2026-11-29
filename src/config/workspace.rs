@@ -7,7 +7,6 @@ use crate::types::{LitecodeError, Result};
 
 use serde::{Deserialize, Serialize};
 
-use super::global_db::tools::is_workspace_optional;
 use super::resolved::{WorkspacePaths, WorkspaceState};
 use super::schema::{
     CustomSuiteDefinition, CustomToolDefinition, McpServerDefinition, ToolReadiness,
@@ -422,10 +421,10 @@ pub fn workspace_readiness_from_engines(
 ) -> std::collections::HashMap<String, ToolReadiness> {
     let file = read_workspace_engines(workspace_root).unwrap_or_default();
     let mut out = std::collections::HashMap::new();
-    if file.retrieval.desired && is_workspace_optional("code_search") {
+    if file.retrieval.desired {
         out.insert("code_search".into(), ToolReadiness::Ready);
     }
-    if file.lsp.desired && !file.lsp.servers.is_empty() && is_workspace_optional("lsp") {
+    if file.lsp.desired && !file.lsp.servers.is_empty() {
         out.insert("lsp".into(), ToolReadiness::Ready);
     }
     out

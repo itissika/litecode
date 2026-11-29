@@ -113,10 +113,11 @@ impl CapabilityCatalog {
             .iter()
             .filter(|capability| {
                 capability.scope.allows(profile.role, depth)
-                    && profile
-                        .tools
-                        .get(&capability.id)
-                        .is_some_and(|binding| binding.enabled)
+                    && (matches!(capability.id.as_str(), "code_search" | "lsp")
+                        || profile
+                            .tools
+                            .get(&capability.id)
+                            .is_some_and(|binding| binding.enabled))
             })
             .collect()
     }
@@ -428,6 +429,23 @@ pub fn capability_catalog(resolved: &ResolvedConfig) -> CapabilityCatalog {
                 CapabilityKind::Core,
                 ToolOrigin::Builtin,
             ),
+            LSP_CARD_ID => push_capability(
+                &mut catalog,
+                Capability {
+                    id: LSP_CARD_ID.to_string(),
+                    kind: CapabilityKind::Core,
+                    source: CapabilitySource::Lsp,
+                    members: LSP_CODE_TOOL_NAMES
+                        .iter()
+                        .map(|member_id| member(member_id))
+                        .collect(),
+                    scope: scope_of(LSP_CARD_ID),
+                    origin: ToolOrigin::Builtin,
+                    overridden: false,
+                    permission_surface: PermissionSurface::Fixed,
+                    label: None,
+                },
+            ),
             _ => push_builtin(
                 &mut catalog,
                 id,
@@ -440,33 +458,6 @@ pub fn capability_catalog(resolved: &ResolvedConfig) -> CapabilityCatalog {
 
     for id in optional_builtin_ids() {
         match *id {
-            // Web engines are global builtin services (one engine per install),
-            // not workspace-level definitions like `code_search` / `lsp`. They
-            // stay `ToolOrigin::Builtin` now that they are optional cards.
-            "webfetch" | "websearch" => push_builtin(
-                &mut catalog,
-                id,
-                &[*id],
-                CapabilityKind::Engine,
-                ToolOrigin::Builtin,
-            ),
-            LSP_CARD_ID => push_capability(
-                &mut catalog,
-                Capability {
-                    id: LSP_CARD_ID.to_string(),
-                    kind: CapabilityKind::Engine,
-                    source: CapabilitySource::Lsp,
-                    members: LSP_CODE_TOOL_NAMES
-                        .iter()
-                        .map(|member_id| member(member_id))
-                        .collect(),
-                    scope: scope_of(LSP_CARD_ID),
-                    origin: ToolOrigin::Workspace,
-                    overridden: false,
-                    permission_surface: PermissionSurface::Fixed,
-                    label: None,
-                },
-            ),
             BROWSER_CARD_ID => push_capability(
                 &mut catalog,
                 Capability {
@@ -478,7 +469,7 @@ pub fn capability_catalog(resolved: &ResolvedConfig) -> CapabilityCatalog {
                         .map(|member_id| member(member_id))
                         .collect(),
                     scope: scope_of(BROWSER_CARD_ID),
-                    origin: ToolOrigin::Workspace,
+                    origin: ToolOrigin::Builtin,
                     overridden: false,
                     permission_surface: PermissionSurface::Fixed,
                     label: None,
@@ -489,7 +480,7 @@ pub fn capability_catalog(resolved: &ResolvedConfig) -> CapabilityCatalog {
                 id,
                 &[*id],
                 CapabilityKind::Engine,
-                ToolOrigin::Workspace,
+                ToolOrigin::Builtin,
             ),
         }
     }

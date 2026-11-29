@@ -524,29 +524,6 @@ async fn put_agent(
     }
 }
 
-fn engine_available_status(state: Option<crate::engines::EngineState>) -> AvailableStatus {
-    match state {
-        Some(crate::engines::EngineState::Warm) => AvailableStatus::Ready,
-        Some(crate::engines::EngineState::Warming) => AvailableStatus::Warming,
-        Some(crate::engines::EngineState::Failed) => AvailableStatus::Failed,
-        Some(crate::engines::EngineState::Idle) => AvailableStatus::Warming,
-        Some(crate::engines::EngineState::Stopped) | None => AvailableStatus::Disabled,
-    }
-}
-
-fn shared_engine_status(
-    state: Option<crate::optional::EngineWarmupState>,
-) -> AvailableStatus {
-    use crate::optional::EngineWarmupState;
-    match state {
-        Some(EngineWarmupState::Warm) => AvailableStatus::Ready,
-        Some(EngineWarmupState::Warming) => AvailableStatus::Warming,
-        Some(EngineWarmupState::Failed) => AvailableStatus::Failed,
-        Some(EngineWarmupState::Idle) => AvailableStatus::Warming,
-        Some(EngineWarmupState::Stopped) | None => AvailableStatus::Disabled,
-    }
-}
-
 fn mcp_available_status(status: McpRunState) -> AvailableStatus {
     match status {
         McpRunState::Running => AvailableStatus::Ready,
@@ -557,24 +534,13 @@ fn mcp_available_status(status: McpRunState) -> AvailableStatus {
 }
 
 /// The aggregated catalog: `core` + `global` once, then one `workspace` block
-/// per mounted workspace. Engine status is emitted where it is owned —
-/// `webfetch`/`websearch` at daemon level, `code_search`/`lsp` per workspace.
+/// per mounted workspace.
 async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
     let global_resolved = match daemon_global_resolved(&daemon) {
         Ok(resolved) => resolved,
         Err(e) => return settings_error(e),
     };
-    let shared_statuses = HashMap::from([
-        (
-            "webfetch".to_string(),
-            shared_engine_status(daemon.engine_manager.state("webfetch")),
-        ),
-        (
-            "websearch".to_string(),
-            shared_engine_status(daemon.engine_manager.state("websearch")),
-        ),
-    ]);
-    let mut payload = available_tools_payload_in(&global_resolved, shared_statuses, None);
+    let mut payload = available_tools_payload_in(&global_resolved, HashMap::new(), None);
     // Workspace cards are re-emitted per workspace below, so the global block
     // keeps only the two install-wide layers.
     payload.tools.retain(|tool| {
@@ -600,16 +566,7 @@ async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
             runtime.sync_workspace_tool_readiness();
             (runtime.resolved.clone(), Arc::clone(&runtime.mcp_pool))
         };
-        let mut statuses = HashMap::from([
-            (
-                "code_search".to_string(),
-                engine_available_status(mounted.state.workspace_engines.state("code_search")),
-            ),
-            (
-                "lsp".to_string(),
-                engine_available_status(mounted.state.workspace_engines.state("lsp")),
-            ),
-        ]);
+        let mut statuses = HashMap::new();
         // Global MCP cards take their status from the default mount, which owns
         // the process the other workspaces proxy through.
         let mut server_keys: Vec<(String, String)> = resolved

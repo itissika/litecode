@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::config::schema::{
     AgentProfile, AgentRole, AgentToolBinding, AuthSettings, CustomSuiteDefinition,
     CustomToolDefinition, GlobalSettings, LogSettings, McpServerDefinition, McpTransport,
-    ToolPreset, WebSearchSettings,
+    ToolPreset, GlobalRetrievalSettings, WebSearchSettings,
 };
 use crate::types::{LitecodeError, Result};
 
@@ -396,6 +396,7 @@ pub mod store {
             auth: load_auth(conn)?,
             log: load_log(conn)?,
             websearch: load_websearch(conn)?,
+            retrieval: load_retrieval(conn)?,
         })
     }
 
@@ -449,6 +450,7 @@ pub mod store {
         save_auth(&tx, &settings.auth)?;
         save_log(&tx, &settings.log)?;
         save_websearch(&tx, &settings.websearch)?;
+        save_retrieval(&tx, &settings.retrieval)?;
         tx.commit()?;
         Ok(())
     }
@@ -1189,6 +1191,27 @@ pub mod store {
 
     fn save_websearch(conn: &Connection, websearch: &WebSearchSettings) -> Result<()> {
         upsert_meta(conn, "websearch.api_key", websearch.api_key.as_deref())?;
+        Ok(())
+    }
+
+    fn load_retrieval(conn: &Connection) -> Result<GlobalRetrievalSettings> {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'retrieval.enabled'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let enabled = !matches!(raw.as_deref(), Some("false" | "0"));
+        Ok(GlobalRetrievalSettings { enabled })
+    }
+
+    fn save_retrieval(conn: &Connection, retrieval: &GlobalRetrievalSettings) -> Result<()> {
+        upsert_meta(
+            conn,
+            "retrieval.enabled",
+            Some(if retrieval.enabled { "true" } else { "false" }),
+        )?;
         Ok(())
     }
 

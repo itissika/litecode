@@ -160,11 +160,14 @@ function RetrievalSection({
   };
 
   const desired = engines.retrieval.desired;
+  const globalEnabled = detail.global_enabled ?? true;
+  const globalAccepted = detail.global_accepted ?? (globalEnabled && detail.model_ready);
   const tag =
-    desired && detail.usable === "unavailable" && !detail.model_ready
-      ? { label: t("settings.engines.needsModel"), tone: "warn" as const }
-      : engineTag(detail.usable);
-  const control = intentControl(desired);
+    !globalEnabled
+      ? { label: t("settings.engines.stopped"), tone: "neutral" as const }
+      : desired && detail.usable === "unavailable" && !detail.model_ready
+        ? { label: t("settings.engines.needsModel"), tone: "warn" as const }
+        : engineTag(detail.usable);
   const index = detail.index;
   // WP-136: bar is derived only from backend retrieval.{total,code,session}.
   const bar = retrievalBar(detail);
@@ -186,20 +189,20 @@ function RetrievalSection({
     return parts.length > 0 ? parts.join(" · ") : t("settings.engines.noSkipPaths");
   })();
 
-  const onEngineClick = () => {
-    const nextDesired = control.action === "start";
+  const onToggleDesired = () => {
+    if (!globalAccepted) return;
     void run(() =>
       saveEngines(
         {
           ...snapshotEngines(workspaceId),
-          retrieval: { desired: nextDesired },
+          retrieval: { desired: !desired },
         },
         workspaceId,
       ),
     );
   };
 
-  const ControlIcon = control.icon === "play" ? Play : Stop;
+  const toggleDisabled = busy || saveBlocked || !globalAccepted;
 
   return (
     <section className="space-y-3">
@@ -213,13 +216,24 @@ function RetrievalSection({
             <span className="tag tag-ok tag-soft tag-md">cuda</span>
           ) : null}
         </div>
-        <IconSquareButton
-          label={control.label}
-          disabled={busy || saveBlocked}
-          onClick={onEngineClick}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={desired}
+          aria-label={t("settings.engines.semanticRetrieval")}
+          data-testid="workspace-retrieval-toggle"
+          disabled={toggleDisabled}
+          onClick={onToggleDesired}
+          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            desired && globalAccepted ? "bg-(--_dk-accent)" : "bg-(--_dk-line-visible)"
+          }`}
         >
-          <ControlIcon size={14} weight="fill" />
-        </IconSquareButton>
+          <span
+            className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+              desired ? "translate-x-4" : "translate-x-0.5"
+            }`}
+          />
+        </button>
       </div>
 
       <div className="space-y-3 pl-4">

@@ -340,7 +340,6 @@
       "workerRunning": "running",
       "workerIdle": "idle",
       "pid": "PID {{pid}}",
-      "sharedEngines": "Shared engines",
       "workspaceScopedHint": "Index, language servers, and exclude rules are per workspace — open a workspace below.",
       "modelMissingGlobal": "Embedding model missing — install it from Global › Engines.",
       "rebuildIndex": "Rebuild",

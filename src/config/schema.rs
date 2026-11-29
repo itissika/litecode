@@ -404,6 +404,23 @@ pub struct WebSearchSettings {
     pub api_key: Option<String>,
 }
 
+fn default_true_global() -> bool {
+    true
+}
+
+/// Global semantic retrieval switch owned by the daemon layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalRetrievalSettings {
+    #[serde(default = "default_true_global")]
+    pub enabled: bool,
+}
+
+impl Default for GlobalRetrievalSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// Global settings — provider credentials, agents, extensions, auth, log.
 ///
 /// Provider and model facts live in the provider catalog, never here: this map
@@ -433,6 +450,8 @@ pub struct GlobalSettings {
     pub log: LogSettings,
     #[serde(default)]
     pub websearch: WebSearchSettings,
+    #[serde(default)]
+    pub retrieval: GlobalRetrievalSettings,
 }
 
 impl GlobalSettings {
@@ -447,5 +466,6 @@ impl GlobalSettings {
         "auth",
         "log",
         "websearch",
+        "retrieval",
     ];
 }

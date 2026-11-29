@@ -542,8 +542,6 @@ impl DaemonState {
         }
 
         let resolved = ConfigManager::resolve(global, workspace_state.clone(), catalog);
-        // Shared engines (websearch endpoint) need the mount's settings.
-        self.engine_manager.defer_reconcile(&resolved);
         let workspace_engines = Arc::new(WorkspaceEngines::new());
         self.wire_workspace_engines(&workspace_engines, &workspace_id);
         workspace_engines.reconcile(&resolved);
