@@ -619,18 +619,32 @@ function GitPanelView({
 
   return (
     <div className="flex h-full flex-col text-dk-xs">
-      <div className="flex items-center gap-1 border-b border-(--_dk-line) px-2 py-1">
-        <GitBranch size={14} className="shrink-0 text-(--_dk-text-muted)" />
-        <span className="min-w-0 flex-1 truncate text-(--_dk-text-secondary)">
+      <div className="panel-head">
+        <GitBranch size={12} className="shrink-0 text-(--_dk-text-muted)" />
+        <span className="panel-head-title">
           {status.branch ?? "HEAD"}
           {upstream}
         </span>
-        <IconBtn title="Pull" disabled={busy} onClick={() => void pull(wsId)}>
-          <ArrowDown size={14} />
-        </IconBtn>
-        <IconBtn title="Push" disabled={busy} onClick={() => void push(wsId)}>
-          <ArrowUp size={14} />
-        </IconBtn>
+        <span className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            title="Pull"
+            disabled={busy}
+            onClick={() => void pull(wsId)}
+            className="panel-head-button"
+          >
+            <ArrowDown size={12} />
+          </button>
+          <button
+            type="button"
+            title="Push"
+            disabled={busy}
+            onClick={() => void push(wsId)}
+            className="panel-head-button"
+          >
+            <ArrowUp size={12} />
+          </button>
+        </span>
       </div>
 
       {error && (

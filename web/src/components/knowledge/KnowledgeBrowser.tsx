@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileText } from "@phosphor-icons/react";
+import { FileText, Globe, LockSimple } from "@phosphor-icons/react";
 
 import i18n from "../../i18n";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
+import { Switch } from "../ui/Switch";
 import { useConfirmDialog } from "../ui/useConfirmDialog";
 import { ListRow } from "../ui/ListRow";
 import { normalizeKey } from "../../lib/knowledge/markers";
@@ -523,10 +524,22 @@ export function KnowledgeBrowser() {
 
   return (
     <>
-      <div className="flex shrink-0 items-center gap-1 border-b border-(--_dk-line) px-2 py-1.5">
-        <span className="min-w-0 flex-1 text-dk-2xs uppercase tracking-wide text-(--_dk-text-muted)">
-          Knowledge
-        </span>
+      <div className="panel-head">
+        <span className="panel-head-title">{i18n.t("knowledge.title")}</span>
+        <Switch
+          checked={visibility === "public"}
+          onChange={(next) => {
+            void setVisibility(next ? "public" : "private");
+          }}
+          onIcon={<Globe />}
+          offIcon={<LockSimple />}
+          aria-label={i18n.t("knowledge.visibility")}
+          title={i18n.t(
+            visibility === "public"
+              ? "knowledge.publicHint"
+              : "knowledge.privateHint",
+          )}
+        />
       </div>
       {error ? (
         <p className="shrink-0 px-2 py-1 text-dk-2xs text-(--_dk-text-muted)">
@@ -575,24 +588,6 @@ export function KnowledgeBrowser() {
           onDragHover={(folderId) => setDropId(folderId ?? "")}
           onDrop={(event, folderId) => void dropOn(event, folderId)}
         />
-      </div>
-      <div className="knowledge-visibility-bar">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={visibility === "public"}
-          className={visibility === "public" ? "btn-primary btn-xs" : "btn btn-xs"}
-          title={
-            visibility === "public"
-              ? "knowledge/ at the workspace root, tracked by git"
-              : ".litecode/knowledge, not in git"
-          }
-          onClick={() => {
-            void setVisibility(visibility === "public" ? "private" : "public");
-          }}
-        >
-          {visibility}
-        </button>
       </div>
       {menu ? (
         <ContextMenu

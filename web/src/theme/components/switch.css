@@ -1,0 +1,66 @@
+/* Shared minimal switch: circular icon knob on a thick line track. */
+.ui-switch {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ui-switch::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0.3rem;
+  left: 0.3rem;
+  height: 3.3px;
+  background: var(--_dk-text-disabled);
+  transform: translateY(-50%);
+  transition: background-color 120ms;
+}
+
+.ui-switch.is-on::before {
+  background: var(--_dk-emerald-500);
+}
+
+.ui-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.ui-switch-knob {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 1px solid var(--_dk-border-visible);
+  border-radius: 999px;
+  background: var(--_dk-surface-raised);
+  color: var(--_dk-text-muted);
+  transform: translateY(-50%);
+  transition: left 120ms;
+}
+
+.ui-switch.is-on .ui-switch-knob {
+  left: 0.85rem;
+}
+
+.ui-switch-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ui-switch-icon svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}

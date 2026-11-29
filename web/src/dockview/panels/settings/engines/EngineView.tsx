@@ -31,6 +31,7 @@ import {
 import type { WorkspaceEnginesDoc } from "../../../../api/settings";
 import { useSettingsStore } from "../../../../stores/settingsStore";
 import { useToastStore } from "../../../../stores/toastStore";
+import { Switch } from "../../../../components/ui/Switch";
 import { useSettingsSaveBlocked } from "../shared";
 import { readScopeEngines, useScopeData } from "../scope";
 import { retrievalBar, retrievalTip } from "./retrievalBar";
@@ -216,24 +217,13 @@ function RetrievalSection({
             <span className="tag tag-ok tag-soft tag-md">cuda</span>
           ) : null}
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={desired}
+        <Switch
+          checked={desired && globalAccepted}
+          onChange={onToggleDesired}
           aria-label={t("settings.engines.semanticRetrieval")}
           data-testid="workspace-retrieval-toggle"
           disabled={toggleDisabled}
-          onClick={onToggleDesired}
-          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-            desired && globalAccepted ? "bg-(--_dk-accent)" : "bg-(--_dk-line-visible)"
-          }`}
-        >
-          <span
-            className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-              desired ? "translate-x-4" : "translate-x-0.5"
-            }`}
-          />
-        </button>
+        />
       </div>
 
       <div className="space-y-3 pl-4">

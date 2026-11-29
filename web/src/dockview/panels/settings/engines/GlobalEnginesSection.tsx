@@ -8,6 +8,7 @@ import {
   type DaemonEngines,
 } from "../../../../api/workspace";
 import { EnginesSkeleton } from "../../../../components/ui/Skeleton";
+import { Switch } from "../../../../components/ui/Switch";
 import { EmbedModelDownloadCard, useEmbedModelDownload } from "./EmbedModelDownload";
 import { ENGINES_CHANGED_EVENT, restartRetrievalAfterEmbedInstall } from "./embedInstall";
 import { SectionHeader, SettingsPageShell } from "../shared";
@@ -142,23 +143,12 @@ export function GlobalEnginesSection() {
                     ? t("settings.engines.workerRunning")
                     : t("settings.engines.workerIdle")}
               </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={retrievalEnabled}
+              <Switch
+                checked={retrievalEnabled}
+                onChange={() => toggleGlobalRetrieval()}
                 aria-label={t("settings.engines.semanticRetrieval")}
                 disabled={toggling}
-                onClick={toggleGlobalRetrieval}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                  retrievalEnabled ? "bg-(--_dk-accent)" : "bg-(--_dk-line-visible)"
-                }`}
-              >
-                <span
-                  className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                    retrievalEnabled ? "translate-x-4" : "translate-x-0.5"
-                  }`}
-                />
-              </button>
+              />
             </div>
           </SectionHeader>
           <div className="space-y-1 pl-4">

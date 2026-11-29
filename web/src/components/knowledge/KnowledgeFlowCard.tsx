@@ -30,6 +30,7 @@ import {
   knowledgeTitleTone,
 } from "../../lib/knowledge/validate";
 import type { KnowledgeIssue } from "../../lib/knowledge/types";
+import { Switch } from "../ui/Switch";
 import {
   getKnowledgeBucket,
   lookupKnowledgeNodeByPath,
@@ -401,22 +402,16 @@ export function KnowledgeFlowCard({
           <div className="knowledge-flow-disabled-veil" aria-hidden />
         ) : null}
         <div className="knowledge-flow-title">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={enabled}
-            aria-label={enabled ? i18n.t("common.disable") : i18n.t("common.enable")}
-            className={
-              enabled
-                ? "knowledge-enable nodrag nowheel is-on"
-                : "knowledge-enable nodrag nowheel"
-            }
-            onClick={(event) => {
-              event.stopPropagation();
+          <Switch
+            checked={enabled}
+            onChange={() => {
               void saveNode(node.id, {
                 status: enabled ? "disabled" : "enabled",
               });
             }}
+            onClick={(event) => event.stopPropagation()}
+            className="nodrag nowheel"
+            aria-label={enabled ? i18n.t("common.disable") : i18n.t("common.enable")}
           />
           {editingKey ? (
             <input

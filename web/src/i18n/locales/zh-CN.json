@@ -562,6 +562,11 @@
     "terminalStatus": "终端状态，{{count}} 个活动",
     "revealTerminal": "显示终端：{{command}}",
     "sectionTitle": "会话",
+    "workspacesTitle": "工作区",
+    "collapseSidebar": "收起侧边栏",
+    "expandSidebar": "展开侧边栏",
+    "addWorkspace": "添加工作区",
+    "newSession": "新建会话",
     "newGroup": "新建组",
     "newFolder": "新建文件夹",
     "folderName": "文件夹名称",
@@ -585,6 +590,19 @@
     "duplicateFolderName": "已存在同名文件夹",
     "loadingSessions": "加载会话…",
     "noSavedSessions": "尚无已保存的会话。"
+  },
+  "search": {
+    "workspace": "工作区",
+    "sessions": "会话",
+    "workspaceTitle": "搜索工作区文件",
+    "sessionsTitle": "搜索会话记录",
+    "workspacePlaceholder": "搜索工作区",
+    "sessionsPlaceholder": "搜索会话",
+    "matchCase": "区分大小写",
+    "matchWholeWord": "全词匹配",
+    "useRegex": "使用正则表达式",
+    "includePlaceholder": "包含文件（例如 *.rs、src/**）",
+    "excludePlaceholder": "排除文件"
   },
   "chat": {
     "messageAgent": "给智能体发消息",
@@ -654,6 +672,10 @@
     "perRequestAria": "逐请求上下文 token，悬停查看单次用量"
   },
   "knowledge": {
+    "title": "知识库",
+    "visibility": "知识库可见性",
+    "publicHint": "knowledge/ 位于工作区根目录，由 git 跟踪",
+    "privateHint": ".litecode/knowledge，不进入 git",
     "mode": {
       "document": "文档",
       "canvas": "画布"

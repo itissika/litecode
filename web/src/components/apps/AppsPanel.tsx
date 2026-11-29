@@ -338,7 +338,7 @@ export function AppsPanel(_props: IDockviewPanelProps) {
                 title={i18n.t("apps.installableTitle")}
                 onClick={toggle}
               >
-                <Info size={14} />
+                <Info size={12} />
               </button>
             )}
           >
@@ -351,7 +351,7 @@ export function AppsPanel(_props: IDockviewPanelProps) {
             title={i18n.t("apps.refresh")}
             onClick={() => void load()}
           >
-            <ArrowClockwise size={14} />
+            <ArrowClockwise size={12} />
           </button>
         </div>
       </div>

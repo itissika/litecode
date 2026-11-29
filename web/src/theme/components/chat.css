@@ -20,54 +20,6 @@
   font-size: 11px;
 }
 
-/* Toggle control */
-.agent-chat-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.2rem 0.45rem 0.2rem 0.25rem;
-  border-radius: 999px;
-  border: 1px solid var(--_dk-border-visible);
-  background: var(--_dk-surface-raised);
-  color: var(--_dk-text-disabled);
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.agent-chat-toggle:hover:not(:disabled) {
-  color: var(--_dk-text-secondary);
-  border-color: var(--_dk-border-visible);
-}
-
-.agent-chat-toggle:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.agent-chat-toggle-on {
-  border-color: var(--_dk-accent-ring);
-  background: var(--_dk-accent-glow);
-  color: var(--_dk-accent-hover);
-}
-
-.agent-chat-toggle-knob {
-  width: 0.85rem;
-  height: 0.85rem;
-  border-radius: 999px;
-  background: var(--_dk-text-disabled);
-  flex-shrink: 0;
-  transition: background 120ms ease;
-}
-
-.agent-chat-toggle-on .agent-chat-toggle-knob {
-  background: var(--_dk-accent-hover);
-}
-
-.agent-chat-toggle-label {
-  line-height: 1;
-  user-select: none;
-}
-
 /* Connection status pills */
 .agent-connection-pill {
   display: inline-flex;

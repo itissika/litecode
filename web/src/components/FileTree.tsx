@@ -42,7 +42,6 @@ import { ListRow } from "./ui/ListRow";
 import { ContextMenu, type ContextMenuItem } from "./ui/ContextMenu";
 import { useConfirmDialog } from "./ui/useConfirmDialog";
 import { FileTreeGlobHits, FileTreeGlobInput } from "./FileTreeGlob";
-import { fileNameFromPath } from "../utils/language";
 import { getFileIcon, FolderIcon } from "../utils/fileIcon";
 import { isSelfOrDescendant, parentPath } from "../utils/path";
 import { useToastStore } from "../stores/toastStore";
@@ -767,15 +766,7 @@ export function FileTree() {
       onKeyDown={onKeyDown}
       onClick={() => rootRef.current?.focus()}
     >
-      <div className="flex shrink-0 flex-col gap-1 px-2 py-1">
-        <span
-          className="truncate px-1 text-[11px] text-(--_dk-text-disabled)"
-          title={rootPath || undefined}
-        >
-          {rootPath
-            ? fileNameFromPath(rootPath) || rootPath
-            : i18n.t("explorer.project")}
-        </span>
+      <div className="panel-head">
         <FileTreeGlobInput query={globQuery} onQueryChange={setGlobQuery} />
       </div>
 

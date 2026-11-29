@@ -28,6 +28,7 @@ import {
 import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { AgentMarkdown } from "../AgentMarkdown";
 import { CitationChip } from "../CitationChip";
+import { Switch } from "../ui/Switch";
 import { KnowledgeBodyEditor } from "./KnowledgeBodyEditor";
 import { SaveGlyph, type CardSaveMark } from "./KnowledgeSourceField";
 import i18n from "../../i18n";
@@ -335,14 +336,11 @@ export function KnowledgeDocument() {
             >
               {node.key}
             </h1>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={enabled}
+            <Switch
+              checked={enabled}
+              onChange={() => void toggleStatus()}
               aria-label={enabled ? i18n.t("common.disable") : i18n.t("common.enable")}
               title={enabled ? i18n.t("common.disable") : i18n.t("common.enable")}
-              className={enabled ? "knowledge-enable is-on" : "knowledge-enable"}
-              onClick={() => void toggleStatus()}
             />
           </div>
         </header>

@@ -22,7 +22,7 @@ export function FileTreeGlobInput({
 }) {
   return (
     <div
-      className="flex items-center gap-1 rounded border border-(--_dk-line) bg-(--_dk-editor) px-1.5"
+      className="flex min-w-0 flex-1 items-center gap-1"
       role="search"
       onClick={(e) => e.stopPropagation()}
     >
@@ -39,7 +39,7 @@ export function FileTreeGlobInput({
         }}
         placeholder={i18n.t("explorer.filterFiles")}
         title={i18n.t("explorer.filterTitle")}
-        className="min-w-0 flex-1 border-0 bg-transparent py-0.5 text-xs text-(--_dk-text-secondary) outline-none placeholder:text-(--_dk-text-disabled)"
+        className="min-w-0 flex-1 border-0 bg-transparent py-1 text-dk-2xs text-(--_dk-text-secondary) outline-none placeholder:text-(--_dk-text-disabled)"
       />
       {query ? (
         <button

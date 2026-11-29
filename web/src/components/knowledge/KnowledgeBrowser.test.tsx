@@ -114,6 +114,23 @@ describe("KnowledgeBrowser attention mark", () => {
     expect(container.textContent).not.toContain("单调递增");
   });
 
+  it("shows visibility as an icon switch, not a text button", () => {
+    const setVisibility = vi.fn(async () => {});
+    setKnowledgeBucket({ visibility: "private" }, { setVisibility });
+
+    render(<KnowledgeBrowser />);
+    const control = screen.getByRole("switch");
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    expect(control.closest(".panel-head")).not.toBeNull();
+    expect(control.classList.contains("ui-switch")).toBe(true);
+    expect(control.textContent).toBe("");
+    expect(control.querySelector(".ui-switch-knob .ui-switch-icon svg")).not.toBeNull();
+    expect(document.querySelector(".knowledge-visibility-bar")).toBeNull();
+
+    fireEvent.click(control);
+    expect(setVisibility).toHaveBeenCalledWith("public");
+  });
+
   it("opens the graph from a node and has no Open Graph button", () => {
     const addPanel = vi.fn();
     bindDockview({

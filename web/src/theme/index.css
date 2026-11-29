@@ -12,6 +12,8 @@
 @import "./components/status-bar.css";
 @import "./components/live-preview.css";
 @import "./components/button.css";
+@import "./components/panel.css";
+@import "./components/switch.css";
 @import "./components/tag.css";
 @import "./components/search.css";
 @import "./components/git.css";
