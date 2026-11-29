@@ -915,6 +915,7 @@ impl SessionManager {
                 preview: String::new(),
                 title: None,
                 folder_id: None,
+                trashed_at: None,
             }
         });
         let revision = self.data.revision_blocking(session_id).unwrap_or(0);

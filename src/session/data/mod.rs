@@ -741,6 +741,34 @@ impl SessionData {
         Ok(())
     }
 
+    pub async fn set_session_trashed_tree(
+        &self,
+        session_id: &str,
+        trashed_at: Option<i64>,
+    ) -> Result<()> {
+        self.mutate(SessionMutation::SetTrashedTree {
+            session_id: session_id.to_string(),
+            operation_id: MutationId::new(),
+            trashed_at,
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn trashed_root_ids(&self) -> Result<Vec<String>> {
+        match self.read(SessionRead::TrashedRootIds).await? {
+            ReadValue::Ids(ids) => Ok(ids),
+            other => Err(LitecodeError::SessionStorage(format!("unexpected TrashedRootIds read: {other:?}"))),
+        }
+    }
+
+    pub fn trashed_session_ids_blocking(&self) -> Result<Vec<String>> {
+        match self.read_blocking(SessionRead::TrashedSessionIds)? {
+            ReadValue::Ids(ids) => Ok(ids),
+            other => Err(LitecodeError::SessionStorage(format!("unexpected TrashedSessionIds read: {other:?}"))),
+        }
+    }
+
     pub async fn create_session_folder(&self, name: &str, id_prefix: &str) -> Result<String> {
         let id = format!("{id_prefix}{}", ulid::Ulid::new());
         self.mutate(SessionMutation::CreateFolder {

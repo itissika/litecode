@@ -159,6 +159,7 @@ impl SessionTextHit {
 pub struct SessionTimestamps {
     pub created_at: i64,
     pub updated_at: i64,
+    pub trashed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,6 +176,8 @@ pub struct SessionSearchGroup {
     /// persisted or indexed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trashed: bool,
     pub created_time: i64,
     pub updated_time: i64,
     pub path: String,
@@ -459,6 +462,7 @@ pub fn load_session_meta(
                 SessionTimestamps {
                     created_at: meta.created_at,
                     updated_at: meta.updated_at,
+                    trashed: meta.trashed_at.is_some(),
                 },
             );
         }
@@ -631,6 +635,7 @@ fn push_hit(
     groups.push(SessionSearchGroup {
         session_id: hit.session_id.clone(),
         bot_name: None,
+        trashed: ts.map(|t| t.trashed).unwrap_or(false),
         created_time: ts.map(|t| t.created_at).unwrap_or(0),
         updated_time: ts.map(|t| t.updated_at).unwrap_or(0),
         path: transcript_file::virtual_path_for(&hit.session_id),
@@ -669,6 +674,8 @@ pub struct SessionTableHit {
     /// Derived bot name for this session, if any. Never a stored session field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trashed: bool,
     pub age: String,
     pub line: u32,
     pub role: String,
@@ -716,9 +723,14 @@ pub fn build_agent_table(
                 .get(&hit.session_id)
                 .map(|t| format_age(now, t.updated_at))
                 .unwrap_or_else(|| "unknown".to_string());
+            let trashed = meta
+                .get(&hit.session_id)
+                .map(|t| t.trashed)
+                .unwrap_or(false);
             SessionTableHit {
                 session,
                 bot_name: bot_name(&hit.session_id),
+                trashed,
                 age,
                 line: hit.line,
                 role: hit.role.as_str().to_string(),

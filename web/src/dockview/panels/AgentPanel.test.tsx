@@ -391,4 +391,66 @@ describe("AgentPanel — fail-closed identity classification", () => {
     expect(screen.queryByTestId("chat-input")).toBeNull();
     expect(screen.getByTestId("message-list")).toBeTruthy();
   });
+
+  it("dismantles AgentChatInput when the session is in trash and restores it when reverted", () => {
+    useSessionStore.setState({
+      byWorkspace: {
+        __default__: {
+          sessions: [
+            {
+              id: "s-trash",
+              project: "/repo",
+              updated_at: 1,
+              preview: "Trashed chat",
+              running: false,
+              turn: null,
+              agent_id: "default",
+              api_model_id: "m",
+              trashed_at: 9999,
+            },
+          ],
+          folders: [],
+          loading: false,
+          error: null,
+        },
+      },
+    });
+    const { container } = render(
+      <AgentPanel
+        params={{ sessionId: "s-trash" }}
+        api={{ isActive: true, isVisible: true, onDidActiveChange: () => ({ dispose: () => {} }), onDidVisibilityChange: () => ({ dispose: () => {} }), setActive: () => {} } as never}
+        containerApi={{} as never}
+      />,
+    );
+    expect(container.querySelector("[data-session-readonly='true']")).toBeTruthy();
+    expect(screen.queryByTestId("composer-dock-content")).toBeNull();
+
+    // Restore session -> composer mounts back in place
+    act(() => {
+      useSessionStore.setState({
+        byWorkspace: {
+          __default__: {
+            sessions: [
+              {
+                id: "s-trash",
+                project: "/repo",
+                updated_at: 1,
+                preview: "Trashed chat",
+                running: false,
+                turn: null,
+                agent_id: "default",
+                api_model_id: "m",
+                trashed_at: null,
+              },
+            ],
+            folders: [],
+            loading: false,
+            error: null,
+          },
+        },
+      });
+    });
+    expect(container.querySelector("[data-session-readonly='true']")).toBeNull();
+    expect(screen.getByTestId("composer-dock-content")).toBeTruthy();
+  });
 });

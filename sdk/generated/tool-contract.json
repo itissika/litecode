@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sdk_hash": "ca7d84a54f28ebe372772068a971d09ff65f6df8cc5a1451e3209c030dd03562",
+  "sdk_hash": "6d6218a46a5095d7903d35a86751698c7123bc3a587efa7518497d675909cbcc",
   "tools": {
     "apply_edits": {
       "path": [
@@ -457,7 +457,7 @@
       "suite": "search",
       "tool": "session_search",
       "doc": "Search past session transcripts.",
-      "signature": "session_search(args: {\n  query: string; // What to find in past session transcripts. Literal words or a phrase.\n  session_id?: string; // Optional session scope: full id, unique prefix, or the handle from a result.\n  own_session?: boolean; // Search only this session's earlier transcript. Cannot be combined with session_id.\n  limit?: Integer; // Maximum rows. 1–50. @default 20\n}): Promise<{\n  // Flat rank order; not grouped by session.\n  hits: {\n    session: string; // Shortest unique session handle, also accepted by `session_id`.\n    bot_name?: string; // Derived bot name for this session, if any. Never a stored session field.\n    age: string; // Relative age of the session's last update.\n    line: Integer; // 1-based rendered transcript line of the hit.\n    role: \"conversation\" | \"reasoning\" | \"action\" | \"outcome\" | \"unknown\"; // Content role of the row.\n    via: string; // Evidence that found this row, in rank order: `exact`, `prox`, `lex`, `sem`, `fuzzy`, joined by `+`.\n    summary: string; // Collapsed one-line hit text.\n  }[];\n  total: Integer; // Total matching rows before `limit` is applied.\n  truncated: boolean; // True when `total` exceeds the returned rows.\n  semantic: boolean; // False when the semantic leg was unavailable: the hits are lexical only.\n}>;",
+      "signature": "session_search(args: {\n  query: string; // What to find in past session transcripts. Literal words or a phrase.\n  session_id?: string; // Optional session scope: full id, unique prefix, or the handle from a result.\n  own_session?: boolean; // Search only this session's earlier transcript. Cannot be combined with session_id.\n  limit?: Integer; // Maximum rows. 1–50. @default 20\n}): Promise<{\n  // Flat rank order; not grouped by session.\n  hits: {\n    session: string; // Shortest unique session handle, also accepted by `session_id`.\n    bot_name?: string; // Derived bot name for this session, if any. Never a stored session field.\n    trashed?: boolean; // True when this session is currently in the workspace trash.\n    age: string; // Relative age of the session's last update.\n    line: Integer; // 1-based rendered transcript line of the hit.\n    role: \"conversation\" | \"reasoning\" | \"action\" | \"outcome\" | \"unknown\"; // Content role of the row.\n    via: string; // Evidence that found this row, in rank order: `exact`, `prox`, `lex`, `sem`, `fuzzy`, joined by `+`.\n    summary: string; // Collapsed one-line hit text.\n  }[];\n  total: Integer; // Total matching rows before `limit` is applied.\n  truncated: boolean; // True when `total` exceeds the returned rows.\n  semantic: boolean; // False when the semantic leg was unavailable: the hits are lexical only.\n}>;",
       "input_type": "(inline)",
       "output_type": "(inline)",
       "type_deps": [
@@ -504,6 +504,10 @@
                 "bot_name": {
                   "type": "string",
                   "description": "Derived bot name for this session, if any. Never a stored session field."
+                },
+                "trashed": {
+                  "type": "boolean",
+                  "description": "True when this session is currently in the workspace trash."
                 },
                 "age": {
                   "type": "string",

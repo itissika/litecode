@@ -389,6 +389,31 @@ impl SessionController {
         Ok(())
     }
 
+    /// Move an ordinary root session (and its descendant tree) into workspace trash.
+    pub async fn trash_session(&mut self, id: &str) -> anyhow::Result<i64> {
+        let trashed_at = self.service.trash_session(id).await?;
+        self.projections.remove(id);
+        let _ = self.push_session_list().await;
+        Ok(trashed_at)
+    }
+
+    /// Restore a trashed root session (and its descendant tree) back to active.
+    pub async fn restore_session(&mut self, id: &str) -> anyhow::Result<()> {
+        self.service.restore_session(id).await?;
+        let _ = self.push_session_list().await;
+        Ok(())
+    }
+
+    /// Permanently delete every trashed session tree in this workspace.
+    pub async fn empty_trash(&mut self) -> anyhow::Result<Vec<String>> {
+        let removed = self.service.empty_trash(&self.runtime.subagent_hub).await?;
+        for id in &removed {
+            self.projections.remove(id);
+        }
+        let _ = self.push_session_list().await;
+        Ok(removed)
+    }
+
     pub async fn list_sessions(&mut self) -> anyhow::Result<SessionList> {
         build_session_list(&self.service, &self.runtime.resolved).await
     }
@@ -411,6 +436,9 @@ impl SessionController {
         session_id: &str,
         title: Option<String>,
     ) -> anyhow::Result<()> {
+        if self.service.is_trashed(session_id) {
+            anyhow::bail!("session is in trash; restore it first");
+        }
         self.service
             .set_session_title(session_id, title.as_deref())
             .await?;
@@ -424,6 +452,9 @@ impl SessionController {
         session_id: &str,
         folder_id: Option<String>,
     ) -> anyhow::Result<()> {
+        if self.service.is_trashed(session_id) {
+            anyhow::bail!("session is in trash; restore it first");
+        }
         if let Some(folder_id) = folder_id.as_deref() {
             if crate::bot::is_bot_folder_id(folder_id) {
                 anyhow::bail!("bot folders cannot hold sessions");
@@ -473,6 +504,9 @@ impl SessionController {
         session_id: &str,
         seq: u64,
     ) -> anyhow::Result<()> {
+        if self.service.is_trashed(session_id) {
+            anyhow::bail!("session is in trash; restore it first");
+        }
         let project = self.project.clone();
         let binding = self.session_binding(session_id);
         if self.projection(session_id).is_none() {
@@ -1055,6 +1089,7 @@ pub(crate) async fn build_session_list(
             preview: row.preview,
             title: row.title,
             folder_id: row.folder_id,
+            trashed_at: row.trashed_at,
             assistant_preview: row.assistant_preview,
             running,
             status,
@@ -1146,6 +1181,7 @@ pub(crate) async fn build_session_list_cold(
             preview: row.preview,
             title: row.title,
             folder_id: row.folder_id,
+            trashed_at: row.trashed_at,
             assistant_preview: row.assistant_preview,
             running: false,
             status: "idle".to_string(),

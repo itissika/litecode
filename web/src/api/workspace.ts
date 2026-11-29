@@ -667,6 +667,8 @@ export interface SessionSearchHitRow {
 
 export interface SessionSearchGroup {
   session_id: string;
+  bot_name?: string;
+  trashed?: boolean;
   created_time: number;
   updated_time: number;
   path: string;

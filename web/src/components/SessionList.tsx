@@ -7,7 +7,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { CaretDown, CaretRight, FolderSimple, Robot } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, CaretDown, CaretRight, FolderSimple, Robot, Trash } from "@phosphor-icons/react";
 
 import type { BotInfo, SessionFolder, SessionInfo } from "../api/types";
 import { useConnectionStore } from "../stores/connectionStore";
@@ -132,7 +132,9 @@ export function SessionList({
   );
   const bots = botsBucket?.bots ?? [];
   const botsError = botsBucket?.error ?? null;
-  const deleteSession = useSessionStore((s) => s.deleteSession);
+  const trashSession = useSessionStore((s) => s.trashSession);
+  const restoreSession = useSessionStore((s) => s.restoreSession);
+  const emptyTrash = useSessionStore((s) => s.emptyTrash);
   const listSessions = useSessionStore((s) => s.listSessions);
   const listSessionsFor = useSessionStore((s) => s.listSessionsFor);
   const renameSession = useSessionStore((s) => s.renameSession);
@@ -200,31 +202,43 @@ export function SessionList({
     () => botChildren(orderedBots),
     [orderedBots],
   );
-  const { botByFolder, botUngrouped, sessionByFolder, sessionUngrouped } =
-    useMemo(() => {
-      const botMap = new Map<string, BotInfo[]>();
-      const sessionMap = new Map<string, SessionInfo[]>();
-      for (const folder of botFolders) {
-        botMap.set(folder.id, botRoots(orderedBots, folder.id));
+  const {
+    botByFolder,
+    botUngrouped,
+    sessionByFolder,
+    sessionUngrouped,
+    trashedSessions,
+  } = useMemo(() => {
+    const botMap = new Map<string, BotInfo[]>();
+    const sessionMap = new Map<string, SessionInfo[]>();
+    for (const folder of botFolders) {
+      botMap.set(folder.id, botRoots(orderedBots, folder.id));
+    }
+    for (const folder of sessionFolders) sessionMap.set(folder.id, []);
+    const looseSessions: SessionInfo[] = [];
+    const trashed: SessionInfo[] = [];
+    for (const session of roots) {
+      if (session.trashed_at) {
+        trashed.push(session);
+        continue;
       }
-      for (const folder of sessionFolders) sessionMap.set(folder.id, []);
-      const looseSessions: SessionInfo[] = [];
-      for (const session of roots) {
-        const folder = session.folder_id;
-        const bucket =
-          folder && folderScope(folder) === "session"
-            ? sessionMap.get(folder)
-            : undefined;
-        if (bucket) bucket.push(session);
-        else looseSessions.push(session);
-      }
-      return {
-        botByFolder: botMap,
-        botUngrouped: botRoots(orderedBots, null),
-        sessionByFolder: sessionMap,
-        sessionUngrouped: looseSessions,
-      };
-    }, [roots, orderedBots, botFolders, sessionFolders]);
+      const folder = session.folder_id;
+      const bucket =
+        folder && folderScope(folder) === "session"
+          ? sessionMap.get(folder)
+          : undefined;
+      if (bucket) bucket.push(session);
+      else looseSessions.push(session);
+    }
+    trashed.sort((a, b) => (b.trashed_at ?? 0) - (a.trashed_at ?? 0));
+    return {
+      botByFolder: botMap,
+      botUngrouped: botRoots(orderedBots, null),
+      sessionByFolder: sessionMap,
+      sessionUngrouped: looseSessions,
+      trashedSessions: trashed,
+    };
+  }, [roots, orderedBots, botFolders, sessionFolders]);
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
     loadCollapsed(workspaceId ? `${COLLAPSED_KEY}:${workspaceId}` : COLLAPSED_KEY),
@@ -501,7 +515,7 @@ export function SessionList({
       focused={paintsMarkers && focusedSessionId === session.id}
       unread={unread[session.id] === true}
       onOpen={handleSessionClick}
-      onDelete={(id) => runScoped(() => deleteSession(id, effectiveWsId))}
+      onDelete={(id) => runScoped(() => trashSession(id, effectiveWsId))}
       onDropSession={(sourceId) => void groupRows(sourceId, session.id)}
       onContextMenu={(event: MouseEvent) => {
         event.preventDefault();
@@ -832,6 +846,7 @@ export function SessionList({
     }
     const botsCollapsed = Boolean(collapsed[DEFAULT_BOT_GROUP_KEY]);
     const sessionsCollapsed = Boolean(collapsed[DEFAULT_SESSION_GROUP_KEY]);
+    const trashExpanded = collapsed["__trash__"] === false;
     const ungroupedBotCount = botUngrouped.reduce(
       (total, bot) => total + botSubtree(bot, botChildrenById).length,
       0,
@@ -876,6 +891,118 @@ export function SessionList({
               onToggle={() => toggle(DEFAULT_SESSION_GROUP_KEY)}
             />
             {!sessionsCollapsed && renderSessionEntries(sessionUngrouped, true)}
+          </div>
+        )}
+        {trashedSessions.length > 0 && (
+          <div data-session-trash-group="true">
+            <div className="group relative h-9">
+              <ListRow
+                as="button"
+                size="session"
+                depth={depth}
+                guides={depth > 0}
+                aria-expanded={trashExpanded}
+                onClick={() =>
+                  setCollapsed((current) => ({
+                    ...current,
+                    __trash__: trashExpanded,
+                  }))
+                }
+                className="w-full cursor-pointer text-(--_dk-text-muted) hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-secondary) focus-visible:shadow-[0_0_0_2px_var(--_dk-ix-ring)]"
+              >
+                {trashExpanded ? (
+                  <CaretDown size={10} weight="bold" className="shrink-0" aria-hidden />
+                ) : (
+                  <CaretRight size={10} weight="bold" className="shrink-0" aria-hidden />
+                )}
+                <Trash size={13} className="shrink-0 text-(--_dk-text-muted)" aria-hidden />
+                <span className="min-w-0 flex-1 truncate text-left">
+                  {i18n.t("session.trash")}
+                </span>
+                <span className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-[10px] text-(--_dk-text-disabled) transition-opacity group-hover:opacity-0">
+                  {trashedSessions.length}
+                </span>
+              </ListRow>
+              <button
+                type="button"
+                aria-label={i18n.t("session.emptyTrash")}
+                title={i18n.t("session.emptyTrash")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void (async () => {
+                    const ok = await confirm({
+                      title: i18n.t("session.emptyTrashTitle"),
+                      body: i18n.t("session.emptyTrashConfirm", {
+                        count: trashedSessions.length,
+                      }),
+                      danger: true,
+                      confirmLabel: i18n.t("session.emptyTrash"),
+                      cancelLabel: i18n.t("common.cancel"),
+                    });
+                    if (ok) runScoped(() => emptyTrash(effectiveWsId));
+                  })();
+                }}
+                className="btn-danger btn-icon pointer-events-none absolute right-0 top-0 h-9 w-9 p-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <Trash size={14} aria-hidden />
+              </button>
+            </div>
+            {trashExpanded &&
+              trashedSessions.map((session) => {
+                const label = sessionDisplayTitle(session);
+                const visible = paintsMarkers && visibleSessionIds.includes(session.id);
+                const focused = paintsMarkers && focusedSessionId === session.id;
+                return (
+                  <div
+                    key={session.id}
+                    className="group relative h-9"
+                    data-session-trashed-row={session.id}
+                    data-session-visible={visible || focused ? "true" : undefined}
+                    data-session-focused={focused ? "true" : undefined}
+                  >
+                    <ListRow
+                      size="session"
+                      depth={depth + 1}
+                      guides
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                      }}
+                      onClick={() => handleSessionClick(session.id)}
+                      className={`cursor-pointer text-(--_dk-text-muted) hover:text-(--_dk-text-secondary) focus-visible:shadow-[0_0_0_2px_var(--_dk-ix-ring)] ${
+                        focused
+                          ? "bg-(--_dk-ix-bg-hover) after:pointer-events-none after:absolute after:inset-y-0 after:right-px after:w-px after:bg-(--_dk-accent-ring) after:content-['']"
+                          : visible
+                            ? "bg-(--_dk-ix-bg-selected) hover:bg-(--_dk-ix-bg-hover) active:bg-(--_dk-ix-bg-pressed)"
+                            : "hover:bg-(--_dk-ix-bg-hover) active:bg-(--_dk-ix-bg-pressed)"
+                      }`}
+                    >
+                      <span
+                        className="min-w-0 flex-1 truncate text-[11px]"
+                        title={label || undefined}
+                      >
+                        {label || (
+                          <span className="text-(--_dk-text-disabled)">
+                            {i18n.t("session.noPreview")}
+                          </span>
+                        )}
+                      </span>
+                    </ListRow>
+                    <button
+                      type="button"
+                      aria-label={i18n.t("session.restoreSession")}
+                      title={i18n.t("session.restoreSession")}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        runScoped(() => restoreSession(session.id, effectiveWsId));
+                      }}
+                      className="btn-ghost btn-icon pointer-events-none absolute right-0 top-0 h-9 w-9 p-0 text-(--_dk-text-muted) opacity-0 transition-opacity hover:text-(--_dk-text-primary) group-hover:pointer-events-auto group-hover:opacity-100"
+                    >
+                      <ArrowCounterClockwise size={14} aria-hidden />
+                    </button>
+                  </div>
+                );
+              })}
           </div>
         )}
       </div>

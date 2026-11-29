@@ -707,4 +707,72 @@ describe("SessionList — root filtering (P7)", () => {
 
     expect(await screen.findByText("No saved sessions yet.")).toBeTruthy();
   });
+
+  it("moves an ordinary session to trash instead of hard-deleting it", async () => {
+    const s1 = session("s-1", { preview: "Active work" });
+    const sendRpc = vi.fn(async (method: string) => {
+      if (method === "session/list") return { sessions: [s1], folders: [] };
+      if (method === "bot/list") return { bots: [] };
+      if (method === "session/trash") return { trashed_at: 12345 };
+      return {};
+    });
+    useConnectionStore.setState({ state: "connected", sendRpc } as never);
+
+    render(<SessionList />);
+    await screen.findByText("Active work");
+    fireEvent.click(screen.getByRole("button", { name: "Delete session" }));
+
+    await waitFor(() =>
+      expect(sendRpc).toHaveBeenCalledWith("session/trash", { id: "s-1" }),
+    );
+    expect(sendRpc).not.toHaveBeenCalledWith("session/delete", { id: "s-1" });
+  });
+
+  it("lists trashed sessions in a collapsed Trash group with hover-restore and confirmed empty-trash", async () => {
+    const trashed = session("s-trash", { preview: "Old chat", trashed_at: 5000 });
+    const sendRpc = vi.fn(async (method: string) => {
+      if (method === "session/list") return { sessions: [trashed], folders: [] };
+      if (method === "bot/list") return { bots: [] };
+      if (method === "session/restore") return {};
+      if (method === "session/empty_trash") return { removed: ["s-trash"] };
+      return {};
+    });
+    useConnectionStore.setState({ state: "connected", sendRpc } as never);
+
+    render(<SessionList />);
+    const trashToggle = await screen.findByRole("button", { name: /Trash/ });
+    expect(trashToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Old chat")).toBeNull();
+
+    // Expand trash group
+    fireEvent.click(trashToggle);
+    const rowText = await screen.findByText("Old chat");
+    // No context menu on trashed session
+    fireEvent.contextMenu(rowText);
+    expect(screen.queryByRole("menuitem")).toBeNull();
+
+    // Restore button calls session/restore
+    fireEvent.click(screen.getByRole("button", { name: "Restore session" }));
+    await waitFor(() =>
+      expect(sendRpc).toHaveBeenCalledWith("session/restore", { id: "s-trash" }),
+    );
+
+    // Re-seed trashed item and test Empty Trash with full-screen confirm dialog
+    useSessionStore.setState((state) => ({
+      byWorkspace: {
+        ...state.byWorkspace,
+        [FALLBACK_WORKSPACE_BUCKET]: {
+          ...state.byWorkspace[FALLBACK_WORKSPACE_BUCKET],
+          sessions: [trashed],
+        },
+      },
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "Empty trash" }));
+    expect(await screen.findByText("Empty trash?")).toBeTruthy();
+    const confirmButtons = screen.getAllByRole("button", { name: "Empty trash" });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+    await waitFor(() =>
+      expect(sendRpc).toHaveBeenCalledWith("session/empty_trash", {}),
+    );
+  });
 });

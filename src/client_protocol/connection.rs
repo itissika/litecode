@@ -333,6 +333,18 @@ pub async fn handle_jsonrpc(
                 );
                 return false;
             }
+            if session.service.is_trashed(&sid) {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
+                );
+                return false;
+            }
             // 2.14: generate the turn_id before creating the permission sink so
             // the wire carries a real turn_id (the sink previously saw "no-turn"
             // because it was created before the turn started).
@@ -1093,6 +1105,97 @@ pub async fn handle_jsonrpc(
                     .unwrap(),
                 ),
             }
+        }
+
+        methods::SESSION_TRASH => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                id: String,
+            }
+            let params: Params = match serde_json::from_value(rpc.params.clone()) {
+                Ok(p) => p,
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32602, format!("Invalid params: {e}"))).unwrap(),
+                    );
+                    return false;
+                }
+            };
+            match session.trash_session(&params.id).await {
+                Ok(trashed_at) => {
+                    for msg in session.take_all_outgoing() {
+                        emit(sink, msg);
+                    }
+                    emit(
+                        sink,
+                        serde_json::to_value(ok_response(id, serde_json::json!({ "trashed_at": trashed_at }))).unwrap(),
+                    );
+                }
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32000, e.to_string())).unwrap(),
+                    );
+                }
+            }
+            return false;
+        }
+
+        methods::SESSION_RESTORE => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                id: String,
+            }
+            let params: Params = match serde_json::from_value(rpc.params.clone()) {
+                Ok(p) => p,
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32602, format!("Invalid params: {e}"))).unwrap(),
+                    );
+                    return false;
+                }
+            };
+            match session.restore_session(&params.id).await {
+                Ok(()) => {
+                    for msg in session.take_all_outgoing() {
+                        emit(sink, msg);
+                    }
+                    emit(
+                        sink,
+                        serde_json::to_value(ok_response(id, serde_json::json!({}))).unwrap(),
+                    );
+                }
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32000, e.to_string())).unwrap(),
+                    );
+                }
+            }
+            return false;
+        }
+
+        methods::SESSION_EMPTY_TRASH => {
+            match session.empty_trash().await {
+                Ok(removed) => {
+                    for msg in session.take_all_outgoing() {
+                        emit(sink, msg);
+                    }
+                    emit(
+                        sink,
+                        serde_json::to_value(ok_response(id, serde_json::json!({ "removed": removed }))).unwrap(),
+                    );
+                }
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32000, e.to_string())).unwrap(),
+                    );
+                }
+            }
+            return false;
         }
 
         methods::SESSION_DELETE => {

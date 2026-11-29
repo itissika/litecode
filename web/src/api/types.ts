@@ -475,6 +475,8 @@ export interface SessionInfo {
   title?: string | null;
   /** Sidebar folder; absent means ungrouped. */
   folder_id?: string | null;
+  /** Unix timestamp (ms) when moved to workspace trash; absent when active. */
+  trashed_at?: number | null;
   /** Latest completed assistant text. Omitted by the server when empty. */
   assistant_preview?: string;
   running: boolean;

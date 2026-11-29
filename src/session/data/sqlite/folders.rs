@@ -73,6 +73,27 @@ pub fn set_folder(conn: &Connection, session_id: &str, folder_id: Option<&str>) 
     Ok(())
 }
 
+/// Mark a root session and its entire descendant subtree as trashed or active.
+pub fn set_trashed_tree(
+    conn: &Connection,
+    session_id: &str,
+    trashed_at: Option<i64>,
+) -> Result<()> {
+    let updated = conn.execute(
+        "WITH RECURSIVE tree(id) AS (
+             SELECT id FROM sessions WHERE id = ?1
+             UNION ALL
+             SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id
+         )
+         UPDATE sessions SET trashed_at = ?2 WHERE id IN (SELECT id FROM tree)",
+        rusqlite::params![session_id, trashed_at],
+    )?;
+    if updated == 0 {
+        return Err(LitecodeError::SessionNotFound(session_id.to_string()));
+    }
+    Ok(())
+}
+
 pub fn create_folder(conn: &Connection, id: &str, name: &str) -> Result<()> {
     let name = normalize_folder_name(name)?;
     let sort_order: i64 = conn.query_row(

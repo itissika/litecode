@@ -589,7 +589,13 @@
     "reorderFolderFailed": "调整文件夹顺序失败",
     "duplicateFolderName": "已存在同名文件夹",
     "loadingSessions": "加载会话…",
-    "noSavedSessions": "尚无已保存的会话。"
+    "noSavedSessions": "尚无已保存的会话。",
+    "trash": "垃圾桶",
+    "inTrash": "已移入垃圾桶",
+    "restoreSession": "恢复会话",
+    "emptyTrash": "清空垃圾桶",
+    "emptyTrashTitle": "确认清空垃圾桶？",
+    "emptyTrashConfirm": "将永久删除垃圾桶中的全部 {{count}} 个会话，此操作不可恢复。"
   },
   "search": {
     "workspace": "工作区",

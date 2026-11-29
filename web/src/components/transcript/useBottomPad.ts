@@ -14,7 +14,7 @@ const PAD_COLLAPSED = 0.2;
 
 /** Native glide for the scroll moves the list makes on its own (pad changes). */
 export function scrollGlide(view: Window = window): ScrollBehavior {
-  return view.matchMedia("(prefers-reduced-motion: reduce)").matches
+  return view.matchMedia?.("(prefers-reduced-motion: reduce)").matches
     ? "auto"
     : "smooth";
 }

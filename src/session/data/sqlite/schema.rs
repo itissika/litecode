@@ -45,9 +45,26 @@ pub fn user_version(conn: &Connection) -> Result<i32> {
     Ok(v)
 }
 
+
+fn ensure_trashed_at_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+    let has_col = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|name| name == "trashed_at");
+    if !has_col {
+        conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN trashed_at INTEGER;
+             CREATE INDEX IF NOT EXISTS idx_sessions_trashed ON sessions(project, trashed_at);",
+        )?;
+    }
+    Ok(())
+}
+
 pub fn ensure_session_schema(conn: &Connection) -> Result<()> {
     let v = user_version(conn)?;
     if v == USER_VERSION {
+        ensure_trashed_at_column(conn)?;
         return Ok(());
     }
     if v != 0 {
@@ -95,7 +112,8 @@ pub fn ensure_session_schema(conn: &Connection) -> Result<()> {
             next_seq          INTEGER NOT NULL DEFAULT 0,
             deleted_children_json TEXT NOT NULL DEFAULT '{}',
             title             TEXT,
-            folder_id         TEXT REFERENCES session_folders(id) ON DELETE SET NULL
+            folder_id         TEXT REFERENCES session_folders(id) ON DELETE SET NULL,
+            trashed_at        INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_project
             ON sessions(project);
@@ -105,6 +123,8 @@ pub fn ensure_session_schema(conn: &Connection) -> Result<()> {
             ON sessions(parent_session_id);
         CREATE INDEX IF NOT EXISTS idx_sessions_folder
             ON sessions(folder_id);
+        CREATE INDEX IF NOT EXISTS idx_sessions_trashed
+            ON sessions(project, trashed_at);
         CREATE TABLE IF NOT EXISTS transcript_items (
             session_id      TEXT NOT NULL,
             seq             INTEGER NOT NULL,

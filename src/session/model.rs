@@ -185,4 +185,7 @@ pub struct SessionMeta {
     /// Sidebar folder placement; `None` means ungrouped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
+    /// Unix timestamp (ms) when this session was moved to the workspace trash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at: Option<i64>,
 }

@@ -181,6 +181,9 @@ interface SessionStore extends SessionState {
 
   newSession: (workspaceId?: string) => void;
   deleteSession: (id: string, wsId?: string) => void;
+  trashSession: (id: string, wsId?: string) => void;
+  restoreSession: (id: string, wsId?: string) => void;
+  emptyTrash: (wsId?: string) => void;
   stopSubagent: (childId: string, wsId?: string) => void;
   listSessions: (wsId?: string) => void;
   listSessionsFor: (wsId: string) => Promise<void>;
@@ -826,6 +829,101 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         })
         .finally(() => {
           deleteInFlight.delete(id);
+        });
+    },
+
+    trashSession: (id: string, wsId?: string) => {
+      const key = bucketId(wsId);
+      const wireWs = wireWorkspaceId(wsId);
+      const target = readScope(key).sessions.find((s) => s.id === id);
+      if (
+        target?.running ||
+        target?.status === "running_with_subagent" ||
+        target?.status === "stopping"
+      ) {
+        return;
+      }
+      if (deleteInFlight.has(id)) return;
+      deleteInFlight.add(id);
+
+      sendSessionRpc<{ trashed_at?: number }>("session/trash", { id }, wireWs)
+        .then((res) => {
+          const trashedAt = res?.trashed_at ?? Date.now();
+          writeScope(key, {
+            sessions: sortSessions(
+              readScope(key).sessions.map((s) =>
+                s.id === id ? { ...s, trashed_at: trashedAt } : s,
+              ),
+            ),
+          });
+          useUnreadStore.getState().consume(id);
+          useConnectionStore.getState().unsubscribeSession(id, wireWs);
+          closeSessionPanels(id, wireWs);
+        })
+        .catch((err: unknown) => {
+          const code = rpcErrorCode(err);
+          useToastStore
+            .getState()
+            .showToast(
+              code ? deleteRejectedMessage(err) : "Failed to move session to trash",
+              "error",
+            );
+          if (wireWs) void get().listSessionsFor(wireWs);
+          else get().listSessions();
+        })
+        .finally(() => {
+          deleteInFlight.delete(id);
+        });
+    },
+
+    restoreSession: (id: string, wsId?: string) => {
+      const key = bucketId(wsId);
+      const wireWs = wireWorkspaceId(wsId);
+      sendSessionRpc("session/restore", { id }, wireWs)
+        .then(() => {
+          writeScope(key, {
+            sessions: sortSessions(
+              readScope(key).sessions.map((s) =>
+                s.id === id ? { ...s, trashed_at: null } : s,
+              ),
+            ),
+          });
+        })
+        .catch(() => {
+          useToastStore
+            .getState()
+            .showToast("Failed to restore session", "error");
+          if (wireWs) void get().listSessionsFor(wireWs);
+          else get().listSessions();
+        });
+    },
+
+    emptyTrash: (wsId?: string) => {
+      const key = bucketId(wsId);
+      const wireWs = wireWorkspaceId(wsId);
+      const trashedIds = readScope(key)
+        .sessions.filter((s) => Boolean(s.trashed_at))
+        .map((s) => s.id);
+      sendSessionRpc<{ removed?: string[] }>("session/empty_trash", {}, wireWs)
+        .then((res) => {
+          const removed = new Set(res?.removed ?? trashedIds);
+          writeScope(key, {
+            sessions: sortSessions(
+              readScope(key).sessions.filter((s) => !removed.has(s.id) && !s.trashed_at),
+            ),
+          });
+          for (const id of removed) {
+            useUnreadStore.getState().consume(id);
+            useConnectionStore.getState().unsubscribeSession(id, wireWs);
+            closeSessionPanels(id, wireWs);
+          }
+        })
+        .catch(() => {
+          useToastStore
+            .getState()
+            .showToast("Failed to empty trash", "error");
+          if (wireWs) void get().listSessionsFor(wireWs);
+          else get().listSessions();
         });
     },
 

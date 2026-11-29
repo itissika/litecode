@@ -589,7 +589,13 @@
     "reorderFolderFailed": "Failed to reorder folders",
     "duplicateFolderName": "A folder with this name already exists",
     "loadingSessions": "Loading sessions…",
-    "noSavedSessions": "No saved sessions yet."
+    "noSavedSessions": "No saved sessions yet.",
+    "trash": "Trash",
+    "inTrash": "In trash",
+    "restoreSession": "Restore session",
+    "emptyTrash": "Empty trash",
+    "emptyTrashTitle": "Empty trash?",
+    "emptyTrashConfirm": "Permanently delete all {{count}} trashed sessions? This cannot be undone."
   },
   "search": {
     "workspace": "Workspace",

@@ -236,4 +236,83 @@ impl SessionService {
         crate::session::delete::delete_session_tree_for_bot(&self.sessions, cleanup, session_id)
             .await
     }
+
+    pub fn is_trashed(&self, session_id: &str) -> bool {
+        self.sessions
+            .data()
+            .meta_blocking(session_id)
+            .ok()
+            .and_then(|m| m.trashed_at)
+            .is_some()
+    }
+
+    pub fn trashed_session_ids_blocking(&self) -> std::collections::HashSet<String> {
+        self.sessions
+            .data()
+            .trashed_session_ids_blocking()
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    }
+
+    /// Soft-trash an ordinary root session and its entire descendant tree.
+    pub async fn trash_session(&self, session_id: &str) -> Result<i64> {
+        if let Some(owner) = self.bot_owner_for_session(session_id) {
+            return Err(crate::types::LitecodeError::BotOwnedSession(owner.bot_id));
+        }
+        let meta = self.sessions.data().meta(session_id).await?;
+        if meta.parent_session_id.is_some() {
+            return Err(crate::types::LitecodeError::SessionStorage(
+                "subagent child sessions cannot be trashed directly".into(),
+            ));
+        }
+        if self.sessions.is_turn_running(session_id).await
+            || !self.sessions.running_descendant_ids(session_id).is_empty()
+        {
+            return Err(crate::types::LitecodeError::SessionStorage(
+                "cannot move a running session to trash".into(),
+            ));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        self.sessions
+            .data()
+            .set_session_trashed_tree(session_id, Some(now))
+            .await?;
+        Ok(now)
+    }
+
+    /// Restore a trashed root session and its descendant tree.
+    pub async fn restore_session(&self, session_id: &str) -> Result<()> {
+        let meta = self.sessions.data().meta(session_id).await?;
+        if meta.parent_session_id.is_some() {
+            return Err(crate::types::LitecodeError::SessionStorage(
+                "subagent child sessions cannot be restored directly".into(),
+            ));
+        }
+        self.sessions
+            .data()
+            .set_session_trashed_tree(session_id, None)
+            .await
+    }
+
+    /// Permanently delete every trashed root session tree in this workspace.
+    pub async fn empty_trash<C: RemovedSessionCleanup + ?Sized>(
+        &self,
+        cleanup: &C,
+    ) -> Result<Vec<String>> {
+        let roots = self.sessions.data().trashed_root_ids().await?;
+        let mut removed = Vec::new();
+        for root_id in roots {
+            match self.delete_session_tree(cleanup, &root_id).await {
+                Ok(deleted) => removed.extend(deleted.removed),
+                Err(err) => {
+                    return Err(crate::types::LitecodeError::SessionStorage(err.to_string()));
+                }
+            }
+        }
+        Ok(removed)
+    }
 }

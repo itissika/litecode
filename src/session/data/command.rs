@@ -63,6 +63,8 @@ pub struct SessionListRow {
     pub title: Option<String>,
     /// Folder placement; `None` means ungrouped.
     pub folder_id: Option<String>,
+    /// Unix timestamp (ms) when moved to the workspace trash; `None` when active.
+    pub trashed_at: Option<i64>,
 }
 
 impl SessionListRow {
@@ -356,6 +358,13 @@ pub enum SessionMutation {
         operation_id: MutationId,
         folder_id: Option<String>,
     },
+    /// Soft-trash or restore a root session and its entire descendant tree.
+    /// Revision-neutral, like `SetTitle` and `SetFolder`.
+    SetTrashedTree {
+        session_id: String,
+        operation_id: MutationId,
+        trashed_at: Option<i64>,
+    },
     CreateFolder {
         id: String,
         name: String,
@@ -406,6 +415,7 @@ impl SessionMutation {
             | Self::Delete { operation_id, .. }
             | Self::SetTitle { operation_id, .. }
             | Self::SetFolder { operation_id, .. }
+            | Self::SetTrashedTree { operation_id, .. }
             | Self::CreateFolder { operation_id, .. }
             | Self::RenameFolder { operation_id, .. }
             | Self::DeleteFolder { operation_id, .. }
@@ -443,7 +453,8 @@ impl SessionMutation {
             | Self::SetContextMode { session_id, .. }
             | Self::Delete { session_id, .. }
             | Self::SetTitle { session_id, .. }
-            | Self::SetFolder { session_id, .. } => Some(session_id),
+            | Self::SetFolder { session_id, .. }
+            | Self::SetTrashedTree { session_id, .. } => Some(session_id),
         }
     }
 
@@ -454,6 +465,7 @@ impl SessionMutation {
             | Self::Compact { .. }
             | Self::SetTitle { .. }
             | Self::SetFolder { .. }
+            | Self::SetTrashedTree { .. }
             | Self::CreateFolder { .. }
             | Self::RenameFolder { .. }
             | Self::DeleteFolder { .. }
@@ -565,6 +577,8 @@ pub enum SessionRead {
     ListSessions,
     ListFolders,
     ListSessionIds,
+    TrashedSessionIds,
+    TrashedRootIds,
     ListSessionsForGc,
     /// Sessions whose `updated_at` is at or after `since_ms` (activity report).
     ListSessionActivity {
@@ -777,6 +791,7 @@ mod list_visibility_tests {
             responsibility: String::new(),
             title: None,
             folder_id: None,
+            trashed_at: None,
         }
     }
 

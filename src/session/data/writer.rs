@@ -1883,6 +1883,14 @@ fn dispatch(state: &mut WriterRuntime, mutation: SessionMutation) -> Result<Comm
             folders::set_folder(state.db.conn(), &session_id, folder_id.as_deref())?;
             layout_receipt(state, &session_id)
         }
+        SessionMutation::SetTrashedTree {
+            session_id,
+            operation_id: _,
+            trashed_at,
+        } => {
+            folders::set_trashed_tree(state.db.conn(), &session_id, trashed_at)?;
+            layout_receipt(state, &session_id)
+        }
         SessionMutation::CreateFolder {
             id,
             name,

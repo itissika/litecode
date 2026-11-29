@@ -149,6 +149,16 @@ function sessionGroupsToCards(
     key: group.session_id,
     title: group.session_id.slice(0, 8),
     subtitle: sessionGroupSubtitle(group),
+    icon: group.trashed ? (
+      <span
+        title={i18n.t("session.inTrash")}
+        aria-label={i18n.t("session.inTrash")}
+        data-session-trashed="true"
+        className="inline-flex shrink-0 items-center text-(--_dk-text-muted)"
+      >
+        <Trash size={11} aria-hidden />
+      </span>
+    ) : undefined,
     matchCount: group.match_count,
     onOpenTitle: () => onOpen(group.session_id),
     lines: group.hits.map((hit) => ({

@@ -37,9 +37,10 @@ struct SessionSearchData {
 #[cfg(test)]
 pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
     use crate::tool::code_contract::DriftCase;
-    let hit = |bot_name: Option<&str>| session_search::SessionTableHit {
+    let hit = |bot_name: Option<&str>, trashed: bool| session_search::SessionTableHit {
         session: "s1".into(),
         bot_name: bot_name.map(str::to_string),
+        trashed,
         age: "1m".into(),
         line: 3,
         role: "conversation".into(),
@@ -49,7 +50,7 @@ pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
     vec![DriftCase {
         tool: "session_search",
         all_optional_present: ToolOutcome::ok(SessionSearchData {
-            hits: vec![hit(Some("bot"))],
+            hits: vec![hit(Some("bot"), true)],
             total: 1,
             truncated: false,
             semantic: true,
@@ -61,7 +62,7 @@ pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
         })
         .into_call_result(""),
         all_optional_absent: ToolOutcome::ok(SessionSearchData {
-            hits: vec![hit(None)],
+            hits: vec![hit(None, false)],
             total: 1,
             truncated: false,
             semantic: true,

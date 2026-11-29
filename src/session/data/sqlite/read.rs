@@ -68,6 +68,8 @@ pub fn execute(
         SessionRead::ListSessions => Ok(ReadValue::List(list_sessions(conn)?)),
         SessionRead::ListFolders => Ok(ReadValue::Folders(super::folders::list_folders(conn)?)),
         SessionRead::ListSessionIds => Ok(ReadValue::Ids(list_session_ids(conn)?)),
+        SessionRead::TrashedSessionIds => Ok(ReadValue::Ids(list_trashed_session_ids(conn)?)),
+        SessionRead::TrashedRootIds => Ok(ReadValue::Ids(list_trashed_root_ids(conn)?)),
         SessionRead::ListSessionsForGc => Ok(ReadValue::GcList(list_sessions_for_gc(conn)?)),
         SessionRead::ListSessionActivity { since_ms } => Ok(ReadValue::SessionActivity(
             list_session_activity(conn, since_ms)?,
@@ -1022,25 +1024,25 @@ fn list_sessions(conn: &Connection) -> Result<Vec<SessionListRow>> {
     let mut roots = query_session_list(
         conn,
         "SELECT id, project, updated_at, last_message, last_assistant, agent_id, model_id,
-                parent_session_id, parent_call_id, responsibility, title, folder_id
+                parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at
          FROM (
              SELECT id, project, updated_at, last_message, last_assistant, agent_id, model_id,
-                    parent_session_id, parent_call_id, responsibility, title, folder_id,
+                    parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at,
                     ROW_NUMBER() OVER (
-                        PARTITION BY COALESCE(folder_id, '')
+                        PARTITION BY CASE WHEN trashed_at IS NOT NULL THEN '__trash__' ELSE COALESCE(folder_id, '') END
                         ORDER BY updated_at DESC, id DESC
                     ) AS rn
              FROM sessions
              WHERE parent_session_id IS NULL
          )
-         WHERE rn <= 50
+         WHERE trashed_at IS NOT NULL OR rn <= 50
          ORDER BY updated_at DESC, id DESC",
         [],
     )?;
     let mut children = query_session_list(
         conn,
         "SELECT id, project, updated_at, last_message, last_assistant, agent_id, model_id,
-                parent_session_id, parent_call_id, responsibility, title, folder_id
+                parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at
          FROM sessions
          WHERE parent_session_id IS NOT NULL
          ORDER BY updated_at DESC",
@@ -1070,6 +1072,7 @@ fn query_session_list(
             responsibility: row.get(9)?,
             title: nonempty_id(row.get(10)?),
             folder_id: nonempty_id(row.get(11)?),
+            trashed_at: row.get(12)?,
         })
     })?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -1082,6 +1085,22 @@ fn nonempty_id(value: Option<String>) -> Option<String> {
 
 fn list_session_ids(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT id FROM sessions")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+fn list_trashed_session_ids(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT id FROM sessions WHERE trashed_at IS NOT NULL")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+fn list_trashed_root_ids(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM sessions WHERE parent_session_id IS NULL AND trashed_at IS NOT NULL ORDER BY trashed_at DESC, id DESC",
+    )?;
     let rows = stmt.query_map([], |row| row.get(0))?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(Into::into)

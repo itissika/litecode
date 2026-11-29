@@ -1363,6 +1363,7 @@ pub(crate) fn load_meta_on(
         preview,
         title,
         folder_id,
+        trashed_at,
     ): (
         String,
         i64,
@@ -1383,12 +1384,13 @@ pub(crate) fn load_meta_on(
         String,
         Option<String>,
         Option<String>,
+        Option<i64>,
     ) = conn
         .query_row(
             "SELECT project, created_at, parent_session_id, parent_call_id, responsibility, subagent_depth,
                     agent_id, model_id, thinking_tier, context_mode, updated_at,
                     compacted_seq, spine_from, todos_json, active_plan_slug,
-                    plan_revision, last_message, title, folder_id
+                    plan_revision, last_message, title, folder_id, trashed_at
              FROM sessions WHERE id = ?1",
             rusqlite::params![session_id],
             |row| {
@@ -1412,6 +1414,7 @@ pub(crate) fn load_meta_on(
                     row.get(16)?,
                     row.get(17)?,
                     row.get(18)?,
+                    row.get(19)?,
                 ))
             },
         )
@@ -1447,6 +1450,7 @@ pub(crate) fn load_meta_on(
         preview,
         title,
         folder_id,
+        trashed_at,
     })
 }
 

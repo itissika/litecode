@@ -241,33 +241,47 @@ export function AgentChatShell({
     return () => doc.removeEventListener("mousedown", dismissOutside);
   }, [editingAnchor, dismiss]);
 
+  const isTrashed = useSessionStore((state) => {
+    for (const bucket of Object.values(state.byWorkspace)) {
+      const match = bucket.sessions.find((item) => item.id === sessionId);
+      if (match) return Boolean(match.trashed_at);
+    }
+    return false;
+  });
+
   return (
-    <div ref={shellRef} className="relative flex h-full flex-col">
+    <div
+      ref={shellRef}
+      data-session-readonly={isTrashed ? "true" : undefined}
+      className="relative flex h-full flex-col"
+    >
       <MessageListRegion
-          sessionId={sessionId}
-          isActive={isActive}
-          editingAnchor={editingAnchor}
-          onEditAnchor={openMini}
-          onDismissEdit={dismiss}
-          miniPhase={miniPhase}
-          onMiniAnimationEnd={() => {
-            if (miniPhase === "entering") setMiniPhase("visible");
-            if (miniPhase === "exiting") finishDismiss();
-          }}
-          onStickChange={setStickToEnd}
-          jumpToEndRef={jumpToEndRef}
-          revealBashRef={revealBashRef}
-          revealSeqRef={revealSeqRef}
-        composerCollapsed={composerCollapsed}
-      />
-      <ComposerDock
         sessionId={sessionId}
         isActive={isActive}
-        stickToEnd={stickToEnd}
-        onJumpToEnd={() => jumpToEndRef.current?.()}
-        onRevealBash={(callId) => revealBashRef.current?.(callId)}
-        onCollapsedChange={setComposerCollapsed}
+        editingAnchor={isTrashed ? null : editingAnchor}
+        onEditAnchor={isTrashed ? () => {} : openMini}
+        onDismissEdit={dismiss}
+        miniPhase={isTrashed ? "idle" : miniPhase}
+        onMiniAnimationEnd={() => {
+          if (miniPhase === "entering") setMiniPhase("visible");
+          if (miniPhase === "exiting") finishDismiss();
+        }}
+        onStickChange={setStickToEnd}
+        jumpToEndRef={jumpToEndRef}
+        revealBashRef={revealBashRef}
+        revealSeqRef={revealSeqRef}
+        composerCollapsed={isTrashed || composerCollapsed}
       />
+      {!isTrashed && (
+        <ComposerDock
+          sessionId={sessionId}
+          isActive={isActive}
+          stickToEnd={stickToEnd}
+          onJumpToEnd={() => jumpToEndRef.current?.()}
+          onRevealBash={(callId) => revealBashRef.current?.(callId)}
+          onCollapsedChange={setComposerCollapsed}
+        />
+      )}
     </div>
   );
 }

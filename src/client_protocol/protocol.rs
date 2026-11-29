@@ -26,6 +26,9 @@ pub mod methods {
     pub const AGENT_SUBAGENT_BOUND: &str = "agent/subagent_bound";
     pub const SESSION_NEW: &str = "session/new";
     pub const SESSION_DELETE: &str = "session/delete";
+    pub const SESSION_TRASH: &str = "session/trash";
+    pub const SESSION_RESTORE: &str = "session/restore";
+    pub const SESSION_EMPTY_TRASH: &str = "session/empty_trash";
     /// Workspace bot directory. Bots are a product layer above sessions.
     pub const BOT_LIST: &str = "bot/list";
     pub const BOT_CREATE: &str = "bot/create";
@@ -256,6 +259,9 @@ pub struct SessionInfo {
     /// Sidebar folder placement; absent means ungrouped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
+    /// Unix timestamp (ms) when moved to the workspace trash; absent when active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at: Option<i64>,
     /// Latest completed assistant text for the session list. Empty when none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub assistant_preview: String,

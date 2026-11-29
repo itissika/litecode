@@ -417,6 +417,7 @@ interface Tools {
     hits: {
       session: string; // Shortest unique session handle, also accepted by `session_id`.
       bot_name?: string; // Derived bot name for this session, if any. Never a stored session field.
+      trashed?: boolean; // True when this session is currently in the workspace trash.
       age: string; // Relative age of the session's last update.
       line: Integer; // 1-based rendered transcript line of the hit.
       role: "conversation" | "reasoning" | "action" | "outcome" | "unknown"; // Content role of the row.
