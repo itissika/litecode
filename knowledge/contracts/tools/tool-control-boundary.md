@@ -1,7 +1,7 @@
 ```node
 node : tool-control-boundary
 status : enabled
-domain : tools-permission
+domain : tools
 summary : 控制接缝模型：区分工具声明、政策决定与管线执行，不把入口、上下文或取消当成效果保证。
 x : 1494
 y : 360
@@ -16,4 +16,4 @@ h : 416
 - 发出取消 ≠ 底层已停：取消是合作信号，也不撤销已完成的效果。
 
 子契约：[tool-authorization](knowledge/contracts/tools/tool-authorization.md)、[tool-scheduling](knowledge/contracts/tools/tool-scheduling.md)、[tool-execution-context](knowledge/contracts/tools/tool-execution-context.md)、[tool-call-lifecycle](knowledge/contracts/tools/tool-call-lifecycle.md)。
-上层：[tools](knowledge/framework/tools.md)。相关：[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-implementation-contract](knowledge/contracts/tools/tool-implementation-contract.md)。
+上层：[tools](knowledge/domains/tools.md)。相关：[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-implementation-contract](knowledge/contracts/tools/tool-implementation-contract.md)。

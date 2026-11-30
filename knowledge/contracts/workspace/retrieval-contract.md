@@ -1,7 +1,7 @@
 ```node
 node : retrieval-contract
 status : enabled
-domain : ide-substrate
+domain : workspace
 summary : 检索以磁盘文件与会话日志为原文依据，索引命中后必须回读原文核对，剔除回声并按证据排序。
 x : 1224
 y : 700
@@ -25,5 +25,5 @@ h : 378
 - 把检索工具输出过的复制品再次召回当新证据（形成回声循环）。
 - 用界面展示分数覆盖核心证据排序，或让索引构建阻塞实时查询。
 
-上层：[featured-tools](knowledge/framework/featured-tools.md)、[engine-design](knowledge/design/engine-design.md)。
+上层：[tools](knowledge/domains/tools.md)、[workspace](knowledge/domains/workspace.md)。
 依据：[retrieve.rs](src/engines/code_search/retrieve.rs)、[code_search.rs](src/tools/code_search.rs)、[echo.rs](src/engines/session_search/echo.rs)、[ranking.rs](src/engines/session_search/ranking.rs)。

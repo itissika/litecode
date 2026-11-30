@@ -6,6 +6,7 @@ x : 990
 y : 692
 w : 398
 h : 396
+domain : agent
 ```
 
 **一句话：** subagent 不是挂在父回合里的临时回调，而是一个完整独立的会话；调度工具只是 `SessionService` 回合基座的另一种入口。
@@ -27,5 +28,5 @@ h : 396
 - 允许子会话再嵌套派生孙会话。
 - 用隐形注入替代持久结果和显式完成提醒。
 
-上层：[featured-tools](knowledge/framework/featured-tools.md)。
-依据：[turn.rs](src/tools/subagent/turn.rs)、[hub.rs](src/tools/subagent/hub.rs)、[SessionService.start_turn](src/session/service/conversation.rs#SessionService.start_turn)、[session-service](knowledge/contracts/session/session-service.md)。
+上层：[tools](knowledge/domains/tools.md)。
+依据：[turn.rs](src/tools/subagent/turn.rs)、[hub.rs](src/tools/subagent/hub.rs)、[SessionService.start_turn](src/session/service/conversation.rs#SessionService.start_turn)、[session-service](knowledge/contracts/session-context/session-service.md)。

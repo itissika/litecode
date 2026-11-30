@@ -6,7 +6,7 @@ x : 1224
 y : 540
 w : 362
 h : 380
-domain : tools-permission
+domain : tools
 ```
 
 **边界：** 工具只做具体操作，公共管线负责一次调用从接纳到交卷的全程；`tool name` 是工具身份，`call_id` 是调用身份，二者不混用。
@@ -17,5 +17,5 @@ domain : tools-permission
 - **结果交付：** 按 `call_id` 配对、按序回放与落库封口见 [tool-result-delivery](knowledge/contracts/tools/tool-result-delivery.md)。
 - **出口整形：** 渲染、信号前缀与超限落盘见 [tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)。
 
-上层：[tools](knowledge/framework/tools.md)。相关：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-identity](knowledge/contracts/tools/tool-identity.md)。
+上层：[tools](knowledge/domains/tools.md)。相关：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-identity](knowledge/contracts/tools/tool-identity.md)。
 入口：[run_tool](src/tool/executor.rs#run_tool)。

@@ -6,7 +6,7 @@ x : 2124
 y : 810
 w : 434
 h : 554
-domain : tools-permission
+domain : tools
 ```
 
 **一句话：** 模型传入的参数先过 schema 形状校验，再过工具语义校验；任一关不过，调用进不到工具实现。

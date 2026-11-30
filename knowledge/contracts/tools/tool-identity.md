@@ -6,7 +6,7 @@ x : 2394
 y : 594
 w : 362
 h : 421
-domain : tools-permission
+domain : tools
 ```
 
 **主张：** 工具在管线里的身份是 `Tool::name()`，一次调用的身份是 `call_id`；两者不能互相顶替——工具重名时 call_id 只保证结果配对，不回答“到底跑了哪一份”。

@@ -4,6 +4,7 @@ status : pending
 summary : Bot 是产品身份层：1:1 绑定普通 session，记录唯一身份/正文权威；org 可见性按调用者位置，审批默认拒绝、ask_user 由前台作答且无期限，平台段只写规则，消费方统一从记录派生身份。
 x : 6156
 y : 342
+domain : agent
 ```
 
 # Bot 契约（阶段一锁定，pending）

@@ -6,7 +6,7 @@ x : 2124
 y : 918
 w : 470
 h : 531
-domain : tools-permission
+domain : tools
 ```
 
 **目标：** 界定一次调用在执行期的生命周期——按批执行、发出取消信号、按预算超时止损并维护执行相位；结果配对、顺序回放与落库一致性归 [tool-result-delivery](knowledge/contracts/tools/tool-result-delivery.md)。

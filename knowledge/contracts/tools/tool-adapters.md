@@ -6,7 +6,7 @@ x : 2394
 y : 702
 w : 380
 h : 500
-domain : tools-permission
+domain : tools
 ```
 
 **解决什么：** 工具来自内置、Custom 子进程与 MCP 服务三类来源，但对模型与执行器必须表现为同一种契约：同一个名字、同一套 schema 校验、同一种 `ToolCallResult`。差异只允许留在适配层，避免管线按来源分叉。

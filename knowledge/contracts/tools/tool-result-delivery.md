@@ -6,7 +6,7 @@ x : 2394
 y : 378
 w : 416
 h : 537
-domain : tools-permission
+domain : tools
 ```
 
 **目标：** 界定执行结束后的交付边界——保证每个调用都有且仅有一条结果、严格按模型发出顺序回放，并确保持久化日志中不存在孤儿结果或悬空调用（执行期取消/超时信号归 [tool-call-lifecycle](knowledge/contracts/tools/tool-call-lifecycle.md)）。

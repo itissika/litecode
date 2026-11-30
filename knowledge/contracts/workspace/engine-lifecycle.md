@@ -1,7 +1,7 @@
 ```node
 node : engine-lifecycle
 status : enabled
-domain : ide-substrate
+domain : workspace
 summary : 引擎拆清全局检索总开关与工作区启用意图、运行态及索引态，工作区不能停掉全局共享的 embed-worker。
 x : 756
 y : 710
@@ -30,5 +30,5 @@ h : 414
 - 在索引不可用时静默返回陈旧结果假装检索成功。
 
 契约展开：[lsp-hub-lifecycle](knowledge/contracts/workspace/lsp-hub-lifecycle.md)、[process-lifetime](knowledge/contracts/workspace/process-lifetime.md)。
-上层：[config](knowledge/framework/config.md)、[engine-design](knowledge/design/engine-design.md)。
+上层：[model-config](knowledge/domains/model-config.md)、[workspace](knowledge/domains/workspace.md)。
 依据：[mod.rs](src/engines/mod.rs)、[status_view.rs](src/engines/status_view.rs)、[get_engines](src/serve/engines_api.rs#get_engines)、[put_global_retrieval](src/serve/engines_api.rs#put_global_retrieval)。

@@ -6,7 +6,7 @@ x : 1224
 y : 810
 w : 344
 h : 382
-domain : tools-permission
+domain : tools
 ```
 
 **主张：** 工具内部实现可以各异，但接入公共管线时必须遵守同一套契约。
@@ -17,5 +17,5 @@ domain : tools-permission
 - **结果契约：** 返回结构化 `ToolCallResult`，不在正文手写信号前缀，不私造超限落盘。
 - **统一接入：** 内置、Custom、MCP 只是适配方式不同，不构成绕过契约的理由，详见 [tool-adapters](knowledge/contracts/tools/tool-adapters.md)。
 
-上层：[tools](knowledge/framework/tools.md)。相关：[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-identity](knowledge/contracts/tools/tool-identity.md)。
+上层：[tools](knowledge/domains/tools.md)。相关：[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-identity](knowledge/contracts/tools/tool-identity.md)。
 契约展开：[webfetch-ssrf](knowledge/contracts/tools/webfetch-ssrf.md)、[websearch](knowledge/contracts/tools/websearch.md)。

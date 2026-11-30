@@ -1,7 +1,7 @@
 ```node
 node : tool-pipeline
 status : enabled
-domain : tools-permission
+domain : tools
 summary : 公共工具管线总纲：统一入口、事实注入、授权调度与出口整形，各环节由子契约细化。
 x : 990
 y : 548
@@ -16,5 +16,5 @@ h : 414
 - **控制接缝：** 授权规则、并发调度与执行上下文见 [tool-control-boundary](knowledge/contracts/tools/tool-control-boundary.md)、[tool-authorization](knowledge/contracts/tools/tool-authorization.md)、[tool-scheduling](knowledge/contracts/tools/tool-scheduling.md)。
 - **实现与出口：** 工具接入规范见 [tool-implementation-contract](knowledge/contracts/tools/tool-implementation-contract.md)，统一出口整形见 [tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)。
 
-上层：[tools](knowledge/framework/tools.md)。相关：[ux-interaction](knowledge/framework/ux-interaction.md)。
+上层：[tools](knowledge/domains/tools.md)。相关：[client-ux](knowledge/domains/client-ux.md)。
 依据：[executor.rs](src/tool/executor.rs)、[engine.rs](src/permission/engine.rs)。

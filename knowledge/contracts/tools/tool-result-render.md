@@ -6,7 +6,7 @@ x : 3024
 y : 1170
 w : 460
 h : 420
-domain : tools-permission
+domain : tools
 ```
 
 **解决什么：** 数据是写成表格还是 JSON、要不要附带提醒，直接影响 token 效率与模型是否返工；渲染策略必须由管线统一收口。[render_result_body](src/tools/code/render.rs#render_result_body)

@@ -6,7 +6,7 @@ x : 2394
 y : 918
 w : 480
 h : 503
-domain : tools-permission
+domain : tools
 ```
 
 **准入：** A6。`validate_public_http_url` / `resolve_and_validate_public_http_url` 是 webfetch 的出站安全门：非 http(s)、缺主机、真私网/回环/link-local/ULA/CGNAT `100.64/10` 应拒绝。这是工具局部防护（不替代工作区沙箱/权限 floor）；门漏了会把内网当公网去拉。

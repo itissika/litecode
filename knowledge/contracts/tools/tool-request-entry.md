@@ -6,7 +6,7 @@ x : 2124
 y : 702
 w : 398
 h : 531
-domain : tools-permission
+domain : tools
 ```
 
 **解决什么：** 工具来源涵盖内置、子代理、Custom 与 MCP，但设置页、Agent 选工具与权限归属必须共用同一份目录，避免「设置里看得见、Agent 调不到」。[capability_catalog](src/tool/capability.rs#capability_catalog)
@@ -22,4 +22,4 @@ domain : tools-permission
 
 **守它的测试：** [colliding_custom_name_cannot_drop_the_builtin_tool](src/tool/registry.rs#colliding_custom_name_cannot_drop_the_builtin_tool)、[duplicate_member_names_are_reported_not_merged](src/tool/capability.rs#duplicate_member_names_are_reported_not_merged)。
 
-上游：[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)。相关：[tool-identity](knowledge/contracts/tools/tool-identity.md)、[tool-execution-context](knowledge/contracts/tools/tool-execution-context.md)、[config](knowledge/framework/config.md)。
+上游：[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)。相关：[tool-identity](knowledge/contracts/tools/tool-identity.md)、[tool-execution-context](knowledge/contracts/tools/tool-execution-context.md)、[model-config](knowledge/domains/model-config.md)。

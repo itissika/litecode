@@ -6,7 +6,7 @@ x : 2124
 y : 594
 w : 398
 h : 536
-domain : tools-permission
+domain : tools
 ```
 
 **一句话：** 调度不靠猜，全看工具声明的 [Tool.effects](src/tool/trait_.rs#Tool.effects)（读哪些键、写哪些键）来决定分批并行和加锁。

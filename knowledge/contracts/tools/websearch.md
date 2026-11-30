@@ -6,7 +6,7 @@ x : 2394
 y : 810
 w : 480
 h : 408
-domain : tools-permission
+domain : tools
 ```
 
 **准入：** A1。websearch 是只读网络检索适配：参数是 query，业务是调搜索后端拿文本；不自造授权、不自造结果方言。与 webfetch 同属网络面，但没有 URL 出站门——风险模型不同，故分节点。

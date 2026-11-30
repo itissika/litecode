@@ -6,7 +6,7 @@ x : 2124
 y : 378
 w : 480
 h : 600
-domain : tools-permission
+domain : tools
 ```
 
 **解决什么：** 模型只提供调用参数；工具运行所需的真实环境事实（工作区根目录、路径沙箱模式、取消令牌、会话与输出上限）模型无法触达，也不能由模型自证，必须由执行器统一装配后传入。[ToolExecutionContext](src/tool/trait_.rs#ToolExecutionContext)

@@ -4,7 +4,7 @@ status : pending
 summary : 一个 Daemon 承载多个工作区：共享的只有那几项，工作区私有实例随卸载销毁；默认工作区不可卸载，卸载只销毁实例、不动磁盘。
 x : 5094
 y : 2500
-domain : ide-substrate
+domain : workspace
 ```
 
 **一句话：** Daemon 只放跨工作区共享的东西，每个工作区有自己的实例，卸载时随实例一起销毁。
@@ -57,5 +57,5 @@ domain : ide-substrate
 
 **守它的测试：** [two_workspaces_stay_isolated_and_unmount_is_per_workspace](src/serve/daemon.rs#two_workspaces_stay_isolated_and_unmount_is_per_workspace)。
 
-上层：[workspace-shared-substrate](knowledge/harness/workspace-shared-substrate.md)、[product-brief](knowledge/product-brief.md)。
-相关：[layout-ssot](knowledge/contracts/client/layout-ssot.md)、[config-commit](knowledge/contracts/config/config-commit.md)、[workspace-sandbox](knowledge/contracts/workspace/workspace-sandbox.md)、[workspace-watcher](knowledge/contracts/workspace/workspace-watcher.md)、[terminal-pty](knowledge/contracts/workspace/terminal-pty.md)、[session-service](knowledge/contracts/session/session-service.md)。
+上层：[workspace](knowledge/domains/workspace.md)、[product-brief](knowledge/product-brief.md)。
+相关：[layout-ssot](knowledge/contracts/client-ux/layout-ssot.md)、[config-commit](knowledge/contracts/model-config/config-commit.md)、[workspace-sandbox](knowledge/contracts/workspace/workspace-sandbox.md)、[workspace-watcher](knowledge/contracts/workspace/workspace-watcher.md)、[terminal-pty](knowledge/contracts/workspace/terminal-pty.md)、[session-service](knowledge/contracts/session-context/session-service.md)。

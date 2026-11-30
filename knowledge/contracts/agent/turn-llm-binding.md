@@ -4,7 +4,7 @@ status : enabled
 summary : 创建会话时自动选定首个可用模型，回合内锁定一套供应商与模型且压缩直接复用，回合间可自由切换。
 x : 5598
 y : 1566
-domain : harness-core
+domain : agent
 ```
 
 **一句话：** 会话创建时自动落到库里第一个可用模型，回合跑起来后整轮锁死这一套 provider + 密钥 + 模型（压缩也原样复用），回合之间可以自由切换。
@@ -24,4 +24,4 @@ domain : harness-core
 - 把模态裁剪后的请求副本写回持久化会话日志。
 
 依据：[seed_model_ref](src/runtime/llm_resolve.rs#seed_model_ref)、[TurnLlmBinding](src/runtime/llm_resolve.rs#TurnLlmBinding)、[resolve_session_llm](src/runtime/llm_resolve.rs#resolve_session_llm)、[validate_llm_input_capabilities](src/runtime/llm_resolve.rs#validate_llm_input_capabilities)、[TurnLlmBinding.compaction_context](src/runtime/llm_resolve.rs#TurnLlmBinding.compaction_context)、[AgentRuntime.AgentDeps.call_model](src/runtime/exec.rs#AgentRuntime.AgentDeps.call_model)。
-上层：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)。相关：[provider-catalog](knowledge/framework/provider-catalog.md)、[config-commit](knowledge/contracts/config/config-commit.md)。
+上层：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)。相关：[model-config](knowledge/domains/model-config.md)、[config-commit](knowledge/contracts/model-config/config-commit.md)。

@@ -6,7 +6,7 @@ x : 3024
 y : 756
 w : 440
 h : 380
-domain : tools-permission
+domain : tools
 ```
 
 **解决什么：** 既要允许工具在自己的业务粒度上控制单次返回体量，又必须禁止各工具私造落盘格式；完整事实的统一超限落盘只能由 `run_code` 出口单点兜底，确保模型视图严格不超预算且缺口可追踪。[cut_and_spill_lines](src/tool/output.rs#cut_and_spill_lines)、[spill_full_text](src/tool/output.rs#spill_full_text)

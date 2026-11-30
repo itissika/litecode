@@ -6,7 +6,7 @@ x : 2394
 y : 486
 w : 326
 h : 346
-domain : tools-permission
+domain : tools
 ```
 
 **边界：** 结果是模型唯一的证据来源；工具只返回结构化业务数据，最终文本语法、信号前缀与超限落盘均由公共出口单点负责且幂等。
@@ -16,4 +16,4 @@ domain : tools-permission
 - **信号前缀：** `Error:` / `Warning` / `Hint` 合成与幂等见 [tool-result-signals](knowledge/contracts/tools/tool-result-signals.md)。
 - **超限落盘：** 视图预算、行对齐切分与唯一落盘点见 [tool-result-spill](knowledge/contracts/tools/tool-result-spill.md)。
 
-上层：[tools](knowledge/framework/tools.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)。
+上层：[tools](knowledge/domains/tools.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)。

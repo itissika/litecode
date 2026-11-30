@@ -6,7 +6,7 @@ x : 2124
 y : 486
 w : 416
 h : 471
-domain : tools-permission
+domain : tools
 ```
 
 **主张：** `run_tool` 先解析并校验参数，再让 `authorize` 求值策略；`Allow` 只表示不阻塞，不等于被沙箱约束。
