@@ -1638,7 +1638,9 @@ function registerWorkspaceLsp(
                 "column" in selectionOrPosition
               ? (selectionOrPosition as Monaco.IPosition).column
               : 1;
-        await useEditorStore.getState().openFileAt(rel, line, column);
+        await useEditorStore.getState().openFileAt(rel, line, column, undefined, {
+          pin: true,
+        });
         const editor = monaco.editor
           .getEditors()
           .find((ed) => ed.getModel()?.uri.toString() === resource.toString());
@@ -1733,14 +1735,18 @@ export function bindEditorLsp(
   editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.LeftArrow, () => {
     const loc = useEditorStore.getState().goJumpBack(jumpHere() ?? undefined);
     if (loc)
-      void useEditorStore.getState().openFileAt(loc.path, loc.line, loc.column);
+      void useEditorStore
+        .getState()
+        .openFileAt(loc.path, loc.line, loc.column, undefined, { pin: true });
   });
   editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.RightArrow, () => {
     const loc = useEditorStore
       .getState()
       .goJumpForward(jumpHere() ?? undefined);
     if (loc)
-      void useEditorStore.getState().openFileAt(loc.path, loc.line, loc.column);
+      void useEditorStore
+        .getState()
+        .openFileAt(loc.path, loc.line, loc.column, undefined, { pin: true });
   });
 
   return {

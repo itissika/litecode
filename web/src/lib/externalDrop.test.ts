@@ -54,7 +54,7 @@ describe("foreign drop routing", () => {
     const uri = fakeTransfer();
     uri.setData("text/uri-list", "file:///E:/ws/src/a.ts");
     await previewForeignDrop(uri);
-    expect(openFile).toHaveBeenCalledWith("src/a.ts");
+    expect(openFile).toHaveBeenCalledWith("src/a.ts", undefined, { pin: true });
     useEditorStore.setState({ openFile: previous });
   });
 

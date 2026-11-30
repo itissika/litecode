@@ -4,6 +4,7 @@ import {
   fetchTree,
   fetchTreeReveal,
   type TreeEntry,
+  type TreeEntryKind,
   type WorkspaceChangeKind,
 } from "../api/workspace";
 import { parentPath, remapPathPrefix } from "../utils/path";
@@ -37,7 +38,11 @@ interface TreeStore {
   collapseAll: (wsId?: string) => void;
   refreshAll: (wsId?: string) => Promise<void>;
   expandDir: (path: string, wsId?: string) => Promise<void>;
-  revealPath: (path: string, wsId?: string) => Promise<void>;
+  revealPath: (
+    path: string,
+    wsId?: string,
+    opts?: { quiet?: boolean },
+  ) => Promise<TreeEntryKind | null>;
   handleWorkspaceChange: (
     paths: string[],
     kind: WorkspaceChangeKind,
@@ -262,8 +267,8 @@ export const useTreeStore = create<TreeStore>((set, get) => {
       }
     },
 
-    revealPath: async (path, wsId) => {
-      if (!path) return;
+    revealPath: async (path, wsId, opts) => {
+      if (!path) return null;
       const key = bucketId(wsId);
       try {
         const byDir = await fetchTreeReveal(path, wireWorkspaceId(key));
@@ -276,9 +281,16 @@ export const useTreeStore = create<TreeStore>((set, get) => {
           }
           return { ...prev, children, expanded, error: null };
         });
+        const leaf = byDir[parentPath(path)]?.find(
+          (entry) => entry.path === path,
+        );
+        return leaf?.kind ?? null;
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        writeScope(key, (prev) => ({ ...prev, error: msg }));
+        if (!opts?.quiet) {
+          const msg = e instanceof Error ? e.message : String(e);
+          writeScope(key, (prev) => ({ ...prev, error: msg }));
+        }
+        return null;
       }
     },
 

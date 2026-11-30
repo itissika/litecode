@@ -85,7 +85,7 @@ export async function createNewFile(
     await createFile(dest, "");
     if (parent) await useTreeStore.getState().expandDir(parent);
     await refreshParents([dest]);
-    await useEditorStore.getState().openFile(dest);
+    await useEditorStore.getState().openFile(dest, undefined, { pin: true });
     return dest;
   });
 }

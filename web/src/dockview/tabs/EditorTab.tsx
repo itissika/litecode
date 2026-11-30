@@ -1,4 +1,5 @@
 import { FloppyDiskIcon } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 
 import { getEditorBucket, useEditorStore } from "../../stores/editorStore";
@@ -8,10 +9,19 @@ import { BaseTab, TabIcon, TabTitle } from "./BaseTab";
 import { getPanelIcon } from "./icons";
 import { usePanelTitle } from "./usePanelTitle";
 
-export function EditorTab(props: IDockviewPanelProps<{ filePath: string }>) {
+export function EditorTab(
+  props: IDockviewPanelProps<{ filePath: string; transient?: boolean }>,
+) {
   const dockWsId = useDockWorkspaceId();
   const wsScope = dockWsId || undefined;
   const filePath = props.params.filePath;
+  const [transient, setTransient] = useState(props.params.transient === true);
+  useEffect(() => {
+    const sub = props.api.onDidParametersChange?.((params) => {
+      if (typeof params.transient === "boolean") setTransient(params.transient);
+    });
+    return () => sub?.dispose();
+  }, [props.api]);
   const bucket = useEditorStore((s) => getEditorBucket(s, wsScope));
   const tab = bucket.tabs.find((t) => t.path === filePath);
   const saving = bucket.saving;
@@ -22,7 +32,10 @@ export function EditorTab(props: IDockviewPanelProps<{ filePath: string }>) {
   const Icon = getPanelIcon(props.api.component);
 
   return (
-    <BaseTab onClose={() => props.api.close()}>
+    <BaseTab
+      onClose={() => props.api.close()}
+      onDoubleClick={() => useEditorStore.getState().pinEditor(filePath, wsScope)}
+    >
       <TabIcon>
         {dirty ? (
           <span className="text-(--_dk-amber-500) text-xs" aria-label="unsaved">
@@ -32,7 +45,7 @@ export function EditorTab(props: IDockviewPanelProps<{ filePath: string }>) {
           <Icon size={14} weight="regular" />
         )}
       </TabIcon>
-      <TabTitle>{title}</TabTitle>
+      <TabTitle italic={transient}>{title}</TabTitle>
       {canSave && (
         <button
           type="button"

@@ -80,6 +80,40 @@ describe("revealPath", () => {
   });
 });
 
+describe("revealPath result", () => {
+  it("reports whether the revealed path is a folder or a file", async () => {
+    mockedFetchTreeReveal.mockResolvedValue({
+      "": [dir("src", "src")],
+      src: [dir("src/components", "components"), file("src/a.ts", "a.ts")],
+    });
+    const { revealPath } = useTreeStore.getState();
+
+    expect(await revealPath("src/components", "ws-a")).toBe("dir");
+    expect(await revealPath("src/a.ts", "ws-a")).toBe("file");
+    expect(await revealPath("src/missing", "ws-a")).toBeNull();
+  });
+
+  it("reports a failed reveal as null and sets the tree error", async () => {
+    mockedFetchTreeReveal.mockRejectedValue(new Error("boom"));
+
+    expect(
+      await useTreeStore.getState().revealPath("src/a.ts", "ws-a"),
+    ).toBeNull();
+    expect(useTreeStore.getState().byWorkspace["ws-a"].error).toBe("boom");
+  });
+
+  it("keeps a quiet reveal failure out of the tree error", async () => {
+    mockedFetchTreeReveal.mockRejectedValue(new Error("boom"));
+
+    expect(
+      await useTreeStore
+        .getState()
+        .revealPath("src/a.ts", "ws-a", { quiet: true }),
+    ).toBeNull();
+    expect(useTreeStore.getState().byWorkspace["ws-a"]).toBeUndefined();
+  });
+});
+
 describe("treeStore workspace bucketing", () => {
   it("keeps children and errors inside the requesting workspace", async () => {
     mockedFetchTree.mockImplementation(async (path?: string) => {

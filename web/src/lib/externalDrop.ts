@@ -42,7 +42,7 @@ function isFolderPlaceholder(file: File): boolean {
   return file.size === 0 && !file.type;
 }
 
-/** Open dropped files as temporary previews, or a workspace path when there are no bytes. */
+/** Open dropped files as external previews, or a workspace path when there are no bytes. */
 export async function previewForeignDrop(dt: DataTransfer): Promise<void> {
   const project = useSessionStore.getState().project;
   const files = Array.from(dt.files);
@@ -64,7 +64,7 @@ export async function previewForeignDrop(dt: DataTransfer): Promise<void> {
   for (const raw of readLoosePaths(dt)) {
     const chip = chipPath(raw, project);
     if (isWorkspaceFileRef(chip)) {
-      await useEditorStore.getState().openFile(chip);
+      await useEditorStore.getState().openFile(chip, undefined, { pin: true });
     }
   }
 }

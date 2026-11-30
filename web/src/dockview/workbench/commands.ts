@@ -1,4 +1,4 @@
-import type { DockviewApi, DockviewGroupPanel } from "dockview-react";
+import type { DockviewApi, DockviewGroupPanel, IDockviewPanel } from "dockview-react";
 
 import { dockIdFromPopoutUrl, popoutPageUrl } from "../config/popoutUrl";
 import { lastUserDockId } from "./activity";
@@ -24,6 +24,8 @@ export interface OpenPanelRequest {
   preferredGroupId?: string;
   /** Dock that owns this panel. Filled in when an open is deferred. */
   workspaceId?: string;
+  /** Preview tab: one per dock; false pins it. */
+  transient?: boolean;
 }
 
 interface PanelApiLike {
@@ -40,6 +42,7 @@ interface PanelApiLike {
 
 interface PanelLike {
   api: unknown;
+  params?: Record<string, unknown>;
 }
 
 /**
@@ -85,6 +88,34 @@ onLayoutRestoreSettled(flushPendingOpens);
 
 function panelApi(panel: PanelLike): PanelApiLike {
   return panel.api as PanelApiLike;
+}
+
+function isTransient(panel: PanelLike): boolean {
+  return panel.params?.transient === true;
+}
+
+function groupIdOf(panel: PanelLike): string | undefined {
+  const group = panelApi(panel).group;
+  return group ? groupId(group) : undefined;
+}
+
+/** Other transient panels in the dock: replaced on open. */
+function transientPanelsOf(api: DockviewApi, exceptId: string): IDockviewPanel[] {
+  return (api.panels ?? []).filter(
+    (panel) => panel.id !== exceptId && isTransient(panel),
+  );
+}
+
+/** A transient open never unpins a panel. */
+function paramsForExisting(
+  panel: PanelLike,
+  request: OpenPanelRequest,
+): Record<string, unknown> | undefined {
+  if (request.transient === undefined) return request.params;
+  return {
+    ...request.params,
+    transient: request.transient === false ? false : isTransient(panel),
+  };
 }
 
 /** The window a tab belongs to: the api it came from, else the active dock. */
@@ -248,7 +279,8 @@ export function openPanel(
   if (existing) {
     const api = panelApi(existing);
     if (!existing.api.title && request.title) api.setTitle?.(request.title);
-    if (request.params) api.updateParameters?.(request.params);
+    const params = paramsForExisting(existing, request);
+    if (params) api.updateParameters?.(params);
     const where = hosting(existing);
     if (where === "popout") {
       existing.api.setActive();
@@ -266,10 +298,11 @@ export function openPanel(
     existing.api.setActive();
     return;
   }
+  const replaced = request.transient === true ? transientPanelsOf(live, request.id) : [];
   const place = placementFor(
     request.component,
     live,
-    request.preferredGroupId,
+    request.preferredGroupId ?? (replaced[0] ? groupIdOf(replaced[0]) : undefined),
     lastUserDockId(),
     targetWorkspaceId ?? undefined,
   );
@@ -279,9 +312,14 @@ export function openPanel(
     component: request.component,
     title: request.title,
     tabComponent,
-    params: request.params,
+    params:
+      request.transient === undefined
+        ? request.params
+        : { ...request.params, transient: request.transient },
     position: place.position,
   });
+  // Add first: closing the last panel of a group would drop the group.
+  for (const panel of replaced) panelApi(panel).close?.();
 }
 
 /** Focus a panel that already exists. Returns false when it does not. */
@@ -304,6 +342,13 @@ export function revealPanel(panelId: string, workspaceId?: string): boolean {
 
 export function closePanel(panelId: string, workspaceId?: string): void {
   dockScope(workspaceId)?.getPanel(panelId)?.api.close();
+}
+
+/** Turn a transient panel permanent. */
+export function pinPanel(panelId: string, workspaceId?: string): void {
+  const panel = dockScope(workspaceId)?.getPanel(panelId);
+  if (!panel || panel.params?.transient !== true) return;
+  panelApi(panel).updateParameters?.({ transient: false });
 }
 
 interface PopoutSource {

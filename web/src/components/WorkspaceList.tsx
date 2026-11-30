@@ -270,7 +270,9 @@ export const WorkspaceList = memo(function WorkspaceList({
     const removable = ws.is_default !== true;
     const badge = byWorkspace[ws.workspace_id];
     const asking = badge?.asking.length ?? 0;
-    const hasUnreadMarker = hasUnread(ws.workspace_id, unread, unreadOwners);
+    // Expanded rows already paint per-session unread dots; the folded row needs its own.
+    const hasUnreadMarker =
+      !open && hasUnread(ws.workspace_id, unread, unreadOwners);
     const busy = ws.active_turns > 0;
 
     return (

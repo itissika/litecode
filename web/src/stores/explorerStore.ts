@@ -25,6 +25,8 @@ export interface ExplorerBucket {
   selected: Set<string>;
   anchorPath: string | null;
   focusPath: string | null;
+  /** One-shot scroll target for the tree; cleared once consumed. */
+  pendingReveal: string | null;
   clipboard: ExplorerClipboard | null;
   inline: InlineEdit | null;
   menu: ExplorerMenu | null;
@@ -36,6 +38,7 @@ const emptyExplorerBucket = (): ExplorerBucket => ({
   selected: new Set<string>(),
   anchorPath: null,
   focusPath: null,
+  pendingReveal: null,
   clipboard: null,
   inline: null,
   menu: null,
@@ -61,6 +64,8 @@ interface ExplorerStore {
   ) => void;
   clearSelection: (wsId?: string) => void;
   setFocus: (path: string | null, wsId?: string) => void;
+  requestReveal: (path: string, wsId?: string) => void;
+  clearPendingReveal: (wsId?: string) => void;
   setClipboard: (clip: ExplorerClipboard | null, wsId?: string) => void;
   setInline: (inline: InlineEdit | null, wsId?: string) => void;
   setMenu: (menu: ExplorerMenu | null, wsId?: string) => void;
@@ -126,6 +131,10 @@ export const useExplorerStore = create<ExplorerStore>((set) => {
       })),
 
     setFocus: (focusPath, wsId) => patch(wsId, (prev) => ({ ...prev, focusPath })),
+    requestReveal: (path, wsId) =>
+      patch(wsId, (prev) => ({ ...prev, pendingReveal: path })),
+    clearPendingReveal: (wsId) =>
+      patch(wsId, (prev) => ({ ...prev, pendingReveal: null })),
 
     setClipboard: (clipboard, wsId) =>
       patch(wsId, (prev) => ({ ...prev, clipboard })),

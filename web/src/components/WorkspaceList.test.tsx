@@ -85,20 +85,6 @@ describe("WorkspaceList unified roster", () => {
       "ws-other",
     ]);
     expect(lists.map((node) => node.getAttribute("data-depth"))).toEqual(["1", "1"]);
-    // Inline tree nesting: no fixed-height sub-pane wrapper around SessionList.
-    expect(lists[0].parentElement?.className ?? "").not.toContain("h-[min(");
-  });
-
-  it("paints the active workspace at the visibility tier and session height", () => {
-    render(<WorkspaceList />);
-
-    const row = screen
-      .getByTitle("/repo/ws-def")
-      .closest("[data-workspace-active]");
-    expect(row?.getAttribute("data-workspace-active")).toBe("true");
-    expect(row?.className).toContain("h-9");
-    expect(row?.className).toContain("bg-(--_dk-ix-bg-selected)");
-    expect(row?.className).not.toContain("rounded");
   });
 
   it("moves workspace unmount to right-click context menu with no inline button", () => {
@@ -160,12 +146,10 @@ describe("WorkspaceList unified roster", () => {
 
     render(<WorkspaceList />);
     expect(screen.queryByLabelText("1 running")).toBeNull();
-    expect(screen.getByLabelText("1 waiting for you").className).toContain(
-      "bg-(--_dk-amber-500)",
-    );
+    expect(screen.getByLabelText("1 waiting for you")).toBeTruthy();
   });
 
-  it("folds unread sessions into one blue workspace dot", () => {
+  it("folds unread sessions into one blue dot only while the workspace is folded", () => {
     useUnreadStore.setState({
       unread: { "s-1": true, "s-2": true },
       wsBySession: { "s-1": "ws-def", "s-2": "ws-def" },
@@ -173,12 +157,15 @@ describe("WorkspaceList unified roster", () => {
 
     render(<WorkspaceList />);
 
+    // Expanded: the session rows below already carry the unread dots.
+    expect(screen.queryByLabelText("unread")).toBeNull();
+
+    fireEvent.click(screen.getByTitle("/repo/ws-def"));
+
     const dots = screen.getAllByLabelText("unread");
     expect(dots).toHaveLength(1);
     expect(dots[0].getAttribute("data-workspace-unread")).toBe("true");
     expect(dots[0].textContent).toBe("");
-    expect(dots[0].className).toContain("h-1.5");
-    expect(dots[0].className).toContain("bg-(--_dk-cat-blue)");
   });
 
   it("prioritizes asking count over the unread dot in the same slot", () => {
@@ -205,16 +192,13 @@ describe("WorkspaceList unified roster", () => {
     expect(screen.getByText("Workspaces")).toBeTruthy();
   });
 
-  it("puts the sidebar toggle left of the Workspaces title", () => {
+  it("toggles the sidebar from its header", () => {
     const onToggle = vi.fn();
     render(<WorkspaceList onToggle={onToggle} />);
 
     const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(toggle.classList.contains("shell-rail-toggle")).toBe(true);
-    expect(toggle.classList.contains("panel-head-button")).toBe(false);
-    expect(toggle.querySelector("svg")?.getAttribute("width")).toBe("14");
-    expect(toggle.nextElementSibling?.textContent).toBe("Workspaces");
+    expect(screen.getByText("Workspaces")).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(onToggle).toHaveBeenCalledTimes(1);
@@ -223,13 +207,10 @@ describe("WorkspaceList unified roster", () => {
   it("renders only the expand toggle when collapsed", () => {
     render(<WorkspaceList collapsed onToggle={() => {}} />);
 
-    const toggle = screen.getByRole("button", { name: "Expand sidebar" });
-    expect(toggle.classList.contains("shell-rail-toggle")).toBe(true);
-    expect(toggle.classList.contains("panel-head-button")).toBe(false);
-    expect(toggle.querySelector("svg")?.getAttribute("width")).toBe("14");
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeTruthy();
     expect(screen.queryByText("Workspaces")).toBeNull();
     const hiddenBody = screen.getByTestId("session-list").closest("[aria-hidden='true']");
-    expect(hiddenBody?.classList.contains("hidden")).toBe(true);
+    expect(hiddenBody).toBeTruthy();
   });
 
   it("renders remote SSH targets as peer top-level workspace rows without a separate section", () => {

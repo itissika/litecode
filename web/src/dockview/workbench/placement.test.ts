@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { noteUserWindow, resetActivityForTests } from "./activity";
-import { movePanelToMain, openPanel, popoutPanel, routePopoutReturnDrop } from "./commands";
+import {
+  movePanelToMain,
+  openPanel,
+  pinPanel,
+  popoutPanel,
+  routePopoutReturnDrop,
+} from "./commands";
 import { bindDockview } from "./host";
 import {
   ensureMainCenterGroup,
@@ -344,6 +350,66 @@ describe("openPanel", () => {
         position: { referenceGroup: "main" },
       }),
     );
+  });
+});
+
+describe("transient editor tab", () => {
+  it("pinPanel turns a transient panel permanent", () => {
+    const updateParameters = vi.fn();
+    bindDockview({
+      getPanel: () => ({
+        params: { filePath: "a.ts", transient: true },
+        api: { component: "editor", updateParameters },
+      }),
+    } as never);
+    pinPanel("a.ts");
+    expect(updateParameters).toHaveBeenCalledWith({ transient: false });
+  });
+
+  it("pinPanel leaves a pinned panel alone", () => {
+    const updateParameters = vi.fn();
+    bindDockview({
+      getPanel: () => ({
+        params: { filePath: "a.ts", transient: false },
+        api: { component: "editor", updateParameters },
+      }),
+    } as never);
+    pinPanel("a.ts");
+    expect(updateParameters).not.toHaveBeenCalled();
+  });
+
+  it("a transient open never unpins an existing panel", () => {
+    const updateParameters = vi.fn();
+    const host = group("main", "grid", { components: ["editor"] });
+    openPanel(
+      {
+        id: "editor-panel",
+        component: "editor",
+        title: "a.ts",
+        params: { filePath: "a.ts" },
+        transient: true,
+      },
+      {
+        groups: [host],
+        activeGroup: host,
+        addPanel: vi.fn(),
+        addGroup: vi.fn(),
+        getPanel: () => ({
+          params: { filePath: "a.ts", transient: false },
+          api: {
+            component: "editor",
+            isVisible: true,
+            setActive: vi.fn(),
+            updateParameters,
+            group: host,
+          },
+        }),
+      } as never,
+    );
+    expect(updateParameters).toHaveBeenCalledWith({
+      filePath: "a.ts",
+      transient: false,
+    });
   });
 });
 

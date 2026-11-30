@@ -431,6 +431,7 @@ export function FileTree() {
   const clipboard = explorer.clipboard;
   const selected = explorer.selected;
   const focusPath = explorer.focusPath;
+  const pendingReveal = explorer.pendingReveal;
   const setMenu = useExplorerStore((s) => s.setMenu);
   const setInline = useExplorerStore((s) => s.setInline);
   const setClipboard = useExplorerStore((s) => s.setClipboard);
@@ -520,6 +521,16 @@ export function FileTree() {
     virtualizer.scrollToIndex(idx, { align: "auto" });
   }, [activePath, rows, virtualizer]);
 
+  // One-shot: the store keeps it until a tree mounts.
+  useEffect(() => {
+    if (!pendingReveal) return;
+    useExplorerStore.getState().clearPendingReveal(wsScope);
+    const idx = rows.findIndex(
+      (r) => r.type === "entry" && r.entry.path === pendingReveal,
+    );
+    if (idx >= 0) virtualizer.scrollToIndex(idx, { align: "center" });
+  }, [pendingReveal, rows, virtualizer, wsScope]);
+
   // Seed status so change badges render before Source Control has loaded.
   // The commit log is the panel's own refresh. Scoped to this dock's workspace.
   useEffect(() => {
@@ -601,7 +612,7 @@ export function FileTree() {
         void useTreeStore
           .getState()
           .toggleExpand(focus, "dir", workspaceId || undefined);
-      } else void useEditorStore.getState().openFile(focus);
+      } else void useEditorStore.getState().openFile(focus, undefined, { pin: true });
       return;
     }
     if (
@@ -667,7 +678,10 @@ export function FileTree() {
             {
               id: "open",
               label: i18n.t("explorer.open"),
-              onClick: () => void useEditorStore.getState().openFile(single, workspaceId || undefined),
+              onClick: () =>
+                void useEditorStore
+                  .getState()
+                  .openFile(single, workspaceId || undefined, { pin: true }),
             } satisfies ContextMenuItem,
           ]
         : []),

@@ -5,6 +5,8 @@ import { createEmptyKnowledgeBucket, getKnowledgeBucket, useKnowledgeStore } fro
 import { followCitation, openKnowledgeGraphPanel, revealKnowledgeNode } from "./panel";
 import { EMPTY_EDITOR_BUCKET, useEditorStore } from "../../stores/editorStore";
 import { FALLBACK_WORKSPACE_BUCKET } from "../../stores/workspaceScope";
+import { getExplorerBucket, useExplorerStore } from "../../stores/explorerStore";
+import { useTreeStore } from "../../stores/treeStore";
 
 afterEach(() => {
   bindDockview(null);
@@ -209,5 +211,73 @@ describe("followCitation", () => {
     followCitation({ path: "C:/outside/a.ts" });
     expect(addPanel).not.toHaveBeenCalled();
     expect(openFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("followCitation on a bare path", () => {
+  const originalOpenFile = useEditorStore.getState().openFile;
+  const { revealPath, expandDir } = useTreeStore.getState();
+
+  afterEach(() => {
+    useEditorStore.setState({ openFile: originalOpenFile, byWorkspace: {} });
+    useTreeStore.setState({ revealPath, expandDir });
+    useExplorerStore.setState({ byWorkspace: {} });
+  });
+
+  it("reveals a folder in the Explorer instead of opening it", async () => {
+    const openFile = vi.fn(async () => {});
+    const treeRevealPath = vi.fn(async () => "dir" as const);
+    const treeExpandDir = vi.fn(async () => {});
+    useEditorStore.setState({ openFile, byWorkspace: {} });
+    useTreeStore.setState({
+      revealPath: treeRevealPath,
+      expandDir: treeExpandDir,
+    } as never);
+    const setActive = vi.fn();
+    bindDockview({
+      getPanel: (id: string) =>
+        id === "filetree" ? { api: { setActive, component: "filetree" } } : undefined,
+      groups: [],
+    } as never);
+
+    followCitation({ path: "src/components" });
+
+    await vi.waitFor(() =>
+      expect(treeExpandDir).toHaveBeenCalledWith("src/components", undefined),
+    );
+    expect(treeRevealPath).toHaveBeenCalledWith("src/components", undefined, {
+      quiet: true,
+    });
+    expect(setActive).toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+    const bucket = getExplorerBucket(useExplorerStore.getState());
+    expect(bucket.focusPath).toBe("src/components");
+    expect(bucket.pendingReveal).toBe("src/components");
+  });
+
+  it("opens a name that reads as a file without asking the tree", () => {
+    const openFile = vi.fn(async () => {});
+    const treeRevealPath = vi.fn(async () => null);
+    useEditorStore.setState({ openFile, byWorkspace: {} });
+    useTreeStore.setState({ revealPath: treeRevealPath } as never);
+
+    followCitation({ path: "src/a.ts" });
+
+    expect(openFile).toHaveBeenCalledWith("src/a.ts");
+    expect(treeRevealPath).not.toHaveBeenCalled();
+  });
+
+  it("opens an uncertain name the tree reports as a file", async () => {
+    const openFile = vi.fn(async () => {});
+    useEditorStore.setState({ openFile, byWorkspace: {} });
+    useTreeStore.setState({
+      revealPath: vi.fn(async () => "file" as const),
+    } as never);
+
+    followCitation({ path: "scripts/Makefile" });
+
+    await vi.waitFor(() =>
+      expect(openFile).toHaveBeenCalledWith("scripts/Makefile"),
+    );
   });
 });

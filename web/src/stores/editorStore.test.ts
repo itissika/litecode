@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DockviewApi } from "dockview-react";
 
 import { bindDockview } from "../dockview/workbench/host";
@@ -585,3 +585,160 @@ describe("multi-workspace isolation", () => {
     expect(bucket("ws-b").tabs[0]?.content).toBe("# Workspace B");
   });
 });
+
+
+describe("transient editor tab", () => {
+  beforeEach(() => {
+    mockedReadFile.mockResolvedValue("body");
+  });
+
+  afterEach(() => {
+    bindDockview(null);
+  });
+
+  /** One editor tab in a dock; returns the spies the store drives. */
+  function dockWithTab(path: string, transient: boolean) {
+    const close = vi.fn();
+    const state = { params: { filePath: path, transient } as Record<string, unknown> };
+    const updateParameters = vi.fn((next: Record<string, unknown>) => {
+      state.params = { ...state.params, ...next };
+    });
+    const group = {
+      api: { id: "editors", location: { type: "grid" as const } },
+      panels: [] as unknown[],
+    };
+    const panel = {
+      id: path,
+      get params() {
+        return state.params;
+      },
+      api: {
+        component: "editor",
+        group,
+        close,
+        setActive: vi.fn(),
+        updateParameters,
+      },
+    };
+    group.panels.push(panel);
+    const addPanel = vi.fn();
+    bindDockview({
+      groups: [group],
+      panels: [panel],
+      activeGroup: group,
+      getPanel: (id: string) => (id === path ? panel : undefined),
+      addPanel,
+      addGroup: vi.fn(() => ({ id: "new" })),
+    } as unknown as DockviewApi);
+    return { addPanel, close, updateParameters };
+  }
+
+  it("opens a file as a transient tab by default", async () => {
+    const dock = dockWithTab("src/old.ts", true);
+    await useEditorStore.getState().openFile("src/new.ts");
+    expect(dock.addPanel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "src/new.ts",
+        params: { filePath: "src/new.ts", transient: true },
+      }),
+    );
+  });
+
+  it("replaces the transient tab in its group", async () => {
+    const dock = dockWithTab("src/old.ts", true);
+    await useEditorStore.getState().openFile("src/new.ts");
+    expect(dock.addPanel).toHaveBeenCalledWith(
+      expect.objectContaining({ position: { referenceGroup: "editors" } }),
+    );
+    expect(dock.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("never replaces a pinned tab", async () => {
+    const dock = dockWithTab("src/old.ts", false);
+    await useEditorStore.getState().openFile("src/new.ts");
+    expect(dock.close).not.toHaveBeenCalled();
+  });
+
+  it("opens an explicit file pinned and leaves the transient tab alone", async () => {
+    const dock = dockWithTab("src/old.ts", true);
+    await useEditorStore
+      .getState()
+      .openFile("src/new.ts", undefined, { pin: true });
+    expect(dock.addPanel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: { filePath: "src/new.ts", transient: false },
+      }),
+    );
+    expect(dock.close).not.toHaveBeenCalled();
+  });
+
+  it("pins an existing transient tab on an explicit open", async () => {
+    const dock = dockWithTab("src/old.ts", true);
+    await useEditorStore
+      .getState()
+      .openFile("src/old.ts", undefined, { pin: true });
+    expect(dock.updateParameters).toHaveBeenCalledWith(
+      expect.objectContaining({ transient: false }),
+    );
+  });
+
+  it("pins a transient tab on its first edit, not on a clean write", () => {
+    const dock = dockWithTab("src/old.ts", true);
+    tabState("src/old.ts", false);
+    useEditorStore.getState().setContent("src/old.ts", "clean");
+    expect(dock.updateParameters).not.toHaveBeenCalled();
+    useEditorStore.getState().setContent("src/old.ts", "clean, edited");
+    expect(dock.updateParameters).toHaveBeenCalledWith({ transient: false });
+  });
+
+  it("pinEditor pins a transient tab", () => {
+    const dock = dockWithTab("src/old.ts", true);
+    useEditorStore.getState().pinEditor("src/old.ts");
+    expect(dock.updateParameters).toHaveBeenCalledWith({ transient: false });
+  });
+
+  it("keeps the transient state when the file is renamed", () => {
+    const dock = dockWithTab("src/old.ts", true);
+    tabState("src/old.ts", false);
+    useEditorStore.getState().remapTabs("src/old.ts", "src/new.ts");
+    expect(dock.addPanel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "src/new.ts",
+        params: { filePath: "src/new.ts", transient: true },
+      }),
+    );
+  });
+
+  it("reads a replaced file again when it is reopened mid-load", async () => {
+    let finishFirst: (content: string) => void = () => {};
+    mockedReadFile
+      .mockReturnValueOnce(
+        new Promise<string>((resolve) => {
+          finishFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce("second");
+    bindDockview(fakeDockview([gridGroup("editors", ["editor"])], "editors"));
+    const first = useEditorStore.getState().openFile("src/a.ts");
+    emitPanelRemoved({ id: "src/a.ts", component: "editor" });
+    await useEditorStore.getState().openFile("src/a.ts");
+    expect(mockedReadFile).toHaveBeenCalledTimes(2);
+    expect(bucket().tabs.find((t) => t.path === "src/a.ts")?.content).toBe(
+      "second",
+    );
+    finishFirst("first");
+    await first;
+  });
+
+  it("keeps an edited transient tab when another file opens", async () => {
+    const dock = dockWithTab("src/old.ts", true);
+    tabState("src/old.ts", false);
+    useEditorStore.getState().setContent("src/old.ts", "edited");
+    await useEditorStore.getState().openFile("src/new.ts");
+    expect(dock.close).not.toHaveBeenCalled();
+    expect(bucket().tabs.find((t) => t.path === "src/old.ts")?.content).toBe(
+      "edited",
+    );
+  });
+});
+

@@ -125,6 +125,11 @@ export function hasPanel(panelId: string, workspaceId?: string): boolean {
   return !!scopedOr(workspaceId)?.getPanel(panelId);
 }
 
+/** Transient (unpinned) editor tab. */
+export function isTransientPanel(panelId: string, workspaceId?: string): boolean {
+  return scopedOr(workspaceId)?.getPanel(panelId)?.params?.transient === true;
+}
+
 export function panelVisible(panelId: string, workspaceId?: string): boolean {
   return scopedOr(workspaceId)?.getPanel(panelId)?.api.isVisible ?? false;
 }

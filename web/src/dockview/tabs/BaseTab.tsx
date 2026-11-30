@@ -1,9 +1,17 @@
 import type { ReactNode } from "react";
 
 /** Truncating title span used inside every grid tab. */
-export function TabTitle({ children }: { children: ReactNode }) {
+export function TabTitle({
+  children,
+  italic = false,
+}: {
+  children: ReactNode;
+  italic?: boolean;
+}) {
   return (
-    <span className="text-xs truncate flex-1 min-w-0 select-none">
+    <span
+      className={`text-xs truncate flex-1 min-w-0 select-none${italic ? " italic" : ""}`}
+    >
       {children}
     </span>
   );
@@ -20,13 +28,18 @@ export function TabIcon({ children }: { children: ReactNode }) {
  */
 export function BaseTab({
   onClose,
+  onDoubleClick,
   children,
 }: {
   onClose: () => void;
+  onDoubleClick?: () => void;
   children: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-1.5 px-1.5 h-full w-full group transition-colors duration-120 hover:brightness-125 active:brightness-75">
+    <div
+      className="flex items-center gap-1.5 px-1.5 h-full w-full group transition-colors duration-120 hover:brightness-125 active:brightness-75"
+      onDoubleClick={onDoubleClick}
+    >
       {children}
       <button
         className="rounded p-0.5 opacity-50 hover:opacity-100 hover:bg-(--_dk-ix-danger-bg-hover) hover:text-(--_dk-ix-danger-fg-hover) transition-colors flex-shrink-0"

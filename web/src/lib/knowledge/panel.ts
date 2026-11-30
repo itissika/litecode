@@ -1,4 +1,5 @@
 import { openPanel, revealPanel } from "../../dockview/workbench/commands";
+import { revealEdgePanel } from "../../dockview/workbench/edges";
 import { activePanelComponent, activePanelId, hasPanel } from "../../dockview/workbench/queries";
 import { isWorkspaceFileRef, normalizeRefPath } from "./markers";
 import { citationRefKey, resolveCitation, type Citation } from "./refDisplay";
@@ -14,6 +15,8 @@ import {
   resolveKnowledgeDiskPath,
   useKnowledgeStore,
 } from "../../stores/knowledgeStore";
+import { useExplorerStore } from "../../stores/explorerStore";
+import { useTreeStore } from "../../stores/treeStore";
 
 const KNOWLEDGE_GRAPH_PANEL_ID = "knowledge-graph";
 
@@ -42,6 +45,44 @@ function viewingKnowledgeGraph(): boolean {
   );
 }
 
+/** Names a whole file or folder: no symbol, line, range, or malformed range. */
+function isBareCitation(citation: Citation): boolean {
+  return (
+    !citation.symbol?.trim() &&
+    !citation.lines?.trim() &&
+    !citation.badLines?.trim() &&
+    citation.line == null
+  );
+}
+
+/** A dot after the first character reads as a file; other names may be folders. */
+function looksLikeFile(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return /^[^.].*\.[^.]+$/.test(name);
+}
+
+/** The tree decides whether a bare path is a folder to reveal or a file to open. */
+async function followUncertainPath(
+  diskPath: string,
+  workspaceId?: string,
+): Promise<void> {
+  const tree = useTreeStore.getState();
+  // A missing chip path must not raise a tree error.
+  const kind = await tree.revealPath(diskPath, workspaceId, { quiet: true });
+  if (kind === "dir") {
+    revealEdgePanel("filetree");
+    const explorer = useExplorerStore.getState();
+    explorer.select(diskPath, { workspaceId });
+    explorer.requestReveal(diskPath, workspaceId);
+    await tree.expandDir(diskPath, workspaceId);
+    return;
+  }
+  const editor = useEditorStore.getState();
+  await (workspaceId
+    ? editor.openFile(diskPath, workspaceId)
+    : editor.openFile(diskPath));
+}
+
 function citationInput(
   citation: Citation,
   sourceId?: string,
@@ -52,11 +93,7 @@ function citationInput(
     workspaceId,
   );
   const source = sourceId ? (knowledge.byId.get(sourceId) ?? null) : null;
-  const isBare =
-    !citation.symbol?.trim() &&
-    !citation.lines?.trim() &&
-    !citation.badLines?.trim() &&
-    citation.line == null;
+  const isBare = isBareCitation(citation);
   const target = isBare
     ? (lookupKnowledgeNodeByPath(knowledge, citation.path) ?? null)
     : null;
@@ -102,6 +139,8 @@ export function followCitation(
     void (workspaceId
       ? editor.openFileAt(diskPath, citation.line, undefined, workspaceId)
       : editor.openFileAt(diskPath, citation.line));
+  } else if (isBareCitation(citation) && !looksLikeFile(diskPath)) {
+    void followUncertainPath(diskPath, workspaceId);
   } else {
     void (workspaceId
       ? editor.openFile(diskPath, workspaceId)

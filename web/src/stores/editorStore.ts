@@ -24,11 +24,12 @@ import { remapPathPrefix } from "../utils/path";
 import {
   closePanel,
   openPanel,
+  pinPanel,
   revealPanel,
 } from "../dockview/workbench/commands";
 import { activeDockviewWorkspace } from "../dockview/workbench/host";
 import { onPanelRemoved } from "../dockview/workbench/events";
-import { hasPanel } from "../dockview/workbench/queries";
+import { hasPanel, isTransientPanel } from "../dockview/workbench/queries";
 import {
   FALLBACK_WORKSPACE_BUCKET,
   bucketId,
@@ -65,6 +66,11 @@ export interface JumpLocation {
   column: number;
 }
 
+export interface OpenFileOptions {
+  /** Keep the tab; default is a transient preview. */
+  pin?: boolean;
+}
+
 export interface EditorWorkspaceBucket {
   tabs: EditorTab[];
   conflicts: Record<string, EditorConflict>;
@@ -94,13 +100,18 @@ export const EMPTY_EDITOR_BUCKET: EditorWorkspaceBucket = Object.freeze(
 interface EditorStore {
   byWorkspace: Record<string, EditorWorkspaceBucket>;
 
-  openFile: (path: string, workspaceId?: string) => Promise<void>;
+  openFile: (
+    path: string,
+    workspaceId?: string,
+    options?: OpenFileOptions,
+  ) => Promise<void>;
   ensureReadable: (path: string, workspaceId?: string) => Promise<void>;
   openFileAt: (
     path: string,
     line: number,
     column?: number,
     workspaceId?: string,
+    options?: OpenFileOptions,
   ) => Promise<void>;
   consumePendingReveal: (workspaceId?: string) => {
     path: string;
@@ -120,6 +131,7 @@ interface EditorStore {
   setActive: (path: string, workspaceId?: string) => void;
   setActivePath: (path: string | null, workspaceId?: string) => void;
   setContent: (path: string, content: string, workspaceId?: string) => void;
+  pinEditor: (path: string, workspaceId?: string) => void;
   save: (path?: string, workspaceId?: string) => Promise<void>;
   reloadFromDisk: (path: string, workspaceId?: string) => Promise<void>;
   handleWorkspaceChange: (
@@ -204,6 +216,10 @@ function failureTab(
 
 const readableInflight = new Map<string, Promise<void>>();
 
+function readableKey(path: string, workspaceId?: string): string {
+  return `${bucketId(workspaceId)}::${path}`;
+}
+
 function dockScope(workspaceId?: string): string | undefined {
   if (workspaceId && workspaceId !== FALLBACK_WORKSPACE_BUCKET) {
     return workspaceId;
@@ -211,7 +227,11 @@ function dockScope(workspaceId?: string): string | undefined {
   return activeDockviewWorkspace() ?? undefined;
 }
 
-function openEditorPanel(path: string, workspaceId?: string): void {
+function openEditorPanel(
+  path: string,
+  workspaceId: string | undefined,
+  transient: boolean,
+): void {
   const scope = dockScope(workspaceId);
   openPanel(
     {
@@ -220,6 +240,7 @@ function openEditorPanel(path: string, workspaceId?: string): void {
       title: fileNameFromPath(path),
       tabComponent: "editor",
       params: { filePath: path },
+      transient,
     },
     undefined,
     scope,
@@ -227,6 +248,8 @@ function openEditorPanel(path: string, workspaceId?: string): void {
 }
 
 function forgetEditorContent(path: string, workspaceId?: string): void {
+  // A stale in-flight load never re-inserts the tab.
+  readableInflight.delete(readableKey(path, workspaceId));
   const key = bucketId(workspaceId);
   const bucket = useEditorStore.getState().byWorkspace[key];
   const leaving = bucket?.tabs.find((tab) => tab.path === path);
@@ -452,7 +475,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       return loc;
     },
 
-    openFileAt: async (path, line, column, workspaceId) => {
+    openFileAt: async (path, line, column, workspaceId, options) => {
       patch(workspaceId, (prev) => ({
         ...prev,
         pendingReveal: {
@@ -464,7 +487,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
           ? { ...prev.mdViewByPath, [path]: "source" }
           : prev.mdViewByPath,
       }));
-      await get().openFile(path, workspaceId);
+      await get().openFile(path, workspaceId, options);
     },
 
     consumePendingReveal: (wsId) => {
@@ -474,8 +497,8 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       return reveal;
     },
 
-    openFile: async (path, workspaceId) => {
-      openEditorPanel(path, workspaceId);
+    openFile: async (path, workspaceId, options) => {
+      openEditorPanel(path, workspaceId, options?.pin !== true);
       const existing = read(workspaceId).tabs.find((t) => t.path === path);
       patch(workspaceId, (prev) => ({ ...prev, activePath: path }));
       if (existing && (existing.dirty || !existing.errorRetryable)) return;
@@ -486,7 +509,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       if (read(workspaceId).tabs.find((tab) => tab.path === path)?.external) {
         return Promise.resolve();
       }
-      const inflightKey = `${bucketId(workspaceId)}::${path}`;
+      const inflightKey = readableKey(path, workspaceId);
       const pending = readableInflight.get(inflightKey);
       if (pending) return pending;
       const job = loadReadable(path, workspaceId).finally(() => {
@@ -515,7 +538,8 @@ export const useEditorStore = create<EditorStore>((set, get) => {
     setActivePath: (path, workspaceId) =>
       patch(workspaceId, (prev) => ({ ...prev, activePath: path })),
 
-    setContent: (path, content, workspaceId) =>
+    setContent: (path, content, workspaceId) => {
+      const before = read(workspaceId).tabs.find((t) => t.path === path);
       patch(workspaceId, (prev) => ({
         ...prev,
         tabs: prev.tabs.map((t) =>
@@ -527,7 +551,15 @@ export const useEditorStore = create<EditorStore>((set, get) => {
               }
             : t,
         ),
-      })),
+      }));
+      if (before && !before.dirty && content !== before.savedContent) {
+        pinPanel(path, dockScope(workspaceId));
+      }
+    },
+
+    pinEditor: (path, workspaceId) => {
+      pinPanel(path, dockScope(workspaceId));
+    },
 
     save: async (pathArg, workspaceId) => {
       const bucket = read(workspaceId);
@@ -714,8 +746,9 @@ export const useEditorStore = create<EditorStore>((set, get) => {
         const oldPath = tab.path;
         const newPath = remapPathPrefix(oldPath, from, to);
         if (oldPath === newPath) continue;
+        const transient = isTransientPanel(oldPath, workspaceId);
         closePanel(oldPath, dockScope(workspaceId));
-        openEditorPanel(newPath, workspaceId);
+        openEditorPanel(newPath, workspaceId, transient);
       }
     },
 
