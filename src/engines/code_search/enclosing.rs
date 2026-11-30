@@ -537,6 +537,9 @@ fn scope_segment(node: Node<'_>, content: &str) -> Option<ScopeSegment> {
         "trait_item" => ("trait", field_name(node, content, &["name"])),
         "mod_item" => ("mod", field_name(node, content, &["name"])),
         "macro_definition" => ("macro", field_name(node, content, &["name"])),
+        "const_item" => ("const", field_name(node, content, &["name"])),
+        "static_item" => ("static", field_name(node, content, &["name"])),
+        "type_item" => ("type", field_name(node, content, &["name"])),
         // Python (+ C/C++ share `function_definition` node kind)
         "function_definition" => (
             "fn",
@@ -554,6 +557,7 @@ fn scope_segment(node: Node<'_>, content: &str) -> Option<ScopeSegment> {
         }
         "method_definition" => ("method", field_name(node, content, &["name"])),
         "interface_declaration" => ("interface", field_name(node, content, &["name"])),
+        "type_alias_declaration" => ("type", field_name(node, content, &["name"])),
         "enum_declaration" => ("enum", field_name(node, content, &["name"])),
         "constructor_declaration" => ("ctor", field_name(node, content, &["name"])),
         "record_declaration" => ("record", field_name(node, content, &["name"])),

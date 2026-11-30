@@ -27,4 +27,4 @@ h : 408
 
 向下展开：[workspace-sandbox](knowledge/contracts/workspace/workspace-sandbox.md)、[workspace-watcher](knowledge/contracts/workspace/workspace-watcher.md)、[terminal-pty](knowledge/contracts/workspace/terminal-pty.md)。
 上层：[product-brief](knowledge/product-brief.md)、[ux-design](knowledge/design/ux-design.md)。
-依据：[Sandbox.resolve](src/workspace/sandbox.rs#resolve)、[WorkspaceWatcher.start](src/workspace/watcher.rs#start)、[WorkspaceLock.acquire](src/session/workspace_lock.rs#acquire)、[default_workspace_dir_for](src/config/global_db/mod.rs#default_workspace_dir_for)、[DaemonState.unmount_workspace](src/serve/daemon.rs#unmount_workspace)。
+依据：[Sandbox.resolve](src/workspace/sandbox.rs#resolve)、[WorkspaceWatcher.start](src/workspace/watcher.rs#start)、[WorkspaceLock.acquire](src/session/workspace_lock.rs#WorkspaceLock.acquire)、[default_workspace_dir_for](src/config/global_db/mod.rs#default_workspace_dir_for)、[DaemonState.unmount_workspace](src/serve/daemon.rs#unmount_workspace)。

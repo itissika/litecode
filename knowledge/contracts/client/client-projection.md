@@ -29,4 +29,4 @@ h : 414
 
 契约展开：[connection-ask-registry](knowledge/contracts/client/connection-ask-registry.md)。
 上层：[ux](knowledge/framework/ux.md)。相关：[session-model](knowledge/contracts/session/session-model.md)。
-依据：[LogState](src/client_protocol/protocol.rs#LogState)、[protocol.rs](src/client_protocol/protocol.rs)、[messageStore.ts](web/src/stores/messageStore.ts)。
+依据：[LogState](src/session/model.rs#LogState)、[protocol.rs](src/client_protocol/protocol.rs)、[messageStore.ts](web/src/stores/messageStore.ts)。

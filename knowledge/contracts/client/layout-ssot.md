@@ -13,9 +13,9 @@ domain : client-ux
 
 - 面板增删、移动、弹出和跨区窗口注册统一走 `workbench` 门面，后台恢复不得误操作前台实例。[openPanel](web/src/dockview/workbench/commands.ts#openPanel)、[movePanelToMain](web/src/dockview/workbench/commands.ts#movePanelToMain)、[startWorkbench](web/src/dockview/workbench/lifecycle.ts#startWorkbench)
 - 左侧固定不可拖动的 `ShellRail`（工作区列表与展开的会话列表）永远留在 Dockview 舞台之外，不进入任意工作区的 `toJSON` 快照；Dockview 内不再注册旧 `sessions` 面板，旧布局经 [dropRetiredPanels](web/src/dockview/config/layoutMigration.ts#dropRetiredPanels) 清理。
-- 舞台内工作区按稳定的 `liveIds` DOM 顺序挂载，避免 `insertBefore` 重排触发滚动条重置；侧栏浮层统一挂在 `ShellRail` 的 `data-overlay-boundary` 边界内。[ShellRail](web/src/dockview/shell/ShellRail.tsx#ShellRail)、[liveIds](web/src/dockview/shell/WorkspaceStage.tsx#liveIds)
+- 舞台内工作区按稳定的 `liveIds` DOM 顺序挂载，避免 `insertBefore` 重排触发滚动条重置；侧栏浮层统一挂在 `ShellRail` 的 `data-overlay-boundary` 边界内。[ShellRail](web/src/dockview/shell/ShellRail.tsx#ShellRail)、[WorkspaceStage](web/src/dockview/shell/WorkspaceStage.tsx#WorkspaceStage)
 - 多工作区按可见性分级保活（Tier 0/1/2）：前台工作区全活（Tier 0）；切走后隐藏保活（Tier 1），使用 `visibility: hidden` + `pointer-events: none` + `inert`，切回时在 rAF 中按真实尺寸调用 `api.layout(w, h)` 自愈，原生视图按 `useWorkspaceVisible()` 收起；超配额冷区卸载前先 `flushSave()` 刷盘（Tier 2）。
-- 存在打开 Popout 窗口或活动终端（`ptyCounts[wsId] > 0`）的工作区，永远禁止进入 Tier 2 卸载。[ptyCounts](web/src/stores/workbenchTierStore.ts#ptyCounts)
+- 存在打开 Popout 窗口或活动终端（`ptyCounts[wsId] > 0`）的工作区，永远禁止进入 Tier 2 卸载。[tierOf](web/src/stores/workbenchTierStore.ts#tierOf)
 - 跨区状态一律按 `workspaceId` 分桶（如 `restoreGate`、`placement`、`pendingOpens`），不留全局单布尔或全局队列；Daemon 始终保证至少一个可渲染默认工作区，前端不设「零工作区」占位态。
 - 设置面板是工作区无关的浮层，挂在所有 Dockview 舞台之外，不进入任何工作区的 `toJSON` 或 Tier 簿记；它可以挂载冷区，但不能改 Dockview 层级，也不能把未挂载行设成 active。
 - 状态树严格三层嵌套（全局 → 工作区 → 工作区模块桶 `byWorkspace[wsId]`），`/ws` 保持 Daemon 级多路复用单连接，切工作区不断连重连。
