@@ -1,14 +1,27 @@
 ```node
 node : knowledge-tool
-status : pending
-summary : knowledge 工具：读走常驻索引；写落盘后再刷新；不自造第二套解析。
+status : enabled
+summary : knowledge 工具家族读走统一索引、写落盘后触发刷新，路径口径与工作区工具保持一致。
+domain : knowledge
 x : 5094
 y : 1170
-domain : knowledge
 ```
 
-**准入：** A4。agent 面的 `knowledge` 工具家族（`knowledge.list` / `knowledge.check` / `knowledge.refs` / `knowledge.create`，经 `run_code` `tools.knowledge.*` 调用）必须消费同一索引与同一状态码；其中 `list` 与 `check` 支持全部、单/多文件夹与单/多节点并集过滤，输出扁平标量行适配结构化表格渲染；写操作（`create`）改磁盘后通知刷新，不得在工具内另写一套引用判定。与其余 workspace 工具一致，工具返回的所有 `path`（及 `refs.folder`）统一为相对工作区根路径（经 `root::join` 拼接），入参 `folder` / `folders` 同时兼容工作区相对路径与知识根子目录名。它是知识契约对 agent 的出口，也是 featured-tools 里「关系可验证」的落点。
+**背景：** Agent 在原生代码模式下经 `tools.knowledge.*` 检索、校验与创建知识节点；若工具层另写一套引用判定或使用不同的路径口径，就会与后端索引和其余工作区工具脱节。
 
-依据：[KnowledgeListTool](src/tools/knowledge.rs#KnowledgeListTool)、[KnowledgeCheckTool](src/tools/knowledge.rs#KnowledgeCheckTool)、[KnowledgeRefsTool](src/tools/knowledge.rs#KnowledgeRefsTool)、[KnowledgeCreateTool](src/tools/knowledge.rs#KnowledgeCreateTool)、[KnowledgeIndex.notify_paths](src/knowledge/index.rs#KnowledgeIndex.notify_paths)。
-上层：[knowledge](knowledge/domains/knowledge.md)。
-相关：[tools](knowledge/domains/tools.md)、[knowledge-index](knowledge/contracts/knowledge/knowledge-index.md)。
+**目标一句话：** `knowledge` 工具家族一律复用统一索引与状态码，写操作经工作区服务落盘并触发索引刷新，输出路径统一为相对工作区根路径。
+
+**必须做到：**
+- **读操作复用同一索引与状态码**：`knowledge.list`、`knowledge.check` 与 `knowledge.refs` 的问题列表统一经 `fresh_content` 读取，与常驻索引保持同一错误码与裁决结论。
+- **统一过滤与扁平表格输出**：`list` 与 `check` 支持全量、单/多 `folders` 与单/多 `nodes` 并集过滤，输出扁平标量行以直接适配结构化表格渲染。
+- **路径口径对齐工作区工具**：返回的所有 `path` 与 `folder` 均经 `root::join` 规范为相对工作区根路径；入参 `folder` / `folders` 同时兼容工作区相对路径与知识根子目录名。
+- **写操作落盘并驱动刷新**：`knowledge.create` 持知识根写锁，经工作区服务写入初始 `pending` 节点并由变更总线经 `KnowledgeIndex.notify_paths` 刷新索引。
+
+**绝对不做：**
+- 在工具实现内部另写一套引用有效性判定或独立状态码表。
+- 绕过工作区写服务直接裸写磁盘，或直接创建绕过审校流程的 `enabled` 节点。
+
+**靠什么：**
+- 依据：[KnowledgeListTool](src/tools/knowledge.rs#KnowledgeListTool)、[KnowledgeCheckTool](src/tools/knowledge.rs#KnowledgeCheckTool)、[KnowledgeRefsTool](src/tools/knowledge.rs#KnowledgeRefsTool)、[KnowledgeCreateTool](src/tools/knowledge.rs#KnowledgeCreateTool)、[KnowledgeIndex.notify_paths](src/knowledge/index.rs#KnowledgeIndex.notify_paths)
+- 上层：[knowledge](knowledge/domains/knowledge.md)
+- 相关：[tools](knowledge/domains/tools.md)、[knowledge-index](knowledge/contracts/knowledge/knowledge-index.md)

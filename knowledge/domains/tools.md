@@ -28,5 +28,5 @@ h : 480
 **靠什么：**
 - 依据：[mod.rs](src/tools/mod.rs)、[code.rs](src/tools/code.rs)、[render.rs](src/tools/code/render.rs)、[lsp_feedback.rs](src/tools/lsp_feedback.rs)、[custom.rs](src/tools/custom.rs)、[tools.rs](src/config/global_db/tools.rs)
 - 上层：[agent](knowledge/domains/agent.md)
-- 下层：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-call-lifecycle](knowledge/contracts/tools/tool-call-lifecycle.md)、[tool-control-boundary](knowledge/contracts/tools/tool-control-boundary.md)、[tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)、[tool-adapters](knowledge/contracts/tools/tool-adapters.md)
+- 下层：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-authorization](knowledge/contracts/tools/tool-authorization.md)、[tool-result-delivery](knowledge/contracts/tools/tool-result-delivery.md)、[tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)、[tool-adapters](knowledge/contracts/tools/tool-adapters.md)、[tool-web](knowledge/contracts/tools/tool-web.md)
 - 相关：[why](knowledge/why.md)、[subagent-lifecycle](knowledge/contracts/agent/subagent-lifecycle.md)、[retrieval-contract](knowledge/contracts/workspace/retrieval-contract.md)

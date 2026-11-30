@@ -1,56 +1,33 @@
 ```node
 node : bot
-status : pending
-summary : Bot 是产品身份层：1:1 绑定普通 session，记录唯一身份/正文权威；org 可见性按调用者位置，审批默认拒绝、ask_user 由前台作答且无期限，平台段只写规则，消费方统一从记录派生身份。
+status : enabled
+summary : Bot 身份层：1:1 绑定普通会话、锁死 default 规格、按位置隔离可见性、审批默认拒绝。
+domain : agent
 x : 6156
 y : 342
-domain : agent
 ```
 
-# Bot 契约（阶段一锁定，pending）
+**背景：** 多 Bot 协作需要稳定的身份、组织可见性与无人值守权限边界；若另造会话类型、复制工具目录或把配置散落多处，会话语义与权限策略会立刻分裂。
 
-## 身份与会话
+**目标一句话：** Bot 是建立在普通会话之上的产品身份层，由 `BotRecord` 承载唯一权威，复用既有回合与工具底座并按组织位置隔离可见性。
 
-- 1 个 bot 只绑定 1 条普通 session，绑定在创建时确定。没有默认 session、备用 session、多 session。
-- bot 的 session 是普通 session：turn、事件、权限、取消、历史都走既有会话语义，不新增 session 类型。
-- bot 的 session 不能从普通会话面单独删除；删除 bot 才删除它的 session。session 缺失时明确报错（SessionMissing），启动对账只报告、不自动删除 bot 记录；只有显式删除才移除记录，不在读时重建。
-- bot 是产品身份，不是 session 类型。ACP 只接普通 session；飞书绑定 bot，入站消息路由到 bot 的 session。
+**必须做到：**
+- **一比一绑定普通会话**：每个 Bot 创建时绑定唯一普通 session，复用既有 turn、事件、取消与历史语义；仅删除 Bot 时连带删除其会话，会话缺失报 `SessionMissing` 而不自动删记录或读时重建。
+- **唯一权威与完整能力底座**：`BotRecord` 是身份、位置与绑定的唯一真源，消费方身份一律从中派生；Bot 固定运行在内置 `default` 规格之上，完整继承核心工具与全量子代理能力（在 Bot 架构之上自然获得 subagent 微架构），`BotBody` 承载角色说明与非核心工具覆盖，model 仍归 session，核心差异在于持久单一会话的长期记忆维护。
+- **只读平台段与固定拼接**：引擎按 `harness → DEFAULT_PROMPT → # Bot Role → 平台固定段 → citations → AGENTS.md/CLAUDE.md` 拼接，仅注入 Bot 自身会话；平台段只读、只写规则不列实时名单。
+- **组织位置与可见性隔离**：位置在无 / 文件夹 / 父 Bot 三选一，删父时直接子节点顶替其位置；`tools.bot.list` 与 `tools.bot.send` 仅可见「自己 + 祖先链 + 同父兄弟（根互为兄弟）+ 自身子树」，越界与不存在统一报 `NotFound`。
+- **同底座异步投递**：`tools.bot.send` 优先按 id、按名须在可见范围内唯一，复用普通消息队列与回合，携带 `[from bot id=... name=...]` 来源信封且仅保证入队不等待回复；`tools.bot.create` 挂在调用者下并受 `MAX_BOTS_PER_WORKSPACE` 配额约束。
+- **无人值守权限与回合快照**：Permission/Approval 经 `BotPermissionSink` 默认拒绝不弹卡，工具收到拒绝结果后循环继续；`ask_user` 走前台提问通道且无专属超时；Bot 正文与工具集在 turn 启动时冻结。
 
-## 唯一权威
+**绝对不做：**
+- 为 Bot 新增第二套 session 类型、消息总线或 settings 隐藏 profile。
+- 允许从普通会话面单独删除 Bot 会话，或向越界调用者泄露目标 Bot 是否存在。
+- 在 `tools.bot.send` 按名匹配歧义时做 first-match，或在平台段写入实时 Bot 名单。
+- 把核心工具绑定或 `allowed_subagents` 放权给 `BotBody` 覆写，或在运行中热改当前 turn 快照。
 
-- bot 记录是唯一权威，包含四类事实：身份（id / name / description）、正文（system_prompt / tools / allowed_subagents）、位置（无 / 文件夹 / 另一个 bot）、绑定（session id）。
-- 所有 session 消费方（会话列表、搜索、ACP/IM、UI）的 bot 身份都从 bot 记录派生；session 存储不保存第二份可编辑的 bot 名字；rename/delete 不重启生效。
-- 正文只有一份，存在 bot 记录里。settings 里没有隐藏的 bot profile，也没有第二份可编辑正文。
-- model 只属于 session；bot 记录不存 model。max_steps 是引擎级策略，不是 bot 配置项。
+**靠什么：**
+- 依据：[BotService](src/bot/service.rs#BotService)、[BotRecord](src/bot/service.rs#BotRecord)、[BotBody](src/bot/service.rs#BotBody)、[BotPosition](src/bot/service.rs#BotPosition)、[MAX_BOTS_PER_WORKSPACE](src/bot/service.rs#MAX_BOTS_PER_WORKSPACE)、[resolve_agent_for_session](src/bot/resolve.rs#resolve_agent_for_session)、[platform_prompt](src/bot/resolve.rs#platform_prompt)、[BotPermissionSink](src/bot/permission.rs#BotPermissionSink)、[build_system_prompt_for_bot](src/context_pipeline/system.rs#build_system_prompt_for_bot)、[bot_tools](src/tools/bot.rs#bot_tools)
+- 上层：[agent](knowledge/domains/agent.md)
+- 相关：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)、[session-service](knowledge/contracts/session-context/session-service.md)
 
-## 工具与目录
-
-- 工作区工具目录是能力真源；bot 只在正文里存选择/覆盖，不复制目录。
-- bot 专属工具由“这是 bot”和位置策略派生，不落库。
-- `tools.bot.create` 创建即入职：新 bot 挂在调用者位置下，正文从调用者复制，工作区配额约束。
-- 删除 bot 时，直接子节点顶替它的位置（父是文件夹就进文件夹，是根就成根）。
-- bot 会话的 Permission/Approval Ask 默认拒绝，不弹权限卡，工具返回 denied 后 loop 继续；Allow/Deny 规则不变，不做 per-tool 矩阵。
-- ask_user 没有答复期限，只有三种结束：拿到回答；回合取消（立即中止）；提问通道断开（按 no answer，loop 继续，不误判成 turn 取消）。session 与 bot 同一条提问通道，bot 不设专属期限，只保留“Permission/Approval 默认拒绝、有前台时 ask_user 可问”；交互回合和 auto-turn 共用同一策略，不复用已断开的 WS sink。
-
-## 位置与可见性
-
-- 文件夹是纯整理，不影响可见性。
-- 位置唯一，沿树继承；组织关系生效后，侧边栏按父子树渲染，防环，删父后子节点顶替位置。
-- 人类 UI/管理面看全量目录；bot 工具只看调用者位置：自己 + 祖先链 + 同父兄弟 + 自己的子树。根节点无父，但所有根互为平级兄弟：根能看到其他根，看不到其他根的子节点；上下互见，表亲/侄子不可见。
-- `tools.bot.list` 只返回该范围；`tools.bot.send` 的 id/name 解析也只在该范围；越界与不存在统一报 not found，不泄露存在性。
-- `tools.bot.create` 仍挂在调用者下。平台段只写规则、不列名单，保证与工具范围一致。
-
-## 平台固定段
-
-- 平台固定段由引擎拼接，位置在 harness → 正文 → bot 平台段 → citations → AGENTS.md/CLAUDE.md。
-- 只注入 bot 自己的 session，不进 subagent 子会话，不进普通 session。
-- 只读、不可编辑，不进 bot 正文。
-- 平台段说明：bot 身份、来源信封、回复发送者用 `tools.bot.send`、`tools.bot.list`/`tools.bot.send` 的可见性规则、`tools.bot.create` 归名下、`tools.bot.send` 只保证入队、任务完成即停；只写规则不列实时名单。
-
-## 消息来源
-
-- bot-to-bot 消息复用普通消息、队列和回合，没有第二套消息总线。
-- 信封格式以 id 为权威：`[from bot id={sender_id} name={sender_name}]`；name 是发送时快照。
-- `tools.bot.send` 目标优先 id；用名字必须唯一，歧义时报错，不做 first-match；解析范围受 org 可见性约束。
-- `tools.bot.send` 只保证入队，不等待目标回合结果；普通输出不会回到发送者。
-- turn 快照：turn 构造时冻结 bot 正文、prompt 与工具集合；turn 中改 bot body/工具目录不影响当前 turn，下 turn 生效；直接改 bots.json 不热加载，重启才生效，不加实时 watcher。
+**其他补充：** Bot 侧子代理同样遵循人类独占删除权；防子代理无限膨胀采取简单限额策略（限定最大子代理数量），不引入复杂自动清理。

@@ -1,34 +1,30 @@
 ```node
 node : engine-lifecycle
 status : enabled
+summary : 引擎严格分离启用意图、运行态与索引态，全局共享 embed-worker 与单工作区引擎分层管理互不越权。
 domain : workspace
-summary : 引擎拆清全局检索总开关与工作区启用意图、运行态及索引态，工作区不能停掉全局共享的 embed-worker。
 x : 756
 y : 710
 w : 416
 h : 414
 ```
 
-**一句话：** 引擎「想不想开」「跑没跑起来」「索引好没好」是三件不同的事，且全局共享的检索基座与单工作区的索引/LSP 必须分层管理。
+**背景：** 如果把“配置想不想开”“进程跑没跑起来”“索引好没好”混成一个布尔值，或让单个工作区直接启停全局共享的推理进程，会导致状态误判、旧索引冒充成功或误杀他区服务。
+
+**目标一句话：** 引擎的启用意图、运行态与索引就绪三态解耦，全局共享 `embed-worker` 归 Daemon 统筹，单工作区只管理自身代码检索与 LSP 生命周期。
 
 **必须做到：**
+- **三态分离、单一真源**：配置只表达启用意图，owner 持有运行态（`Idle` / `Warming` / `Warm` / `Failed` / `Stopped`），索引就绪度由索引自身派生；显式刷新只触发启动或维护，不反向改写配置。
+- **工具可见性与执行门解耦**：工具可见性由目录与 Agent 绑定决定，执行门按运行态与索引态决定等待或报错；code 检索要求引擎运行且索引可用，session 语义检索只要求共享 `embed-worker` 处于 `Warm`。
+- **全局与工作区双层分面**：全局层经 Daemon 接口控制全局检索总开关与唯一共享 `embed-worker`（关闭全局开关时同步清理各挂载区 embed endpoint）；工作区层由 `.litecode/engines.json` 控制本区意图，独立管理 code-search 索引进度、LSP、LRU 休眠与卸载收口。
+- **人机共享与只读投影**：同一工作区的人类界面与 Agent 消费同一份引擎状态与数据，界面只做只读投影，不反向伪造生命周期。
 
-- 配置意图与运行状态分离：配置只表达是否启用，owner 持有运行状态（`Idle` / `Warming` / `Warm` / `Failed` / `Stopped`）；工具绑定不接管生命周期，显式刷新只能请求启动或维护，不能反向改配置。
-- 索引状态独立于启停配置：语料是否需要构建或更新由索引自己判断，对消费方暴露的「可用性」是派生视图，不是配置项。
-- 工具可见性与执行门解耦：工具能不能被看到由目录和 agent 绑定决定；执行时由门闸按运行态和索引态决定等待或报错，不拿旧索引假装成功。
-- code 与 session 两类检索门彼此解耦：code 检索同时要求引擎运行且索引可用；session 语义检索只要求共享 `embed-worker` 处于 `Warm`，索引滞后只影响召回，命中后仍回原文核对。
-- 全局与工作区双层分面：
-  - **全局维度**：通过 `GET /api/daemon/engines` 查看全局检索开关（`retrieval_enabled` / `retrieval_accepted`）、Embedding 模型安装态与共享 `embed-worker` 存活/PID，通过 `PUT /api/daemon/engines/retrieval` 切换全局检索总开关；共享 `embed-worker` 独立于任意工作区存亡，带版本握手与优先队列。
-  - **工作区维度**：由本区 `.litecode/engines.json` 的 `desired` 表达本区启用意图，按区管理 code-search 索引进度与本区 LSP 实例，支持空闲回收 / LRU 休眠及逐工作区 `stop_all` 收口。
-- 人类界面与 agent 消费同一份工作区 owner 的状态与数据；界面只读投影，不反向伪造生命周期。
+**绝对不做：**
+- 把启用意图、运行态与索引可用压成单个布尔值，或在索引不可用时返回陈旧结果假装检索成功。
+- 让单个工作区关闭、休眠或卸载时停掉全局共享 `embed-worker`，或按工作区数量线性复制推理进程。
 
-**绝对不允许：**
-
-- 把「启用意图」「运行态」「索引就绪」压成单个布尔值。
-- 让单个工作区关闭、休眠或 `stop_all` 时顺手杀掉全局共享的 `embed-worker`。
-- 按工作区数量线性复制重型 Embedding 推理进程，或把单工作区运行态冒充全局状态。
-- 在索引不可用时静默返回陈旧结果假装检索成功。
-
-契约展开：[lsp-hub-lifecycle](knowledge/contracts/workspace/lsp-hub-lifecycle.md)、[process-lifetime](knowledge/contracts/workspace/process-lifetime.md)。
-上层：[model-config](knowledge/domains/model-config.md)、[workspace](knowledge/domains/workspace.md)。
-依据：[mod.rs](src/engines/mod.rs)、[status_view.rs](src/engines/status_view.rs)、[get_engines](src/serve/engines_api.rs#get_engines)、[put_global_retrieval](src/serve/engines_api.rs#put_global_retrieval)。
+**靠什么：**
+- 依据：[EngineState](src/engines/mod.rs#EngineState)、[WorkspaceEngines](src/engines/mod.rs#WorkspaceEngines)、[WorkspaceEngines.clear_embed_endpoint](src/engines/mod.rs#WorkspaceEngines.clear_embed_endpoint)、[WorkspaceEngines.shutdown_workspace_at](src/engines/mod.rs#WorkspaceEngines.shutdown_workspace_at)、[CodeSearchEngine.clear_embed_endpoint](src/engines/code_search_engine.rs#CodeSearchEngine.clear_embed_endpoint)、[WorkspaceEngines.engines_detail_view](src/engines/status_view.rs#WorkspaceEngines.engines_detail_view)、[get_engines](src/serve/engines_api.rs#get_engines)、[put_global_retrieval](src/serve/engines_api.rs#put_global_retrieval)
+- 上层：[workspace](knowledge/domains/workspace.md)、[model-config](knowledge/domains/model-config.md)
+- 下层：[lsp-hub-lifecycle](knowledge/contracts/workspace/lsp-hub-lifecycle.md)、[process-lifetime](knowledge/contracts/workspace/process-lifetime.md)
+- 相关：[workspace-hosting](knowledge/contracts/workspace/workspace-hosting.md)、[retrieval-contract](knowledge/contracts/workspace/retrieval-contract.md)

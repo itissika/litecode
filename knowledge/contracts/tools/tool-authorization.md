@@ -1,21 +1,29 @@
 ```node
 node : tool-authorization
-status : pending
-summary : 授权先解析校验、再 floor 与首命中策略求值；Allow 只表示不阻塞，不等于沙箱。
-x : 2124
-y : 486
-w : 416
-h : 471
+status : enabled
+summary : 控制边界与权限门闸：先验参再过 floor 与首命中求值，子代理 Ask 转 Deny。
 domain : tools
+x : 1494
+y : 360
 ```
 
-**主张：** `run_tool` 先解析并校验参数，再让 `authorize` 求值策略；`Allow` 只表示不阻塞，不等于被沙箱约束。
+**背景：** 工具声明能力与资源、系统与用户决定政策、管线负责求值执行，三者接缝清晰才能防止把统一入口误当沙箱、或让用户临时授权击穿硬底线。
 
-- 顺序：`parse_tool_arguments` → `check_tool_input` → `evaluate_tool`，失败即 Denied；仅当求值为 Ask 且存在 runtime grant(Allow) 时才软化 [authorize](src/tool/authorize.rs#authorize)。
-- 豁免与 floor：`core_none_tools`（plan/todo/ask_user/knowledge/subagent_tools/litecode_workspace/bot）及其点号成员（如 `plan.*`、`todo.*`、`knowledge.*`、`subagent.*`、`workspace.*`、`bot.*`）经 `member_owner` 归属到能力卡 binding 直接 Allow，不再按成员名短路。其余先过 floor 再求值策略 [PermissionEngine.evaluate_tool](src/permission/engine.rs#PermissionEngine.evaluate_tool)；floor 只有两条——write/edit 命中敏感系统路径、bash 命中危险命令，命中即无条件 Deny [check_floor](src/permission/floor.rs#check_floor)。
-- 策略来源：内置工具用 binding 存储的 `ToolPolicy`，无 binding 时 `unwrap_or_default()` 即 allow_all，不会因缺 binding 而拒绝；`path_mode` 取自同一 binding。custom 工具规则取自定义（workspace 覆盖 global），只有“Safe 档且规则非空”才逐条求值，无档位/All/空规则都走 allow_all [PermissionEngine.custom_tool_rules](src/permission/engine.rs#PermissionEngine.custom_tool_rules)、[PermissionEngine.effective_policy](src/permission/engine.rs#PermissionEngine.effective_policy)。
-- 求值首命中规则，否则 default [evaluate](src/permission/evaluate.rs#evaluate)；subagent view 在 engine 把 Ask 变 Deny（子权限创建时固定，运行中需审批一律拒绝，不弹给任何人） [PermissionEngine.evaluate_tool](src/permission/engine.rs#PermissionEngine.evaluate_tool)。`always` 授权是进程内 static、按 agent+tool+rule 保存，TTL 1h、每 agent 上限 100，不落盘 [grant_runtime](src/permission/grants.rs#grant_runtime)、[grants.rs:73-107](src/permission/grants.rs#L73-L107)。
-- engine 持有 resolved 快照（首次 turn 构造），“当前”指该快照，不随磁盘配置逐次刷新 [PermissionEngine.resolver](src/permission/engine.rs#PermissionEngine.resolver)；turn 入口时机见 [tool-request-entry](knowledge/contracts/tools/tool-request-entry.md)。
+**目标一句话：** 每次调用在参数校验通过后按「豁免 → 硬底线 floor → 首命中策略」单向收紧求值，`Allow` 仅表示不阻塞而非隔离保证。
 
-父节点：[tool-control-boundary](knowledge/contracts/tools/tool-control-boundary.md)。
-相关：[tool-control-boundary](knowledge/contracts/tools/tool-control-boundary.md)、[tool-execution-context](knowledge/contracts/tools/tool-execution-context.md)、[tool-input-validation](knowledge/contracts/tools/tool-input-validation.md)。
+**必须做到：**
+- **控制接缝清醒**：明确区分三组边界——统一入口 ≠ 统一沙箱、提供上下文 ≠ 消费上下文、发出取消 ≠ 底层已停；策略返回 `Allow` 只代表门闸放行，不代表工具运行在受控沙箱内。
+- **求值顺序与豁免**：`run_tool` 严格按 `parse_tool_arguments` → `check_tool_input` → `evaluate_tool` 执行，任一前置失败即 `Denied`；`core_none_tools`（`plan`/`todo`/`ask_user`/`knowledge`/`subagent_tools`/`litecode_workspace`/`bot`）及其点号成员经 `member_owner` 归属到能力卡 binding 直接 `Allow`。
+- **硬底线 floor 不可放宽**：非豁免工具必先过 `check_floor`——`write`/`edit` 命中敏感系统路径、`bash` 命中危险命令均无条件 `Deny`，任何策略与用户授权不得覆盖。
+- **策略来源与首命中求值**：内置工具取 binding 的 `ToolPolicy` 与同源 `path_mode`，无 binding 时 `unwrap_or_default()` 为 `allow_all`；Custom 工具规则按 workspace 覆盖 global，仅「Safe 档且规则非空」才逐条求值，其余走 `allow_all`；求值取首命中规则，否则回落 `default`。
+- **子代理降级、临时授权与快照**：`subagent` 视图在引擎层把 `Ask` 直接转为 `Deny`（运行中不弹窗审批）；仅当求值为 `Ask` 且存在 runtime grant（`Allow`）时才软化；`always` 授权为进程内 static，按 `(workspace_root, agent)` + `(tool, rule_id)` 保存，TTL 为 1 小时、上限 100 条且不落盘；`PermissionEngine` 持有首次 turn 构造的 resolved 快照，不随磁盘配置逐次刷新。
+
+**绝对不做：**
+- 用用户 `always` 授权或 custom 规则绕过 `check_floor` 硬底线，或把 `Allow` 宣传为沙箱隔离保证。
+- 在 `subagent` 运行期弹出审批请求，或把跨工作区的 `always` 授权混用于同一 agent 名。
+- 在参数解析与 schema 校验之前做授权求值，或在 `Ask` 之外的状态应用 runtime grant。
+
+**靠什么：**
+- 依据：[authorize](src/tool/authorize.rs#authorize)、[PermissionEngine.evaluate_tool](src/permission/engine.rs#PermissionEngine.evaluate_tool)、[PermissionEngine.custom_tool_rules](src/permission/engine.rs#PermissionEngine.custom_tool_rules)、[PermissionEngine.effective_policy](src/permission/engine.rs#PermissionEngine.effective_policy)、[PermissionEngine.resolver](src/permission/engine.rs#PermissionEngine.resolver)、[check_floor](src/permission/floor.rs#check_floor)、[evaluate](src/permission/evaluate.rs#evaluate)、[grant_runtime](src/permission/grants.rs#grant_runtime)、[GRANT_TTL](src/permission/grants.rs#GRANT_TTL)、[MAX_GRANTS_PER_AGENT](src/permission/grants.rs#MAX_GRANTS_PER_AGENT)
+- 上层：[tools](knowledge/domains/tools.md)
+- 相关：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-web](knowledge/contracts/tools/tool-web.md)

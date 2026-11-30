@@ -2,26 +2,27 @@
 node : stream-projection
 status : enabled
 summary : 一次模型调用的输出只落一份日志，流式到达时开行并就地更新，调用返回时用权威结果封口。
+domain : session-context
 x : 5364
 y : 1458
-domain : session-context
 ```
 
-**一句话：** 一次模型调用的输出只落一份记录——流式内容到达时先开一行、就地更新，调用返回时用它自己的副本封口。
+**背景：** 若流式增量与模型最终返回值各自写库，同一条输出会变成两份不同 `seq` 的记录，造成推理错序且重载无法自愈。
+
+**目标一句话：** 一次模型调用的每个输出项只对应日志中唯一一行，流式到达时开行并就地更新，返回时用权威结果封口。
 
 **必须做到：**
+- **单调用独立映射**：每次模型调用维护独立的 `provider item id -> seq` 映射，仅在当次调用生命周期内有效。
+- **一项一行单点更新**：首次感知某 item 时（added、首个 delta 或终态补开）开出唯一一行，后续所有增量只就地更新该行。
+- **权威结果封口**：调用返回时以返回列表中的权威 `Item` 封口，不拿流里最后一次拼接结果冒充终态。
+- **写失败即调用失败**：任意日志写入失败必须令整次模型调用失败，绝不允许“调用成功但日志残缺”。
 
-- 一次调用持有自己的一张映射：provider 的 item id → 日志 seq，只在这条调用里有效。
-- 一个 item 一辈子只有一行：第一次知道它时开（added、首个 delta，或终态补开），之后所有增量只更新这一行。
-- 封口用调用返回的那份 Item，不用流里最后看到的内容。
-- 写入失败就让整次调用失败——不能「模型调用成功、日志没落全」。
+**绝对不做：**
+- 流式过程和调用返回值各写一份日志记录。
+- 拿流式内容冒充完整终态；缺失权威列表时可用流内容封口，但必须显式标记为 `incomplete`。
+- 吞掉日志写入错误让模型调用假装成功。
 
-**绝对不允许：**
-
-- 流和返回值各写一遍：那是同一件内容两个身份，读者会看到错序的推理，reload 也修不回来。
-- 拿流里的内容冒充完整终态；没有权威列表时可以用它封口，但必须标成 incomplete。
-- 吞掉写入错误，让调用假装成功。
-
-依据：[StreamProjection](src/runtime/stream_projection.rs#StreamProjection)、[StreamProjection.settle](src/runtime/stream_projection.rs#StreamProjection.settle)、[death_list_gate.rs](src/types/death_list_gate.rs)。
-
-上层：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)。相关：[llm-stream-contract](knowledge/contracts/model-config/llm-stream-contract.md)。
+**靠什么：**
+- 依据：[StreamProjection](src/runtime/stream_projection.rs#StreamProjection)、[StreamProjection.settle](src/runtime/stream_projection.rs#StreamProjection.settle)、[death_list_gate.rs](src/types/death_list_gate.rs)
+- 上层：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)
+- 相关：[item-authority](knowledge/contracts/session-context/item-authority.md)、[llm-stream-contract](knowledge/contracts/model-config/llm-stream-contract.md)

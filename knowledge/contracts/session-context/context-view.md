@@ -1,34 +1,33 @@
 ```node
 node : context-view
 status : enabled
-summary : 库里的历史记录发生了什么，模型视图决定这一步看到什么；视图每步重新派生，绝不回写日志。
+summary : 模型视图每步从日志工作集实时派生且绝不回写，历史媒体仅单次可见并降级为文字占位。
+domain : session-context
 x : 748
 y : 556
 w : 336
 h : 434
-domain : session-context
 ```
 
-**一句话：** 库里的历史回答「发生了什么」，模型视图回答「这一眼能看到什么」——视图每步算一次，绝不回写历史。
+**背景：** 库里的日志回答“发生了什么”，模型视图回答“这一步该看到什么”；若把视图缓存成第二份存储或把媒体裁剪、协议适配写回日志，历史真源就会被污染。
+
+**目标一句话：** 模型请求视图每步从权威工作集实时派生一次性副本，任何适配、单次媒体降级与压缩折叠都绝不回写原始日志。
 
 **必须做到：**
+- **每步派生一次性副本**：每步经 `ContextPipeline.build_view` 从权威工作集派生 `PreparedView`，补齐、协议适配与媒体剥离只改请求副本。
+- **单次媒体视图与签名重基准**：模型只看到最新工具批次的工具媒体与当前回合的用户媒体，历史图片与文件由 `drop_stale_media` 在请求副本中降级为文字占位（避免重复计费与旧画面干扰推理），并经 `rebased_after_media_replacements` 重标受影响的带签名推理；库中原始媒体完整保留可追溯。
+- **唯一有损出口为压缩**：不静默截短对话历史；唯一有损收缩路径是压缩摘要替换已持久前缀，未提交尾部不被吞。
+- **提交边界与读回硬停**：提交前失败不落检查点、日志不变；提交后重载失败不回滚已落库检查点；读回失败记为“未验证”不算成功，每步取 surface 失败必须报错停，不拿旧视图续跑。
+- **回退作废旧尾部**：回退立即令旧的未提交尾部失效，后续提交绝不能把已丢弃内容重新接回。
 
-- 每步从权威工作集派生一次性视图；补齐、适配、媒体裁剪只改请求副本。
-- 对话历史不静默截短；媒体超出预算按明确占位降级，最新用户消息受保护。
-- 唯一有损出口是压缩：摘要替换已持久的前缀（半开区间），旧行仍留在日志；只摘要已持久的部分，没提交的尾部不被吞。
-- 失败以提交边界为准：提交前失败不产生检查点、日志不变；提交之后重载失败，不回滚已经落库的检查点。
-- 读回失败叫「未验证」，不叫成功；每步取 surface 失败必须报错停，不许拿旧视图继续。
-- 回退让旧的未提交尾部作废，之后的提交不能把丢弃的内容接回来。
+**绝对不做：**
+- 把模型视图当第二份存储持久化，或把适配、媒体降级结果写回日志。
+- 静默截短对话历史，或把历史媒体重新塞回后续模型请求。
+- 把未提交尾部压进摘要，或将读回失败当作成功继续用旧视图执行。
+- 在回退之后把已丢弃的尾部内容重新接回工作集。
 
-**绝对不允许：**
-
-- 把视图当第二份存储，或把适配结果写回日志。
-- 静默截短对话历史。
-- 把没提交的尾部压进摘要。
-- 读回失败当成功，或用旧视图继续跑。
-- 回退之后把已丢弃的内容重新接回。
-
-依据：[PreparedView](src/context_pipeline/view.rs#PreparedView)、[ContextPipeline.build_view](src/context_pipeline/mod.rs#ContextPipeline.build_view)、[ContextPipeline.commit_step](src/context_pipeline/mod.rs#ContextPipeline.commit_step)、[ContextPipeline.commit_step_with_turn](src/context_pipeline/mod.rs#ContextPipeline.commit_step_with_turn)、[ContextPipeline.sync_turn_working](src/context_pipeline/mod.rs#ContextPipeline.sync_turn_working)、[rebuild_committed_surface](src/context_pipeline/compact.rs#rebuild_committed_surface)、[readback_failure_action](src/context_pipeline/compact.rs#readback_failure_action)、[AgentRuntime.compact_if_needed](src/runtime/exec.rs#AgentRuntime.compact_if_needed)、[session_seq_g2_pipeline_reloads_fold_not_summary_plus_kept](src/types/death_list_gate.rs#session_seq_g2_pipeline_reloads_fold_not_summary_plus_kept)。
-
-上层：[session-context](knowledge/domains/session-context.md)。
-相关：[session-model](knowledge/contracts/session-context/session-model.md)、[context-budget](knowledge/contracts/session-context/context-budget.md)、[context-compact](knowledge/contracts/session-context/context-compact.md)、[context-media](knowledge/contracts/session-context/context-media.md)。
+**靠什么：**
+- 依据：[PreparedView](src/context_pipeline/view.rs#PreparedView)、[ContextPipeline.build_view](src/context_pipeline/mod.rs#ContextPipeline.build_view)、[ContextPipeline.commit_step](src/context_pipeline/mod.rs#ContextPipeline.commit_step)、[ContextPipeline.commit_step_with_turn](src/context_pipeline/mod.rs#ContextPipeline.commit_step_with_turn)、[ContextPipeline.sync_turn_working](src/context_pipeline/mod.rs#ContextPipeline.sync_turn_working)、[drop_stale_media](src/context_pipeline/media_budget.rs#drop_stale_media)、[rebased_after_media_replacements](src/context_pipeline/media_budget.rs#rebased_after_media_replacements)、[rebuild_committed_surface](src/context_pipeline/compact.rs#rebuild_committed_surface)、[readback_failure_action](src/context_pipeline/compact.rs#readback_failure_action)、[AgentRuntime.compact_if_needed](src/runtime/exec.rs#AgentRuntime.compact_if_needed)、[session_seq_g2_pipeline_reloads_fold_not_summary_plus_kept](src/types/death_list_gate.rs#session_seq_g2_pipeline_reloads_fold_not_summary_plus_kept)
+- 上层：[session-context](knowledge/domains/session-context.md)
+- 下层：[context-budget](knowledge/contracts/session-context/context-budget.md)、[context-compact](knowledge/contracts/session-context/context-compact.md)
+- 相关：[session-model](knowledge/contracts/session-context/session-model.md)

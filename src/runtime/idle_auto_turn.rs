@@ -58,6 +58,9 @@ pub(crate) fn plan_idle_turn(
     if sid.is_empty() || sid == "_" {
         return IdleTurn::SkippedNoUi;
     }
+    if service.meta(sid).ok().and_then(|m| m.trashed_at).is_some() {
+        return IdleTurn::SkippedSessionGone;
+    }
     if !mailbox_pending() {
         return IdleTurn::SkippedEmptyMailbox;
     }

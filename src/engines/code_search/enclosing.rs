@@ -530,7 +530,7 @@ fn scope_segment(node: Node<'_>, content: &str) -> Option<ScopeSegment> {
     let kind = node.kind();
     let (label, name) = match kind {
         // Rust
-        "function_item" => ("fn", field_name(node, content, &["name"])),
+        "function_item" | "function_signature_item" => ("fn", field_name(node, content, &["name"])),
         "impl_item" => ("impl", impl_scope_name(node, content)),
         "struct_item" => ("struct", field_name(node, content, &["name"])),
         "enum_item" => ("enum", field_name(node, content, &["name"])),

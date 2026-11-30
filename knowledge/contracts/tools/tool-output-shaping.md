@@ -1,19 +1,29 @@
 ```node
 node : tool-output-shaping
 status : enabled
-summary : 出口整形总纲：工具按语义截断、出口管线单点落盘并统一语法，兼顾 token 效率与边界指引。
+summary : 出口整形总契约：统一渲染与坐标提醒、单次幂等信号合成、工具语义截断与 run_code 唯一落盘点。
+domain : tools
 x : 2394
 y : 486
-w : 326
-h : 346
-domain : tools
 ```
 
-**边界：** 结果是模型唯一的证据来源；工具只返回结构化业务数据，最终文本语法、信号前缀与超限落盘均由公共出口单点负责且幂等。
+**背景：** 结果是模型唯一的证据来源；若各工具各自发明文本排版、信号前缀或超限落盘格式，不仅会浪费 token 预算、长出双层前缀，还会让模型丢失缺口定位。
 
-- **截断与落盘分工：** 允许工具按自身语义粒度做截断（如 `read` 按行数、`grep` 按条数、`exec_command` 按 `CODE_DEFAULT_MAX_OUTPUT_BYTES` 即 1 MiB 截取输出），但统一落盘（spill 到 `.litecode/run/`）只归 `run_code` 出口管线单点兜底，工具不得各自私造落盘。
-- **渲染与提醒：** 表格/compact JSON 切换、专项格式与克制提醒见 [tool-result-render](knowledge/contracts/tools/tool-result-render.md)。
-- **信号前缀：** `Error:` / `Warning` / `Hint` 合成与幂等见 [tool-result-signals](knowledge/contracts/tools/tool-result-signals.md)。
-- **超限落盘：** 视图预算、行对齐切分与唯一落盘点见 [tool-result-spill](knowledge/contracts/tools/tool-result-spill.md)。
+**目标一句话：** 工具只返回结构化业务数据并按语义粒度截断，最终渲染、提醒坐标、信号前缀与超限落盘全由公共出口单点负责且幂等。
 
-上层：[tools](knowledge/domains/tools.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)。
+**必须做到：**
+- **统一渲染与专项版式**：扁平对象数组（列数 ≤ 16、单行不嵌套）渲染为 `key[N]{列,列}:` 表，否则退回 compact JSON，单元格仅在有歧义时加引号；字符串数组 ≤ 2 条短串留 inline JSON，3 条及以上或长/多行串逐行原样输出；`read` 渲染为 `lines:` 原样行块（空时 `(empty)`）；`exec_command` 正常且非空时直接给 `output`（省 `exit_code: 0`），非零写 `exit_code: N`，后台态（`exit_code: null`）仅空输出时写 `(running in background)`。
+- **提醒分档、投影去重与坐标**：普通提醒走 `reminder_line`（`↳ #N tools.x: 文本`，上限 `REMINDER_MAX_CHARS` = 120 字符，正常空结果不提醒），契约告警走 `warning_line`（上限 `WARNING_MAX_CHARS` = 400 字符）；`project_code_result` 把 `clamped` 与分页元数据移入 `metadata` 仅在提醒呈现一次（后台 `job_id` 同时保留在 `data` 供同轮 `stop_command` 使用）；坐标统一 1-based 行号、0-based 命中 offset、`L12`/`L12-15`/`{path}:L12`、行号列表最多 8 个超限补 `(and N more)`、续页 `More hits: pass offset=N.`、列号不进视图。
+- **信号单次合成与幂等**：`Error` 拼 `Error: 正文`、`Ok` 原样、`Warning` 正文在前可附独立状态行，`Hint` 专供 LSP 且独立成块、`appendix` 紧随其后；`composed` 标记保证 `finalize_signals` 幂等；嵌套在 `run_code` 内的 `ToolCaller::Code` 在 `present_for_caller` 跳过合成，交外层统一收口。
+- **工具语义截断不落盘**：允许工具按业务粒度截断——`read` 默认 2000/上限 5000 行、单行 1500 字符；`grep` 默认 40/上限 100 条、单行 500 字符、8K token 护栏；`glob` 默认 1000/上限 5000 条；`exec_command` 单次按 `CODE_DEFAULT_MAX_OUTPUT_BYTES`（1 MiB）截取，后台日志写 `.litecode/run/<job>.stdout`（上限 `FILE_MAX` = 8 MiB）并在退出时发 `bash_exit` 通知。
+- **`run_code` 唯一落盘点**：模型视图硬预算 `RUN_CODE_VIEW_MAX_BYTES`（20_480 字节），先扣 header、manifest 与提醒预算；超限时按 50/50 首尾行对齐切分、中段留 `… lines A-B omitted`，全文一次性落盘 `.litecode/run/run_code_<nonce>.txt` 并在提示行给出路径与精确缺口行号；写盘失败只报缺口，执行器检测到超预算仅打日志不二次落盘。
+
+**绝对不做：**
+- 在工具正文手写 `Error:` / `Warning:` / `Hint:`、把非 LSP 指引塞进 `Hint`，或在出口之外重复拼接前缀。
+- 在工具内自行渲染最终文本、在提醒里复述数据已有事实，或私造第二套表格/标签语法。
+- 在 `run_code` 渲染出口之外私自落盘工具全文，或超限后不给缺口行号与可再取路径。
+
+**靠什么：**
+- 依据：[render_result_body](src/tools/code/render.rs#render_result_body)、[table_columns](src/tools/code/render.rs#table_columns)、[render_table](src/tools/code/render.rs#render_table)、[cell_text](src/tools/code/render.rs#cell_text)、[render_string_array](src/tools/code/render.rs#render_string_array)、[render_read_lines_object](src/tools/code/render.rs#render_read_lines_object)、[render_exec_output_object](src/tools/code/render.rs#render_exec_output_object)、[reminder_line](src/tools/code/render.rs#reminder_line)、[warning_line](src/tools/code/render.rs#warning_line)、[exec_reminders](src/tools/code/render.rs#exec_reminders)、[REMINDER_MAX_CHARS](src/tools/code/render.rs#REMINDER_MAX_CHARS)、[WARNING_MAX_CHARS](src/tools/code/render.rs#WARNING_MAX_CHARS)、[RUN_CODE_VIEW_MAX_BYTES](src/tools/code/render.rs#RUN_CODE_VIEW_MAX_BYTES)、[project_code_result](src/tool/result_projection.rs#project_code_result)、[coords.rs](src/tool/coords.rs)、[compose_full](src/tool/signal.rs#compose_full)、[ToolCallResult.finalize_signals](src/tool/signal.rs#ToolCallResult.finalize_signals)、[present_for_caller](src/tool/executor.rs#present_for_caller)、[cut_and_spill_lines](src/tool/output.rs#cut_and_spill_lines)、[spill_full_text](src/tool/output.rs#spill_full_text)、[DEFAULT_LINE_LIMIT](src/tools/read.rs#DEFAULT_LINE_LIMIT)、[DEFAULT_GREP_LIMIT](src/tools/grep.rs#DEFAULT_GREP_LIMIT)、[MAX_GLOB_LIMIT](src/tools/glob.rs#MAX_GLOB_LIMIT)、[CODE_DEFAULT_MAX_OUTPUT_BYTES](src/tools/exec_command.rs#CODE_DEFAULT_MAX_OUTPUT_BYTES)、[StopCommandTool](src/tools/exec_command.rs#StopCommandTool)、[FILE_MAX](src/terminal/tee.rs#FILE_MAX)、[death_list_no_bespoke_spill_or_bypass_in_src](tests/unified_output_spill_invariants.rs#death_list_no_bespoke_spill_or_bypass_in_src)、[only_the_model_view_spills_tool_output](tests/unified_output_spill_invariants.rs#only_the_model_view_spills_tool_output)、[finalizing_twice_leaves_the_text_unchanged](src/tool/signal.rs#finalizing_twice_leaves_the_text_unchanged)
+- 上层：[tools](knowledge/domains/tools.md)
+- 相关：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-result-delivery](knowledge/contracts/tools/tool-result-delivery.md)、[tool-adapters](knowledge/contracts/tools/tool-adapters.md)

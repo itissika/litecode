@@ -1,26 +1,28 @@
 ```node
 node : tool-adapters
 status : enabled
-summary : 内置、Custom、MCP 共用同一工具契约，协议与接入差异只留在各自适配层。
+summary : 内置/Custom/MCP 共用 Tool 契约，协议留适配层，MCP 经连接池托管。
+domain : tools
 x : 2394
 y : 702
-w : 380
-h : 500
-domain : tools
 ```
 
-**解决什么：** 工具来自内置、Custom 子进程与 MCP 服务三类来源，但对模型与执行器必须表现为同一种契约：同一个名字、同一套 schema 校验、同一种 `ToolCallResult`。差异只允许留在适配层，避免管线按来源分叉。
+**背景：** 工具横跨进程内 Rust、Custom 子进程与 MCP JSON-RPC 服务三类接入形态；若把协议差异渗入公共管线，或让 MCP 绕过连接池直调，就会导致管线按来源分叉、超时失灵或「目录有工具、执行无连接」。
 
-**必须做到：** 三类来源都实现 `Tool`（`name` 声明身份，`execute` 返回 `ToolCallResult`）；内置工具的输入 schema 由 [sdk/src/api.d.ts](sdk/src/api.d.ts) 构建生成进 [code_contract](src/tool/code_contract.rs#builtin_input_schema)，Custom 与 MCP 通过 [dynamic_code_spec](src/tool/trait_.rs#Tool.dynamic_code_spec) 提供。[Tool.execute](src/tool/trait_.rs#Tool.execute)
+**目标一句话：** 内置、Custom 与 MCP 统一实现 `Tool` 契约，协议与进程管理只留在各自适配层及 `McpConnectionPool` 单一出口。
 
-- **内置：** 进程内 Rust 实现，直接使用执行上下文（工作区、会话、取消）；`exec_command` 通过非交互管道 [supervise_pipe](src/terminal/agent_jobs.rs#supervise_pipe) 运行命令（`stdin` 接 `/dev/null`，非 PTY），这属于业务实现而非协议适配。
-- **Custom：** 子进程协议。参数 JSON 写 stdin，stdout 弹性解析（对象、数组、纯文本都收，对象可带 `level` 与 `media`）；非零退出先解 `{"error":{code,message,retryable,details}}` 信封。[result_from_stdout](src/tools/custom.rs#result_from_stdout)
-- **MCP：** JSON-RPC 协议。`execute` 在返回的 future 内 `await` 连接池，不在返回 future 前同步阻塞，确保外层超时能包住完整调用。[McpTool](src/tools/mcp_tool.rs#McpTool)
+**必须做到：**
+- **三类来源共用契约**：全部实现 `Tool`（`name` 声明身份、`execute` 返回 `ToolCallResult`）；内置 schema 源自 `sdk/src/api.d.ts` 生成的 `builtin_input_schema`，Custom 与 MCP 经 `dynamic_code_spec` 提供。
+- **内置工具直连上下文**：进程内 Rust 实现直接消费注入的 `ToolExecutionContext`；`exec_command` 经非交互管道 `supervise_pipe` 运行（`stdin` 接 `/dev/null`，非 PTY），属业务实现而非协议分支。
+- **Custom 子进程协议**：参数 JSON 写入 stdin，stdout 弹性解析（对象、数组、纯文本皆可，对象支持 `level` 与 `media`）；非零退出优先解 `{"error":{code,message,retryable,details}}` 信封。
+- **MCP 经连接池单一出口**：`McpConnectionPool` 在专用 hub 线程按 server 统一托管进程生命周期（`McpRunState`）、启停握手、`tools/list` 与 `tools/call`；`McpTool` 只是带命名空间前缀的薄适配，经 `hub_call` 调用，并在返回 future 内 `await` 连接池，确保外层超时包住完整调用。
 
-**绝对不允许：**
+**绝对不做：**
+- 为内置、Custom 或 MCP 在公共执行管线中开设特例分支。
+- 绕过 `McpConnectionPool` 握手直调 MCP 服务，或在返回 future 之前执行同步阻塞导致外层 timeout 失效。
+- 在适配层自造结果信号前缀、超限落盘或媒体物化逻辑。
 
-- 为某类来源在公共执行管线里开特例分支。
-- 在返回 future 之前执行阻塞工作，导致外层 timeout 失效。
-- 在适配层自造结果前缀、落盘或媒体物化逻辑。
-
-上游：[tool-implementation-contract](knowledge/contracts/tools/tool-implementation-contract.md)。相关：[tool-identity](knowledge/contracts/tools/tool-identity.md)、[tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)、[mcp-connection-pool](knowledge/contracts/tools/mcp-connection-pool.md)。
+**靠什么：**
+- 依据：[Tool.execute](src/tool/trait_.rs#Tool.execute)、[Tool.dynamic_code_spec](src/tool/trait_.rs#Tool.dynamic_code_spec)、[builtin_input_schema](src/tool/code_contract.rs#builtin_input_schema)、[api.d.ts](sdk/src/api.d.ts)、[supervise_pipe](src/terminal/agent_jobs.rs#supervise_pipe)、[result_from_stdout](src/tools/custom.rs#result_from_stdout)、[McpTool](src/tools/mcp_tool.rs#McpTool)、[hub_call](src/tools/mcp_tool.rs#hub_call)、[McpConnectionPool.get_or_create](src/mcp/pool.rs#McpConnectionPool.get_or_create)、[McpConnectionPool.start](src/mcp/pool.rs#McpConnectionPool.start)、[McpConnectionPool.stop](src/mcp/pool.rs#McpConnectionPool.stop)、[McpRunState](src/mcp/pool.rs#McpRunState)、[McpStdioClient.call_tool](src/mcp/client.rs#McpStdioClient.call_tool)
+- 上层：[tools](knowledge/domains/tools.md)
+- 相关：[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)
