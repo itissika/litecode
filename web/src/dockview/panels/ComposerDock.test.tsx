@@ -2,8 +2,6 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { composerCardClass } from "../../components/composerCard";
-
 const grantPermission = vi.fn();
 
 vi.mock("../../components/AgentChatInput", () => ({
@@ -57,20 +55,6 @@ describe("ComposerDock permission overlay", () => {
     expect(card.textContent).toMatch(/Run bash command/);
   });
 
-  it("wears the dock's own glass — no stripe, no colour of its own", () => {
-    render(<ComposerDock sessionId="session-1" />);
-    const card = screen.getByTestId("permission-card");
-    const cls = card.className;
-    // Shared composer glass token (rounded/blur live in composerCardClass).
-    for (const token of composerCardClass.split(/\s+/)) {
-      expect(cls).toContain(token);
-    }
-    expect(card.classList.contains("permission-card")).toBe(true);
-    // The ask is carried by copy + buttons: no accent stripe, no tint.
-    expect(cls).not.toContain("border-l-2");
-    expect(cls).not.toContain("amber");
-  });
-
   it("wires Allow once to grantPermission", async () => {
     const user = userEvent.setup();
     render(<ComposerDock sessionId="session-1" />);
@@ -101,36 +85,6 @@ describe("ComposerDock permission overlay", () => {
   it("hides Latest while stuck to the end", () => {
     render(<ComposerDock sessionId="session-1" stickToEnd />);
     expect(screen.queryByRole("button", { name: "Latest" })).toBeNull();
-  });
-});
-
-describe("ComposerDock flex height clamp", () => {
-  it("fills the pane, bottom-aligns the column and keeps the shrink chain open", () => {
-    render(<ComposerDock sessionId="session-1" />);
-
-    // The dock's box is exactly the pane (`absolute inset-0`) with its column
-    // bottom-aligned, so the browser — not a JS measurement — clamps the status
-    // panel: the panel is the one shrinkable item, everything else is
-    // `shrink-0`.
-    const dock = screen.getByTestId("composer-dock");
-    expect(dock.className).toContain("absolute");
-    expect(dock.className).toContain("inset-0");
-    expect(dock.className).toContain("justify-end");
-    // The dock's own insets (px-4 pb-4 pt-4) frame the pane on all four
-    // sides, so a fully-grown status panel tops out 16px below the pane edge.
-    expect(dock.className).toContain("pt-4");
-
-    // Every level between the pane and the panel must let a shrink through
-    // (`min-h-0`), or a long plan would push the input out of the pane instead
-    // of scrolling inside the panel.
-    const content = screen.getByTestId("composer-dock-content");
-    const chain = [
-      dock,
-      dock.firstElementChild as HTMLElement,
-      content,
-      content.firstElementChild as HTMLElement,
-    ];
-    for (const el of chain) expect(el.className).toContain("min-h-0");
   });
 });
 

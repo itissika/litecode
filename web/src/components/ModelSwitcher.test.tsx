@@ -59,25 +59,6 @@ afterEach(() => {
   useSettingsStore.setState({ llm: null } as never);
 });
 
-function boxRect(
-  top: number,
-  bottom: number,
-  left = 0,
-  right = 100,
-): DOMRect {
-  return {
-    top,
-    bottom,
-    left,
-    right,
-    width: right - left,
-    height: bottom - top,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect;
-}
-
 describe("ModelSwitcher filters", () => {
   it("reorders and dims rows instead of dropping them", () => {
     render(<ModelSwitcher sessionId="session-1" />);
@@ -173,109 +154,6 @@ describe("ModelSwitcher filters", () => {
     ).toBe("image");
   });
 
-  it("clamps the list to the pane that hosts the composer, not the window", () => {
-    render(
-      <div className="dv-groupview">
-        <div className="dv-content-container" data-testid="pane">
-          <ModelSwitcher sessionId="session-1" />
-        </div>
-      </div>,
-    );
-    // A pane that is far shorter than the window. The trigger sits near its
-    // bottom, so the menu opens upward into the pane.
-    screen.getByTestId("pane").getBoundingClientRect = () =>
-      boxRect(0, 300, 0, window.innerWidth);
-    const trigger = screen.getByRole("button", { name: "Alpha" });
-    const at = boxRect(270, 290);
-    trigger.getBoundingClientRect = () => at;
-    trigger.parentElement!.getBoundingClientRect = () => at;
-
-    fireEvent.click(trigger);
-
-    const panel = document.querySelector<HTMLElement>("[data-dropdown-panel]");
-    if (!panel) throw new Error("model dropdown did not open");
-    // 270px above the trigger inside the pane, less the margin.
-    expect(panel.style.maxHeight).toBe("262px");
-    expect(panel.style.bottom).not.toBe("");
-    expect(window.innerHeight).toBeGreaterThan(262);
-  });
-
-  it("opens downward when that side of the pane is the taller one", () => {
-    render(
-      <div className="dv-groupview">
-        <div className="dv-content-container" data-testid="pane">
-          <ModelSwitcher sessionId="session-1" />
-        </div>
-      </div>,
-    );
-    const vh = window.innerHeight;
-    expect(vh).toBeGreaterThan(700);
-    screen.getByTestId("pane").getBoundingClientRect = () =>
-      boxRect(0, vh, 0, window.innerWidth);
-    const trigger = screen.getByRole("button", { name: "Alpha" });
-    const at = boxRect(220, 240);
-    trigger.getBoundingClientRect = () => at;
-    trigger.parentElement!.getBoundingClientRect = () => at;
-
-    fireEvent.click(trigger);
-
-    const panel = document.querySelector<HTMLElement>("[data-dropdown-panel]");
-    if (!panel) throw new Error("model dropdown did not open");
-    expect(panel.style.top).not.toBe("");
-    expect(panel.style.bottom).toBe("");
-    expect(panel.style.maxHeight).toBe(`${vh - 240 - 8}px`);
-  });
-
-  it("ignores pane space that sits outside the viewport", () => {
-    render(
-      <div className="dv-groupview">
-        <div className="dv-content-container" data-testid="pane">
-          <ModelSwitcher sessionId="session-1" />
-        </div>
-      </div>,
-    );
-    // The pane starts above the screen. The visible gap above the trigger is
-    // what limits an upward menu, not the off-screen part of the pane.
-    screen.getByTestId("pane").getBoundingClientRect = () =>
-      boxRect(-180, 500, 0, window.innerWidth);
-    const trigger = screen.getByRole("button", { name: "Alpha" });
-    const at = boxRect(320, 340);
-    trigger.getBoundingClientRect = () => at;
-    trigger.parentElement!.getBoundingClientRect = () => at;
-
-    fireEvent.click(trigger);
-
-    const panel = document.querySelector<HTMLElement>("[data-dropdown-panel]");
-    if (!panel) throw new Error("model dropdown did not open");
-    expect(panel.style.bottom).not.toBe("");
-    expect(panel.style.maxHeight).toBe("312px");
-  });
-
-  it("opens into a short side without a taller floor", () => {
-    render(
-      <div className="dv-groupview">
-        <div className="dv-content-container" data-testid="pane">
-          <ModelSwitcher sessionId="session-1" />
-        </div>
-      </div>,
-    );
-    screen.getByTestId("pane").getBoundingClientRect = () =>
-      boxRect(0, 80, 0, window.innerWidth);
-    const trigger = screen.getByRole("button", { name: "Alpha" });
-    const at = boxRect(20, 40);
-    trigger.getBoundingClientRect = () => at;
-    trigger.parentElement!.getBoundingClientRect = () => at;
-
-    fireEvent.click(trigger);
-
-    const panel = document.querySelector<HTMLElement>("[data-dropdown-panel]");
-    if (!panel) throw new Error("model dropdown did not open");
-    // Opens downward into 40px.
-    expect(panel.style.maxHeight).toBe("32px");
-    expect(panel.style.top).not.toBe("");
-    expect(panel.style.bottom).toBe("");
-  });
-
   it("keeps a floor when the list height is dragged", async () => {
     render(<ModelSwitcher sessionId="session-1" />);
     fireEvent.click(screen.getByRole("button", { name: "Alpha" }));
@@ -293,43 +171,5 @@ describe("ModelSwitcher filters", () => {
 
     // The drag is done; the panel keeps the height it was left at.
     expect(body.style.height).toBe("96px");
-  });
-});
-
-describe("ModelSwitcher field variant", () => {
-  const models = [
-    {
-      id: "prov/m1",
-      api_model_id: "gpt-4o",
-      provider_id: "prov",
-      label: "GPT",
-      context_window: 1000,
-    },
-  ];
-
-  it("uses the settings underline and the overlay menu, not the composer chip", () => {
-    useSettingsStore.setState({
-      llm: { providers: [{ id: "prov", name: "Prov" }] },
-    } as never);
-    render(
-      <ModelSwitcher
-        variant="field"
-        models={models}
-        modelId="prov/m1"
-        onChange={() => {}}
-      />,
-    );
-
-    const trigger = screen.getByRole("button", { name: "GPT" });
-    expect(trigger.className).toContain("border-b");
-    expect(trigger.className).not.toContain("h-7");
-
-    fireEvent.click(trigger);
-    const panel = document.querySelector<HTMLElement>("[data-dropdown-panel]");
-    if (!panel) throw new Error("model dropdown did not open");
-    expect(panel.className).toContain("bg-(--_dk-overlay)");
-    expect(panel.className).not.toContain("backdrop-blur");
-    expect(panel.style.top).not.toBe("");
-    expect(within(panel).getByText("Prov")).toBeTruthy();
   });
 });

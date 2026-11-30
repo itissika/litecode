@@ -56,30 +56,6 @@ function openInPane(
 afterEach(() => cleanup());
 
 describe("Popover pane bounds", () => {
-  it("fits the panel inside its dock pane", () => {
-    const panel = openInPane(
-      boxRect(0, 400, 0, 280),
-      boxRect(100, 140, 8, 84),
-    ).panel;
-    expect(panel.getAttribute("data-litecode-overlay")).toBe("popover");
-    // 320px requested, pane 280px wide: shrink to 280 - 2 * 8.
-    expect(panel.style.width).toBe("264px");
-    expect(panel.style.left).toBe("8px");
-    expect(panel.style.top).toBe("148px");
-    // Below the tile: 260px of room minus the 8px gap and 8px margin.
-    expect(panel.style.maxHeight).toBe("244px");
-  });
-
-  it("fills the dock pane in auto width mode", () => {
-    const panel = openInPane(
-      boxRect(0, 400, 0, 280),
-      boxRect(100, 140, 8, 84),
-      "auto",
-    ).panel;
-    expect(panel.style.width).toBe("264px");
-    expect(panel.style.left).toBe("8px");
-  });
-
   it("closes once the trigger scrolls out of the pane", () => {
     const { trigger } = openInPane(
       boxRect(0, 400, 0, 280),

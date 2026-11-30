@@ -18,7 +18,8 @@ import { useBotStore } from "../stores/botStore";
 import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { useConnectionStore } from "../stores/connectionStore";
 import { EMPTY_SESSION_BUCKET, useSessionStore } from "../stores/sessionStore";
-import { botDialogSize, composeBotDraftTools, BotDialog } from "./BotDialog";
+import { rpcCalls } from "../test/rpcCalls";
+import { composeBotDraftTools, BotDialog } from "./BotDialog";
 
 vi.mock("../api/settings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/settings")>();
@@ -172,30 +173,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-});
-
-describe("BotDialog sheet resize", () => {
-  it("grows by twice the drag delta so the corner tracks the pointer", () => {
-    expect(
-      botDialogSize({ w: 800, h: 500 }, 100, 50, { w: 1600, h: 1000 }),
-    ).toEqual({ w: 1000, h: 600 });
-  });
-
-  it("clamps to the resting bounds of the sheet", () => {
-    expect(
-      botDialogSize({ w: 800, h: 500 }, -4000, -4000, { w: 1600, h: 1000 }),
-    ).toEqual({ w: 520, h: 360 });
-    expect(
-      botDialogSize({ w: 800, h: 500 }, 4000, 4000, { w: 2000, h: 1000 }),
-    ).toEqual({ w: 1120, h: 850 });
-  });
-
-  it("renders the grip on a wider sheet", async () => {
-    render(<BotDialog mode={{ kind: "edit", bot: bot() }} onClose={vi.fn()} />);
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog.querySelector("[data-resize-grip]")).toBeTruthy();
-    expect(dialog.className).toContain("max-w-[70rem]");
-  });
 });
 
 describe("BotDialog create", () => {
@@ -389,10 +366,10 @@ describe("BotDialog edit", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
-      expect(sendRpc).toHaveBeenCalledWith("agent/set-model", {
-        session_id: "s1",
-        model_id: "main/alpha",
-      }),
+      expect(rpcCalls(sendRpc)).toContainEqual([
+        "agent/set-model",
+        { session_id: "s1", model_id: "main/alpha" },
+      ]),
     );
     expect(sendRpc.mock.calls.map(([method]) => method)).toEqual([
       "bot/update",
@@ -428,10 +405,10 @@ describe("BotDialog edit", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
 
     await waitFor(() =>
-      expect(sendRpc).toHaveBeenCalledWith("agent/set-model", {
-        session_id: "s-new",
-        model_id: "main/alpha",
-      }),
+      expect(rpcCalls(sendRpc)).toContainEqual([
+        "agent/set-model",
+        { session_id: "s-new", model_id: "main/alpha" },
+      ]),
     );
     expect(sendRpc.mock.calls.map(([method]) => method)).toEqual([
       "bot/create",

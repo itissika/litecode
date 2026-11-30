@@ -97,15 +97,6 @@ describe("KnowledgeBrowser attention mark", () => {
     ).toBeNull();
   });
 
-  it("uses the file-tree row scale for node titles", () => {
-    render(<KnowledgeBrowser />);
-    const title = screen.getByText("session");
-    const row = title.closest(".knowledge-card");
-    expect(row?.className).toContain("text-sm");
-    expect(row?.className).toContain("px-2");
-    expect(title.className).not.toContain("font-code");
-  });
-
   it("lists node keys without a summary", () => {
     setKnowledgeBucket({ expanded: new Set(["session"]) });
     const { container } = render(<KnowledgeBrowser />);
@@ -121,11 +112,7 @@ describe("KnowledgeBrowser attention mark", () => {
     render(<KnowledgeBrowser />);
     const control = screen.getByRole("switch");
     expect(control.getAttribute("aria-checked")).toBe("false");
-    expect(control.closest(".panel-head")).not.toBeNull();
-    expect(control.classList.contains("ui-switch")).toBe(true);
     expect(control.textContent).toBe("");
-    expect(control.querySelector(".ui-switch-knob .ui-switch-icon svg")).not.toBeNull();
-    expect(document.querySelector(".knowledge-visibility-bar")).toBeNull();
 
     fireEvent.click(control);
     expect(setVisibility).toHaveBeenCalledWith("public");

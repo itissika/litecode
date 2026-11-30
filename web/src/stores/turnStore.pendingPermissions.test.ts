@@ -24,6 +24,7 @@ import {
   deriveSessionStatus,
   isAwaitingPermission,
 } from "../components/SessionStatusDot";
+import { rpcCalls } from "../test/rpcCalls";
 import { useConnectionStore } from "./connectionStore";
 import { useToastStore } from "./toastStore";
 import { EMPTY_SLICE, useTurnStore } from "./turnStore";
@@ -332,9 +333,10 @@ describe("WP-184 pending_permissions (Phase A)", () => {
     expect(
       useTurnStore.getState().byId.get(sessionId)!.permissionQueue,
     ).toEqual([]);
-    expect(sendRpc).toHaveBeenCalledWith("agent/cancel", {
-      session_id: sessionId,
-    });
+    expect(rpcCalls(sendRpc)).toContainEqual([
+      "agent/cancel",
+      { session_id: sessionId },
+    ]);
     expect(
       sendRpc.mock.calls.some((c) => c[0] === "agent/permission"),
     ).toBe(false);
@@ -350,7 +352,7 @@ describe("WP-184 pending_permissions (Phase A)", () => {
     });
     useTurnStore.getState().grantPermission(sessionId, false, false);
     await vi.waitFor(() => {
-      expect(sendRpc).toHaveBeenCalledWith(
+      expect(rpcCalls(sendRpc)).toContainEqual([
         "agent/permission",
         expect.objectContaining({
           request_id: "req_permission_001",
@@ -358,7 +360,7 @@ describe("WP-184 pending_permissions (Phase A)", () => {
           always: false,
           session_id: sessionId,
         }),
-      );
+      ]);
     });
   });
 });

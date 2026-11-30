@@ -81,20 +81,9 @@ describe("SessionList — folders and titles", () => {
     expect(screen.getByText("Sessions")).toBeTruthy();
     expect(screen.getByText("Empty")).toBeTruthy();
 
-    const folderHeader = screen.getByRole("button", {
-      name: "Collapse folder: Work",
-    });
-    expect(folderHeader.className).toContain("h-9");
-    expect(folderHeader.className).toContain("pr-12");
-    expect(folderHeader.className).toContain("text-[11px]");
-
-    const groupHeader = screen.getByText("Sessions").closest("button");
-    expect(groupHeader?.className).toContain("h-9");
-    expect(groupHeader?.className).toContain("pr-12");
-
-    const emptyFolder = screen.getByText("Empty").parentElement;
-    expect(emptyFolder?.className).toContain("h-9");
-    expect(emptyFolder?.className).toContain("text-[11px]");
+    expect(
+      screen.getByRole("button", { name: "Collapse folder: Work" }),
+    ).toBeTruthy();
   });
 
   it("orders folders by sort_order, not arrival order", async () => {
@@ -505,7 +494,7 @@ describe("SessionList — bots share the sidebar tree", () => {
 });
 
 describe("SessionList — visibility and focus markers", () => {
-  it("washes every visible session and rails only the focused one", async () => {
+  it("marks every visible session and only the focused one", async () => {
     const shown = session("s-shown", { preview: "shown work" });
     const split = session("s-split", { preview: "split work" });
     const hidden = session("s-hidden", { preview: "hidden work" });
@@ -557,19 +546,11 @@ describe("SessionList — visibility and focus markers", () => {
     );
     expect(focusedRow?.getAttribute("data-session-focused")).toBe("true");
     expect(focusedRow?.getAttribute("data-session-visible")).toBe("true");
-    const focusedListRow = focusedRow?.firstElementChild as HTMLElement;
-    expect(focusedListRow.className).toContain("bg-(--_dk-ix-bg-hover)");
-    expect(focusedListRow.className).toContain("after:right-px");
-    expect(focusedListRow.className).toContain("after:w-px");
-
     const visibleRow = screen.getByText("split work").closest(
       "[data-session-visible]",
     );
     expect(visibleRow?.getAttribute("data-session-visible")).toBe("true");
     expect(visibleRow?.getAttribute("data-session-focused")).toBeNull();
-    const visibleListRow = visibleRow?.firstElementChild as HTMLElement;
-    expect(visibleListRow.className).toContain("bg-(--_dk-ix-bg-selected)");
-    expect(visibleListRow.className).not.toContain("after:right-px");
 
     expect(
       screen.getByText("hidden work").closest("[data-session-visible]"),

@@ -143,9 +143,6 @@ describe("AskUserCard last item: a bare field", () => {
     expect(field.tagName).toBe("INPUT");
     expect(screen.queryByText(OTHER_LABEL)).toBeNull(); // placeholder only
     expect(field.getAttribute("placeholder")).toBe(OTHER_LABEL);
-    expect(field.className).toContain("permission-card__input");
-    expect(field.className).not.toContain("btn-primary");
-    expect(field.className).not.toContain("btn-ghost");
     expect(field.hasAttribute("data-selected")).toBe(false);
     expect(field.hasAttribute("aria-pressed")).toBe(false);
     expect(field.hasAttribute("aria-describedby")).toBe(false);

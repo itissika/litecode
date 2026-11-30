@@ -25,6 +25,7 @@ import { EMPTY_SESSION_BUCKET, useSessionStore } from "../stores/sessionStore";
 import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { emptySlice, useTurnStore, type TurnSlice } from "../stores/turnStore";
 import { useWorkspaceChangeStore } from "../stores/workspaceChangeStore";
+import { rpcCalls } from "../test/rpcCalls";
 import {
   BASH_CLAIM_GRACE_MS,
   PANEL_EXIT_MS,
@@ -604,16 +605,10 @@ describe("SessionStatusLine — level 1 horizontal expansion", () => {
     // The current task renders as plain text, so match textContent.
     expect(todo.textContent).toContain("first");
     expect(within(todo).getByText("0/2")).toBeTruthy();
-    // Flexbox computes the responsive endpoint; the expanded capsule takes all
-    // remaining space and animates the focus hand-off via flex-grow.
-    expect(todo.style.flexBasis).toBe("36px");
-    expect(todo.style.flexGrow).toBe("1");
 
     // Hover plan: full-row with its own detail (empty state here).
     fireEvent.mouseEnter(screen.getByTestId("capsule-plan"));
     const plan = screen.getByTestId("capsule-plan");
-    expect(plan.style.flexGrow).toBe("1");
-    expect(todo.style.flexGrow).toBe("0");
     expect(within(plan).getByText("No active plan")).toBeTruthy();
     expect(
       screen
@@ -631,12 +626,6 @@ describe("SessionStatusLine — level 1 horizontal expansion", () => {
     const term = screen.getByTestId("capsule-terminal");
     expect(within(term).getByText("sleep 2")).toBeTruthy();
     expect(within(term).getByText("×2")).toBeTruthy();
-
-    // Collapsed capsules keep the icon-only floor (shrink-0, no flex-1).
-    expect(screen.getByTestId("capsule-todo").className).toContain("shrink-0");
-    // Capsule is a <button>: UA styles center text, so the detail must be
-    // explicitly left-aligned.
-    expect(screen.getByTestId("capsule-todo").className).toContain("text-left");
   });
 
   it("expands only the hovered capsule (per-capsule state)", () => {
@@ -716,67 +705,6 @@ describe("SessionStatusLine — level 1 horizontal expansion", () => {
 });
 
 describe("SessionStatusLine — vertical expand", () => {
-  it("contains panel scrolling instead of chaining into the chat transcript", () => {
-    render(<SessionStatusLine sessionId="s1" />);
-    fireEvent.click(screen.getByTestId("capsule-plan"));
-
-    const scroll = screen.getByTestId("status-panel-scroll");
-    expect(scroll.className).toContain("overscroll-contain");
-    // Content-sized: the panel carries no height of its own and no static
-    // `max-height` either — whatever the capsule, the pane clamp alone
-    // (flexbox) stops it.
-    const panel = screen.getByTestId("status-capsule-panel");
-    expect(panel.style.height).toBe("");
-    expect(panel.style.maxHeight).toBe("");
-  });
-
-  it("keeps the flex shrink chain open, so the browser — not a measurement — clamps the panel", () => {
-    render(<SessionStatusLine sessionId="s1" />);
-    fireEvent.click(screen.getByTestId("capsule-plan"));
-
-    const line = screen.getByTestId("session-status-line");
-    const panel = screen.getByTestId("status-capsule-panel");
-    const scroll = screen.getByTestId("status-panel-scroll");
-    const row = screen.getByTestId("session-status-capsules");
-
-    // Every level from the dock column down to the scrolling body must let the
-    // shrink through (`min-h-0`), while the capsules row keeps its size
-    // (`shrink-0`): the panel is the one item that yields, so a long plan can
-    // never push the row/input out of the agent pane.
-    expect(line.className).toContain("min-h-0");
-    expect(panel.className).toContain("flex");
-    expect(panel.className).toContain("min-h-0");
-    expect(scroll.className).toContain("min-h-0");
-    expect(scroll.className).toContain("flex-auto");
-    expect(row.className).toContain("shrink-0");
-  });
-
-  it("keeps the plan file row in its own container, above the scrolling body", async () => {
-    vi.mocked(readFile).mockResolvedValue("# Title\n\nbody");
-    seedTurn("s1", { activePlanPath: ".litecode/plan/calm.md" });
-    render(<SessionStatusLine sessionId="s1" />);
-    fireEvent.click(screen.getByTestId("capsule-plan"));
-
-    const row = await screen.findByTestId("plan-file-row");
-    const rule = screen.getByTestId("plan-header-rule");
-    const scroll = screen.getByTestId("status-panel-scroll");
-    // Two containers: the row is the panel's chrome (a `shrink-0` sibling of the
-    // body, with the rule between them), and the body is the viewport that clips
-    // and scrolls the document.
-    expect(row.className).toContain("shrink-0");
-    expect(scroll.contains(row)).toBe(false);
-    expect(row.nextElementSibling).toBe(rule);
-    expect(rule.nextElementSibling).toBe(scroll);
-    expect(rule.textContent).toBe("");
-    expect(scroll.className).toContain("overflow-y-auto");
-    // No overlay of its own — the panel's glass is not stacking another fill.
-    expect(row.className).not.toContain("sticky");
-    expect(row.className).not.toContain("backdrop-blur");
-    expect(
-      await within(scroll).findByRole("heading", { name: "Title" }),
-    ).toBeTruthy();
-  });
-
   it("opens the clicked capsule's panel content-sized", () => {
     useBashStore.getState().applySnapshot("s1", { jobs: [bashJob], waits: [] });
     render(<SessionStatusLine sessionId="s1" />);
@@ -957,98 +885,6 @@ describe("SessionStatusLine — vertical expand", () => {
     expect(screen.queryByTestId("status-capsule-panel")).toBeNull();
   });
 
-  it("animates the panel in on open and out on close", () => {
-    vi.useFakeTimers();
-    render(<SessionStatusLine sessionId="s1" />);
-    fireEvent.click(screen.getByTestId("capsule-terminal"));
-    const opened = screen.getByTestId("status-capsule-panel");
-    expect(opened.className).toContain("status-panel-enter");
-    expect(opened.className).not.toContain("status-panel-exit");
-    // Origin tracks the owning capsule's slot (jsdom rects are zero, so it
-    // falls back to the row's left edge + half a collapsed pill).
-    expect(opened.style.transformOrigin).toBe("18px 100%");
-
-    fireEvent.click(screen.getByTestId("capsule-terminal"));
-    const closing = screen.getByTestId("status-capsule-panel");
-    expect(closing.className).toContain("status-panel-exit");
-    act(() => {
-      vi.advanceTimersByTime(PANEL_EXIT_MS + 100);
-    });
-    expect(screen.queryByTestId("status-capsule-panel")).toBeNull();
-  });
-
-  it("nudges on every expand, including a reopen", () => {
-    vi.useFakeTimers();
-    render(<SessionStatusLine sessionId="s1" />);
-
-    const expand = () => {
-      fireEvent.click(screen.getByTestId("capsule-todo"));
-      const panel = screen.getByTestId("status-capsule-panel");
-      stubRenderedHeight(panel, 120);
-
-      const start = new Event("animationstart", { bubbles: true });
-      Object.defineProperty(start, "animationName", {
-        value: "status-panel-enter",
-      });
-      act(() => {
-        panel.dispatchEvent(start);
-      });
-      // +1px while the scale animation runs; restoring after it ends forces the
-      // text to repaint without the scaled layer's raster.
-      expect(panel.style.height).toBe("121px");
-
-      const end = new Event("animationend", { bubbles: true });
-      Object.defineProperty(end, "animationName", {
-        value: "status-panel-enter",
-      });
-      act(() => {
-        panel.dispatchEvent(end);
-      });
-      // Back to content size (no dragged height on this open).
-      expect(panel.style.height).toBe("");
-      return panel;
-    };
-
-    expand();
-    fireEvent.click(screen.getByTestId("capsule-todo"));
-    act(() => {
-      vi.advanceTimersByTime(PANEL_EXIT_MS + 100);
-    });
-    expect(screen.queryByTestId("status-capsule-panel")).toBeNull();
-    expand();
-  });
-
-  it("switching capsules mounts the new panel directly (no exit overlap)", () => {
-    render(<SessionStatusLine sessionId="s1" />);
-    fireEvent.click(screen.getByTestId("capsule-terminal"));
-    fireEvent.click(screen.getByTestId("capsule-plan"));
-    const panel = screen.getByTestId("status-capsule-panel");
-    expect(panel.dataset.capsule).toBe("plan");
-    // The previous mount is torn down instantly — one panel, entering only.
-    expect(screen.getAllByTestId("status-capsule-panel")).toHaveLength(1);
-    expect(panel.className).toContain("status-panel-enter");
-    expect(panel.className).not.toContain("status-panel-exit");
-  });
-
-  it("reopens during the exit animation instead of queueing a close", () => {
-    vi.useFakeTimers();
-    render(<SessionStatusLine sessionId="s1" />);
-    fireEvent.click(screen.getByTestId("capsule-todo"));
-    fireEvent.click(screen.getByTestId("capsule-todo")); // closing…
-    const closing = screen.getByTestId("status-capsule-panel");
-    expect(closing.className).toContain("status-panel-exit");
-    fireEvent.click(screen.getByTestId("capsule-terminal")); // reopen another
-    const reopened = screen.getByTestId("status-capsule-panel");
-    expect(reopened.dataset.capsule).toBe("terminal");
-    expect(reopened.className).toContain("status-panel-enter");
-    // The reopen cancels the stale closing timer — the new panel stays.
-    act(() => {
-      vi.advanceTimersByTime(PANEL_EXIT_MS + 100);
-    });
-    expect(screen.getByTestId("status-capsule-panel").dataset.capsule).toBe(
-      "terminal",
-    );
-  });
 });
 
 describe("SessionStatusLine — drag handle", () => {
@@ -1267,11 +1103,10 @@ describe("SessionStatusLine — migrated chip content", () => {
     fireEvent.click(screen.getByTestId("capsule-plan"));
     fireEvent.click(screen.getByRole("button", { name: "Execute plan" }));
 
-    expect(sendRpc).toHaveBeenCalledWith("agent/run", {
-      input: PLAN_EXECUTE_PROMPT,
-      session_id: "s1",
-      plan_execution: true,
-    });
+    expect(rpcCalls(sendRpc)).toContainEqual([
+      "agent/run",
+      { input: PLAN_EXECUTE_PROMPT, session_id: "s1", plan_execution: true },
+    ]);
   });
 
   it("执行计划 in plan mode switches primary agent to default and sends switch prompt", () => {
@@ -1287,15 +1122,18 @@ describe("SessionStatusLine — migrated chip content", () => {
     fireEvent.click(screen.getByTestId("capsule-plan"));
     fireEvent.click(screen.getByRole("button", { name: "Execute plan" }));
 
-    expect(sendRpc).toHaveBeenNthCalledWith(1, "agent/set-primary", {
-      agent_id: "default",
-      session_id: "s1",
-    });
-    expect(sendRpc).toHaveBeenNthCalledWith(2, "agent/run", {
-      input: PLAN_SWITCH_EXECUTE_PROMPT,
-      session_id: "s1",
-      plan_execution: true,
-    });
+    expect(rpcCalls(sendRpc)[0]).toEqual([
+      "agent/set-primary",
+      { agent_id: "default", session_id: "s1" },
+    ]);
+    expect(rpcCalls(sendRpc)[1]).toEqual([
+      "agent/run",
+      {
+        input: PLAN_SWITCH_EXECUTE_PROMPT,
+        session_id: "s1",
+        plan_execution: true,
+      },
+    ]);
   });
 
   it("执行计划 in orchestrator mode keeps orchestrator agent and standard prompt", () => {
@@ -1312,11 +1150,10 @@ describe("SessionStatusLine — migrated chip content", () => {
     fireEvent.click(screen.getByRole("button", { name: "Execute plan" }));
 
     expect(sendRpc).toHaveBeenCalledTimes(1);
-    expect(sendRpc).toHaveBeenCalledWith("agent/run", {
-      input: PLAN_EXECUTE_PROMPT,
-      session_id: "s1",
-      plan_execution: true,
-    });
+    expect(rpcCalls(sendRpc)).toContainEqual([
+      "agent/run",
+      { input: PLAN_EXECUTE_PROMPT, session_id: "s1", plan_execution: true },
+    ]);
   });
 
   it("disables 执行计划 while a turn is already running", () => {

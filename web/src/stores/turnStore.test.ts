@@ -3,6 +3,7 @@
 import { isCompactCutRow } from "../api/adapter";
 import { formatLlmReconnect } from "../lib/llmReconnect";
 import type { SessionSnapshot, TurnFinished, TurnSnapshot } from "../api/types";
+import { rpcCalls } from "../test/rpcCalls";
 import { useConnectionStore } from "./connectionStore";
 import { subscribeComposerAppend } from "./composerDraft";
 import { useMessageStore } from "./messageStore";
@@ -82,9 +83,10 @@ describe("turnStore convergence", () => {
     useTurnStore.getState().compact(sessionId);
 
     expect(useTurnStore.getState().byId.get(sessionId)?.compacting).toBe(true);
-    expect(sendRpc).toHaveBeenCalledWith("session/compact", {
-      session_id: sessionId,
-    });
+    expect(rpcCalls(sendRpc)).toContainEqual([
+      "session/compact",
+      { session_id: sessionId },
+    ]);
   });
 
   it("does not start manual compact when the server says ineligible", () => {
@@ -136,10 +138,10 @@ describe("turnStore convergence", () => {
       "session/revert-to-user-anchor",
       "agent/run",
     ]);
-    expect(sendRpc).toHaveBeenCalledWith("session/revert-to-user-anchor", {
-      session_id: sessionId,
-      seq: 2,
-    });
+    expect(rpcCalls(sendRpc)).toContainEqual([
+      "session/revert-to-user-anchor",
+      { session_id: sessionId, seq: 2 },
+    ]);
     expect(useTurnStore.getState().byId.get(sessionId)?.replaying).toBe(false);
   });
 
@@ -1135,14 +1137,14 @@ describe("turnStore convergence", () => {
       useTurnStore.getState().start(sessionId, "execute the plan", true),
     ).toBe(true);
     await vi.waitFor(() => {
-      expect(sendRpc).toHaveBeenCalledWith(
+      expect(rpcCalls(sendRpc)).toContainEqual([
         "agent/run",
         expect.objectContaining({
           input: "execute the plan",
           session_id: sessionId,
           plan_execution: true,
         }),
-      );
+      ]);
     });
   });
 
@@ -1321,7 +1323,7 @@ describe("grantPermission receipt (FE-04)", () => {
     await vi.waitFor(() => {
       expect(sendRpc).toHaveBeenCalled();
     });
-    expect(sendRpc).toHaveBeenCalledWith(
+    expect(rpcCalls(sendRpc)).toContainEqual([
       "agent/permission",
       expect.objectContaining({
         request_id: "req-ask",
@@ -1332,7 +1334,7 @@ describe("grantPermission receipt (FE-04)", () => {
         selected: ["a"],
         answers: { q0: { selected: ["a"], free_text: "notes" } },
       }),
-    );
+    ]);
   });
 
   it("ask_user multi-question Submit sends answers only (no flat selected)", async () => {
@@ -1698,10 +1700,10 @@ describe("turnStore queued (pending) messages", () => {
       useTurnStore.getState().enqueuePending(sessionId, "  steer  "),
     ).resolves.toBe(true);
 
-    expect(sendRpc).toHaveBeenCalledWith("session/pending-enqueue", {
-      text: "steer",
-      session_id: sessionId,
-    });
+    expect(rpcCalls(sendRpc)).toContainEqual([
+      "session/pending-enqueue",
+      { text: "steer", session_id: sessionId },
+    ]);
     expect(
       useTurnStore.getState().byId.get(sessionId)?.pendingMessages,
     ).toEqual([{ id: "p1", text: "steer" }]);
@@ -1742,10 +1744,10 @@ describe("turnStore queued (pending) messages", () => {
       useTurnStore.getState().removePending(sessionId, "p1"),
     ).resolves.toBe(true);
 
-    expect(sendRpc).toHaveBeenCalledWith("session/pending-remove", {
-      id: "p1",
-      session_id: sessionId,
-    });
+    expect(rpcCalls(sendRpc)).toContainEqual([
+      "session/pending-remove",
+      { id: "p1", session_id: sessionId },
+    ]);
     expect(
       useTurnStore.getState().byId.get(sessionId)?.pendingMessages,
     ).toEqual([{ id: "p2", text: "two" }]);
@@ -1858,14 +1860,10 @@ describe("turnStore queued (pending) messages", () => {
     unsubscribe();
 
     expect(recalled).toEqual(["one\n\ntwo"]);
-    expect(sendRpc).toHaveBeenCalledWith("session/pending-remove", {
-      id: "p1",
-      session_id: sessionId,
-    });
-    expect(sendRpc).toHaveBeenCalledWith("session/pending-remove", {
-      id: "p2",
-      session_id: sessionId,
-    });
+    expect(rpcCalls(sendRpc)).toEqual([
+      ["session/pending-remove", { id: "p1", session_id: sessionId }],
+      ["session/pending-remove", { id: "p2", session_id: sessionId }],
+    ]);
     expect(
       useMessageStore.getState().bySession.get(sessionId)?.pendingQueue,
     ).toBeNull();

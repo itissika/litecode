@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useConnectionStore } from "../stores/connectionStore";
 import { EMPTY_SLICE, useTurnStore } from "../stores/turnStore";
+import { rpcCalls } from "../test/rpcCalls";
 import { LlmReconnectBubble } from "./LlmReconnectBubble";
 
 afterEach(() => {
@@ -59,9 +60,10 @@ describe("LlmReconnectBubble", () => {
       "Reconnection failed (6/6)",
     );
     await userEvent.click(screen.getByTestId("llm-reconnect-retry"));
-    expect(sendRpc).toHaveBeenCalledWith("agent/retry", {
-      session_id: "session-1",
-    });
+    expect(rpcCalls(sendRpc)).toContainEqual([
+      "agent/retry",
+      { session_id: "session-1" },
+    ]);
   });
 
   it("hides Retry on a child session and still shows the failure", () => {

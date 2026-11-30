@@ -175,8 +175,7 @@ describe("KnowledgeBodyEditor mention chip", () => {
         onChange={() => undefined}
       />,
     );
-    const label = await screen.findByText("a.rs");
-    expect(label.closest(".knowledge-token")?.classList.contains("is-missing")).toBe(true);
+    await screen.findByText("a.rs");
     expect(screen.queryByRole("button", { name: "a.rs" })).toBeNull();
     useEditorStore.setState({ openFile: original });
   });

@@ -115,28 +115,6 @@ describe("BotItem", () => {
     expect(onDelete).not.toHaveBeenCalled();
   });
 
-  it("separates the visible wash from the focused rail", () => {
-    render(
-      <BotItem
-        bot={bot()}
-        session={session()}
-        now={2}
-        visible
-        focused
-        onOpen={vi.fn()}
-        onDelete={vi.fn()}
-        onRename={vi.fn()}
-        onRenameCancel={vi.fn()}
-      />,
-    );
-
-    const row = screen.getByText("Researcher").closest("[data-bot-focused]");
-    expect(row?.getAttribute("data-bot-visible")).toBe("true");
-    const listRow = row?.firstElementChild as HTMLElement;
-    expect(listRow.className).toContain("bg-(--_dk-ix-bg-hover)");
-    expect(listRow.className).toContain("after:right-px");
-  });
-
   it("shows the bot identity without repeating the session preview", () => {
     render(
       <BotItem

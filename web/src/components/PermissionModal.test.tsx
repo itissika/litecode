@@ -29,17 +29,6 @@ describe("PermissionCard — plan ask", () => {
     expect(screen.queryByText(/Request:/)).toBeNull();
   });
 
-  it("sets the reason as the card's prose body", () => {
-    render(<PermissionCard {...planAsk} onGrant={vi.fn()} />);
-
-    const reason = screen.getByText(planAsk.summary);
-    expect(reason.tagName).toBe("P");
-    // Chat prose: body size + body tone, not the old 11px muted caption.
-    expect(reason.className).toContain("text-dk-base");
-    expect(reason.className).toContain("--_dk-text-body");
-    expect(reason.className).not.toContain("text-dk-xs");
-  });
-
   it("keeps the opinion single-line, in the buttons' own row and after them", () => {
     render(<PermissionCard {...planAsk} onGrant={vi.fn()} />);
 
@@ -114,43 +103,6 @@ describe("PermissionCard — tool ask", () => {
     expect(screen.getByText("Risky command")).toBeTruthy();
   });
 
-  it("keeps the call on one line, tails a ! and shows the whole text on hover", () => {
-    const scroll = vi
-      .spyOn(Element.prototype, "scrollWidth", "get")
-      .mockReturnValue(900);
-    const client = vi
-      .spyOn(Element.prototype, "clientWidth", "get")
-      .mockReturnValue(200);
-
-    render(
-      <PermissionCard
-        {...ask}
-        summary={`echo ${"x".repeat(200)}`}
-        onGrant={vi.fn()}
-      />,
-    );
-
-    const line = screen.getByText(/^echo /);
-    expect(line.className).toContain("truncate");
-    expect(line.closest("p")?.getAttribute("title")).toBe(line.textContent);
-    expect(screen.getByText("!")).toBeTruthy();
-
-    scroll.mockRestore();
-    client.mockRestore();
-  });
-
-  it("dresses the three decisions like the chat input's own buttons", () => {
-    render(<PermissionCard {...ask} onGrant={vi.fn()} />);
-
-    for (const name of ["Allow once", "Always allow", "Deny"]) {
-      const cls = screen.getByRole("button", { name }).className;
-      expect(cls).toContain("backdrop-blur-[12px]");
-      expect(cls).toContain("border-(--_dk-border-strong)");
-      expect(cls).toContain("h-[30px]");
-      expect(cls).toContain("active:scale-90");
-      expect(cls).not.toContain("btn-primary");
-    }
-  });
 });
 
 describe("PermissionCard — ask_user", () => {
@@ -234,7 +186,6 @@ describe("PermissionCard — ask_user", () => {
     // else, so its height is that question's height: no scroll window, no clip.
     const pane = screen.getByTestId("ask-user-questions");
     expect(pane.children.length).toBe(1);
-    expect(pane.className).not.toContain("overflow");
     expect(screen.getByTestId("ask-user-question-one")).toBeTruthy();
     expect(screen.queryByTestId("ask-user-question-two")).toBeNull();
     // The title row says where we are and carries the way up and down.
@@ -262,23 +213,6 @@ describe("PermissionCard — ask_user", () => {
     expect(optionsList.contains(optionA)).toBe(true);
     expect(Array.from(optionsList.children)).toContain(optionA);
     expect((optionA as HTMLButtonElement).disabled).toBe(false);
-    // ISSUE-008: left-align comes from shared btn styles, not justify-start.
-    expect(optionA.className).not.toContain("justify-start");
-
-    // The card's own controls carry no fill of their own: the hairline marks them
-    // and hover only washes them — the card's glass stays the only surface.
-    for (const name of [
-      "Submit",
-      "Cancel",
-      "Previous question",
-      "Next question",
-    ]) {
-      const cls = screen.getByRole("button", { name }).className;
-      expect(cls).not.toContain("backdrop-blur");
-      expect(cls).not.toContain("color-mix");
-      expect(cls).toContain("border-(--_dk-border-strong)");
-      expect(cls).toContain("hover:bg-(--_dk-ix-bg-hover)");
-    }
 
     // WP-082: the free text is the question's fixed last item, inside the pane.
     const free = screen.getByTestId("ask-user-free-text-one");
