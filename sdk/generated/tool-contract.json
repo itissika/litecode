@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sdk_hash": "6d6218a46a5095d7903d35a86751698c7123bc3a587efa7518497d675909cbcc",
+  "sdk_hash": "15a43374df4339240d83d9c60cb4a5ae93364dbdec01794a8cfa0a872c1669d0",
   "tools": {
     "apply_edits": {
       "path": [
@@ -82,7 +82,7 @@
       ],
       "suite": "file",
       "tool": "glob",
-      "doc": "Find files by path glob. Pass directly to `inspect(r)`—renders `paths` one per line.",
+      "doc": "Find files by path glob.",
       "signature": "glob(args: {\n  pattern: string; // Glob relative to path, or to the workspace root when path is omitted.\n  limit?: Integer; // Maximum paths to return. 1-5000. @default 1000\n  path?: Path; // Optional directory to search under.\n}): Promise<{\n  paths: string[]; // Matching paths, sorted by depth, then parent directory, then name.\n}>;",
       "input_type": "(inline)",
       "output_type": "(inline)",
@@ -135,7 +135,7 @@
       ],
       "suite": "file",
       "tool": "grep",
-      "doc": "Search file contents. Pass directly to `inspect(r)`—renders `hits` as a flat table.",
+      "doc": "Search file contents.",
       "signature": "grep(args: {\n  pattern: string; // Regular expression over file contents, unless literal is true.\n  before?: Integer; // Lines shown before each hit. 0-10. @default 0\n  after?: Integer; // Lines shown after each hit. 0-10. @default 0\n  glob?: string; // One glob or comma-separated globs. A leading ! excludes. Relative to path.\n  ignore_case?: boolean; // Ignore case when matching. @default false\n  limit?: Integer; // Maximum hits to return. 1-100. @default 40\n  literal?: boolean; // Search for pattern as plain text. @default false\n  path?: Path; // File or directory to search. Defaults to the workspace.\n}): Promise<{\n  hits: Array<{\n    path: string; // Source file path.\n    line: Integer; // 1-based match line.\n    text: string; // Matching line text (up to 500 characters).\n  }>;\n}>;",
       "input_type": "(inline)",
       "output_type": "(inline)",
@@ -231,7 +231,7 @@
       ],
       "suite": "file",
       "tool": "read",
-      "doc": "Read lines from one file or archived session transcript. Pass directly to `inspect(r)`—renders `line: text` verbatim without `.lines.map(...)`.",
+      "doc": "Read lines from one file or archived session transcript.",
       "signature": "read(args: {\n  path: Path; // Prefer a workspace-relative path. Past session transcripts are readable at .litecode/sessions/<session_id>.md.\n  start_line?: Integer; // First line to read, 1-based, inclusive. @default 1\n  limit?: Integer; // Lines to return. 1-5000. @default 2000\n}): Promise<{\n  lines: Array<{\n    line: Integer; // 1-based line number.\n    text: string; // Line content.\n  }>; // Lines for this page, in file order.\n}>;",
       "input_type": "(inline)",
       "output_type": "(inline)",
@@ -577,7 +577,7 @@
       ],
       "suite": "process",
       "tool": "exec_command",
-      "doc": "Run a non-interactive shell command (stdin closed). Waits up to timeout_ms; commands still running auto-promote to background and deliver an exit notice with log path when done. Pass directly to `inspect(r)`—prints raw output and prepends `exit_code` only when non-zero.",
+      "doc": "Run a non-interactive shell command (stdin closed). Waits up to timeout_ms; commands still running auto-promote to background and deliver an exit notice with log path when done.",
       "signature": "exec_command(args: {\n  cmd: string; // Shell command to execute.\n  workdir?: string; // Working directory; defaults to the workspace root (follows active exec permission mode).\n  timeout_ms?: Integer; // Wait timeout in ms before auto-promoting to background (1000-300000, default 60000).\n  background?: boolean; // True starts in the background and returns immediately after initial output capture.\n}): Promise<{\n  /** Process exit code once exited; null when still running in the background. */\n  exit_code: Integer | null;\n  /** Combined stdout/stderr captured before returning. */\n  output: string;\n  /** Background job id (present only when running in the background); pass to `stop_command`. */\n  job_id?: string;\n}>;",
       "input_type": "(inline)",
       "output_type": "(inline)",

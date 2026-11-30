@@ -21,10 +21,13 @@ pub(crate) fn custom_input_schema(config: &CustomToolDefinition) -> Value {
 }
 
 pub(crate) fn custom_description(config: &CustomToolDefinition) -> String {
+    const PLAIN_STDOUT_NOTE: &str = "Plain-text stdout is wrapped as { text: string }.";
     let trimmed = config.description.trim();
     if trimmed.is_empty() {
-        format!("External tool: {}", config.name)
+        format!("External tool: {}. {PLAIN_STDOUT_NOTE}", config.name)
+    } else if trimmed.ends_with(['.', '!', '?']) {
+        format!("{trimmed} {PLAIN_STDOUT_NOTE}")
     } else {
-        trimmed.to_string()
+        format!("{trimmed}. {PLAIN_STDOUT_NOTE}")
     }
 }

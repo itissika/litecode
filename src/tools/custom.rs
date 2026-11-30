@@ -186,10 +186,11 @@ fn run_sync_with_lifecycle(
     };
 
     if execution.cancel.is_cancelled() {
-        return ToolCallResult::error(format!(
-            "custom tool '{}' cancelled before spawn",
-            config.name
-        ));
+        return ToolCallResult::error_with_kind(
+            ToolErrorKind::Cancelled,
+            format!("custom tool '{}' cancelled before spawn", config.name),
+            false,
+        );
     }
 
     let mut cmd = StdCommand::new(&config.command);
@@ -214,8 +215,8 @@ fn run_sync_with_lifecycle(
         Ok(c) => c,
         Err(e) => {
             return ToolCallResult::error(format!(
-                "failed to spawn custom tool '{}': {}",
-                config.name, e
+                "failed to spawn custom tool '{}' (command '{}'): {}",
+                config.name, config.command, e
             ));
         }
     };
@@ -249,23 +250,27 @@ fn run_sync_with_lifecycle(
                 Some(0) => result_from_stdout(stdout.into_owned()),
                 Some(code) => match structured_failure(&stdout, &stderr) {
                     Some(result) => result,
-                    None if code == CUSTOM_BLOCKED_EXIT_CODE => ToolCallResult::error(format!(
-                        "custom tool '{}' blocked execution: {}",
-                        config.name,
-                        stderr.trim()
-                    )),
+                    None if code == CUSTOM_BLOCKED_EXIT_CODE => ToolCallResult::error_with_kind(
+                        ToolErrorKind::PermissionDenied,
+                        format!(
+                            "custom tool '{}' blocked execution: {}",
+                            config.name,
+                            process_error_detail(&stdout, &stderr)
+                        ),
+                        false,
+                    ),
                     None => ToolCallResult::error(format!(
                         "custom tool '{}' exited with code {}: {}",
                         config.name,
                         code,
-                        stderr.trim()
+                        process_error_detail(&stdout, &stderr)
                     )),
                 },
                 None => structured_failure(&stdout, &stderr).unwrap_or_else(|| {
                     ToolCallResult::error(format!(
                         "custom tool '{}' terminated by signal: {}",
                         config.name,
-                        stderr.trim()
+                        process_error_detail(&stdout, &stderr)
                     ))
                 }),
             }
@@ -276,16 +281,42 @@ fn run_sync_with_lifecycle(
         WaitEnd::Cancelled => {
             let _ = kill_child_tree(&mut child);
             let _ = child.wait();
-            ToolCallResult::error(format!("custom tool '{}' cancelled", config.name))
+            ToolCallResult::error_with_kind(
+                ToolErrorKind::Cancelled,
+                format!("custom tool '{}' cancelled", config.name),
+                false,
+            )
         }
         WaitEnd::TimedOut => {
             let _ = kill_child_tree(&mut child);
             let _ = child.wait();
-            ToolCallResult::error(format!(
-                "custom tool '{}' timed out after {} seconds",
-                config.name, config.timeout
-            ))
+            ToolCallResult::error_with_kind(
+                ToolErrorKind::Timeout,
+                format!(
+                    "custom tool '{}' timed out after {} seconds",
+                    config.name, config.timeout
+                ),
+                true,
+            )
         }
+    }
+}
+
+
+fn process_error_detail(stdout: &str, stderr: &str) -> String {
+    let err = stderr.trim();
+    if !err.is_empty() {
+        return err.to_string();
+    }
+    let out = stdout.trim();
+    if out.is_empty() {
+        return String::new();
+    }
+    let capped: String = out.chars().take(400).collect();
+    if capped.len() < out.len() {
+        format!("{capped}…")
+    } else {
+        capped
     }
 }
 

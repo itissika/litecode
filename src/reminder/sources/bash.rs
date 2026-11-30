@@ -28,7 +28,7 @@ pub(crate) fn bash_exit(exits: &[BashExitEntry], running: &[RunningBash]) -> Opt
 
 fn running_list(jobs: &[RunningBash]) -> String {
     if jobs.is_empty() {
-        return "running: 0\n".into();
+        return String::new();
     }
     let mut out = format!("running: {}\n", jobs.len());
     for job in jobs {
@@ -38,4 +38,40 @@ fn running_list(jobs: &[RunningBash]) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_exit() -> BashExitEntry {
+        BashExitEntry {
+            job_id: "job-1".into(),
+            command: "echo hi".into(),
+            exit_code: 0,
+            output_file: ".litecode/run/job-1.log".into(),
+            killed: false,
+        }
+    }
+
+    #[test]
+    fn omits_running_count_when_no_jobs_running() {
+        let Some(Reminder::BashExit(body)) = bash_exit(&[sample_exit()], &[]) else {
+            panic!("expected BashExit");
+        };
+        assert!(!body.text.contains("running:"));
+    }
+
+    #[test]
+    fn lists_running_jobs_when_non_empty() {
+        let running = vec![RunningBash {
+            job_id: "job-2".into(),
+            command: "sleep 60".into(),
+            output_file: ".litecode/run/job-2.log".into(),
+        }];
+        let Some(Reminder::BashExit(body)) = bash_exit(&[sample_exit()], &running) else {
+            panic!("expected BashExit");
+        };
+        assert!(body.text.contains("running: 1\n- job-2  sleep 60  (.litecode/run/job-2.log)"));
+    }
 }

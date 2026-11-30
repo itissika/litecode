@@ -281,7 +281,13 @@ fn unique_relaxed_match(
     };
     let start = starts[0];
     let end = start + search.len();
-    let preview = truncate_hint(bodies[start], PREVIEW_CHARS);
+    let diff_line = bodies[start..end]
+        .iter()
+        .zip(search.iter())
+        .find(|(a, b)| *a != *b)
+        .map(|(a, _)| *a)
+        .unwrap_or(bodies[start]);
+    let preview = truncate_hint(diff_line, PREVIEW_CHARS);
     Some((start + 1, end, kind, preview))
 }
 

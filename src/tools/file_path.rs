@@ -15,7 +15,7 @@ pub use crate::workspace::AGENT_FILE_PATH_HINT as FILE_PATH_SCHEMA_HINT;
 
 /// Directory-as-file error shared by read (workspace + direct FS).
 pub fn directory_not_file_message(path_display: &str) -> String {
-    format!("{path_display} is a directory, not a file")
+    format!("{path_display} is a directory, not a file; use tools.glob to list its contents")
 }
 
 /// Domain failure with a stable code. `content` and `error.message` are the same fact.

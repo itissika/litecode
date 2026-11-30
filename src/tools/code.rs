@@ -633,6 +633,7 @@ impl CodeTool {
         &self,
         ledger: Arc<CallLedger>,
         reminders: Arc<std::sync::Mutex<Vec<render::CallReminder>>>,
+        read_paging: Arc<std::sync::Mutex<Vec<render::ReadPaging>>>,
         media: Arc<Mutex<MediaRegistry>>,
         execution: &ToolExecutionContext,
     ) -> Vec<HostBinding> {
@@ -650,6 +651,7 @@ impl CodeTool {
                 let sdk_path = sdk_path.clone();
                 let runtime_name = runtime_name.clone();
                 let reminders = Arc::clone(&reminders);
+                let read_paging = Arc::clone(&read_paging);
                 let media = Arc::clone(&media);
                 // Result fields come from this tool's output schema, and the
                 // failure fields from the envelope the program is handed.
@@ -689,6 +691,7 @@ impl CodeTool {
                         let surface = Arc::clone(&surface);
                         let ledger = Arc::clone(&ledger);
                         let reminders = Arc::clone(&reminders);
+                        let read_paging = Arc::clone(&read_paging);
                         let media = Arc::clone(&media);
                         let session_id = session_id.clone();
                         let parent_call_id = parent_call_id.clone();
@@ -698,6 +701,7 @@ impl CodeTool {
                                 runtime_name,
                                 sdk_path,
                                 reminders,
+                                read_paging,
                                 media,
                                 seq,
                                 args,
@@ -742,6 +746,8 @@ impl CodeTool {
         let ledger = Arc::new(CallLedger::new());
         let reminders: Arc<std::sync::Mutex<Vec<render::CallReminder>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
+        let read_paging: Arc<std::sync::Mutex<Vec<render::ReadPaging>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let media = Arc::new(Mutex::new(MediaRegistry::default()));
         let fs_allow_outside_workspace = self
             .host
@@ -757,6 +763,7 @@ impl CodeTool {
                 functions: self.binding(
                     Arc::clone(&ledger),
                     Arc::clone(&reminders),
+                    Arc::clone(&read_paging),
                     Arc::clone(&media),
                     &execution,
                 ),
@@ -786,6 +793,7 @@ impl CodeTool {
         }
         let mut collected = reminders.lock().expect("reminder buffer").split_off(0);
         collected.sort_by_key(|reminder| reminder.seq);
+        let collected_paging = read_paging.lock().expect("read paging buffer").split_off(0);
         let (returned_parts, invalid_media) = media
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -803,6 +811,7 @@ impl CodeTool {
             wall_timeout_ms,
             &code,
             collected,
+            collected_paging,
             returned_parts,
             Some(&execution.workspace_root),
         )
@@ -814,6 +823,7 @@ async fn invoke_binding(
     tool_name: String,
     sdk_name: String,
     reminders: Arc<std::sync::Mutex<Vec<render::CallReminder>>>,
+    read_paging: Arc<std::sync::Mutex<Vec<render::ReadPaging>>>,
     media: Arc<Mutex<MediaRegistry>>,
     seq: u64,
     args: Json,
@@ -978,9 +988,56 @@ async fn invoke_binding(
                 None,
                 format!("failed({code}); the program may have caught the error"),
             );
+            if !result.diagnostics.is_empty() {
+                let diag_value = serde_json::json!({ "diagnostics": result.diagnostics });
+                for text in render::lsp_diagnostics_reminders_from_value(&diag_value) {
+                    remind(
+                        &reminders,
+                        seq,
+                        &sdk_name,
+                        render::ReminderKind::Boundary,
+                        None,
+                        text,
+                    );
+                }
+            }
             return Err(error);
         }
     };
+    if sdk_name == "read" {
+        let meta = result.metadata.as_ref().and_then(Value::as_object);
+        let has_more = meta
+            .and_then(|m| m.get("has_more"))
+            .or_else(|| value.get("has_more"))
+            .and_then(Value::as_bool);
+        let total_lines = meta
+            .and_then(|m| m.get("total_lines"))
+            .or_else(|| value.get("total_lines"))
+            .and_then(Value::as_u64);
+        if has_more == Some(true)
+            && let Some(total_lines) = total_lines
+            && let Some(lines) = value.get("lines").and_then(Value::as_array)
+            && let (Some(first), Some(last)) = (lines.first(), lines.last())
+            && let (Some(first_line), Some(first_text), Some(end_line), Some(last_text)) = (
+                first.get("line").and_then(Value::as_u64),
+                first.get("text").and_then(Value::as_str),
+                last.get("line").and_then(Value::as_u64),
+                last.get("text").and_then(Value::as_str),
+            )
+            && total_lines > end_line
+        {
+            read_paging
+                .lock()
+                .expect("read paging buffer")
+                .push(render::ReadPaging {
+                    first_line,
+                    end_line,
+                    total_lines,
+                    first_text: first_text.to_string(),
+                    last_text: last_text.to_string(),
+                });
+        }
+    }
     if !media_handles.is_empty() {
         let handles = Value::Array(media_handles);
         match &mut value {
@@ -1182,7 +1239,7 @@ fn key_arg_summary(args: &Value) -> String {
             .map(|text| truncate_chars(&text, SUMMARY_VALUE_CHARS))
             .unwrap_or_default();
     };
-    const PREFERRED: &[&str] = &["path", "pattern", "glob", "query", "command", "url"];
+    const PREFERRED: &[&str] = &["path", "pattern", "glob", "query", "cmd", "job_id", "url"];
     let mut parts = Vec::new();
     for key in PREFERRED {
         if let Some(text) = object.get(*key).and_then(scalar_text) {
@@ -1191,6 +1248,20 @@ fn key_arg_summary(args: &Value) -> String {
                 truncate_chars(&text, SUMMARY_VALUE_CHARS)
             ));
         }
+    }
+    if parts.is_empty()
+        && let Some(text) = object
+            .get("edits")
+            .and_then(Value::as_array)
+            .and_then(|edits| edits.first())
+            .and_then(Value::as_object)
+            .and_then(|first| first.get("path"))
+            .and_then(scalar_text)
+    {
+        parts.push(format!(
+            "path={}",
+            truncate_chars(&text, SUMMARY_VALUE_CHARS)
+        ));
     }
     if parts.is_empty() {
         for (key, value) in object.iter().take(3) {
@@ -1242,6 +1313,7 @@ fn render_run_output(
         source,
         reminders,
         Vec::new(),
+        Vec::new(),
         None,
     )
 }
@@ -1254,6 +1326,7 @@ fn render_run_output_in(
     wall_timeout_ms: u64,
     source: &str,
     reminders: Vec<render::CallReminder>,
+    read_paging: Vec<render::ReadPaging>,
     media_parts: Vec<crate::types::ToolOutputPart>,
     workspace_root: Option<&std::path::Path>,
 ) -> ToolCallResult {
@@ -1297,6 +1370,7 @@ fn render_run_output_in(
         ledger,
         outcome,
         entries,
+        read_paging,
         reminders,
         failure_text,
         failure_kind,
@@ -1372,6 +1446,7 @@ fn run_report(
     ledger: &CallLedger,
     outcome: &crate::ptc::Outcome,
     entries: Vec<render::EntryView>,
+    read_paging: Vec<render::ReadPaging>,
     reminders: Vec<render::CallReminder>,
     failure_text: Option<String>,
     failure_kind: Option<FailureKind>,
@@ -1399,6 +1474,7 @@ fn run_report(
         warnings: outcome.warnings.clone(),
         dropped_undefined: outcome.dropped_undefined.head_line(),
         entries,
+        read_paging,
         failure_text,
         failure_kind,
         resource,

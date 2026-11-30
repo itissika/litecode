@@ -117,8 +117,7 @@ impl Tool for CountingRead {
             "start_line": 1,
             "lines": [{"line": 1, "text": "hello"}],
             "total_lines": 1,
-            "has_more": false,
-            "skipped_in_context": 0
+            "has_more": false
         }));
         Box::pin(std::future::ready(result))
     }
@@ -1239,8 +1238,7 @@ impl Tool for SlowRead {
                         "start_line": 1,
                         "lines": [{"line": 1, "text": "slow-ok"}],
                         "total_lines": 1,
-                        "has_more": false,
-                        "skipped_in_context": 0
+                        "has_more": false
                     }));
                     result
                 }

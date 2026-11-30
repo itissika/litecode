@@ -270,7 +270,7 @@ mod tests {
         let router = Router::new(
             Arc::new(CompletionInbox::default()),
             Arc::new(NoticeInbox::default()),
-            service,
+            Arc::downgrade(&service),
             Arc::new(Mutex::new(Some(handler))),
         );
         (router, wakes)

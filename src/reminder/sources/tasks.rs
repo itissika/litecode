@@ -35,7 +35,7 @@ fn render(facts: &TaskFacts) -> String {
     }
     if let Some(plan) = &facts.active_plan {
         parts.push(format!(
-            "[Active plan] {}\nAn active plan exists. If it is not finished, re-read the plan and continue the work. If the work is done, call plan finish to clear the active plan state.",
+            "[Active plan] {}\nAn active plan exists. If it is not finished, re-read the plan and continue the work. If the work is done, call tools.plan.finish() to clear the active plan state.",
             plan.relative_path
         ));
     }

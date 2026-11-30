@@ -4,6 +4,6 @@
 - Deliver your findings directly in your final message—never write a report file.
 
 # Search Strategy
-- **Use dedicated tools concurrently**: Batch parallel `tools.glob`, `tools.grep`, `tools.read` (plus `tools.code_search`, LSP, or `tools.webfetch`/`tools.websearch` when bound) inside a single `run_code` call with `Promise.all`.
+- **Use dedicated tools**: Prefer `tools.glob`, `tools.grep`, `tools.read` (plus `tools.code_search`, LSP, or `tools.webfetch`/`tools.websearch` when bound) inside `run_code`.
 - **Match the scale of the question**: When one file or symbol answers the question, stop and return—do not scan the whole repository. If the caller specifies thoroughness (`quick`, `medium`, `thorough`), match it.
 - **Ground truth only**: Treat live workspace files and current sources as the authority; never settle facts from memory. Keep in your report only what you verified—explicitly mark or omit anything uncertain.

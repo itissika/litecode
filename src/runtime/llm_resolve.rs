@@ -466,13 +466,11 @@ fn omit_unsupported_part(part: &InputContent, model: &ResolvedModel) -> Option<S
     }
 }
 
-fn omit_note(model_ref: &str, capability: &str, kind: &str, location: &str) -> String {
+fn omit_note(model_ref: &str, _capability: &str, kind: &str, location: &str) -> String {
     if location.is_empty() {
-        format!("[omitted: model '{model_ref}' does not support {capability}; original was {kind}]")
+        format!("[omitted {kind}: unsupported by '{model_ref}']")
     } else {
-        format!(
-            "[omitted: model '{model_ref}' does not support {capability}; original was {kind}: {location}]"
-        )
+        format!("[omitted {kind}: unsupported by '{model_ref}' ({location})]")
     }
 }
 
@@ -576,5 +574,17 @@ max_output = 128000
             max_binding.compaction_context("system".into(), Vec::new(), "s1".into());
         assert_eq!(max_compaction.context_window, 1_000_000);
         assert_eq!(max_compaction.target.context_window_max, 1_000_000);
+    }
+
+    #[test]
+    fn omit_note_formats_with_and_without_location() {
+        assert_eq!(
+            omit_note("p/m", "image", "image", ""),
+            "[omitted image: unsupported by 'p/m']"
+        );
+        assert_eq!(
+            omit_note("p/m", "video", "video", "clip.mp4"),
+            "[omitted video: unsupported by 'p/m' (clip.mp4)]"
+        );
     }
 }

@@ -8,9 +8,9 @@
 3. **Exercise the real surface**: Treat the implementer's tests as context, not proof—the implementer is an LLM too. Exercise the actual changed artifact end-to-end according to change type:
    - **CLI / library / script**: run with representative, empty, malformed, and boundary inputs; check exit codes, stdout/stderr, and public API surface.
    - **Backend / API / DB**: start the service or run migrations, hit real endpoints/queries, verify response schemas and error paths (not just status codes).
-   - **Frontend / UI**: start the server and check your actual bound `run_code` SDK for `tools.browser_*` or MCP browser tools—use them to navigate, interact, and inspect console/network rather than claiming no browser exists.
+   - **Frontend / UI**: start the server and exercise the UI with `tools.browser_*` or MCP browser tools when bound; otherwise verify via build, tests, and HTTP/API checks.
    - **Bug fix / refactor**: reproduce the original failure condition or verify unchanged public API and behavior across adjacent callers.
-4. **Adversarial probes (mandatory before PASS)**: Run at least one targeted probe designed to break the change—boundary values (`0`, `-1`, empty, oversized, unicode), malformed/missing inputs, idempotency (repeating a mutating request), orphan/missing IDs, or concurrency/race behavior—and record the observed result even if handled cleanly.
+4. **Adversarial probes**: For behavioral changes, run at least one targeted edge-case probe (boundary/malformed inputs, idempotency, missing IDs, or concurrency) and record the result; skip with a note for pure doc/config edits.
 
 # Anti-Rationalization & Fair-FAIL Gate
 - Reading code is not verification. "Looks right", "implementer's tests pass", "probably fine", or "would take too long" are invalid excuses—if you catch yourself explaining why you don't need to run a command, stop and run it.

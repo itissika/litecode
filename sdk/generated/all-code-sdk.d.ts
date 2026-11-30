@@ -400,7 +400,7 @@ interface Tools {
       path: string;
     }>;
   }>;
-  /** Find files by path glob. Pass directly to `inspect(r)`—renders `paths` one per line. */
+  /** Find files by path glob. */
   glob(args: {
     pattern: string; // Glob relative to path, or to the workspace root when path is omitted.
     limit?: Integer; // Maximum paths to return. 1-5000. @default 1000
@@ -408,7 +408,7 @@ interface Tools {
   }): Promise<{
     paths: string[]; // Matching paths, sorted by depth, then parent directory, then name.
   }>;
-  /** Search file contents. Pass directly to `inspect(r)`—renders `hits` as a flat table. */
+  /** Search file contents. */
   grep(args: {
     pattern: string; // Regular expression over file contents, unless literal is true.
     before?: Integer; // Lines shown before each hit. 0-10. @default 0
@@ -425,7 +425,7 @@ interface Tools {
       text: string; // Matching line text (up to 500 characters).
     }>;
   }>;
-  /** Read lines from one file or archived session transcript. Pass directly to `inspect(r)`—renders `line: text` verbatim without `.lines.map(...)`. */
+  /** Read lines from one file or archived session transcript. */
   read(args: {
     path: Path; // Prefer a workspace-relative path. Past session transcripts are readable at .litecode/sessions/<session_id>.md.
     start_line?: Integer; // First line to read, 1-based, inclusive. @default 1
@@ -487,7 +487,7 @@ interface Tools {
     semantic: boolean; // False when the semantic leg was unavailable: the hits are lexical only.
   }>;
 
-  /** Run a non-interactive shell command (stdin closed). Waits up to timeout_ms; commands still running auto-promote to background and deliver an exit notice with log path when done. Pass directly to `inspect(r)`—prints raw output and prepends `exit_code` only when non-zero. */
+  /** Run a non-interactive shell command (stdin closed). Waits up to timeout_ms; commands still running auto-promote to background and deliver an exit notice with log path when done. */
   exec_command(args: {
     cmd: string; // Shell command to execute.
     workdir?: string; // Working directory; defaults to the workspace root (follows active exec permission mode).

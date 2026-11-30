@@ -492,7 +492,21 @@ pub async fn execute_tool_call(
 
     let tool = match callable_tool(tools, &tu_name, &origin) {
         Some(tool) => tool,
-        None => return surface_or_missing(&tu_name, tools, &origin),
+        None => {
+            let res = surface_or_missing(&tu_name, tools, &origin);
+            crate::runtime::friction::record_tool_surface_or_input(
+                &ctx.cwd,
+                session_id,
+                Some(agent_name),
+                None,
+                Some(&audit_caller),
+                &tu_name,
+                audit_input_keys.clone(),
+                "not_found_or_surface_mismatch",
+                &res.content,
+            );
+            return res;
+        }
     };
     let _note = ArmedNote {
         arm: true,
@@ -514,13 +528,21 @@ pub async fn execute_tool_call(
     let mut tool_use_input = match parse_tool_arguments(&tool_use.arguments) {
         Ok(value) => value,
         Err(detail) => {
+            let msg = invalid_input_for(&tu_name, detail);
+            crate::runtime::friction::record_tool_surface_or_input(
+                &ctx.cwd,
+                session_id,
+                Some(agent_name),
+                None,
+                Some(&audit_caller),
+                &tu_name,
+                audit_input_keys.clone(),
+                "invalid_json",
+                &msg,
+            );
             return present_for_caller(
                 &origin,
-                ToolCallResult::error_with_kind(
-                    ToolErrorKind::InvalidInput,
-                    invalid_input_for(&tu_name, detail),
-                    false,
-                ),
+                ToolCallResult::error_with_kind(ToolErrorKind::InvalidInput, msg, false),
             );
         }
     };
@@ -528,14 +550,22 @@ pub async fn execute_tool_call(
     let schema_input = tool.schema_arguments(&tool_use_input);
 
     if let Err(msg) = check_tool_input(tool.as_ref(), ctx, &schema_input) {
+        let full_msg = invalid_input_for(&tu_name, msg);
+        crate::runtime::friction::record_tool_surface_or_input(
+            &ctx.cwd,
+            session_id,
+            Some(agent_name),
+            None,
+            Some(&audit_caller),
+            &tu_name,
+            audit_input_keys.clone(),
+            "invalid_input",
+            &full_msg,
+        );
         return present_for_caller(
             &origin,
-            ToolCallResult::error_with_kind(
-                ToolErrorKind::InvalidInput,
-                invalid_input_for(&tu_name, msg),
-                false,
-            )
-            .with_error_code("invalid_input"),
+            ToolCallResult::error_with_kind(ToolErrorKind::InvalidInput, full_msg, false)
+                .with_error_code("invalid_input"),
         );
     }
 
@@ -594,6 +624,26 @@ pub async fn execute_tool_call(
                 e.error_kind = Some("denied".into());
                 e.error = Some(audit_truncate(&msg));
             });
+            crate::runtime::friction::record_tool_outcome(
+                crate::runtime::friction::ToolOutcomeRecord {
+                    workspace_root: &ctx.cwd,
+                    session_id,
+                    agent: Some(agent_name),
+                    model: None,
+                    caller: Some(&audit_caller),
+                    tool: &tu_name,
+                    is_custom_tool: false,
+                    input_keys: audit_input_keys.clone(),
+                    ok: false,
+                    error_code: Some("permission_denied".into()),
+                    error_brief: Some(msg.clone()),
+                    duration_ms: Some(audit_duration_ms(audit_started)),
+                    output_bytes: msg.len(),
+                    output_content: &msg,
+                    read_range: None,
+                    written_paths: Vec::new(),
+                },
+            );
             return present_for_caller(
                 &origin,
                 ToolCallResult::error_with_kind(ToolErrorKind::PermissionDenied, msg, false),
@@ -650,6 +700,26 @@ pub async fn execute_tool_call(
                     e.error_kind = Some("other".into());
                     e.error = Some(audit_truncate(&msg));
                 });
+                crate::runtime::friction::record_tool_outcome(
+                    crate::runtime::friction::ToolOutcomeRecord {
+                        workspace_root: &ctx.cwd,
+                        session_id,
+                        agent: Some(agent_name),
+                        model: None,
+                        caller: Some(&audit_caller),
+                        tool: &tu_name,
+                        is_custom_tool: false,
+                        input_keys: audit_input_keys.clone(),
+                        ok: false,
+                        error_code: Some("conflict".into()),
+                        error_brief: Some(msg.clone()),
+                        duration_ms: Some(audit_duration_ms(audit_started)),
+                        output_bytes: msg.len(),
+                        output_content: &msg,
+                        read_range: None,
+                        written_paths: Vec::new(),
+                    },
+                );
                 let mut result =
                     ToolCallResult::error_with_kind(ToolErrorKind::Conflict, msg, true);
                 if code_caller {
@@ -845,6 +915,65 @@ pub async fn execute_tool_call(
                 e.error = Some(audit_truncate(&output.content));
             }
         });
+    }
+
+    let is_cancelled = output
+        .error
+        .as_ref()
+        .is_some_and(|error| error.kind == ToolErrorKind::Cancelled);
+    if !is_cancelled {
+        let ok = !panicked && output.level != crate::types::ToolSignalLevel::Error;
+        let friction_error_code = if panicked {
+            Some("panic".to_string())
+        } else if !ok {
+            output
+                .error_code
+                .clone()
+                .or_else(|| {
+                    output
+                        .error
+                        .as_ref()
+                        .map(|error| crate::tool::outcome::error_kind_code(error.kind))
+                })
+                .or_else(|| {
+                    output
+                        .content
+                        .contains("timed out")
+                        .then(|| "timeout".to_string())
+                })
+        } else {
+            None
+        };
+        let read_range = if ok && tu_name == "read" {
+            crate::runtime::friction::extract_read_range(&effective_input, output.data.as_ref())
+        } else {
+            None
+        };
+        let written_paths = if ok {
+            crate::runtime::friction::extract_written_paths(&tu_name, &effective_input)
+        } else {
+            Vec::new()
+        };
+        crate::runtime::friction::record_tool_outcome(
+            crate::runtime::friction::ToolOutcomeRecord {
+                workspace_root: &ctx.cwd,
+                session_id,
+                agent: Some(agent_name),
+                model: None,
+                caller: Some(&audit_caller),
+                tool: &tu_name,
+                is_custom_tool: false,
+                input_keys: audit_input_keys,
+                ok,
+                error_code: friction_error_code,
+                error_brief: (!ok).then(|| output.content.clone()),
+                duration_ms: Some(audit_duration_ms(audit_started)),
+                output_bytes: output.content.len(),
+                output_content: &output.content,
+                read_range,
+                written_paths,
+            },
+        );
     }
 
     output

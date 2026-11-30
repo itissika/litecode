@@ -7,7 +7,7 @@ use super::matcher::{self, RejectReason, ResolveOutcome};
 
 pub(crate) const CANCELLED_MESSAGE: &str = "edit cancelled before write; file was not modified";
 pub(crate) const EMPTY_FILE_MESSAGE: &str =
-    "The file is empty. old_string cannot match an empty file.";
+    "The file is empty. old_string cannot match an empty file; use tools.write instead.";
 
 #[derive(Clone, Debug)]
 pub(crate) struct EditSpec {

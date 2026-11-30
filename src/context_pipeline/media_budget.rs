@@ -165,19 +165,19 @@ fn strip_item_media(item: &mut Item) -> bool {
 }
 
 fn strip_input_media(parts: &mut [InputContent]) -> bool {
-    let mut stripped = false;
+    let mut idx = 0usize;
     for part in parts.iter_mut() {
         let kind = match part {
             InputContent::InputImage(_) => "image",
             InputContent::InputFile(_) => "file",
             InputContent::InputText(_) => continue,
         };
+        idx += 1;
         *part = InputContent::InputText(InputTextContent {
-            text: format!("[{kind} already viewed]"),
+            text: format!("[{kind} #{idx} omitted]"),
         });
-        stripped = true;
     }
-    stripped
+    idx > 0
 }
 
 fn strip_tool_output(output: &mut FunctionCallOutputItemParam) -> bool {
@@ -198,9 +198,7 @@ fn strip_tool_output(output: &mut FunctionCallOutputItemParam) -> bool {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let note = format!(
-        "[{stripped} media part(s) already viewed; call the tool again to view]"
-    );
+    let note = format!("[{stripped} media part(s) omitted]");
     output.output = FunctionCallOutput::Text(if text.is_empty() {
         note
     } else {
@@ -298,8 +296,7 @@ mod tests {
         match &items[2] {
             Item::FunctionCallOutput(output) => match &output.output {
                 FunctionCallOutput::Text(text) => {
-                    assert!(text.starts_with("caption\n"));
-                    assert!(text.contains("already viewed"));
+                    assert_eq!(text, "caption\n[1 media part(s) omitted]");
                 }
                 other => panic!("stale tool output should collapse to text, got {other:?}"),
             },
@@ -354,7 +351,7 @@ mod tests {
             Item::Message(MessageItem::Input(message)) => {
                 assert!(message.content.iter().any(|part| matches!(
                     part,
-                    InputContent::InputText(text) if text.text.contains("already viewed")
+                    InputContent::InputText(text) if text.text == "[image #1 omitted]"
                 )));
             }
             other => panic!("expected user message, got {other:?}"),
@@ -366,7 +363,7 @@ mod tests {
         use crate::authority::responses::ReasoningItem;
 
         let items = vec![
-            user_text("[image already viewed]"),
+            user_text("[image #1 omitted]"),
             Item::Reasoning(ReasoningItem {
                 id: Some("rs_media".into()),
                 summary: vec![],

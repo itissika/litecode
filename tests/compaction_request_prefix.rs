@@ -594,7 +594,7 @@ modalities = ["text"]
                 if message.content.iter().any(|part| matches!(
                     part,
                     InputContent::InputText(text)
-                        if text.text.contains("omitted: model 'p/m' does not support image")
+                        if text.text.contains("omitted image: unsupported by 'p/m'")
                 ))
         )),
         "main projection must replace the unsupported image with a placeholder"
@@ -681,7 +681,7 @@ modalities = ["text"]
                 if message.content.iter().any(|part| matches!(
                     part,
                     InputContent::InputText(text)
-                        if text.text.contains("omitted: model 'p/m' does not support image")
+                        if text.text.contains("omitted image: unsupported by 'p/m'")
                 ))
         )),
         "media placeholder must survive into the compaction prefix"

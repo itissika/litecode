@@ -101,10 +101,22 @@ pub(super) struct EntryView {
     pub values: Vec<Value>,
 }
 
+/// Paging metadata captured from a `read` call with `has_more == true`.
+#[derive(Clone, Debug)]
+pub(super) struct ReadPaging {
+    pub first_line: u64,
+    pub end_line: u64,
+    pub total_lines: u64,
+    pub first_text: String,
+    pub last_text: String,
+}
+
 /// Facts the renderer needs. Built from the in-memory execution report.
 pub(super) struct RunReport {
     /// `inspect(...)` entries in call order.
     pub entries: Vec<EntryView>,
+    /// Paging metadata from truncated `read` calls for inline `[More: L...-L...]` footers.
+    pub read_paging: Vec<ReadPaging>,
     /// One-line summaries, one per call that has facts; see [`CallReminder`].
     /// Sorted by call sequence when the run report is built.
     pub reminders: Vec<CallReminder>,
@@ -163,9 +175,26 @@ pub(super) fn render_model_view_in(
 
     let output_limited = report.failure_kind == Some(FailureKind::OutputLimit);
     if report.entries.is_empty() {
-        return assemble_prefix(&upfloat);
+        let mut prefix = assemble_prefix(&upfloat);
+        let total = call_total(report);
+        if report.failure_kind.is_none() && total > 0 {
+            let hint = format!(
+                "{REMINDER_MARK}no inspect() output ({total} tool call(s) settled); call inspect(value) to view results"
+            );
+            if prefix.is_empty() {
+                prefix = hint;
+            } else {
+                prefix.push('\n');
+                prefix.push_str(&hint);
+            }
+        }
+        return prefix;
     }
-    let mut blocks: Vec<String> = report.entries.iter().map(render_entry).collect();
+    let mut blocks: Vec<String> = report
+        .entries
+        .iter()
+        .map(|entry| render_entry_with_paging(entry, &report.read_paging))
+        .collect();
     if output_limited && let Some(last) = blocks.last_mut() {
         last.push_str(OUTPUT_LIMIT_MARK);
     }
@@ -239,10 +268,11 @@ fn render_completed_calls(report: &RunReport) -> Option<String> {
     if report.failure_kind.is_none() || did_not_start(report) {
         return None;
     }
+    let uncaught_seq = report.tool_error.as_ref().map(|e| e.seq);
     let settled: Vec<&LedgerSnap> = report
         .calls
         .iter()
-        .filter(|call| call.brief.is_some())
+        .filter(|call| call.brief.is_some() && Some(call.seq) != uncaught_seq)
         .collect();
     if settled.is_empty() {
         return None;
@@ -348,6 +378,14 @@ fn write_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String
     lsp_diagnostics_reminder(None, object, out);
 }
 
+pub(super) fn lsp_diagnostics_reminders_from_value(value: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(object) = value.as_object() {
+        lsp_diagnostics_reminder(None, object, &mut out);
+    }
+    out
+}
+
 /// Write and edit report post-write diagnostics under the same field, so they
 /// say it with the same line. A batch item adds which edit it was.
 fn lsp_diagnostics_reminder(
@@ -355,18 +393,71 @@ fn lsp_diagnostics_reminder(
     object: &serde_json::Map<String, Value>,
     out: &mut Vec<String>,
 ) {
-    if object
+    let Some(diagnostics) = object
         .get("diagnostics")
         .and_then(Value::as_array)
-        .is_none_or(Vec::is_empty)
-    {
+        .filter(|items| !items.is_empty())
+    else {
         return;
+    };
+    let path = object
+        .get("path")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            object
+                .get("file")
+                .and_then(Value::as_object)
+                .and_then(|file| file.get("path"))
+                .and_then(Value::as_str)
+        })
+        .filter(|s| !s.is_empty());
+
+    let mut snippets: Vec<String> = Vec::new();
+    for diag in diagnostics {
+        let Some(map) = diag.as_object() else { continue };
+        let raw = map
+            .get("details")
+            .and_then(|details| details.get("text"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                map.get("message")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty())
+            });
+        let Some(raw) = raw else { continue };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                snippets.push(trimmed.to_string());
+                if snippets.len() >= 4 {
+                    break;
+                }
+            }
+        }
+        if snippets.len() >= 4 {
+            break;
+        }
     }
-    let sentence = "the language server reported errors in this file";
-    out.push(match label {
-        Some(label) => format!("{label}: {sentence}"),
-        None => sentence.to_string(),
-    });
+    let body = if snippets.is_empty() {
+        "LSP reported errors".to_string()
+    } else {
+        snippets.join("; ")
+    };
+    let prefix = match (label, path) {
+        (Some(label), Some(path)) => format!("{label} ({path}): LSP: "),
+        (Some(label), None) => format!("{label}: LSP: "),
+        (None, Some(path)) => format!("LSP ({path}): "),
+        (None, None) => "LSP: ".to_string(),
+    };
+    let full = format!("{prefix}{body}");
+    let max_body = WARNING_MAX_CHARS.saturating_sub(32);
+    if full.chars().count() > max_body {
+        let kept: String = full.chars().take(max_body.saturating_sub(1)).collect();
+        out.push(format!("{kept}…"));
+    } else {
+        out.push(full);
+    }
 }
 
 fn edit_reminders(
@@ -403,7 +494,7 @@ fn exec_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>
             .map(|p| format!("; log: {p}"))
             .unwrap_or_default();
         out.push(format!(
-            "background (job_id: {job_id}){log_part}; stop with stop_command or wait for exit notice"
+            "bg job_id={job_id}{log_part}; stop with stop_command or wait for exit notice"
         ));
     }
     out.extend(clamp_reminders(object));
@@ -591,9 +682,12 @@ fn glob_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     if object.get("truncated").and_then(Value::as_bool) == Some(true) {
-        out.push(format!(
-            "showing first {shown} of {total} paths; raise limit to see the rest"
-        ));
+        let hint = if shown >= 5000 {
+            "narrow path or pattern to see the rest"
+        } else {
+            "raise limit to see the rest"
+        };
+        out.push(format!("showing first {shown} of {total} paths; {hint}"));
     }
     if let Some(reason) = object.get("empty_reason").and_then(Value::as_str) {
         let text = match reason {
@@ -688,13 +782,13 @@ fn format_inline_scalar(value: &Value) -> String {
 }
 
 /// Render one `inspect(...values)` entry as it appears in the stream.
-fn render_entry(entry: &EntryView) -> String {
+fn render_entry_with_paging(entry: &EntryView, paging: &[ReadPaging]) -> String {
     match entry.values.as_slice() {
         [] => String::new(),
-        [only] => render_result_body(only),
+        [only] => render_result_body_with_paging(only, paging),
         [first, second] => {
             if let Some(label) = inspect_label(first) {
-                let body = render_result_body(second);
+                let body = render_result_body_with_paging(second, paging);
                 if body.contains('\n') {
                     format!("{label}:\n{body}")
                 } else {
@@ -707,7 +801,10 @@ fn render_entry(entry: &EntryView) -> String {
                     format_inline_scalar(second)
                 )
             } else {
-                let parts = [render_result_body(first), render_result_body(second)];
+                let parts = [
+                    render_result_body_with_paging(first, paging),
+                    render_result_body_with_paging(second, paging),
+                ];
                 join_stream_blocks(&parts)
             }
         }
@@ -718,11 +815,17 @@ fn render_entry(entry: &EntryView) -> String {
                     .collect::<Vec<_>>()
                     .join(" ")
             } else if let Some(label) = inspect_label(&many[0]) {
-                let rest: Vec<String> = many[1..].iter().map(render_result_body).collect();
+                let rest: Vec<String> = many[1..]
+                    .iter()
+                    .map(|v| render_result_body_with_paging(v, paging))
+                    .collect();
                 let body = join_stream_blocks(&rest);
                 format!("{label}:\n{body}")
             } else {
-                let parts: Vec<String> = many.iter().map(render_result_body).collect();
+                let parts: Vec<String> = many
+                    .iter()
+                    .map(|v| render_result_body_with_paging(v, paging))
+                    .collect();
                 join_stream_blocks(&parts)
             }
         }
@@ -736,10 +839,12 @@ fn render_upfloat(report: &RunReport, budget: usize, manifest: Option<&str>) -> 
     // Failure lines are built first: a contract warning that one of them already
     // states is the same fact, and the anchored line is the one that can be
     // located, so the warning gives way to it.
+    let uncaught_seq = report.tool_error.as_ref().map(|e| e.seq);
     let failures: Vec<(&CallReminder, String)> = report
         .reminders
         .iter()
         .filter(|reminder| reminder.kind == ReminderKind::Failure)
+        .filter(|reminder| Some(reminder.seq) != uncaught_seq)
         // The manifest already says this call failed; one fact, one line.
         .filter(|reminder| !listed_in_manifest(manifest, report, reminder.seq))
         .map(|reminder| (reminder, failure_line(reminder)))
@@ -772,7 +877,11 @@ fn render_upfloat(report: &RunReport, budget: usize, manifest: Option<&str>) -> 
         .filter(|reminder| reminder.kind == ReminderKind::Boundary)
     {
         let text = anchor_line(reminder);
-        if text.contains("full output: ") {
+        if text.contains("full output: ")
+            || text.contains("log: ")
+            || text.contains(".litecode/")
+            || matches!(reminder.tool.as_str(), "write" | "apply_edits")
+        {
             lines.push(warning_line(&text));
         } else {
             lines.push(reminder_line(&text));
@@ -921,18 +1030,54 @@ fn reminder_line(text: &str) -> String {
 }
 
 fn render_line_text_array(items: &[Value]) -> Option<String> {
+    render_line_text_array_with_paging(items, &[])
+}
+
+fn match_read_paging(
+    first_line: u64,
+    end_line: u64,
+    first_text: &str,
+    last_text: &str,
+    paging: &[ReadPaging],
+) -> Option<u64> {
+    paging
+        .iter()
+        .find(|p| {
+            p.first_line == first_line
+                && p.end_line == end_line
+                && p.total_lines > end_line
+                && p.first_text == first_text
+                && p.last_text == last_text
+        })
+        .map(|p| p.total_lines)
+}
+
+fn render_line_text_array_with_paging(items: &[Value], paging: &[ReadPaging]) -> Option<String> {
     if items.is_empty() {
         return None;
     }
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
+    let mut out = Vec::with_capacity(items.len() + 1);
+    let mut first_line = 0u64;
+    let mut end_line = 0u64;
+    let mut first_text = "";
+    let mut last_text = "";
+    for (idx, item) in items.iter().enumerate() {
         let map = item.as_object()?;
         if map.len() != 2 {
             return None;
         }
         let line = map.get("line")?.as_u64()?;
         let text = map.get("text")?.as_str()?;
+        if idx == 0 {
+            first_line = line;
+            first_text = text;
+        }
+        end_line = line;
+        last_text = text;
         out.push(format!("{line}: {text}"));
+    }
+    if let Some(total_lines) = match_read_paging(first_line, end_line, first_text, last_text, paging) {
+        out.push(format!("[More: L{}-L{total_lines}]", end_line + 1));
     }
     Some(out.join("\n"))
 }
@@ -962,14 +1107,47 @@ fn render_string_array(items: &[Value]) -> Option<String> {
 }
 
 fn render_read_lines_object(map: &serde_json::Map<String, Value>) -> Option<String> {
-    if map.len() != 1 {
+    render_read_lines_object_with_paging(map, &[])
+}
+
+fn render_read_lines_object_with_paging(
+    map: &serde_json::Map<String, Value>,
+    paging: &[ReadPaging],
+) -> Option<String> {
+    let allowed_keys = map
+        .keys()
+        .all(|k| matches!(k.as_str(), "lines" | "has_more" | "total_lines"));
+    if !allowed_keys {
         return None;
     }
     let lines = map.get("lines")?.as_array()?;
     if lines.is_empty() {
         return Some("lines: (empty)".to_string());
     }
-    if let Some(rendered) = render_line_text_array(lines) {
+    let inline_more = if map.get("has_more").and_then(Value::as_bool) == Some(true) {
+        let total = map.get("total_lines").and_then(Value::as_u64);
+        let end = lines
+            .last()
+            .and_then(Value::as_object)
+            .and_then(|last| last.get("line"))
+            .and_then(Value::as_u64);
+        match (end, total) {
+            (Some(end_line), Some(total_lines)) if total_lines > end_line => {
+                Some((end_line, total_lines))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(mut rendered) = render_line_text_array_with_paging(lines, paging) {
+        if let Some((end_line, total_lines)) = inline_more {
+            let footer = format!("[More: L{}-L{total_lines}]", end_line + 1);
+            if !rendered.ends_with(&footer) {
+                rendered.push('\n');
+                rendered.push_str(&footer);
+            }
+        }
         return Some(format!("lines:\n{rendered}"));
     }
     let strs: Option<Vec<&str>> = lines.iter().map(Value::as_str).collect();
@@ -983,7 +1161,7 @@ fn render_read_lines_object(map: &serde_json::Map<String, Value>) -> Option<Stri
 }
 
 fn render_exec_output_object(map: &serde_json::Map<String, Value>) -> Option<String> {
-    if map.len() != 2 {
+    if !(map.len() == 2 || (map.len() == 3 && map.contains_key("job_id"))) {
         return None;
     }
     let output = map.get("output")?.as_str()?;
@@ -1042,11 +1220,16 @@ fn is_structured_value(value: &Value) -> bool {
     }
 }
 
+#[cfg(test)]
 fn render_result_body(value: &Value) -> String {
+    render_result_body_with_paging(value, &[])
+}
+
+fn render_result_body_with_paging(value: &Value, paging: &[ReadPaging]) -> String {
     match value {
         Value::String(text) => compact_json_text(text).unwrap_or_else(|| text.clone()),
         Value::Array(items) => {
-            if let Some(rendered) = render_line_text_array(items) {
+            if let Some(rendered) = render_line_text_array_with_paging(items, paging) {
                 return rendered;
             }
             // Three or more plain strings are a list, not one JSON line: paths
@@ -1065,7 +1248,7 @@ fn render_result_body(value: &Value) -> String {
                     .iter()
                     .enumerate()
                     .map(|(idx, item)| {
-                        let body = render_result_body(item);
+                        let body = render_result_body_with_paging(item, paging);
                         format!("[{idx}]\n{}", body.trim_end_matches('\n'))
                     })
                     .collect();
@@ -1077,7 +1260,7 @@ fn render_result_body(value: &Value) -> String {
             }
         }
         Value::Object(map) => {
-            if let Some(rendered) = render_read_lines_object(map) {
+            if let Some(rendered) = render_read_lines_object_with_paging(map, paging) {
                 return rendered;
             }
             if let Some(rendered) = render_exec_output_object(map) {
@@ -1087,7 +1270,7 @@ fn render_result_body(value: &Value) -> String {
             let mut tables = Vec::new();
             for (key, v) in map {
                 if is_structured_value(v) || is_multiline_plain_string(v) {
-                    let body = render_result_body(v);
+                    let body = render_result_body_with_paging(v, paging);
                     tables.push(format!(
                         "{}:\n{}",
                         table_key(key),
@@ -1114,7 +1297,7 @@ fn render_result_body(value: &Value) -> String {
                 // table, or a shaped result) keeps that block instead of one
                 // JSON line. This is what makes {list, check} readable.
                 if v.is_object() {
-                    let body = render_result_body(v);
+                    let body = render_result_body_with_paging(v, paging);
                     if body.contains('\n') {
                         tables.push(format!(
                             "{}:\n{}",
@@ -1457,12 +1640,16 @@ fn header_line(report: &RunReport) -> Option<String> {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .map(|line| prefix_utf8(line, HEAD_MESSAGE_CAP));
+        let summary_part = if error.summary.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", error.summary)
+        };
         let mut line = format!(
-            "run_code failed: tool call {} from call #{} {} {} · {duration}",
+            "run_code failed: tool call {} from call #{} {}{summary_part} · {duration}",
             error.code,
             error.seq,
             tool_path(&error.tool),
-            error.summary
         );
         if let Some(detail) = detail {
             line.push_str(" · ");
@@ -1677,6 +1864,7 @@ mod tests {
     fn base_report() -> RunReport {
         RunReport {
             entries: Vec::new(),
+            read_paging: Vec::new(),
             reminders: Vec::new(),
             warnings: Vec::new(),
             failure_text: None,
@@ -1849,35 +2037,35 @@ mod tests {
             (
                 serde_json::json!({
                     "path": "a.txt", "start_line": 1, "lines": ["a", "b"],
-                    "total_lines": 2, "has_more": false, "skipped_in_context": 0,
+                    "total_lines": 2, "has_more": false,
                 }),
                 vec![],
             ),
             (
                 serde_json::json!({
                     "path": "a.txt", "start_line": 1, "lines": ["a", "b"],
-                    "total_lines": 9, "has_more": true, "skipped_in_context": 0,
+                    "total_lines": 9, "has_more": true,
                 }),
                 vec![],
             ),
             (
                 serde_json::json!({
                     "path": "a.txt", "start_line": 4, "lines": [],
-                    "total_lines": 9, "has_more": true, "skipped_in_context": 2,
+                    "total_lines": 9, "has_more": true,
                 }),
                 vec![],
             ),
             (
                 serde_json::json!({
                     "path": "a.txt", "start_line": 5, "lines": [],
-                    "total_lines": 1, "has_more": false, "skipped_in_context": 0,
+                    "total_lines": 1, "has_more": false,
                 }),
                 vec!["start_line 5 is past the end; the file has 1 lines"],
             ),
             (
                 serde_json::json!({
                     "path": "a.txt", "start_line": 1, "lines": ["x"],
-                    "total_lines": 1, "has_more": false, "skipped_in_context": 0,
+                    "total_lines": 1, "has_more": false,
                     "clamped": [{"parameter": "limit", "requested": 6000, "applied": 5000}],
                 }),
                 vec!["limit 5000 used instead of 6000"],
@@ -2115,9 +2303,14 @@ mod tests {
             (
                 "write",
                 write(json!({
-                    "diagnostics": [{"code": "lsp_error", "severity": "warning", "message": "m"}]
+                    "diagnostics": [{
+                        "code": "lsp_error",
+                        "severity": "warning",
+                        "message": "m",
+                        "details": {"text": "error[E0308]: mismatched types"}
+                    }]
                 })),
-                vec!["the language server reported errors in this file"],
+                vec!["LSP (a.txt): error[E0308]: mismatched types"],
             ),
             ("write", write(json!({})), Vec::new()),
             (
@@ -2136,7 +2329,7 @@ mod tests {
                         },
                     ]
                 }),
-                vec!["edit #1: the language server reported errors in this file"],
+                vec!["edit #1 (a.txt): LSP: m"],
             ),
         ];
         for (tool, value, expected) in cases {
@@ -3374,13 +3567,13 @@ mod metadata_reminder_tests {
         assert_eq!(
             lines,
             vec![
-                "background (bg_1); log: .litecode/run/bg_1.stdout; exit notice on finish",
+                "bg job_id=bg_1; log: .litecode/run/bg_1.stdout; stop with stop_command or wait for exit notice",
                 "timeout_ms 300000 used instead of 600000",
             ]
         );
         for line in &lines {
             assert!(
-                format!("↳ #1 tools.exec_command: {line}").chars().count() <= REMINDER_MAX_CHARS,
+                format!("↳ #1 tools.exec_command: {line}").chars().count() <= WARNING_MAX_CHARS,
                 "{line}"
             );
         }
@@ -3554,5 +3747,74 @@ mod metadata_reminder_tests {
         let rendered = render_result_body(&json!([rows.clone(), rows]));
         assert!(rendered.starts_with("[0]\n"), "{rendered}");
         assert!(rendered.contains("[3]{a}:"), "{rendered}");
+    }
+
+    #[test]
+    fn read_paging_appends_more_footer_when_has_more() {
+        let mut report = RunReport {
+            entries: vec![EntryView {
+                values: vec![json!({
+                    "lines": [
+                        {"line": 1, "text": "alpha"},
+                        {"line": 2, "text": "beta"}
+                    ]
+                })],
+            }],
+            read_paging: vec![ReadPaging {
+                first_line: 1,
+                end_line: 2,
+                total_lines: 10,
+                first_text: "alpha".to_string(),
+                last_text: "beta".to_string(),
+            }],
+            reminders: Vec::new(),
+            warnings: Vec::new(),
+            failure_text: None,
+            failure_kind: None,
+            resource: None,
+            timeout_ms: 120_000,
+            duration_ms: 5,
+            calls: Vec::new(),
+            calls_omitted: 0,
+            by_tool: BTreeMap::new(),
+            error_counts: BTreeMap::new(),
+            call_total: Some(1),
+            unsettled_total: Some(0),
+            failure_location: None,
+            failure_at_end: false,
+            failure_stack: None,
+            source: String::new(),
+            tool_error: None,
+            uncaught_type_error: false,
+            dropped_undefined: None,
+        };
+        let view = render_model_view(&report);
+        assert_eq!(view, "lines:\n1: alpha\n2: beta\n[More: L3-L10]");
+
+        // Also works when map directly carries has_more + total_lines.
+        let direct = render_result_body(&json!({
+            "lines": [{"line": 1, "text": "alpha"}],
+            "has_more": true,
+            "total_lines": 5
+        }));
+        assert_eq!(direct, "lines:\n1: alpha\n[More: L2-L5]");
+
+        // No inspect() output hint when entries are empty and calls settled cleanly.
+        report.entries.clear();
+        let empty_view = render_model_view(&report);
+        assert_eq!(
+            empty_view,
+            "↳ no inspect() output (1 tool call(s) settled); call inspect(value) to view results"
+        );
+    }
+
+    #[test]
+    fn exec_output_with_job_id_renders_background_status() {
+        let bg = json!({
+            "exit_code": null,
+            "output": "",
+            "job_id": "bg_42"
+        });
+        assert_eq!(render_result_body(&bg), "(running in background)");
     }
 }

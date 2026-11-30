@@ -210,6 +210,19 @@ pub fn sync(ctx: &SeamCtx, view: &SpineReminderView, facts: &Facts) -> Vec<Remin
     if view.compacted_head.is_some() {
         fold_restore(&mut out);
     }
+    if !out.is_empty()
+        && let Some(diag) = crate::runtime::diagnostics::DiagContext::snapshot()
+    {
+        for reminder in &out {
+            for component in reminder.components() {
+                crate::runtime::friction::record_reminder(
+                    &ctx.cwd,
+                    &diag.session_id,
+                    component.kind(),
+                );
+            }
+        }
+    }
     out
 }
 

@@ -61,21 +61,66 @@ impl FileTracker {
         }
     }
 
-    /// Paths whose mtime, length, hash, or presence differ from the last snapshot.
-    /// Those snapshots are updated to the observed state.
+    /// Paths whose content or presence differ from the last snapshot.
+    /// Skips disk reads when both `mtime` and `len` are unchanged, and absorbs
+    /// pure timestamp bumps when the content hash matches.
     pub fn take_changes(&mut self) -> Vec<PathBuf> {
         let paths: Vec<PathBuf> = self.order.iter().cloned().collect();
         let mut changed = Vec::new();
         for path in paths {
-            let next = snap_of(&path);
-            let differs = self
-                .snaps
-                .get(&path)
-                .is_none_or(|previous| previous != &next);
-            if differs {
-                changed.push(path.clone());
+            let Ok(meta) = fs::metadata(&path) else {
+                let next = Snap {
+                    mtime: None,
+                    len: 0,
+                    hash: None,
+                    missing: true,
+                };
+                let differs = self
+                    .snaps
+                    .get(&path)
+                    .is_none_or(|previous| previous != &next);
+                if differs {
+                    changed.push(path.clone());
+                }
+                self.snaps.insert(path, next);
+                continue;
+            };
+
+            let len = meta.len();
+            let mtime = meta.modified().ok();
+            if let Some(previous) = self.snaps.get(&path)
+                && !previous.missing
+                && previous.len == len
+                && previous.mtime.is_some()
+                && previous.mtime == mtime
+            {
+                continue;
             }
-            self.snaps.insert(path, next);
+
+            let next = Snap {
+                mtime,
+                len,
+                hash: hash_of(&path, len),
+                missing: false,
+            };
+
+            if let Some(previous) = self.snaps.get_mut(&path) {
+                if !previous.missing
+                    && previous.hash.is_some()
+                    && next.hash.is_some()
+                    && previous.hash == next.hash
+                {
+                    previous.mtime = next.mtime;
+                    continue;
+                }
+                if previous != &next {
+                    changed.push(path.clone());
+                }
+                *previous = next;
+            } else {
+                changed.push(path.clone());
+                self.snaps.insert(path, next);
+            }
         }
         changed
     }
@@ -96,6 +141,17 @@ impl FileTracker {
     }
 }
 
+fn hash_of(path: &Path, len: u64) -> Option<String> {
+    if len <= HASH_LIMIT {
+        fs::read(path).ok().map(|bytes| {
+            use sha2::{Digest, Sha256};
+            format!("{:x}", Sha256::digest(bytes))
+        })
+    } else {
+        None
+    }
+}
+
 fn snap_of(path: &Path) -> Snap {
     let Ok(meta) = fs::metadata(path) else {
         return Snap {
@@ -107,14 +163,7 @@ fn snap_of(path: &Path) -> Snap {
     };
     let len = meta.len();
     let mtime = meta.modified().ok();
-    let hash = if len <= HASH_LIMIT {
-        fs::read(path).ok().map(|bytes| {
-            use sha2::{Digest, Sha256};
-            format!("{:x}", Sha256::digest(bytes))
-        })
-    } else {
-        None
-    };
+    let hash = hash_of(path, len);
     Snap {
         mtime,
         len,
@@ -124,4 +173,50 @@ fn snap_of(path: &Path) -> Snap {
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn mtime_only_bump_does_not_report_change_and_refreshes_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        fs::write(&path, "hello world").unwrap();
+
+        let mut tracker = FileTracker::default();
+        tracker.record(&path);
+        let original_mtime = tracker.snaps.get(&path).unwrap().mtime.unwrap();
+
+        let bumped = original_mtime + Duration::from_secs(5);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(bumped)
+            .unwrap();
+
+        assert!(tracker.take_changes().is_empty());
+        assert_eq!(
+            tracker.snaps.get(&path).unwrap().mtime,
+            fs::metadata(&path).unwrap().modified().ok()
+        );
+    }
+
+    #[test]
+    fn content_change_reports_once_and_mark_dirty_re_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        fs::write(&path, "v1").unwrap();
+
+        let mut tracker = FileTracker::default();
+        tracker.record(&path);
+        assert!(tracker.take_changes().is_empty());
+
+        fs::write(&path, "v2-updated").unwrap();
+        assert_eq!(tracker.take_changes(), vec![path.clone()]);
+        assert!(tracker.take_changes().is_empty());
+
+        tracker.mark_dirty(std::slice::from_ref(&path));
+        assert_eq!(tracker.take_changes(), vec![path]);
+    }
+}

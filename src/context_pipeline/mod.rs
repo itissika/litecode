@@ -98,6 +98,7 @@ fn take_sync_read_failure() -> bool {
 
 pub struct ContextPipeline {
     budget: BudgetPolicy,
+    workspace_root: PathBuf,
     data_root: PathBuf,
     /// Mutex so a subagent turn can run as a `Send` tool future on the parent runtime.
     state: Mutex<PipelineState>,
@@ -329,9 +330,10 @@ fn attach_step_items(rows: &mut Vec<WorkingRow>, items: &[Item], cursor: i64) {
 }
 
 impl ContextPipeline {
-    pub fn new(context_window: usize, _ctx: Context, data_root: PathBuf) -> Self {
+    pub fn new(context_window: usize, ctx: Context, data_root: PathBuf) -> Self {
         Self {
             budget: BudgetPolicy::new(context_window),
+            workspace_root: ctx.cwd,
             data_root,
             state: Mutex::new(PipelineState {
                 hot: HotView::new(),
@@ -604,6 +606,28 @@ impl ContextPipeline {
             bill,
         );
         let token_count = meter.used_tokens;
+        if let Some(compacted) = CompactedView::from_working_rows(&rows) {
+            crate::runtime::friction::record_compaction(
+                &self.workspace_root,
+                session_id,
+                compacted.checkpoint_seq,
+                Some(&model.id),
+            );
+        }
+        let window_tokens = if meter.prompt_limit > 0 {
+            meter.prompt_limit
+        } else if meter.context_window > 0 {
+            meter.context_window
+        } else {
+            model.context_window_max
+        };
+        crate::runtime::friction::record_step_bloat(
+            &self.workspace_root,
+            session_id,
+            token_count,
+            window_tokens,
+            Some(&model.id),
+        );
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.model_context_window = model.context_window_max;
         state.hot.replace(turn_view);

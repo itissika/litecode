@@ -462,7 +462,7 @@ mod tests {
         let ok_data = data(&ok);
         assert_eq!(ok_data.exit_code, Some(0));
         assert_eq!(ok_data.output, "hello\n");
-        assert!(ok_data.session_id.is_none());
+        assert!(ok_data.job_id.is_none());
         assert!(ok_data.output_file.is_none());
 
         let fail = exec
@@ -559,7 +559,7 @@ mod tests {
         assert!(promoted.error.is_none(), "{promoted:?}");
         let promoted = data(&promoted);
         assert!(promoted.exit_code.is_none(), "{promoted:?}");
-        let session_id = promoted.session_id.expect("promoted session_id");
+        let session_id = promoted.job_id.clone().expect("promoted job_id");
         assert!(promoted.output.contains("step1"), "{promoted:?}");
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

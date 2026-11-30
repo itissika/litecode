@@ -298,19 +298,16 @@ fn render_projection_page(
             Vec::new(),
             end,
             total_lines,
-            end - start,
             clamped,
         );
     }
     let mut lines = Vec::new();
-    let mut skipped_in_context = 0usize;
     for i in start..end {
         let line_no = (i + 1) as u32;
         if file
             .seq_at(line_no)
             .is_some_and(|seq| hidden_seqs.contains(&seq))
         {
-            skipped_in_context += 1;
             continue;
         }
         let raw = file.lines.get(i).map(String::as_str).unwrap_or("");
@@ -326,7 +323,6 @@ fn render_projection_page(
         lines,
         end,
         total_lines,
-        skipped_in_context,
         clamped,
     )
 }
@@ -356,7 +352,7 @@ fn render_text_page(content: &str, input: &Value, path: &str) -> ToolCallResult 
             text,
         });
     }
-    finish_read(path, start_line, out, end, total_lines, 0, clamped)
+    finish_read(path, start_line, out, end, total_lines, clamped)
 }
 
 /// `start_line` beyond the last line (including an empty file): resolve an
@@ -373,7 +369,6 @@ fn past_eof_page(
         Vec::new(),
         total_lines,
         total_lines,
-        0,
         clamped,
     )
 }
@@ -394,9 +389,6 @@ struct ReadData {
     total_lines: usize,
     /// True when this page stops before the end of the file.
     has_more: bool,
-    /// Lines the window covered but left out because they are already in the
-    /// model's context. A gap in `lines` is explained by this number.
-    skipped_in_context: usize,
     /// Parameters adjusted to a legal value; absent when nothing moved.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     clamped: Vec<crate::tool::clamp::Clamp>,
@@ -416,7 +408,6 @@ pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
             }],
             1,
             2,
-            1,
             vec![crate::tool::clamp::Clamp {
                 parameter: "limit".into(),
                 requested: serde_json::json!(0),
@@ -432,7 +423,6 @@ pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
             }],
             1,
             1,
-            0,
             Vec::new(),
         ),
     }]
@@ -444,11 +434,10 @@ fn finish_read(
     lines: Vec<ReadLine>,
     covered_end: usize,
     total_lines: usize,
-    skipped_in_context: usize,
     clamped: Vec<crate::tool::clamp::Clamp>,
 ) -> ToolCallResult {
     // Paging is a fact, not a sentence: has_more + total_lines say it, and the
-    // renderer turns the pair into one reminder line for the model.
+    // renderer appends a concise footer when more lines remain.
     let has_more = covered_end < total_lines;
     crate::tool::outcome::ok_data(ReadData {
         path: path.to_string(),
@@ -456,7 +445,6 @@ fn finish_read(
         lines,
         total_lines,
         has_more,
-        skipped_in_context,
         clamped,
     })
 }
@@ -689,10 +677,9 @@ mod tests {
         }
     }
 
-    /// A page that is entirely in the context window says so instead of
-    /// handing back an unexplained empty list.
+    /// A page whose lines are already in the context window is skipped silently.
     #[test]
-    fn a_page_already_in_context_counts_what_it_left_out() {
+    fn a_page_already_in_context_is_silently_skipped() {
         let file = page_file(&["one", "two", "three"]);
         let result = render_projection_page(
             &file,
@@ -702,13 +689,12 @@ mod tests {
         );
         let data = result.data.as_ref().unwrap();
         assert_eq!(data["lines"], json!([]));
-        assert_eq!(data["skipped_in_context"], 3, "{data}");
         assert_eq!(data["has_more"], false, "{data}");
     }
 
-    /// A partly hidden page leaves a gap; the count explains it.
+    /// A partly hidden page skips hidden seqs silently.
     #[test]
-    fn a_partly_hidden_page_explains_the_gap() {
+    fn a_partly_hidden_page_skips_silently() {
         let file = page_file(&["one", "two", "three"]);
         let result = render_projection_page(
             &file,
@@ -722,7 +708,6 @@ mod tests {
             json!([{"line": 1, "text": "one"}, {"line": 3, "text": "three"}]),
             "{data}"
         );
-        assert_eq!(data["skipped_in_context"], 1, "{data}");
     }
 
     #[test]
@@ -740,7 +725,6 @@ mod tests {
         assert_eq!(data["start_line"], 5);
         assert_eq!(data["total_lines"], 1, "{data}");
         assert_eq!(data["has_more"], false, "{data}");
-        assert_eq!(data["skipped_in_context"], 0, "{data}");
     }
 
     #[test]

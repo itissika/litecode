@@ -88,7 +88,7 @@ fn nodes_with(
 fn error_text(count: usize) -> String {
     let nodes = if count == 1 { "node has" } else { "nodes have" };
     format!(
-        "Knowledge base: {count} {nodes} errors. You can run `knowledge check` and tell the user."
+        "Knowledge base: {count} {nodes} errors. Run tools.knowledge.check() when investigating knowledge issues."
     )
 }
 
@@ -128,7 +128,7 @@ mod tests {
         assert_eq!(error.class, Class::Error);
         assert_eq!(
             error.text,
-            "Knowledge base: 1 node has errors. You can run `knowledge check` and tell the user."
+            "Knowledge base: 1 node has errors. Run tools.knowledge.check() when investigating knowledge issues."
         );
 
         let two = tempfile::tempdir().unwrap();
@@ -136,7 +136,7 @@ mod tests {
         write_node(two.path(), "b.md", &enabled("b", "see [also](knowledge/also.md)\n"));
         assert_eq!(
             note(two.path()).unwrap().text,
-            "Knowledge base: 2 nodes have errors. You can run `knowledge check` and tell the user."
+            "Knowledge base: 2 nodes have errors. Run tools.knowledge.check() when investigating knowledge issues."
         );
 
         // Filename mismatch is an error and raises the class.
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(mismatch_note.class, Class::Error);
         assert_eq!(
             mismatch_note.text,
-            "Knowledge base: 1 node has errors. You can run `knowledge check` and tell the user."
+            "Knowledge base: 1 node has errors. Run tools.knowledge.check() when investigating knowledge issues."
         );
 
         let mixed = tempfile::tempdir().unwrap();

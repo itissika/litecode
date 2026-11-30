@@ -2,6 +2,7 @@ pub mod bash_auto_turn;
 pub mod context;
 pub(crate) mod diagnostics;
 pub mod exec;
+pub mod friction;
 pub(crate) mod idle_auto_turn;
 pub mod llm_resolve;
 pub mod observer;

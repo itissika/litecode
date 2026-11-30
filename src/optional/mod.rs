@@ -118,12 +118,23 @@ mod tests {
     #[test]
     fn reconcile_syncs_global_retrieval_setting() {
         let mgr = EngineManager::new();
-        let mut resolved = ResolvedConfig::default();
-        resolved.global.retrieval.enabled = false;
-        mgr.reconcile(&resolved);
+        let catalog = crate::provider_catalog::store::embedded();
+        let mut global = crate::config::schema::GlobalSettings::default();
+        global.retrieval.enabled = false;
+        let resolved_off = ResolvedConfig::new(
+            global.clone(),
+            crate::config::resolved::WorkspaceState::new("."),
+            catalog.clone(),
+        );
+        mgr.reconcile(&resolved_off);
         assert!(!mgr.retrieval_enabled());
-        resolved.global.retrieval.enabled = true;
-        mgr.reconcile(&resolved);
+        global.retrieval.enabled = true;
+        let resolved_on = ResolvedConfig::new(
+            global,
+            crate::config::resolved::WorkspaceState::new("."),
+            catalog,
+        );
+        mgr.reconcile(&resolved_on);
         assert!(mgr.retrieval_enabled());
     }
 }

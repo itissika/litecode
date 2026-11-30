@@ -82,6 +82,9 @@ pub fn project_code_result(tool: &str, mut result: ToolCallResult) -> ToolCallRe
             for result in results {
                 let mut item = object(Some(&result)).unwrap_or_default();
                 let mut facts = Map::new();
+                if let Some(path) = item.get("path").cloned() {
+                    facts.insert("path".into(), path);
+                }
                 move_keys(&mut item, &mut facts, &["path_risk", "diagnostics"]);
                 item.remove("nearest_line");
                 kept_results.push(Value::Object(item));
@@ -98,7 +101,6 @@ pub fn project_code_result(tool: &str, mut result: ToolCallResult) -> ToolCallRe
                     "start_line",
                     "total_lines",
                     "has_more",
-                    "skipped_in_context",
                     "clamped",
                 ],
             );
@@ -200,7 +202,6 @@ mod tests {
                 "start_line": 1,
                 "total_lines": 3,
                 "has_more": true,
-                "skipped_in_context": 0,
                 "clamped": [{"parameter": "limit", "requested": 0, "applied": 1}]
             }),
         );
@@ -214,7 +215,6 @@ mod tests {
                 "start_line": 1,
                 "total_lines": 3,
                 "has_more": true,
-                "skipped_in_context": 0,
                 "clamped": [{"parameter": "limit", "requested": 0, "applied": 1}]
             }))
         );
@@ -265,6 +265,7 @@ mod tests {
             result.metadata,
             Some(json!({
                 "results": [{
+                    "path": "a.txt",
                     "path_risk": {"outside_workspace": true, "sensitive": false},
                     "diagnostics": []
                 }]
@@ -294,7 +295,8 @@ mod more_tests {
             result.data,
             Some(json!({
                 "exit_code": null,
-                "output": "hello"
+                "output": "hello",
+                "job_id": "bg_1"
             }))
         );
         assert_eq!(

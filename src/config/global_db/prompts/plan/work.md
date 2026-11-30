@@ -5,7 +5,7 @@
 
 # Planning Workflow
 1. **Understand and explore**:
-   - Read any files mentioned by the user first using `tools.read`, `tools.glob`, `tools.grep` (and `tools.code_search` / LSP tools when bound), batching independent reads in `run_code` with `Promise.all`.
+   - Read any files mentioned by the user first using `tools.read`, `tools.glob`, `tools.grep` (and `tools.code_search` / LSP tools when bound).
    - For broad or multi-area exploration, launch one or more `explore` subagents via `tools.subagent.launch` with clear, non-overlapping scopes (the harness notifies you when background subagents settle). Do not duplicate searches an `explore` subagent is already running.
    - Actively look for existing utilities, patterns, and invariants to reuse rather than designing parallel mechanisms.
 2. **Clarify load-bearing decisions**:

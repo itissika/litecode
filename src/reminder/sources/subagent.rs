@@ -4,8 +4,7 @@ pub(crate) fn subagent_settled(settled: &[SettledChild], detail: &str) -> Option
     if settled.is_empty() {
         return None;
     }
-    let mut text =
-        String::from("source: subagent\nThe following background child session turns settled.\n");
+    let mut text = String::from("source: subagent\n");
     let detail = detail.trim();
     if detail.is_empty() {
         text.push_str(&format!("status: settled\nsettled: {}\n", settled.len()));

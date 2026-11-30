@@ -227,9 +227,7 @@ fn parse_context(
 fn optional_string(input: &Value, name: &str) -> Result<Option<String>> {
     match input.get(name) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if value.trim().is_empty() => Err(LitecodeError::ToolExecution(
-            format!("parameter '{name}' must not be blank"),
-        )),
+        Some(Value::String(value)) if value.trim().is_empty() => Ok(None),
         Some(Value::String(value)) => Ok(Some(value.clone())),
         _ => Err(LitecodeError::ToolExecution(format!(
             "parameter '{name}' must be a string"
@@ -276,7 +274,7 @@ fn invalid_regex_result(pattern: &str, error: &regex::Error) -> ToolCallResult {
         "regex_error": error.to_string(),
         "position": position,
     });
-    let message = format!("invalid regular expression: {error}");
+    let message = format!("invalid regular expression: {error}; pass literal: true for plain-text search");
     crate::tool::outcome::ToolOutcome::<Value>::failure("invalid_regex", message.clone(), false)
         .with_error_details(details)
         .into_call_result(message)
@@ -567,6 +565,7 @@ fn list_candidates(
             &mut seen,
             workspace,
             search_root,
+            search_root,
             outside,
             true,
             requested,
@@ -606,6 +605,7 @@ fn list_candidates(
             &mut found,
             &mut seen,
             workspace,
+            search_root,
             entry.path(),
             outside,
             false,
@@ -630,6 +630,7 @@ fn list_candidates(
                 &mut found,
                 &mut seen,
                 workspace,
+                search_root,
                 entry.path(),
                 outside,
                 false,
@@ -648,6 +649,7 @@ fn push_candidate(
     found: &mut Vec<Candidate>,
     seen: &mut HashSet<String>,
     workspace: &Path,
+    search_root: &Path,
     abs: &Path,
     outside: bool,
     file_scoped: bool,
@@ -669,8 +671,19 @@ fn push_candidate(
             })
             .replace('\\', "/")
     };
+    let glob_target = if file_scoped {
+        abs.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&display)
+            .to_string()
+    } else {
+        cheap_rel_under(search_root, abs)
+            .filter(|rel| !rel.is_empty())
+            .map(|rel| rel.replace('\\', "/"))
+            .unwrap_or_else(|| display.clone())
+    };
     if !glob_allows(
-        &display,
+        &glob_target,
         options.include.as_deref(),
         options.exclude.as_deref(),
     ) {
@@ -1618,22 +1631,34 @@ mod tests {
     }
 
     #[test]
-    fn blank_glob_is_invalid_input() {
+    fn blank_glob_is_treated_as_none() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "a.rs", "needle\n");
         let result = call_result(
             dir.path(),
             serde_json::json!({"pattern": "needle", "glob": "   "}),
         );
-        assert_eq!(result.error_code.as_deref(), Some("invalid_input"));
-        assert!(
-            result
-                .content
-                .contains("parameter 'glob' must not be blank"),
-            "{}",
-            result.content
+        assert!(result.error.is_none(), "{}", result.content);
+        assert!(hit_blob(&result).contains("a.rs"));
+    }
+
+    #[test]
+    fn glob_matches_relative_to_search_path() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "src/tools/code/render.rs", "needle\n");
+        write(dir.path(), "src/tools/other.rs", "needle\n");
+        let result = call_result(
+            dir.path(),
+            serde_json::json!({
+                "pattern": "needle",
+                "path": "src/tools",
+                "glob": "code/*.rs"
+            }),
         );
-        assert!(result.data.is_none());
+        assert!(result.error.is_none(), "{}", result.content);
+        let blob = hit_blob(&result);
+        assert!(blob.contains("src/tools/code/render.rs"), "{blob}");
+        assert!(!blob.contains("src/tools/other.rs"), "{blob}");
     }
 }
 
