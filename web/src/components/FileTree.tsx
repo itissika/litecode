@@ -521,14 +521,15 @@ export function FileTree() {
     virtualizer.scrollToIndex(idx, { align: "auto" });
   }, [activePath, rows, virtualizer]);
 
-  // One-shot: the store keeps it until a tree mounts.
+  // One-shot: keep pendingReveal until the target row is rendered, then scroll and clear.
   useEffect(() => {
     if (!pendingReveal) return;
-    useExplorerStore.getState().clearPendingReveal(wsScope);
     const idx = rows.findIndex(
       (r) => r.type === "entry" && r.entry.path === pendingReveal,
     );
-    if (idx >= 0) virtualizer.scrollToIndex(idx, { align: "center" });
+    if (idx < 0) return;
+    virtualizer.scrollToIndex(idx, { align: "center" });
+    useExplorerStore.getState().clearPendingReveal(wsScope);
   }, [pendingReveal, rows, virtualizer, wsScope]);
 
   // Seed status so change badges render before Source Control has loaded.
@@ -612,7 +613,7 @@ export function FileTree() {
         void useTreeStore
           .getState()
           .toggleExpand(focus, "dir", workspaceId || undefined);
-      } else void useEditorStore.getState().openFile(focus, undefined, { pin: true });
+      } else void useEditorStore.getState().openFile(focus, workspaceId || undefined, { pin: true });
       return;
     }
     if (

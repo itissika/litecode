@@ -99,10 +99,13 @@ function groupIdOf(panel: PanelLike): string | undefined {
   return group ? groupId(group) : undefined;
 }
 
-/** Other transient panels in the dock: replaced on open. */
+/** Other main-window transient panels in the dock: replaced on open (popouts stay pinned/independent). */
 function transientPanelsOf(api: DockviewApi, exceptId: string): IDockviewPanel[] {
   return (api.panels ?? []).filter(
-    (panel) => panel.id !== exceptId && isTransient(panel),
+    (panel) =>
+      panel.id !== exceptId &&
+      isTransient(panel) &&
+      hosting(panel) !== "popout",
   );
 }
 
@@ -383,6 +386,9 @@ export function popoutPanel(
     source.group?.element?.getBoundingClientRect?.() ?? null,
     at,
   );
+  if (isTransient(panel)) {
+    panelApi(panel).updateParameters?.({ transient: false });
+  }
   void live
     .addPopoutGroup(panel, {
       popoutUrl: popoutPageUrl(),
