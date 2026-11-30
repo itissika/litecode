@@ -130,7 +130,9 @@ impl WorkspaceEngines {
             retrieval_status.state,
         );
 
-        let retrieval_progress = retrieval_progress_at(workspace_root, retrieval_status);
+        let mut effective_status = retrieval_status.clone();
+        effective_status.desired = effective_status.desired && global_enabled;
+        let retrieval_progress = retrieval_progress_at(workspace_root, &effective_status);
         let index_json = serde_json::json!({
             "exists": index_exists,
             "needs_rebuild": needs_rebuild
@@ -205,7 +207,7 @@ pub fn retrieval_progress_for_workspace(
     engines: &WorkspaceEngines,
     root: &Path,
 ) -> RetrievalProgress {
-    let status = engines
+    let mut status = engines
         .workspace_engine_statuses(root)
         .get("code_search")
         .cloned()
@@ -214,6 +216,7 @@ pub fn retrieval_progress_for_workspace(
             state: None,
             error: None,
         });
+    status.desired = status.desired && engines.global_retrieval_enabled();
     retrieval_progress_at(root, &status)
 }
 

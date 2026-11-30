@@ -38,6 +38,7 @@ export function bindDockview(
     unscopedApi = null;
     const target = workspaceId ?? activeWorkspaceId;
     if (target) instances.delete(target);
+    for (const listener of attached) listener();
     return;
   }
   const target = workspaceId ?? workspaceIdOfApi(api);
@@ -55,7 +56,9 @@ export function bindDockview(
  * store is the only production caller, so this never lags a store commit.
  */
 export function setActiveDockviewWorkspace(workspaceId: string | null): void {
+  if (activeWorkspaceId === workspaceId) return;
   activeWorkspaceId = workspaceId;
+  for (const listener of attached) listener();
 }
 
 /** No workspace is active until the stage switches one; never a ghost id. */

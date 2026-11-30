@@ -91,7 +91,7 @@ export function FilesSection({
       await saveExcludes(p, workspaceId);
       // Only the live workspace owns a mounted explorer to refresh.
       if (useWorkspaceStore.getState().activeWorkspaceId === workspaceId) {
-        await useTreeStore.getState().refreshAll();
+        await useTreeStore.getState().refreshAll(workspaceId);
       }
     },
     revert: () => setDraft(draftFromExcludes(excludes)),

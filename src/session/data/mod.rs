@@ -762,12 +762,6 @@ impl SessionData {
         }
     }
 
-    pub fn trashed_session_ids_blocking(&self) -> Result<Vec<String>> {
-        match self.read_blocking(SessionRead::TrashedSessionIds)? {
-            ReadValue::Ids(ids) => Ok(ids),
-            other => Err(LitecodeError::SessionStorage(format!("unexpected TrashedSessionIds read: {other:?}"))),
-        }
-    }
 
     pub async fn create_session_folder(&self, name: &str, id_prefix: &str) -> Result<String> {
         let id = format!("{id_prefix}{}", ulid::Ulid::new());

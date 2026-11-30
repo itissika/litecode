@@ -264,14 +264,39 @@ export interface TerminalTab {
   lastCommand?: string;
 }
 
-interface TerminalTabsState {
+export interface TerminalTabsBucket {
   tabs: TerminalTab[];
   activeKey: string | null;
-  open: (cwd?: string) => string;
-  close: (key: string) => void;
-  activate: (key: string) => void;
-  noteShell: (key: string, shell: string) => void;
-  noteCommand: (key: string, command: string) => void;
+}
+
+export const EMPTY_TERMINAL_TABS_BUCKET: TerminalTabsBucket = {
+  tabs: [],
+  activeKey: null,
+};
+
+interface TerminalTabsState {
+  byWorkspace: Record<string, TerminalTabsBucket>;
+  tabs: TerminalTab[];
+  activeKey: string | null;
+  open: (cwd?: string, wsId?: string) => string;
+  close: (key: string, wsId?: string) => void;
+  activate: (key: string, wsId?: string) => void;
+  noteShell: (key: string, shell: string, wsId?: string) => void;
+  noteCommand: (key: string, command: string, wsId?: string) => void;
+  clearWorkspace: (wsId: string) => void;
+}
+
+const DEFAULT_TERM_BUCKET = "__default__";
+
+function termBucketKey(wsId?: string): string {
+  return wsId && wsId.length > 0 ? wsId : DEFAULT_TERM_BUCKET;
+}
+
+export function getTerminalTabsBucket(
+  state: Pick<TerminalTabsState, "byWorkspace">,
+  wsId?: string,
+): TerminalTabsBucket {
+  return state.byWorkspace[termBucketKey(wsId)] ?? EMPTY_TERMINAL_TABS_BUCKET;
 }
 
 let keySeq = 0;
@@ -284,51 +309,99 @@ function titleFor(cwd?: string): string {
   return `Terminal ${titleSeq}`;
 }
 
-/** Tabs inside the single bottom terminal panel. The pty id stays on the instance. */
+/** Per-workspace tabs inside the bottom terminal panel. The pty id stays on the instance. */
 export const useTerminalTabs = create<TerminalTabsState>((set, get) => ({
+  byWorkspace: {},
   tabs: [],
   activeKey: null,
-  open: (cwd) => {
+  open: (cwd, wsId) => {
+    const bk = termBucketKey(wsId);
     keySeq += 1;
     const key = `t${keySeq}`;
     const tab: TerminalTab = { key, cwd, title: titleFor(cwd) };
-    set((state) => ({
-      tabs: [...state.tabs, tab],
-      activeKey: key,
-    }));
+    set((state) => {
+      const prev = state.byWorkspace[bk] ?? EMPTY_TERMINAL_TABS_BUCKET;
+      const nextBucket: TerminalTabsBucket = {
+        tabs: [...prev.tabs, tab],
+        activeKey: key,
+      };
+      return {
+        byWorkspace: { ...state.byWorkspace, [bk]: nextBucket },
+        ...(bk === DEFAULT_TERM_BUCKET ? nextBucket : {}),
+      };
+    });
     return key;
   },
-  close: (key) => {
-    const current = get().tabs;
-    const idx = current.findIndex((tab) => tab.key === key);
+  close: (key, wsId) => {
+    const bk = termBucketKey(wsId);
+    const prev = get().byWorkspace[bk] ?? EMPTY_TERMINAL_TABS_BUCKET;
+    const idx = prev.tabs.findIndex((tab) => tab.key === key);
     if (idx < 0) return;
-    const tabs = current.filter((tab) => tab.key !== key);
+    const tabs = prev.tabs.filter((tab) => tab.key !== key);
     const activeKey =
-      get().activeKey === key
+      prev.activeKey === key
         ? (tabs[Math.min(idx, tabs.length - 1)]?.key ?? null)
-        : get().activeKey;
-    set({ tabs, activeKey });
-  },
-  activate: (key) => {
-    if (get().tabs.some((tab) => tab.key === key)) set({ activeKey: key });
-  },
-  noteShell: (key, shell) => {
-    if (!shell) return;
+        : prev.activeKey;
+    const nextBucket: TerminalTabsBucket = { tabs, activeKey };
     set((state) => ({
-      tabs: state.tabs.map((tab) =>
-        tab.key === key && tab.shell !== shell ? { ...tab, shell } : tab,
-      ),
+      byWorkspace: { ...state.byWorkspace, [bk]: nextBucket },
+      ...(bk === DEFAULT_TERM_BUCKET ? nextBucket : {}),
     }));
   },
-  noteCommand: (key, command) => {
+  activate: (key, wsId) => {
+    const bk = termBucketKey(wsId);
+    const prev = get().byWorkspace[bk] ?? EMPTY_TERMINAL_TABS_BUCKET;
+    if (!prev.tabs.some((tab) => tab.key === key)) return;
+    const nextBucket: TerminalTabsBucket = { ...prev, activeKey: key };
+    set((state) => ({
+      byWorkspace: { ...state.byWorkspace, [bk]: nextBucket },
+      ...(bk === DEFAULT_TERM_BUCKET ? nextBucket : {}),
+    }));
+  },
+  noteShell: (key, shell, wsId) => {
+    if (!shell) return;
+    const bk = termBucketKey(wsId);
+    set((state) => {
+      const prev = state.byWorkspace[bk];
+      if (!prev) return state;
+      const tabs = prev.tabs.map((tab) =>
+        tab.key === key && tab.shell !== shell ? { ...tab, shell } : tab,
+      );
+      const nextBucket: TerminalTabsBucket = { ...prev, tabs };
+      return {
+        byWorkspace: { ...state.byWorkspace, [bk]: nextBucket },
+        ...(bk === DEFAULT_TERM_BUCKET ? nextBucket : {}),
+      };
+    });
+  },
+  noteCommand: (key, command, wsId) => {
     const trimmed = command.trim();
     if (!trimmed) return;
-    set((state) => ({
-      tabs: state.tabs.map((tab) =>
+    const bk = termBucketKey(wsId);
+    set((state) => {
+      const prev = state.byWorkspace[bk];
+      if (!prev) return state;
+      const tabs = prev.tabs.map((tab) =>
         tab.key === key && tab.lastCommand !== trimmed
           ? { ...tab, lastCommand: trimmed }
           : tab,
-      ),
-    }));
+      );
+      const nextBucket: TerminalTabsBucket = { ...prev, tabs };
+      return {
+        byWorkspace: { ...state.byWorkspace, [bk]: nextBucket },
+        ...(bk === DEFAULT_TERM_BUCKET ? nextBucket : {}),
+      };
+    });
+  },
+  clearWorkspace: (wsId) => {
+    const bk = termBucketKey(wsId);
+    set((state) => {
+      if (!(bk in state.byWorkspace)) return state;
+      const { [bk]: _, ...rest } = state.byWorkspace;
+      return {
+        byWorkspace: rest,
+        ...(bk === DEFAULT_TERM_BUCKET ? EMPTY_TERMINAL_TABS_BUCKET : {}),
+      };
+    });
   },
 }));

@@ -577,7 +577,6 @@ pub enum SessionRead {
     ListSessions,
     ListFolders,
     ListSessionIds,
-    TrashedSessionIds,
     TrashedRootIds,
     ListSessionsForGc,
     /// Sessions whose `updated_at` is at or after `since_ms` (activity report).

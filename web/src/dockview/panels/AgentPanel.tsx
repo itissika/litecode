@@ -258,6 +258,7 @@ export function AgentChatShell({
       <MessageListRegion
         sessionId={sessionId}
         isActive={isActive}
+        readOnly={isTrashed}
         editingAnchor={isTrashed ? null : editingAnchor}
         onEditAnchor={isTrashed ? () => {} : openMini}
         onDismissEdit={dismiss}
@@ -293,6 +294,7 @@ export function AgentChatShell({
 function MessageListRegion({
   sessionId,
   isActive,
+  readOnly = false,
   editingAnchor,
   onEditAnchor,
   onDismissEdit,
@@ -306,6 +308,7 @@ function MessageListRegion({
 }: {
   sessionId: string;
   isActive: boolean;
+  readOnly?: boolean;
   editingAnchor: EditingUserAnchor | null;
   onEditAnchor: (anchor: EditingUserAnchor) => void;
   onDismissEdit: () => void;
@@ -386,6 +389,7 @@ function MessageListRegion({
               >
                 <MessageList
                   key={sessionId}
+                  readOnly={readOnly}
                   messages={messages}
                   loadingHistory={loadingHistory}
                   canLoadMore={canLoadMore}

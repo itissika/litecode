@@ -333,6 +333,23 @@ impl AgentJobRegistry {
         *self.jobs_changed.lock().expect("jobs changed lock") = Some(handler);
     }
 
+    /// Clear callbacks and terminate every running background job owned by this workspace.
+    pub fn shutdown_all(&self) {
+        *self.exit_handler.lock().expect("exit handler lock") = None;
+        *self.jobs_changed.lock().expect("jobs changed lock") = None;
+        let ids: Vec<String> = {
+            let g = self.inner.lock().expect("jobs lock");
+            g.jobs.keys().cloned().collect()
+        };
+        for id in ids {
+            let _ = self.kill_registered(&id, false);
+        }
+        let mut g = self.inner.lock().expect("jobs lock");
+        g.jobs.clear();
+        g.mailbox.clear();
+        self.wake();
+    }
+
     fn emit_jobs_changed(&self, session_id: &str) {
         if session_id.is_empty() || session_id == "_" {
             return;

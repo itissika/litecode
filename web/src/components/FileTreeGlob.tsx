@@ -75,7 +75,7 @@ export function FileTreeGlobHits({
     let cancelled = false;
     const timer = setTimeout(() => {
       setBusy(true);
-      void fetchGlob(query)
+      void fetchGlob(query, wsScope)
         .then((listing) => {
           if (cancelled) return;
           setHits(listing.entries);
@@ -96,20 +96,20 @@ export function FileTreeGlobHits({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, wsScope]);
 
   const openHit = (entry: TreeEntry) => {
     if (entry.kind === "dir") {
       onClear();
       void useTreeStore
         .getState()
-        .revealPath(entry.path)
+        .revealPath(entry.path, wsScope)
         .then(() => {
-          void useTreeStore.getState().expandDir(entry.path);
+          void useTreeStore.getState().expandDir(entry.path, wsScope);
         });
       return;
     }
-    void useEditorStore.getState().openFile(entry.path);
+    void useEditorStore.getState().openFile(entry.path, wsScope);
   };
 
   return (

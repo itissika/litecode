@@ -80,31 +80,39 @@ pub fn install_subagent_auto_turn(
     service: Arc<SessionService>,
     workspace_root: PathBuf,
 ) {
-    let hub_for_completion = Arc::clone(&hub);
-    let runtime_for_exit = Arc::clone(&runtime);
-    let service_for_exit = Arc::clone(&service);
+    let hub_for_completion = Arc::downgrade(&hub);
+    let runtime_for_exit = Arc::downgrade(&runtime);
+    let service_for_exit = Arc::downgrade(&service);
     let root_for_exit = workspace_root.clone();
     hub.set_exit_handler(Arc::new(move |completion| {
+        let (Some(hub), Some(runtime), Some(service)) = (
+            hub_for_completion.upgrade(),
+            runtime_for_exit.upgrade(),
+            service_for_exit.upgrade(),
+        ) else {
+            return;
+        };
         maybe_spawn_idle_auto_turn(
-            &hub_for_completion,
-            &runtime_for_exit,
-            &service_for_exit,
+            &hub,
+            &runtime,
+            &service,
             &root_for_exit,
             &completion.parent_session_id,
         );
     }));
 
-    let hub_for_life = Arc::clone(&hub);
-    let runtime_for_life = Arc::clone(&runtime);
-    let service_for_life = Arc::clone(&service);
+    let hub_for_life = Arc::downgrade(&hub);
+    let runtime_for_life = Arc::downgrade(&runtime);
+    let service_for_life = Arc::downgrade(&service);
     idle_auto_turn::install_turn_finished_flush(&service, "subagent-idle-turn-flush", move |sid| {
-        maybe_spawn_idle_auto_turn(
-            &hub_for_life,
-            &runtime_for_life,
-            &service_for_life,
-            &workspace_root,
-            sid,
-        );
+        let (Some(hub), Some(runtime), Some(service)) = (
+            hub_for_life.upgrade(),
+            runtime_for_life.upgrade(),
+            service_for_life.upgrade(),
+        ) else {
+            return;
+        };
+        maybe_spawn_idle_auto_turn(&hub, &runtime, &service, &workspace_root, sid);
     });
 }
 

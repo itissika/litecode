@@ -10,6 +10,7 @@ import { TerminalWindow, Trash } from "@phosphor-icons/react";
 import {
   discardTerminal,
   terminalClose,
+  getTerminalTabsBucket,
   useTerminalTabs,
 } from "../../lib/litecodeTerminal";
 import { useDockWorkspaceId } from "../../lib/panelVisibility";
@@ -42,11 +43,6 @@ function readSidebarWidth(): number {
 }
 
 export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
-  const tabs = useTerminalTabs((s) => s.tabs);
-  const activeKey = useTerminalTabs((s) => s.activeKey);
-  const open = useTerminalTabs((s) => s.open);
-  const close = useTerminalTabs((s) => s.close);
-  const activate = useTerminalTabs((s) => s.activate);
   const collapsed = useCollapsed(props.api.group.api);
   const dockWsId = useDockWorkspaceId();
   const paramsWsId = (
@@ -54,6 +50,14 @@ export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
   )?.workspaceId;
   // Ownership comes from the owning dock, never the live active workspace.
   const wsId = paramsWsId ?? dockWsId;
+  const tabs = useTerminalTabs((s) => getTerminalTabsBucket(s, wsId).tabs);
+  const activeKey = useTerminalTabs((s) => getTerminalTabsBucket(s, wsId).activeKey);
+  const openRaw = useTerminalTabs((s) => s.open);
+  const closeRaw = useTerminalTabs((s) => s.close);
+  const activateRaw = useTerminalTabs((s) => s.activate);
+  const open = (cwd?: string) => openRaw(cwd, wsId);
+  const close = (key: string) => closeRaw(key, wsId);
+  const activate = (key: string) => activateRaw(key, wsId);
 
   // Explicit tab close is the only path that kills a pty.
   const closeTab = (tabKey: string) => {
@@ -84,13 +88,13 @@ export function TerminalPanel(props: IDockviewPanelProps<{ cwd?: string }>) {
     if (!didInit.current) {
       didInit.current = true;
       wasCollapsed.current = collapsed;
-      if (!collapsed && useTerminalTabs.getState().tabs.length === 0) {
+      if (!collapsed && getTerminalTabsBucket(useTerminalTabs.getState(), wsId).tabs.length === 0) {
         open(props.params?.cwd);
       }
       return;
     }
     if (wasCollapsed.current && !collapsed) {
-      if (useTerminalTabs.getState().tabs.length === 0) open();
+      if (getTerminalTabsBucket(useTerminalTabs.getState(), wsId).tabs.length === 0) open();
     }
     wasCollapsed.current = collapsed;
   }, [collapsed, open, props.params?.cwd]);

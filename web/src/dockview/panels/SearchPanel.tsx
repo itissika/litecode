@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { CircleNotch, MagnifyingGlass } from "@phosphor-icons/react";
+import { CircleNotch, MagnifyingGlass, Trash } from "@phosphor-icons/react";
 
 import {
   getEnginesDetail,
@@ -18,6 +18,7 @@ import {
 import i18n from "../../i18n";
 import { useEditorStore } from "../../stores/editorStore";
 import { useDockWorkspaceId, usePanelVisible } from "../../lib/panelVisibility";
+import { usePanelVisible as useDockTabVisible } from "../hooks/usePanelVisible";
 import { ENGINES_CHANGED_EVENT } from "./settings/engines/embedInstall";
 import {
   fileBaseName,
@@ -214,7 +215,7 @@ function uniqueMatchCount(groups: SessionSearchGroup[]): number {
   return total;
 }
 
-export function SearchPanel(_props: IDockviewPanelProps) {
+export function SearchPanel(props: IDockviewPanelProps) {
   const openFileAt = useEditorStore((s) => s.openFileAt);
   const [target, setTarget] = useState<SearchTarget>("workspace");
   const [query, setQuery] = useState("");
@@ -248,7 +249,9 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   const sessionGenRef = useRef(0);
 
   const dockWsId = useDockWorkspaceId();
-  const panelVisible = usePanelVisible();
+  const workspaceVisible = usePanelVisible();
+  const tabVisible = useDockTabVisible(props.api);
+  const panelVisible = workspaceVisible && tabVisible;
   const routeOpen = useCallback(
     (sessionId: string, revealSeq?: number) => {
       const state = useSessionStore.getState();
@@ -601,7 +604,7 @@ export function SearchPanel(_props: IDockviewPanelProps) {
   };
 
   const onOpenFile = (hit: RetrievalSearchHit) => {
-    void openFileAt(hit.path, hit.start_line);
+    void openFileAt(hit.path, hit.start_line, undefined, dockWsId || undefined);
   };
 
   const hasQuery = query.trim().length > 0;

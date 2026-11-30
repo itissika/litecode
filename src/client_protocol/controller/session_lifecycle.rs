@@ -391,8 +391,10 @@ impl SessionController {
 
     /// Move an ordinary root session (and its descendant tree) into workspace trash.
     pub async fn trash_session(&mut self, id: &str) -> anyhow::Result<i64> {
-        let trashed_at = self.service.trash_session(id).await?;
-        self.projections.remove(id);
+        let (trashed_at, affected) = self.service.trash_session(id).await?;
+        for sid in &affected {
+            self.projections.remove(sid);
+        }
         let _ = self.push_session_list().await;
         Ok(trashed_at)
     }
@@ -406,12 +408,15 @@ impl SessionController {
 
     /// Permanently delete every trashed session tree in this workspace.
     pub async fn empty_trash(&mut self) -> anyhow::Result<Vec<String>> {
-        let removed = self.service.empty_trash(&self.runtime.subagent_hub).await?;
-        for id in &removed {
-            self.projections.remove(id);
+        let res = self.service.empty_trash(&self.runtime.subagent_hub).await;
+        if let Ok(ref removed) = res {
+            for id in removed {
+                self.projections.remove(id);
+            }
         }
+        // Always refresh session/list even if a later tree failed mid-batch.
         let _ = self.push_session_list().await;
-        Ok(removed)
+        Ok(res?)
     }
 
     pub async fn list_sessions(&mut self) -> anyhow::Result<SessionList> {
@@ -436,7 +441,7 @@ impl SessionController {
         session_id: &str,
         title: Option<String>,
     ) -> anyhow::Result<()> {
-        if self.service.is_trashed(session_id) {
+        if self.service.is_trashed_async(session_id).await {
             anyhow::bail!("session is in trash; restore it first");
         }
         self.service
@@ -452,7 +457,7 @@ impl SessionController {
         session_id: &str,
         folder_id: Option<String>,
     ) -> anyhow::Result<()> {
-        if self.service.is_trashed(session_id) {
+        if self.service.is_trashed_async(session_id).await {
             anyhow::bail!("session is in trash; restore it first");
         }
         if let Some(folder_id) = folder_id.as_deref() {
@@ -504,7 +509,7 @@ impl SessionController {
         session_id: &str,
         seq: u64,
     ) -> anyhow::Result<()> {
-        if self.service.is_trashed(session_id) {
+        if self.service.is_trashed_async(session_id).await {
             anyhow::bail!("session is in trash; restore it first");
         }
         let project = self.project.clone();

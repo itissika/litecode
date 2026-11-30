@@ -333,7 +333,7 @@ pub async fn handle_jsonrpc(
                 );
                 return false;
             }
-            if session.service.is_trashed(&sid) {
+            if session.service.is_trashed_async(&sid).await {
                 emit(
                     sink,
                     serde_json::to_value(err_response(
@@ -427,6 +427,18 @@ pub async fn handle_jsonrpc(
                 emit(
                     sink,
                     serde_json::to_value(err_response(id, -32000, message.into())).unwrap(),
+                );
+                return false;
+            }
+            if session.service.is_trashed_async(&sid).await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
                 );
                 return false;
             }
@@ -587,6 +599,18 @@ pub async fn handle_jsonrpc(
             // WP-091 K1: refuse before queueing (idle and running child alike),
             // so nothing lands in the child's pending queue from the client.
             if reject_child_turn_start(session, sink, &id, &sid) {
+                return false;
+            }
+            if session.service.is_trashed_async(&sid).await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
+                );
                 return false;
             }
             match session.service.enqueue_user_input(
@@ -1189,6 +1213,9 @@ pub async fn handle_jsonrpc(
                     );
                 }
                 Err(e) => {
+                    for msg in session.take_all_outgoing() {
+                        emit(sink, msg);
+                    }
                     emit(
                         sink,
                         serde_json::to_value(err_response(id, -32000, e.to_string())).unwrap(),
@@ -1728,6 +1755,18 @@ pub async fn handle_jsonrpc(
                 }
             };
             let sid = resolve_sid(session, &params.session_id);
+            if session.service.is_trashed_async(&sid).await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
+                );
+                return false;
+            }
             match session.start_manual_compact(&sid).await {
                 Ok(operation_id) => {
                     emit(
@@ -1828,6 +1867,18 @@ pub async fn handle_jsonrpc(
                 }
             };
             let sid = resolve_sid(session, &params.session_id);
+            if session.service.is_trashed_async(&sid).await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
+                );
+                return false;
+            }
             match session.revert_files(&sid, params.seq) {
                 Ok(()) => {
                     for msg in session.take_outgoing_for(&sid) {
@@ -1882,6 +1933,18 @@ pub async fn handle_jsonrpc(
                 }
             };
             let sid = resolve_sid(session, &params.session_id);
+            if session.service.is_trashed_async(&sid).await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
+                );
+                return false;
+            }
             match session.set_active_primary(&sid, &params.agent_id).await {
                 Ok(()) => {
                     for msg in session.take_outgoing_for(&sid) {
@@ -1936,6 +1999,18 @@ pub async fn handle_jsonrpc(
                 }
             };
             let sid = resolve_sid(session, &params.session_id);
+            if session.service.is_trashed_async(&sid).await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
+                );
+                return false;
+            }
             match session.set_session_model(&sid, &params.model_id).await {
                 Ok(()) => {
                     for msg in session.take_outgoing_for(&sid) {
@@ -1990,6 +2065,18 @@ pub async fn handle_jsonrpc(
                 }
             };
             let sid = resolve_sid(session, &params.session_id);
+            if session.service.is_trashed_async(&sid).await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
+                );
+                return false;
+            }
             match session.set_thinking_tier(&sid, &params.thinking_tier).await {
                 Ok(()) => {
                     for msg in session.take_outgoing_for(&sid) {
@@ -2044,6 +2131,18 @@ pub async fn handle_jsonrpc(
                 }
             };
             let sid = resolve_sid(session, &params.session_id);
+            if session.service.is_trashed_async(&sid).await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(
+                        id,
+                        -32000,
+                        "session is in trash; restore it first".to_string(),
+                    ))
+                    .unwrap(),
+                );
+                return false;
+            }
             match session.set_context_mode(&sid, &params.context_mode).await {
                 Ok(()) => {
                     for msg in session.take_outgoing_for(&sid) {

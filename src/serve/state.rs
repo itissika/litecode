@@ -209,11 +209,14 @@ impl ServeState {
             project.clone(),
         );
         {
-            let service = Arc::clone(&service);
-            let hub = Arc::clone(&terminal_hub);
+            let service = Arc::downgrade(&service);
+            let hub = Arc::downgrade(&terminal_hub);
             terminal_hub
                 .jobs
                 .set_jobs_changed_handler(Arc::new(move |session_id: String| {
+                    let (Some(hub), Some(service)) = (hub.upgrade(), service.upgrade()) else {
+                        return;
+                    };
                     let snapshot = hub.jobs.wire_snapshot(&session_id);
                     let _ = service.publish_internal(
                         &session_id,
@@ -260,10 +263,17 @@ impl ServeState {
         if let Some(watcher) = self.watcher.lock().await.take() {
             drop(watcher);
         }
+        self.terminal_hub.shutdown_all();
+        {
+            let rt = self.runtime.read().expect("runtime lock");
+            rt.subagent_hub.clear_exit_handler();
+        }
+        crate::knowledge::index::unregister(&self.workspace_root);
         self.service.shutdown_cleanup().await;
         let mcp_pool = self.runtime.read().expect("runtime lock").mcp_pool.clone();
         mcp_pool.stop_all().await;
-        self.workspace_engines.shutdown_workspace();
+        self.workspace_engines
+            .shutdown_workspace_at(Some(&self.workspace_root));
         self.apps.stop_all();
         self.settings_writer.unregister_runtime(&self.workspace_root);
         // Lease first: remounting the same folder must not wait for Arc drops.

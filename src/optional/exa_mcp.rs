@@ -61,7 +61,7 @@ pub fn search(
 
     parse_mcp_response(&text).ok_or_else(|| {
         if text.len() > 200 {
-            format!("exa search: unparseable response: {}…", &text[..200])
+            format!("exa search: unparseable response: {}…", &text.chars().take(200).collect::<String>())
         } else {
             format!("exa search: unparseable response: {text}")
         }

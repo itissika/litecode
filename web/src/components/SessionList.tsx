@@ -407,7 +407,7 @@ export function SessionList({
   ) => {
     if (routePending()) await routeToWorkspace(effectiveWsId);
     if (scope === "bot") {
-      await moveBot(id, folderId);
+      await moveBot(id, folderId, effectiveWsId || undefined);
     } else {
       moveSession(id, folderId, effectiveWsId);
     }
@@ -428,7 +428,7 @@ export function SessionList({
 
   /** Row-on-row drop: join the target's group, or seed a new one with both. */
   const groupRows = async (sourceId: string, targetId: string) => {
-    if (sourceId === targetId) return;
+    if (sourceId === targetId || !sessionsById.has(sourceId)) return;
     // Bot rows are a tree, not folder-groupable peers: a drop on a bot row sets
     // its parent (see BotItem). Only session rows still group by drop.
     const byId = new Map(sessions.map((row) => [row.id, row]));
@@ -485,7 +485,7 @@ export function SessionList({
     const trimmed = name.trim();
     if (!trimmed || trimmed === bot.name) return;
     if (routePending()) await routeToWorkspace(effectiveWsId);
-    await updateBot(bot.id, { name: trimmed });
+    await updateBot(bot.id, { name: trimmed }, effectiveWsId || undefined);
   };
   const requestDeleteBot = (bot: BotInfo) => {
     if (botBusy(bot)) {
@@ -562,7 +562,7 @@ export function SessionList({
           unread={unread[bot.session_id] === true}
           onOpen={(id) => void openBotById(id)}
           onDelete={requestDeleteBot}
-          onDropBot={(sourceId) => runScoped(() => void moveBotUnder(sourceId, bot.id))}
+          onDropBot={(sourceId) => { if (bots.some((b) => b.id === sourceId)) runScoped(() => { void moveBotUnder(sourceId, bot.id, effectiveWsId || undefined); }); }}
           onContextMenu={(event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
@@ -652,7 +652,7 @@ export function SessionList({
         items.push({
           id: "unparent-bot",
           label: i18n.t("bot.moveToTopLevel"),
-          onClick: () => runScoped(() => void unparentBot(bot.id)),
+          onClick: () => runScoped(() => void unparentBot(bot.id, effectiveWsId || undefined)),
         });
       }
       const botFoldersForMenu = orderedFolders.filter(
@@ -665,14 +665,14 @@ export function SessionList({
             id: `move-bot-${folder.id}`,
             label: i18n.t("session.moveToFolderName", { name: folder.name }),
             disabled: botFolderId(bot) === folder.id,
-            onClick: () => runScoped(() => void moveBot(bot.id, folder.id)),
+            onClick: () => runScoped(() => void moveBot(bot.id, folder.id, effectiveWsId || undefined)),
           });
         }
         if (botFolderId(bot)) {
           items.push({
             id: "move-bot-ungrouped",
             label: i18n.t("session.removeFromFolder"),
-            onClick: () => runScoped(() => void moveBot(bot.id, null)),
+            onClick: () => runScoped(() => void moveBot(bot.id, null, effectiveWsId || undefined)),
           });
         }
       }
@@ -784,7 +784,7 @@ export function SessionList({
               runScoped(() => moveSession(sessionId, folder.id, effectiveWsId));
             }
           }}
-          onDropBot={(botId) => runScoped(() => void moveBot(botId, folder.id))}
+          onDropBot={(botId) => { if (bots.some((b) => b.id === botId)) runScoped(() => { void moveBot(botId, folder.id, effectiveWsId || undefined); }); }}
           onReorderFolder={reorderFolder}
           onMoveFolder={moveFolder}
         />
@@ -949,7 +949,7 @@ export function SessionList({
             </div>
             {trashExpanded &&
               trashedSessions.map((session) => {
-                const label = sessionDisplayTitle(session);
+                const label = sessionDisplayTitle(session, null);
                 const visible = paintsMarkers && visibleSessionIds.includes(session.id);
                 const focused = paintsMarkers && focusedSessionId === session.id;
                 return (
@@ -1064,6 +1064,7 @@ export function SessionList({
       {botDialog && (
         <BotDialog
           mode={botDialog}
+          workspaceId={effectiveWsId || undefined}
           onClose={() => setBotDialog(null)}
           onCreated={(bot) => void openBotById(bot.id)}
         />

@@ -20,6 +20,7 @@ import type {
 } from "../api/types";
 import { debugTrace } from "../lib/debugTrace";
 import { useConnectionStore } from "./connectionStore";
+import { workspaceIdForSession } from "./sessionStore";
 import { useToastStore } from "./toastStore";
 
 const HISTORY_PAGE = 40;
@@ -361,6 +362,18 @@ function reportShapeError(
   useToastStore.getState().showToast(message, "error");
 }
 
+function sendSessionRpc<T = unknown>(
+  sessionId: string,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<T> {
+  const conn = useConnectionStore.getState();
+  const wsId = workspaceIdForSession(sessionId);
+  return wsId !== undefined
+    ? conn.sendRpc<T>(method, params, wsId)
+    : conn.sendRpc<T>(method, params);
+}
+
 export const useMessageStore = create<MessageStore>((set, get) => {
   function patch(sessionId: string, update: Partial<MessageSlice>): void {
     const state = get();
@@ -572,13 +585,15 @@ export const useMessageStore = create<MessageStore>((set, get) => {
     },
 
     loadRange: async (sessionId, fromSeq, toSeq) => {
-      const loaded = await useConnectionStore
-        .getState()
-        .sendRpc<BufferLoaded>("buffer/load", {
+      const loaded = await sendSessionRpc<BufferLoaded>(
+        sessionId,
+        "buffer/load",
+        {
           from_seq: fromSeq,
           to_seq: toSeq,
           session_id: sessionId,
-        });
+        },
+      );
       get().onBufferLoaded(sessionId, loaded);
     },
 
@@ -589,13 +604,15 @@ export const useMessageStore = create<MessageStore>((set, get) => {
       const fromSeq = Math.max(0, toSeq - HISTORY_PAGE);
       if (fromSeq >= toSeq) return;
       patch(sessionId, { loadingHistory: true });
-      useConnectionStore
-        .getState()
-        .sendRpc<BufferLoaded>("buffer/load", {
+      sendSessionRpc<BufferLoaded>(
+        sessionId,
+        "buffer/load",
+        {
           from_seq: fromSeq,
           to_seq: toSeq,
           session_id: sessionId,
-        })
+        },
+      )
         .then((loaded) => {
           get().onBufferLoaded(sessionId, loaded);
         })
@@ -649,9 +666,11 @@ export const useMessageStore = create<MessageStore>((set, get) => {
     },
 
     revertToUserAnchor: (sessionId, seq) => {
-      useConnectionStore
-        .getState()
-        .sendRpc("session/revert-to-user-anchor", { seq, session_id: sessionId })
+      sendSessionRpc(
+        sessionId,
+        "session/revert-to-user-anchor",
+        { seq, session_id: sessionId },
+      )
         .catch((err) => {
           useToastStore
             .getState()
@@ -663,9 +682,11 @@ export const useMessageStore = create<MessageStore>((set, get) => {
     },
 
     revertFiles: (sessionId, seq) => {
-      useConnectionStore
-        .getState()
-        .sendRpc("session/revert-files", { seq, session_id: sessionId })
+      sendSessionRpc(
+        sessionId,
+        "session/revert-files",
+        { seq, session_id: sessionId },
+      )
         .catch((err) => {
           useToastStore
             .getState()

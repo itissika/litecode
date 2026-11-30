@@ -293,7 +293,7 @@ function FileRow({
       workspaceId: wsId,
     });
     if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-    void openFile(file.path);
+    void openFile(file.path, wsId);
   };
 
   return (
@@ -538,6 +538,14 @@ function CommitsPane({
 export function GitPanel() {
   const workspaceId = useDockWorkspaceId();
   const wsId = workspaceId === "" ? undefined : workspaceId;
+  return (
+    <GitScope.Provider value={wsId}>
+      <GitPanelScoped wsId={wsId} />
+    </GitScope.Provider>
+  );
+}
+
+function GitPanelScoped({ wsId }: { wsId: string | undefined }) {
   const status = useScopedGit((bucket) => bucket.status);
   const commits = useScopedGit((bucket) => bucket.commits);
   const message = useScopedGit((bucket) => bucket.message);
@@ -552,16 +560,14 @@ export function GitPanel() {
   }, [refresh, wsId]);
 
   return (
-    <GitScope.Provider value={wsId}>
-      <GitPanelView
-        status={status}
-        commits={commits}
-        message={message}
-        loading={loading}
-        mutating={mutating}
-        error={error}
-      />
-    </GitScope.Provider>
+    <GitPanelView
+      status={status}
+      commits={commits}
+      message={message}
+      loading={loading}
+      mutating={mutating}
+      error={error}
+    />
   );
 }
 

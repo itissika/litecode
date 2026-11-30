@@ -80,20 +80,44 @@ function scheduleEviction(workspaceId: string): void {
   );
 }
 
+let sharedWindowShellRefs = 0;
+let stopSharedWindowShell: (() => void) | null = null;
+
+function acquireSharedWindowShell(): () => void {
+  if (sharedWindowShellRefs === 0) {
+    const stopChrome = bindPopoutWindows();
+    const stopActivity = bindWindowActivity();
+    const stopKeys = bindWorkbenchKeys();
+    stopSharedWindowShell = () => {
+      stopChrome();
+      stopActivity();
+      stopKeys();
+    };
+  }
+  sharedWindowShellRefs += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    sharedWindowShellRefs = Math.max(0, sharedWindowShellRefs - 1);
+    if (sharedWindowShellRefs === 0 && stopSharedWindowShell) {
+      const stop = stopSharedWindowShell;
+      stopSharedWindowShell = null;
+      stop();
+    }
+  };
+}
+
 function startWindowShell(api: DockviewApi, workspaceId: string): () => void {
   const stopRegistry = bindWindowRegistry(api, workspaceId);
-  const stopChrome = bindPopoutWindows();
-  const stopActivity = bindWindowActivity();
-  const stopKeys = bindWorkbenchKeys();
+  const releaseShared = acquireSharedWindowShell();
   const stopDrag = bindTabDrag(api, workspaceId);
   const moveSub = api.onDidMovePanel(() => {
     releaseOrphanRenderOverlays(registeredDocuments());
   });
   return () => {
     stopRegistry();
-    stopChrome();
-    stopActivity();
-    stopKeys();
+    releaseShared();
     stopDrag();
     moveSub.dispose();
   };

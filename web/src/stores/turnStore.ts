@@ -34,6 +34,7 @@ import { debugTrace } from "../lib/debugTrace";
 import { reconnectAfterFinish } from "../lib/llmReconnect";
 import { isBotSourced } from "../lib/botMessage";
 import { useConnectionStore } from "./connectionStore";
+import { workspaceIdForSession } from "./sessionStore";
 import { appendComposerText } from "./composerDraft";
 import { useMessageStore, type TurnEndNotice } from "./messageStore";
 import { useNotificationStore } from "./notificationStore";
@@ -468,7 +469,7 @@ export const useTurnStore = create<TurnStore>((set, get) => {
       // the durable user row and the turn both arrive from the backend.
       useConnectionStore
         .getState()
-        .sendRpc("agent/run", startPayload)
+        .sendRpc("agent/run", startPayload, workspaceIdForSession(sessionId))
         .catch((error: unknown) => {
           patch(sessionId, { runState: "idle", currentTurnId: null });
           useMessageStore
@@ -498,6 +499,7 @@ export const useTurnStore = create<TurnStore>((set, get) => {
               ? { images: images.map((ref) => ({ ref })) }
               : {}),
           },
+          workspaceIdForSession(sessionId),
         );
         if (Array.isArray(result?.pending_messages)) {
           get().applyPendingMessages(sessionId, result.pending_messages);
@@ -522,6 +524,7 @@ export const useTurnStore = create<TurnStore>((set, get) => {
         const result = await ws.sendRpc<{ pending_messages?: PendingMessage[] }>(
           "session/pending-remove",
           { id, session_id: sessionId },
+          workspaceIdForSession(sessionId),
         );
         if (Array.isArray(result?.pending_messages)) {
           get().applyPendingMessages(sessionId, result.pending_messages);
@@ -603,33 +606,54 @@ export const useTurnStore = create<TurnStore>((set, get) => {
         patch(sessionId, { replaying: true });
         try {
           const ws = useConnectionStore.getState();
+          const targetWs = workspaceIdForSession(sessionId);
           if (!settings.primaryFixed) {
-            await ws.sendRpc("agent/set-primary", {
-              agent_id: settings.primaryId,
-              session_id: sessionId,
-            });
+            await ws.sendRpc(
+              "agent/set-primary",
+              {
+                agent_id: settings.primaryId,
+                session_id: sessionId,
+              },
+              targetWs,
+            );
           }
-          await ws.sendRpc("agent/set-model", {
-            model_id: settings.modelId,
-            session_id: sessionId,
-          });
-          await ws.sendRpc("agent/set-thinking-tier", {
-            thinking_tier: settings.thinkingTier,
-            session_id: sessionId,
-          });
-          await ws.sendRpc("agent/set-context-mode", {
-            context_mode: settings.contextMode,
-            session_id: sessionId,
-          });
+          await ws.sendRpc(
+            "agent/set-model",
+            {
+              model_id: settings.modelId,
+              session_id: sessionId,
+            },
+            targetWs,
+          );
+          await ws.sendRpc(
+            "agent/set-thinking-tier",
+            {
+              thinking_tier: settings.thinkingTier,
+              session_id: sessionId,
+            },
+            targetWs,
+          );
+          await ws.sendRpc(
+            "agent/set-context-mode",
+            {
+              context_mode: settings.contextMode,
+              session_id: sessionId,
+            },
+            targetWs,
+          );
           // One call owns the whole handover: the server cancels the live turn,
           // waits for it to wind down, truncates the log at the anchor and drops
           // the queue that belonged to the discarded state. Cancelling from here
           // and waiting for idle first only opened a window for the end-of-turn
           // flush to deliver the very message the revert is discarding.
-          await ws.sendRpc("session/revert-to-user-anchor", {
-            seq: userSeq,
-            session_id: sessionId,
-          });
+          await ws.sendRpc(
+            "session/revert-to-user-anchor",
+            {
+              seq: userSeq,
+              session_id: sessionId,
+            },
+            targetWs,
+          );
 
           // `start` still requires an idle slice, and the cancelled turn's
           // `turn_finished` may still be in flight. The queue is already gone, so
@@ -679,7 +703,7 @@ export const useTurnStore = create<TurnStore>((set, get) => {
       patch(sessionId, { compacting: true, manualCompacting: true });
       useConnectionStore
         .getState()
-        .sendRpc("session/compact", { session_id: sessionId })
+        .sendRpc("session/compact", { session_id: sessionId }, workspaceIdForSession(sessionId))
         .catch((error: unknown) => {
           patch(sessionId, { compacting: false, manualCompacting: false });
           useToastStore
@@ -703,7 +727,7 @@ export const useTurnStore = create<TurnStore>((set, get) => {
       });
       useConnectionStore
         .getState()
-        .sendRpc("agent/cancel", { session_id: sessionId })
+        .sendRpc("agent/cancel", { session_id: sessionId }, workspaceIdForSession(sessionId))
         .catch(() => {});
     },
 
@@ -732,16 +756,20 @@ export const useTurnStore = create<TurnStore>((set, get) => {
       const answers = opts?.answers;
       useConnectionStore
         .getState()
-        .sendRpc("agent/permission", {
-          request_id: pending.request_id,
-          tool: pending.tool,
-          approved,
-          always,
-          session_id: sessionId,
-          ...(trimmed ? { free_text: trimmed } : {}),
-          ...(selected && selected.length > 0 ? { selected } : {}),
-          ...(answers && Object.keys(answers).length > 0 ? { answers } : {}),
-        })
+        .sendRpc(
+          "agent/permission",
+          {
+            request_id: pending.request_id,
+            tool: pending.tool,
+            approved,
+            always,
+            session_id: sessionId,
+            ...(trimmed ? { free_text: trimmed } : {}),
+            ...(selected && selected.length > 0 ? { selected } : {}),
+            ...(answers && Object.keys(answers).length > 0 ? { answers } : {}),
+          },
+          workspaceIdForSession(sessionId),
+        )
         .then(() => {
           const queue = getSlice(get().byId, sessionId).permissionQueue;
           if (queue[0]?.request_id === pending.request_id) {
@@ -1121,7 +1149,7 @@ export const useTurnStore = create<TurnStore>((set, get) => {
       }
       void useConnectionStore
         .getState()
-        .sendRpc("agent/retry", { session_id: sessionId })
+        .sendRpc("agent/retry", { session_id: sessionId }, workspaceIdForSession(sessionId))
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : "Retry failed";
           useToastStore.getState().showToast(message, "error");

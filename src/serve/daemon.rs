@@ -611,6 +611,17 @@ impl DaemonState {
         force: bool,
     ) -> anyhow::Result<bool> {
         let Some(mounted) = self.get_mounted(workspace_id) else {
+            if remove_from_registry
+                && !force
+                && self.default_workspace_id.as_deref() != Some(workspace_id)
+            {
+                let rows = global_db::load_workspace_registry(&self.db_path)?;
+                if rows.iter().any(|r| r.workspace_id == workspace_id) {
+                    let removed =
+                        global_db::remove_registered_workspace(&self.db_path, workspace_id)?;
+                    return Ok(removed);
+                }
+            }
             return Ok(false);
         };
         // The default workspace is the daemon's floor; only a forced teardown

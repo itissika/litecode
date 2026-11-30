@@ -168,21 +168,31 @@ export const WorkspaceList = memo(function WorkspaceList({
     void useRemoteRailStore.getState().refresh();
   }, []);
 
+  useEffect(() => {
+    if (collapsed) {
+      setMenu(null);
+      setUsageWsId(null);
+    }
+  }, [collapsed]);
+
   const addWorkspace = () => addWorkspaceViaPicker();
 
   const newSession = async (wsId: string) => {
-    await routeToWorkspace(wsId);
+    if (!(await routeToWorkspace(wsId))) return;
     useSessionStore.getState().newSession(wsId);
   };
 
   const newBot = async (wsId: string) => {
-    await routeToWorkspace(wsId);
+    if (!(await routeToWorkspace(wsId))) return;
     setBotWorkspaceId(wsId);
     setBotDialog({ kind: "create" });
   };
 
   const removeWorkspace = async (ws: WorkspaceListEntry) => {
-    if (ws.active_turns > 0) return;
+    const live = useWorkspaceStore
+      .getState()
+      .workspaces.find((w) => w.workspace_id === ws.workspace_id);
+    if ((live?.active_turns ?? ws.active_turns) > 0) return;
     const ok = await confirm({
       title: "Remove workspace",
       body: `${titleOf(ws)} is unmounted and dropped from the registry.`,
@@ -200,7 +210,7 @@ export const WorkspaceList = memo(function WorkspaceList({
   };
 
   const openCreatedBot = async (botId: string) => {
-    const sessionId = await useBotStore.getState().openBot(botId);
+    const sessionId = await useBotStore.getState().openBot(botId, botWorkspaceId ?? undefined);
     if (sessionId) openSessionPanel(sessionId, undefined, botWorkspaceId ?? undefined);
   };
 
@@ -455,6 +465,7 @@ export const WorkspaceList = memo(function WorkspaceList({
       {botDialog && (
         <BotDialog
           mode={botDialog}
+          workspaceId={botWorkspaceId ?? undefined}
           onClose={closeBotDialog}
           onCreated={(bot) => void openCreatedBot(bot.id)}
         />

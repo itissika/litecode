@@ -1,7 +1,7 @@
 //! Completion routing client for child Session turns.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::broadcast;
 
@@ -16,7 +16,7 @@ pub struct SubagentHub {
     pub completions: Arc<CompletionInbox>,
     /// WP-090 K5: non-waking parent notices (separate from completions).
     notices: Arc<NoticeInbox>,
-    service: Mutex<Option<Arc<SessionService>>>,
+    service: Mutex<Option<Weak<SessionService>>>,
     exit_handler: Arc<Mutex<Option<ExitHandler>>>,
 }
 
@@ -37,22 +37,32 @@ impl SubagentHub {
     }
 
     pub fn attach_service(&self, service: Arc<SessionService>) {
+        let rx = service.subscribe_lifecycle();
+        let weak = Arc::downgrade(&service);
         let mut slot = self.service.lock().expect("hub service lock");
         let first = slot.is_none();
-        *slot = Some(Arc::clone(&service));
+        *slot = Some(weak.clone());
         drop(slot);
         if first {
-            spawn_completion_router(Router::new(
-                Arc::clone(&self.completions),
-                Arc::clone(&self.notices),
-                service,
-                Arc::clone(&self.exit_handler),
-            ));
+            spawn_completion_router(
+                rx,
+                Router::new(
+                    Arc::clone(&self.completions),
+                    Arc::clone(&self.notices),
+                    weak,
+                    Arc::clone(&self.exit_handler),
+                ),
+            );
         }
     }
 
     pub fn set_exit_handler(&self, handler: ExitHandler) {
         *self.exit_handler.lock().expect("exit handler lock") = Some(handler);
+    }
+
+    pub fn clear_exit_handler(&self) {
+        *self.exit_handler.lock().expect("exit handler lock") = None;
+        *self.service.lock().expect("hub service lock") = None;
     }
 
     pub fn purge_parent(&self, parent_session_id: &str) {
@@ -109,7 +119,7 @@ impl SubagentHub {
 struct Router {
     completions: Arc<CompletionInbox>,
     notices: Arc<NoticeInbox>,
-    service: Arc<SessionService>,
+    service: Weak<SessionService>,
     exit_handler: Arc<Mutex<Option<ExitHandler>>>,
     delivered: HashMap<String, String>,
 }
@@ -118,7 +128,7 @@ impl Router {
     fn new(
         completions: Arc<CompletionInbox>,
         notices: Arc<NoticeInbox>,
-        service: Arc<SessionService>,
+        service: Weak<SessionService>,
         exit_handler: Arc<Mutex<Option<ExitHandler>>>,
     ) -> Self {
         Self {
@@ -156,7 +166,10 @@ impl Router {
                 reason,
                 cancelled_by,
             }) => {
-                let Ok(meta) = self.service.meta(&session_id) else {
+                let Some(service) = self.service.upgrade() else {
+                    return false;
+                };
+                let Ok(meta) = service.meta(&session_id) else {
                     return true;
                 };
                 let Some(parent_session_id) = meta.parent_session_id else {
@@ -190,10 +203,13 @@ impl Router {
     /// whose turn id differs from the last routed one. CompletionInbox dedups
     /// (child, turn), and `delivered` prevents repeat wakes.
     fn rescan(&mut self) {
-        let mut children = self.service.idle_child_session_ids();
+        let Some(service) = self.service.upgrade() else {
+            return;
+        };
+        let mut children = service.idle_child_session_ids();
         children.sort();
         for (child, parent) in children {
-            let Ok(Some((turn_id, reason, cancelled_by))) = self.service.latest_turn_end(&child)
+            let Ok(Some((turn_id, reason, cancelled_by))) = service.latest_turn_end(&child)
             else {
                 continue;
             };
@@ -211,8 +227,7 @@ impl Router {
     }
 }
 
-fn spawn_completion_router(mut router: Router) {
-    let mut rx = router.service.subscribe_lifecycle();
+fn spawn_completion_router(mut rx: broadcast::Receiver<LifecycleEvent>, mut router: Router) {
     if let Err(error) = std::thread::Builder::new()
         .name("subagent-completion-router".into())
         .spawn(move || while router.handle(rx.blocking_recv()) {})

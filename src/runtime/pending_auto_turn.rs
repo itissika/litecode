@@ -51,6 +51,9 @@ pub fn try_begin_pending_flush(
     workspace_root: &Path,
     session_id: &str,
 ) -> PendingFlush {
+    if service.meta(session_id).ok().and_then(|m| m.trashed_at).is_some() {
+        return PendingFlush::SkippedSessionGone;
+    }
     let sid = session_id;
     if sid.is_empty() || sid == "_" {
         return PendingFlush::SkippedSessionGone;
@@ -243,12 +246,19 @@ pub fn install_pending_flush(
     workspace_root: PathBuf,
 ) {
     let mut rx = service.subscribe_lifecycle();
+    let runtime = Arc::downgrade(&runtime);
+    let service = Arc::downgrade(&service);
     let _ = std::thread::Builder::new()
         .name("pending-flush".into())
         .spawn(move || {
             loop {
                 match rx.blocking_recv() {
                     Ok(LifecycleEvent::TurnFinished { session_id, .. }) => {
+                        let (Some(runtime), Some(service)) =
+                            (runtime.upgrade(), service.upgrade())
+                        else {
+                            break;
+                        };
                         maybe_spawn_pending_flush(&runtime, &service, &workspace_root, &session_id);
                     }
                     Ok(_) => {}

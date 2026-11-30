@@ -40,6 +40,7 @@ export type BotDialogMode =
 
 interface BotDialogProps {
   mode: BotDialogMode;
+  workspaceId?: string;
   onClose: () => void;
   onCreated?: (bot: BotInfo) => void;
 }
@@ -165,13 +166,13 @@ function isBusy(bot: BotInfo, sessions: SessionInfo[]) {
 }
 
 /** Create/edit form for a bot identity and its role text. */
-export function BotDialog({ mode, onClose, onCreated }: BotDialogProps) {
+export function BotDialog({ mode, workspaceId, onClose, onCreated }: BotDialogProps) {
   const titleId = useId();
   const nameId = useId();
   const descriptionId = useId();
   const { anchorRef, target } = usePortalTarget<HTMLSpanElement>();
   const panelRef = useRef<HTMLDivElement>(null);
-  const sessions = useSessionStore((s) => getSessionBucket(s).sessions);
+  const sessions = useSessionStore((s) => getSessionBucket(s, workspaceId).sessions);
   const createBot = useBotStore((s) => s.createBot);
   const updateBot = useBotStore((s) => s.updateBot);
   const editing = mode.kind === "edit" ? mode.bot : null;
@@ -349,7 +350,7 @@ export function BotDialog({ mode, onClose, onCreated }: BotDialogProps) {
     }
     const body = bodyFromDraft(profile, bindableTools);
     if (!editing) {
-      const bot = await createBot(trimmed, description.trim(), body);
+      const bot = await createBot(trimmed, description.trim(), body, workspaceId);
       if (!bot) {
         setSaving(false);
         setError(i18n.t("bot.createFailed"));
@@ -359,10 +360,14 @@ export function BotDialog({ mode, onClose, onCreated }: BotDialogProps) {
       // seeded default. Apply the create-time draft as the first session knob.
       if (modelDraft && bot.session_id) {
         try {
-          await useConnectionStore.getState().sendRpc("agent/set-model", {
-            session_id: bot.session_id,
-            model_id: modelDraft,
-          });
+          await useConnectionStore.getState().sendRpc(
+            "agent/set-model",
+            {
+              session_id: bot.session_id,
+              model_id: modelDraft,
+            },
+            workspaceId,
+          );
         } catch (reason) {
           useToastStore.getState().showToast(
             `${i18n.t("bot.modelCreateFailed")} ${
@@ -379,11 +384,15 @@ export function BotDialog({ mode, onClose, onCreated }: BotDialogProps) {
     }
     // While a bot is running, identity edits are safe; body edits are not
     // applied silently. The server enforces the same split.
-    const updated = await updateBot(editing.id, {
-      name: trimmed,
-      description: description.trim(),
-      ...(busy ? {} : { body }),
-    });
+    const updated = await updateBot(
+      editing.id,
+      {
+        name: trimmed,
+        description: description.trim(),
+        ...(busy ? {} : { body }),
+      },
+      workspaceId,
+    );
     if (!updated) {
       setSaving(false);
       setError(i18n.t("bot.updateFailed"));
@@ -393,10 +402,14 @@ export function BotDialog({ mode, onClose, onCreated }: BotDialogProps) {
     // identity update succeeds, so a failed rename does not move the model.
     if (modelChanged && modelDraft && editing.session_id) {
       try {
-        await useConnectionStore.getState().sendRpc("agent/set-model", {
-          session_id: editing.session_id,
-          model_id: modelDraft,
-        });
+        await useConnectionStore.getState().sendRpc(
+          "agent/set-model",
+          {
+            session_id: editing.session_id,
+            model_id: modelDraft,
+          },
+          workspaceId,
+        );
       } catch (reason) {
         setSaving(false);
         setError(

@@ -237,6 +237,21 @@ pub fn run_daemon(
             })?;
         let default_id = default_mounted.state.workspace_id.clone();
         daemon.default_workspace_id = Some(default_id.clone());
+        {
+            let resolved = default_mounted
+                .state
+                .runtime
+                .read()
+                .expect("runtime lock")
+                .resolved
+                .clone();
+            daemon.engine_manager.reconcile(&resolved);
+            if let Some(broker) = daemon.engine_manager.embed_broker() {
+                let (addr, token) = broker.endpoint();
+                default_mounted.state.ide.engines.set_embed_endpoint(addr, token);
+            }
+            default_mounted.state.ide.engines.reconcile(&resolved);
+        }
         register_default_workspace(&global_db_path, &default_id, default_mounted.root());
         tracing::info!(
             workspace_id = %default_id,

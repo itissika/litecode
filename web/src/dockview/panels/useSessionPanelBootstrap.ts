@@ -7,7 +7,7 @@ import {
   sessionDisplayTitle,
   useSessionBotIdentity,
 } from "../../lib/botIdentity";
-import { useDockWorkspaceId } from "../../lib/panelVisibility";
+import { useDockWorkspaceId, useWorkspaceVisible } from "../../lib/panelVisibility";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { findSessionById, useSessionStore } from "../../stores/sessionStore";
 import { useToastStore } from "../../stores/toastStore";
@@ -24,6 +24,7 @@ export function useSessionPanelBootstrap(
   sessionId: string,
 ): { isActive: boolean; session: SessionInfo | undefined; title: string } {
   const panelWsId = useDockWorkspaceId();
+  const workspaceVisible = useWorkspaceVisible();
   const connState = useConnectionStore((s) => s.state);
   const wsMounted = useWorkspaceStore((s) => {
     if (!panelWsId) return true;
@@ -38,9 +39,9 @@ export function useSessionPanelBootstrap(
   }, [api]);
 
   useEffect(() => {
-    if (!isActive || !sessionId) return;
+    if (!isActive || !workspaceVisible || !sessionId) return;
     useUnreadStore.getState().consume(sessionId);
-  }, [isActive, sessionId]);
+  }, [isActive, workspaceVisible, sessionId]);
 
   useEffect(() => {
     if (!sessionId || connState !== "connected" || !wsMounted) return;

@@ -918,8 +918,21 @@ async fn handle_socket(
 
             if workspace::is_workspace_method(&rpc.method) {
                 if is_ordered_terminal_method(&rpc.method) {
+                    let rpc_id = rpc.id.clone();
                     if lane.terminal_cmd_tx.send(rpc).is_err() {
-                        break;
+                        if let Some(dead) = lanes.remove(&target_ws) {
+                            teardown_lane(dead).await;
+                        }
+                        emit_outbound(
+                            &out_tx,
+                            Some(target_ws.clone()),
+                            serde_json::to_value(connection::err_response(
+                                rpc_id,
+                                -32000,
+                                format!("workspace lane closed: {target_ws}"),
+                            ))
+                            .unwrap(),
+                        );
                     }
                 } else {
                     let rt = lane.workspace_runtime.clone();
@@ -964,7 +977,20 @@ async fn handle_socket(
                             })
                             .is_err()
                         {
-                            break;
+                        if let Some(dead) = lanes.remove(&target_ws) {
+                            teardown_lane(dead).await;
+                        }
+                        emit_outbound(
+                            &out_tx,
+                            Some(target_ws.clone()),
+                            serde_json::to_value(connection::err_response(
+                                rpc.id.clone(),
+                                -32000,
+                                format!("workspace lane closed: {target_ws}"),
+                            ))
+                            .unwrap(),
+                        );
+                            continue;
                         }
                         emit(
                             &lane.lane_tx,
@@ -994,8 +1020,21 @@ async fn handle_socket(
                 }
             }
 
+            let rpc_id = rpc.id.clone();
             if lane.request_tx.send(SessionRequest::JsonRpc(rpc)).is_err() {
-                break;
+                        if let Some(dead) = lanes.remove(&target_ws) {
+                            teardown_lane(dead).await;
+                        }
+                        emit_outbound(
+                            &out_tx,
+                            Some(target_ws.clone()),
+                            serde_json::to_value(connection::err_response(
+                                rpc_id,
+                                -32000,
+                                format!("workspace lane closed: {target_ws}"),
+                            ))
+                            .unwrap(),
+                        );
             }
             continue;
         }

@@ -525,7 +525,7 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             void useTreeStore
               .getState()
               .handleWorkspaceChange(paths, changeKind, ownerWs);
-            settings.handleWorkspaceChange(paths, changeKind);
+            settings.handleWorkspaceChange(paths, changeKind, ownerWs);
             useGitStore.getState().scheduleRefresh(paths, undefined, ownerWs);
             return;
           }

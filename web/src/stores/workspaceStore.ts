@@ -1,3 +1,4 @@
+import { useTerminalTabs } from "../lib/litecodeTerminal";
 import { create } from "zustand";
 
 import { setActiveWorkspaceId } from "../api/auth";
@@ -19,6 +20,8 @@ import { useExplorerStore } from "./explorerStore";
 import { useGitStore } from "./gitStore";
 import { useKnowledgeStore } from "./knowledgeStore";
 import { useSessionStore } from "./sessionStore";
+import { useUnreadStore } from "./unreadStore";
+import { useWorkspaceBadgesStore } from "./workspaceBadges";
 import { useTerminalSessionStore } from "./terminalSessionStore";
 import { useTreeStore } from "./treeStore";
 import { useWorkbenchTierStore } from "./workbenchTierStore";
@@ -141,6 +144,7 @@ export function disposeWorkspaceState(wsId: string, dropSessions = false): void 
   if (!wsId) return;
   closeWorkspacePtys(wsId);
   useTerminalSessionStore.getState().clearWorkspace(wsId);
+  useTerminalTabs.getState().clearWorkspace(wsId);
   useWorkbenchTierStore.getState().forget(wsId);
   useTreeStore.getState().clearWorkspace(wsId);
   useGitStore.getState().clearWorkspace(wsId);
@@ -151,6 +155,8 @@ export function disposeWorkspaceState(wsId: string, dropSessions = false): void 
   useAppsStore.getState().clearWorkspace(wsId);
   useWorkspaceChangeStore.getState().clearWorkspace(wsId);
   useKnowledgeStore.getState().clearWorkspace(wsId);
+  useUnreadStore.getState().forgetWorkspace(wsId);
+  useWorkspaceBadgesStore.getState().forget(wsId);
   if (dropSessions) {
     useSessionStore.getState().clearWorkspace(wsId);
   }

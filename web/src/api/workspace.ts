@@ -237,12 +237,16 @@ export async function openWithDefaultApp(path: string): Promise<void> {
 }
 
 /** Windows server only. Other hosts respond 501. */
-export async function revealInFileManager(path: string): Promise<void> {
-  const res = await apiFetch("/api/workspace/reveal", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path }),
-  });
+export async function revealInFileManager(path: string, workspaceId?: string): Promise<void> {
+  const res = await apiFetch(
+    "/api/workspace/reveal",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) throw await errorFromResponse(res);
   await parseJson<{ revealed: boolean }>(res);
 }
@@ -269,12 +273,20 @@ export async function writeFile(
   await parseJson<{ path: string }>(res);
 }
 
-export async function createFile(path: string, content: string): Promise<void> {
-  const res = await apiFetch("/api/workspace/file", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, content }),
-  });
+export async function createFile(
+  path: string,
+  content: string,
+  workspaceId?: string,
+): Promise<void> {
+  const res = await apiFetch(
+    "/api/workspace/file",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, content }),
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -285,13 +297,18 @@ export async function createFile(path: string, content: string): Promise<void> {
 export async function deletePath(
   path: string,
   recursive = false,
+  workspaceId?: string,
 ): Promise<void> {
   const params = new URLSearchParams({ path });
   if (recursive) params.set("recursive", "true");
 
-  const res = await apiFetch(`/api/workspace/file?${params}`, {
-    method: "DELETE",
-  });
+  const res = await apiFetch(
+    `/api/workspace/file?${params}`,
+    {
+      method: "DELETE",
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -299,12 +316,19 @@ export async function deletePath(
   await parseJson<{ path: string }>(res);
 }
 
-export async function mkdir(path: string): Promise<string> {
-  const res = await apiFetch("/api/workspace/mkdir", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path }),
-  });
+export async function mkdir(
+  path: string,
+  workspaceId?: string,
+): Promise<string> {
+  const res = await apiFetch(
+    "/api/workspace/mkdir",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -317,12 +341,17 @@ export async function renamePath(
   from: string,
   to: string,
   overwrite = false,
+  workspaceId?: string,
 ): Promise<{ from: string; to: string }> {
-  const res = await apiFetch("/api/workspace/rename", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to, overwrite }),
-  });
+  const res = await apiFetch(
+    "/api/workspace/rename",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to, overwrite }),
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -334,12 +363,17 @@ export async function copyPath(
   from: string,
   to: string,
   overwrite = false,
+  workspaceId?: string,
 ): Promise<string> {
-  const res = await apiFetch("/api/workspace/copy", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to, overwrite }),
-  });
+  const res = await apiFetch(
+    "/api/workspace/copy",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to, overwrite }),
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -352,13 +386,18 @@ export async function writeBlob(
   path: string,
   bytes: Uint8Array,
   overwrite = false,
+  workspaceId?: string,
 ): Promise<string> {
   const params = new URLSearchParams({ path });
-  const res = await apiFetch(`/api/workspace/blob?${params}`, {
-    method: overwrite ? "PUT" : "POST",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: bytes as unknown as BodyInit,
-  });
+  const res = await apiFetch(
+    `/api/workspace/blob?${params}`,
+    {
+      method: overwrite ? "PUT" : "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: bytes as unknown as BodyInit,
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -484,9 +523,14 @@ export async function installServer(
   return parseJson<InstallTask>(res);
 }
 
-export async function getInstallStatus(taskId: string): Promise<InstallTask> {
+export async function getInstallStatus(
+  taskId: string,
+  workspaceId?: string,
+): Promise<InstallTask> {
   const res = await apiFetch(
     `/api/workspace/lsp/install/status?task_id=${encodeURIComponent(taskId)}`,
+    undefined,
+    workspaceId ? { workspaceId } : undefined,
   );
   return parseJson<InstallTask>(res);
 }

@@ -132,6 +132,21 @@ impl TerminalHub {
         rx
     }
 
+    /// Terminate every interactive PTY and background bash job on workspace unmount.
+    pub fn shutdown_all(&self) {
+        self.connections.lock().expect("connections lock").clear();
+        let removed: Vec<SessionEntry> = {
+            let mut sessions = self.sessions.lock().expect("sessions lock");
+            sessions.drain().map(|(_, entry)| entry).collect()
+        };
+        for entry in removed {
+            entry.exit_sent.store(true, Ordering::Release);
+            let _ = entry.session.kill();
+            let _ = entry.session.try_reap();
+        }
+        self.jobs.shutdown_all();
+    }
+
     /// Remove and terminate every interactive terminal owned by a disconnected WS.
     pub fn disconnect(&self, caller: &ConnectionId) {
         self.connections

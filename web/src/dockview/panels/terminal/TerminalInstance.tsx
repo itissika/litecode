@@ -111,6 +111,7 @@ export function TerminalInstance({
   workspaceVisibleRef.current = workspaceVisible;
   const activeWsId = useDockWorkspaceId();
   const wsIdRef = useRef(workspaceId ?? activeWsId);
+  wsIdRef.current = workspaceId ?? activeWsId;
 
   const clearResizeTimers = useCallback(() => {
     if (colsTimerRef.current != null) {
@@ -359,7 +360,7 @@ export function TerminalInstance({
         .getState()
         .setPtyId(wsIdRef.current, tabKeyRef.current, id);
       if (created.shell) {
-        useTerminalTabs.getState().noteShell(tabKeyRef.current, created.shell);
+        useTerminalTabs.getState().noteShell(tabKeyRef.current, created.shell, wsIdRef.current || undefined);
       }
       bindLocal(id);
       settleGeometry();
@@ -434,7 +435,7 @@ export function TerminalInstance({
         const tracked = trackCommandLine(commandLineRef.current, data);
         commandLineRef.current = tracked.line;
         for (const command of tracked.commands) {
-          useTerminalTabs.getState().noteCommand(tabKeyRef.current, command);
+          useTerminalTabs.getState().noteCommand(tabKeyRef.current, command, wsIdRef.current || undefined);
         }
       }
       const id = idRef.current;

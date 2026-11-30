@@ -284,6 +284,7 @@ pub struct WorkspaceEngines {
     lsp: Arc<LspEngine>,
     path_index: Arc<PathIndexKeep>,
     refresh_busy: Arc<AtomicBool>,
+    global_retrieval_enabled: Arc<AtomicBool>,
     session_refresh_busy: Arc<AtomicBool>,
     session_reader: Arc<RwLock<Option<SessionDataReader>>>,
 }
@@ -336,6 +337,7 @@ impl WorkspaceEngines {
             lsp,
             path_index,
             refresh_busy: Arc::new(AtomicBool::new(false)),
+            global_retrieval_enabled: Arc::new(AtomicBool::new(true)),
             session_refresh_busy: Arc::new(AtomicBool::new(false)),
             session_reader: Arc::new(RwLock::new(None)),
         }
@@ -352,6 +354,10 @@ impl WorkspaceEngines {
     /// Shared embed broker endpoint: handed to the worker at spawn.
     pub fn set_embed_endpoint(&self, addr: String, token: String) {
         self.code_search.set_embed_endpoint(addr, token);
+    }
+
+    pub fn clear_embed_endpoint(&self) {
+        self.code_search.clear_embed_endpoint();
     }
 
     /// L2 IndexCold for this workspace: RAM indexes dropped, disk kept warm.
@@ -884,7 +890,13 @@ impl WorkspaceEngines {
         }
     }
 
+    pub fn global_retrieval_enabled(&self) -> bool {
+        self.global_retrieval_enabled.load(Ordering::SeqCst)
+    }
+
     pub fn reconcile(&self, resolved: &ResolvedConfig) {
+        self.global_retrieval_enabled
+            .store(resolved.global_retrieval_enabled(), Ordering::SeqCst);
         let root = resolved.workspace_root();
         let retrieval_accepted = resolved.global_retrieval_enabled()
             && crate::engines::code_search::probe_embedding_model()
@@ -907,11 +919,12 @@ impl WorkspaceEngines {
 
     /// Per-workspace final shutdown: stop engines, detach path index, drop
     /// excludes shard and runtime grants.
-    pub fn shutdown_workspace(&self) {
-        let root = self
-            .code_search
-            .workspace_root()
+    pub fn shutdown_workspace_at(&self, explicit_root: Option<&Path>) {
+        let root = explicit_root
+            .map(Path::to_path_buf)
+            .or_else(|| self.code_search.workspace_root())
             .or_else(|| self.lsp.hub().workspace_root());
+        self.code_search.clear_activity_hook();
         self.stop("code_search");
         self.stop("lsp");
         self.path_index.index.detach();
@@ -921,6 +934,10 @@ impl WorkspaceEngines {
         }
     }
 
+    pub fn shutdown_workspace(&self) {
+        self.shutdown_workspace_at(None);
+    }
+
     pub fn stop_all(&self) {
         self.shutdown_workspace();
     }
@@ -928,6 +945,11 @@ impl WorkspaceEngines {
     /// Single index refresh: auto-starts engine if needed; Warm path rebuilds or syncs.
     pub fn request_refresh(&self, resolved: &ResolvedConfig) -> Result<RefreshAccepted> {
         let root = resolved.workspace_root();
+        if !resolved.global_retrieval_enabled() {
+            return Err(crate::types::LitecodeError::Config(
+                "global retrieval engine is off; enable it in Settings → Engines".into(),
+            ));
+        }
         if !crate::config::workspace::workspace_engine_desired(root, "code_search") {
             return Err(crate::types::LitecodeError::Config(
                 "code search engine is off; the user has to enable it in Settings → Engines".into(),
@@ -1075,7 +1097,9 @@ impl WorkspaceEngines {
         let Some(root) = self.code_search.workspace_root() else {
             return CodeIndexTick::Skipped(Skip::NoWorkspace);
         };
-        if !crate::config::workspace::workspace_engine_desired(&root, "code_search") {
+        if !self.global_retrieval_enabled()
+            || !crate::config::workspace::workspace_engine_desired(&root, "code_search")
+        {
             return CodeIndexTick::Skipped(Skip::NotDesired);
         }
         // WP-141: the periodic stat-only scan rides this tick (no timer of its

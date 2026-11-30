@@ -607,7 +607,7 @@ function LspSection({
       while (current.status === "installing") {
         await new Promise((resolve) => setTimeout(resolve, 800));
         if (!mountedRef.current) return;
-        current = await getInstallStatus(task.task_id);
+        current = await getInstallStatus(task.task_id, workspaceId);
         if (!mountedRef.current) return;
         setInstalling((items) => ({
           ...items,

@@ -136,7 +136,11 @@ async function beginCreate(
   useExplorerStore.getState().setInline({ kind, parent });
 }
 
-function openIntegratedTerminal(path: string, isDir: boolean): void {
+function openIntegratedTerminal(
+  path: string,
+  isDir: boolean,
+  workspaceId?: string,
+): void {
   if (!revealEdgePanel("terminal")) {
     useToastStore
       .getState()
@@ -144,7 +148,7 @@ function openIntegratedTerminal(path: string, isDir: boolean): void {
     return;
   }
   const cwd = isDir ? path : parentPath(path);
-  useTerminalTabs.getState().open(cwd || undefined);
+  useTerminalTabs.getState().open(cwd || undefined, workspaceId || undefined);
 }
 
 function GhostRow({
@@ -627,7 +631,7 @@ export function FileTree() {
   };
 
   const revealInHost = (target: string): void => {
-    void revealInFileManager(target).catch((reason: unknown) => {
+    void revealInFileManager(target, workspaceId || undefined).catch((reason: unknown) => {
       useToastStore.getState().showToast(
         i18n.t("explorer.revealFailed", {
           message: reason instanceof Error ? reason.message : String(reason),
@@ -663,7 +667,7 @@ export function FileTree() {
             {
               id: "open",
               label: i18n.t("explorer.open"),
-              onClick: () => void useEditorStore.getState().openFile(single),
+              onClick: () => void useEditorStore.getState().openFile(single, workspaceId || undefined),
             } satisfies ContextMenuItem,
           ]
         : []),
@@ -671,7 +675,7 @@ export function FileTree() {
         id: "terminal",
         label: i18n.t("explorer.openInTerminal"),
         onClick: () =>
-          openIntegratedTerminal(path ?? "", path === null ? true : isDir),
+          openIntegratedTerminal(path ?? "", path === null ? true : isDir, workspaceId || undefined),
       },
       // Only a Windows serve host has a file manager to show things in; a
       // remote session's server must never pop its own.

@@ -540,7 +540,21 @@ async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
         Ok(resolved) => resolved,
         Err(e) => return settings_error(e),
     };
-    let mut payload = available_tools_payload_in(&global_resolved, HashMap::new(), None);
+    let mut global_statuses = HashMap::new();
+    if let Some(host) = default_mcp_host(&daemon) {
+        let mut keys: Vec<(String, String)> = global_resolved
+            .mcp_servers()
+            .keys()
+            .map(|id| (id.clone(), global_pool_key(id)))
+            .collect();
+        keys.sort();
+        for (server_id, key) in keys {
+            let snapshot = host.pool.snapshot(&key).await;
+            let catalog_id = crate::config::global_db::tools::mcp_catalog_id(&server_id);
+            global_statuses.insert(catalog_id, mcp_available_status(snapshot.status));
+        }
+    }
+    let mut payload = available_tools_payload_in(&global_resolved, global_statuses, None);
     // Workspace cards are re-emitted per workspace below, so the global block
     // keeps only the two install-wide layers.
     payload.tools.retain(|tool| {
@@ -838,12 +852,20 @@ async fn delete_global_mcp_server(
     State(daemon): State<DaemonState>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if let Some(host) = default_mcp_host(&daemon) {
-        host.pool.stop(&global_pool_key(&id)).await;
-    }
     let workspace = default_workspace_layer(&daemon);
     match daemon.settings_writer.delete_mcp_server(&id, &workspace) {
         Ok(ack) => {
+            let key = global_pool_key(&id);
+            for mounted in daemon.mounted_workspaces() {
+                let pool = mounted
+                    .state
+                    .runtime
+                    .read()
+                    .expect("runtime lock")
+                    .mcp_pool
+                    .clone();
+                pool.stop(&key).await;
+            }
             daemon.settings_writer.reload_all_global(&ack.docs);
             ok_json(revision_body(ack))
         }
@@ -881,6 +903,18 @@ async fn restart_global_mcp_server(
         Err(e) => return settings_error(e),
     };
     let key = global_pool_key(&id);
+    for mounted in daemon.mounted_workspaces() {
+        let pool = mounted
+            .state
+            .runtime
+            .read()
+            .expect("runtime lock")
+            .mcp_pool
+            .clone();
+        if !Arc::ptr_eq(&pool, &host.pool) {
+            pool.stop(&key).await;
+        }
+    }
     let cwd = Some(host.root.clone());
     mcp_lifecycle_result(
         host.pool.restart(&key, &def, cwd).await,
@@ -898,7 +932,16 @@ async fn stop_global_mcp_server(
         return no_mcp_host();
     };
     let key = global_pool_key(&id);
-    host.pool.stop(&key).await;
+    for mounted in daemon.mounted_workspaces() {
+        let pool = mounted
+            .state
+            .runtime
+            .read()
+            .expect("runtime lock")
+            .mcp_pool
+            .clone();
+        pool.stop(&key).await;
+    }
     let snap = host.pool.snapshot(&key).await;
     ok_json(McpProbeResult {
         ready: false,

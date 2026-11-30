@@ -237,26 +237,19 @@ impl SessionService {
             .await
     }
 
-    pub fn is_trashed(&self, session_id: &str) -> bool {
+    pub async fn is_trashed_async(&self, session_id: &str) -> bool {
         self.sessions
             .data()
-            .meta_blocking(session_id)
+            .meta(session_id)
+            .await
             .ok()
             .and_then(|m| m.trashed_at)
             .is_some()
     }
 
-    pub fn trashed_session_ids_blocking(&self) -> std::collections::HashSet<String> {
-        self.sessions
-            .data()
-            .trashed_session_ids_blocking()
-            .unwrap_or_default()
-            .into_iter()
-            .collect()
-    }
-
     /// Soft-trash an ordinary root session and its entire descendant tree.
-    pub async fn trash_session(&self, session_id: &str) -> Result<i64> {
+    /// Returns `(trashed_at, affected_ids)` including all descendants.
+    pub async fn trash_session(&self, session_id: &str) -> Result<(i64, Vec<String>)> {
         if let Some(owner) = self.bot_owner_for_session(session_id) {
             return Err(crate::types::LitecodeError::BotOwnedSession(owner.bot_id));
         }
@@ -266,12 +259,28 @@ impl SessionService {
                 "subagent child sessions cannot be trashed directly".into(),
             ));
         }
-        if self.sessions.is_turn_running(session_id).await
-            || !self.sessions.running_descendant_ids(session_id).is_empty()
-        {
+        self.sessions.ensure_entry(session_id).await?;
+        let _lease = self
+            .sessions
+            .try_begin_operation(
+                session_id,
+                crate::session::manager::SessionOperationKind::Delete,
+            )?;
+        if !self.sessions.running_descendant_ids(session_id).is_empty() {
             return Err(crate::types::LitecodeError::SessionStorage(
-                "cannot move a running session to trash".into(),
+                "cannot move a session with running subagents to trash".into(),
             ));
+        }
+        let mut affected = vec![session_id.to_string()];
+        if let Ok(crate::session::data::command::ReadValue::Ids(descendants)) = self
+            .sessions
+            .data()
+            .read(crate::session::data::command::SessionRead::DescendantIds {
+                session_id: session_id.to_string(),
+            })
+            .await
+        {
+            affected.extend(descendants);
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -281,7 +290,7 @@ impl SessionService {
             .data()
             .set_session_trashed_tree(session_id, Some(now))
             .await?;
-        Ok(now)
+        Ok((now, affected))
     }
 
     /// Restore a trashed root session and its descendant tree.

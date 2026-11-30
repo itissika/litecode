@@ -249,6 +249,12 @@ impl CodeSearchEngine {
         }
     }
 
+    pub fn clear_embed_endpoint(&self) {
+        if let Ok(mut guard) = self.embed_endpoint.lock() {
+            *guard = None;
+        }
+    }
+
     fn embed_endpoint(&self) -> Option<(String, String)> {
         self.embed_endpoint.lock().ok().and_then(|g| g.clone())
     }
@@ -257,6 +263,12 @@ impl CodeSearchEngine {
     pub fn set_activity_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut guard) = self.on_activity.lock() {
             *guard = Some(hook);
+        }
+    }
+
+    pub fn clear_activity_hook(&self) {
+        if let Ok(mut guard) = self.on_activity.lock() {
+            *guard = None;
         }
     }
 

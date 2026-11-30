@@ -68,7 +68,6 @@ pub fn execute(
         SessionRead::ListSessions => Ok(ReadValue::List(list_sessions(conn)?)),
         SessionRead::ListFolders => Ok(ReadValue::Folders(super::folders::list_folders(conn)?)),
         SessionRead::ListSessionIds => Ok(ReadValue::Ids(list_session_ids(conn)?)),
-        SessionRead::TrashedSessionIds => Ok(ReadValue::Ids(list_trashed_session_ids(conn)?)),
         SessionRead::TrashedRootIds => Ok(ReadValue::Ids(list_trashed_root_ids(conn)?)),
         SessionRead::ListSessionsForGc => Ok(ReadValue::GcList(list_sessions_for_gc(conn)?)),
         SessionRead::ListSessionActivity { since_ms } => Ok(ReadValue::SessionActivity(
@@ -1090,12 +1089,6 @@ fn list_session_ids(conn: &Connection) -> Result<Vec<String>> {
         .map_err(Into::into)
 }
 
-fn list_trashed_session_ids(conn: &Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT id FROM sessions WHERE trashed_at IS NOT NULL")?;
-    let rows = stmt.query_map([], |row| row.get(0))?;
-    rows.collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(Into::into)
-}
 
 fn list_trashed_root_ids(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
@@ -1123,7 +1116,7 @@ fn has_conversation_rows(conn: &Connection, session_id: &str) -> Result<i64> {
 }
 
 fn list_sessions_for_gc(conn: &Connection) -> Result<Vec<(String, i64)>> {
-    let mut stmt = conn.prepare("SELECT id, updated_at FROM sessions")?;
+    let mut stmt = conn.prepare("SELECT id, updated_at FROM sessions WHERE trashed_at IS NULL")?;
     let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(Into::into)

@@ -98,7 +98,14 @@ async fn put_global_retrieval(
         }
     }
     daemon.engine_manager.set_retrieval_enabled(body.enabled);
+    let broker = daemon.engine_manager.embed_broker();
     for mw in daemon.mounted_workspaces() {
+        if let Some(ref b) = broker {
+            let (addr, token) = b.endpoint();
+            mw.state.ide.engines.set_embed_endpoint(addr, token);
+        } else {
+            mw.state.ide.engines.clear_embed_endpoint();
+        }
         let resolved = mw.state.runtime.read().expect("runtime lock").resolved.clone();
         mw.state.ide.engines.reconcile(&resolved);
     }

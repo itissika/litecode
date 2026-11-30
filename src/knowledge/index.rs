@@ -1119,11 +1119,14 @@ pub fn registered(workspace: &Path) -> Option<Arc<KnowledgeIndex>> {
     Some(index)
 }
 
-/// Remove an index (tests).
-#[cfg(test)]
+/// Stop and remove the resident index for `workspace` (unmount / tests).
 pub fn unregister(workspace: &Path) {
     let mut registry = REGISTRY.lock().expect("knowledge registry");
-    let target = registry.get(workspace).cloned();
+    let target = registry.get(workspace).cloned().or_else(|| {
+        std::fs::canonicalize(workspace)
+            .ok()
+            .and_then(|canon| registry.get(&canon).cloned())
+    });
     if let Some(target) = target {
         target.stop();
         registry.retain(|_, index| !Arc::ptr_eq(index, &target));

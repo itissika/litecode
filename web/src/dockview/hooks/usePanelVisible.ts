@@ -18,10 +18,14 @@ export interface PanelVisibilityApi {
  * vs unfocused): a panel in a second split group is unfocused but still read
  * by a human, so its streaming animation must keep running.
  */
-export function usePanelVisible(api: PanelVisibilityApi): boolean {
-  const [visible, setVisible] = useState(api.isVisible);
+export function usePanelVisible(api?: PanelVisibilityApi): boolean {
+  const [visible, setVisible] = useState(() => api?.isVisible ?? true);
 
   useEffect(() => {
+    if (!api?.onDidVisibilityChange) {
+      setVisible(api?.isVisible ?? true);
+      return;
+    }
     // The api can report a newer value between render and subscribe.
     setVisible(api.isVisible);
     const subscription = api.onDidVisibilityChange((event) => {

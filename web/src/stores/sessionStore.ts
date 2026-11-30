@@ -44,12 +44,12 @@ export const EMPTY_SESSION_BUCKET: WorkspaceSessionBucket = Object.freeze({
   error: null,
 }) as WorkspaceSessionBucket;
 
-let listInFlight = false;
-let listPending = false;
+const listInFlightByWs = new Set<string>();
+const listPendingByWs = new Set<string>();
 
 export function resetListSessionsInFlight(): void {
-  listInFlight = false;
-  listPending = false;
+  listInFlightByWs.clear();
+  listPendingByWs.clear();
 }
 
 const deleteInFlight = new Set<string>();
@@ -219,6 +219,17 @@ export function getSessionBucket(
   wsId?: string | null,
 ): WorkspaceSessionBucket {
   return readBucket(state.byWorkspace, wsId, EMPTY_SESSION_BUCKET);
+}
+
+/** Resolve the owning wire workspace ID for a session across all buckets. */
+export function workspaceIdForSession(sessionId: string): string | undefined {
+  const byWorkspace = useSessionStore.getState().byWorkspace;
+  for (const [key, bucket] of Object.entries(byWorkspace)) {
+    if (bucket.sessions.some((item) => item.id === sessionId)) {
+      return wireWorkspaceId(key);
+    }
+  }
+  return undefined;
 }
 
 export function findSessionById(
@@ -677,7 +688,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         (s) => s.id === params.session_id,
       );
       if (settled && !settled.running && !settled.parent_session_id) {
-        noteSessionFinished(params.session_id);
+        noteSessionFinished(params.session_id, wireWs);
       }
     }
   }
@@ -946,20 +957,19 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     },
 
     listSessions: (wsId?: string) => {
-      if (listInFlight) {
-        listPending = true;
-        return;
-      }
-      listInFlight = true;
       const wireWs =
         wireWorkspaceId(wsId) ??
         (useConnectionStore.getState().workspaceId || undefined);
       const key = bucketId(wireWs);
+      if (listInFlightByWs.has(key)) {
+        listPendingByWs.add(key);
+        return;
+      }
+      listInFlightByWs.add(key);
       const settle = () => {
-        listInFlight = false;
-        if (listPending) {
-          listPending = false;
-          get().listSessions(wsId);
+        listInFlightByWs.delete(key);
+        if (listPendingByWs.delete(key)) {
+          get().listSessions(wireWs);
         }
       };
       writeScope(key, { loading: true, error: null });
