@@ -1579,7 +1579,7 @@ describe("grantPermission receipt (FE-04)", () => {
   });
 
 
-  it("routes turn error and snapshot warning to toast, not the bell", () => {
+  it("routes turn error to toast, not the bell", () => {
     const sessionId = "s-toast-fail";
     useTurnStore.getState().onTurnStarted({
       session_id: sessionId,
@@ -1593,20 +1593,10 @@ describe("grantPermission receipt (FE-04)", () => {
       turn_id: "t-fail",
       event: { type: "error", code: "internal", message: "LLM request failed" },
     });
-    useTurnStore.getState().onTurnEvent({
-      session_id: sessionId,
-      turn_id: "t-fail",
-      event: {
-        type: "snapshot_notice",
-        level: "warn",
-        message: "Workspace snapshot track failed",
-      },
-    });
 
     expect(useNotificationStore.getState().bySession.size).toBe(0);
     const toasts = useToastStore.getState().toasts.map((t) => t.message);
     expect(toasts).toContain("LLM request failed");
-    expect(toasts).toContain("Workspace snapshot track failed");
   });
 
   it("onTurnStarted does not hydrate a user row for server-initiated input", () => {

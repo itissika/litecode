@@ -527,8 +527,6 @@ impl AgentDeps for AgentRuntime {
         let step = self.current_step_value();
         self.emit_phase(TurnPhase::ExecutingTools, step);
 
-        // Any tool may write disk (including custom); join pre-tool snapshot first.
-        self.await_pending_snapshot_track().await;
         let _tools_lap = latency::lap_step("execute_tools", step);
 
         let cancel = self.cancel.clone();
@@ -1475,7 +1473,7 @@ impl AgentRuntime {
         token_count: usize,
         origin_seq: crate::session::event::Seq,
     ) -> Result<Vec<Item>> {
-        // LlmRequestBuilt (+ toast SnapshotNotice) already emitted in build_model_request.
+        // LlmRequestBuilt already emitted in build_model_request.
         // Split borrows so the stream closure can mutate token meters while the
         // provider call borrows the (disjoint) binding fields.
         let step = self.current_step_value();

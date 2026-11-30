@@ -40,43 +40,11 @@ pub const WATCHER_EXCLUDE: &[&str] = &[
 
 /// Product-owned directory basenames (not VS Code, not user seed).
 ///
-/// `.litecode` is the workspace runtime tree: Index / snapshot / Agent discovery
+/// `.litecode` is the workspace runtime tree: Index / Agent discovery
 /// walks hard-skip nested copies. Extra heavy folders belong in that repo's
 /// `.gitignore` or `excludes.json`, not this product list.
 pub const PRODUCT_INTERNAL_DIRS: &[&str] = &[".litecode"];
 
-/// Snapshot-only heavy trees (Unity / IDE / common build outputs).
-///
-/// Composed on top of discovery segments ∪ [`PRODUCT_INTERNAL_DIRS`] — do not
-/// re-list `.git` / `node_modules` / `.litecode` here.
-pub const SNAPSHOT_ONLY_DIRS: &[&str] = &[
-    "target",
-    "dist",
-    "Library",
-    "library",
-    "Temp",
-    "temp",
-    "Logs",
-    "logs",
-    "Obj",
-    "obj",
-    "Build",
-    "Builds",
-    "UserSettings",
-    "MemoryCaptures",
-    "Recordings",
-    "__pycache__",
-    ".venv",
-    ".cursor",
-    ".vscode",
-    ".vs",
-    ".opencode",
-    ".codebuddy",
-    ".trae",
-    ".sisyphus",
-    ".codeartsdoer",
-    ".gradle",
-];
 
 /// Suffixes the code semantic index includes when `excludes.json` omits
 /// `code_index_extensions`. A missing field falls back to this table. An

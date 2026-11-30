@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::snapshot_paths::{snapshots_dir_for_id, workspace_snapshot_id};
-
 use std::sync::Arc;
 
 use crate::provider_catalog::ProviderCatalog;
@@ -16,32 +14,28 @@ use super::schema::{
     McpServerDefinition, ToolOrigin, ToolReadiness, WebSearchSettings,
 };
 
-/// Workspace runtime paths: session/plan/logs under `<workspace>/.litecode/`;
-/// file-revert snapshots live outside the tree (`~/.litecode/snapshots/<workspace_id>/`).
+/// Workspace runtime paths under `<workspace>/.litecode/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspacePaths {
     pub sessions_db: PathBuf,
     pub logs_dir: PathBuf,
     pub plan_dir: PathBuf,
-    pub snapshots_dir: PathBuf,
 }
 
 impl WorkspacePaths {
-    /// Build paths for a workspace root + stable identity.
-    /// Snapshots are never under `.litecode/`.
-    pub fn for_workspace(workspace_root: &Path, workspace_id: &str) -> Self {
+    /// Build paths for a workspace root.
+    pub fn for_workspace(workspace_root: &Path, _workspace_id: &str) -> Self {
         let litecode_dir = workspace_root.join(".litecode");
         Self {
             sessions_db: litecode_dir.join("sessions.db"),
             logs_dir: litecode_dir.join("logs"),
             plan_dir: litecode_dir.join("plan"),
-            snapshots_dir: snapshots_dir_for_id(workspace_id),
         }
     }
 
-    /// Test / ephemeral helper: path-derived snapshot id without writing identity files.
+    /// Test / ephemeral helper without writing identity files.
     pub fn for_legacy_root(workspace_root: &Path) -> Self {
-        let id = workspace_snapshot_id(workspace_root);
+        let id = super::workspace_identity::workspace_path_id(workspace_root);
         Self::for_workspace(workspace_root, &id)
     }
 }
@@ -88,7 +82,7 @@ impl WorkspaceState {
     /// Ephemeral / test constructor: path-derived id, no disk identity write.
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         let workspace_root = workspace_root.into();
-        let workspace_id = workspace_snapshot_id(&workspace_root);
+        let workspace_id = super::workspace_identity::workspace_path_id(&workspace_root);
         Self {
             paths: WorkspacePaths::for_workspace(&workspace_root, &workspace_id),
             workspace_root,

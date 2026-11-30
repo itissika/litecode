@@ -21,8 +21,6 @@ use crate::runtime::observer::InternalEnvelope;
 use crate::runtime::observer::TurnPhase;
 use crate::session::SessionService;
 use crate::session::manager::SessionManager;
-use crate::session::snapshot;
-use crate::types::LitecodeError;
 
 #[derive(Debug)]
 pub enum StartTurnError {
@@ -107,8 +105,6 @@ pub struct Projection {
     pub last_turn_token_stats: Option<crate::client_protocol::protocol::TurnTokenStats>,
     /// Session-total provider usage (Σ per-request); feeds whole-session hit rate.
     pub cumulative_token_stats: Option<crate::client_protocol::protocol::TurnTokenStats>,
-    /// Cached from snapshot patch files; see [`snapshot::max_file_revert_seq`].
-    pub max_file_revert_seq: Option<i64>,
     pub deferred: VecDeque<SessionRequest>,
     /// Handle for the forwarding task spawned by `subscribe()`.
     /// Aborted on `unsubscribe()` to prevent resource leaks.
@@ -402,7 +398,6 @@ impl Projection {
             last_estimate_incremental: false,
             last_turn_token_stats,
             cumulative_token_stats,
-            max_file_revert_seq: None,
             deferred: VecDeque::new(),
             forward_task: None,
         }
@@ -488,7 +483,6 @@ impl Projection {
         } else {
             snap.provider_billed_tokens = None;
         }
-        snap.max_file_revert_seq = self.max_file_revert_seq;
         let task_state = self
             .service
             .entry_task_state(&self.session_id)
@@ -937,9 +931,6 @@ impl Projection {
                 };
             }
             crate::runtime::observer::InternalEvent::PermissionResolved { .. } => {}
-            crate::runtime::observer::InternalEvent::FileRevertUpdated { max_seq } => {
-                self.max_file_revert_seq = *max_seq;
-            }
             _ => {}
         }
     }
@@ -1057,8 +1048,6 @@ impl SessionController {
             context_window,
             request_model,
         );
-        proj.max_file_revert_seq =
-            snapshot::max_file_revert_seq(&self.runtime.workspace.paths.snapshots_dir, session_id);
 
         // Cold subscribe with no persisted request header: seed the full
         // server-owned envelope from the same main-turn shape a real request
@@ -1480,32 +1469,6 @@ impl Drop for SessionController {
             }
             self.service.detach(&sid);
         }
-    }
-}
-
-/// Run [`snapshot::snapshot_restore`] on the blocking pool when inside a Tokio
-/// runtime so git2/CLI disk I/O does not stall the async worker (Phase 3).
-fn run_snapshot_restore_off_async(
-    workspace: std::path::PathBuf,
-    snapshots_dir: std::path::PathBuf,
-    session_id: String,
-    stem: i64,
-) -> crate::types::Result<snapshot::RestoreOutcome> {
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => tokio::task::block_in_place(|| {
-            handle.block_on(async move {
-                tokio::task::spawn_blocking(move || {
-                    snapshot::snapshot_restore(&workspace, &snapshots_dir, &session_id, stem)
-                })
-                .await
-                .map_err(|e| {
-                    LitecodeError::ToolExecution(format!(
-                        "snapshot_restore spawn_blocking join: {e}"
-                    ))
-                })?
-            })
-        }),
-        Err(_) => snapshot::snapshot_restore(&workspace, &snapshots_dir, &session_id, stem),
     }
 }
 

@@ -7,7 +7,7 @@
 | 路径 | 是什么 |
 |------|--------|
 | `README.md` | 本地图。每次打开覆盖 |
-| `workspace.json` | 稳定工作区 id，绑主机侧快照。不是会话 id、不是密钥。复制工程会生成新 id |
+| `workspace.json` | 稳定工作区 id。不是会话 id、不是密钥。复制工程会生成新 id |
 | `engines.json` | 是否开启 LSP / 代码语义检索。人类在设置页 **Engines** 开关；不要手改本文件（监视器不放行，引擎不会跟着磁盘改动起来）。有 `code_search` 再用 |
 | `workspace.lock` | 同一时刻只允许一个 serve/CLI 占用本工作区。异常退出后先确认没有其它 LiteCode 再处理残留锁 |
 | `sessions.db` | 会话日志真源（SQLite，可能还有 `-wal`/`-shm`）。打开工作区不预建。查历史用 `session_search`。不要删 |
@@ -18,4 +18,3 @@
 | `session-index/` | 会话语料的语义索引。字面检索走 `sessions.db` |
 | `sessions/` | **虚拟**，磁盘上通常没有。投影为 `sessions/<完整 session_id>.md`。`path` 指到 `sessions` 或某个 `.md`。不要 `mkdir` |
 
-旧的 `snapshots/` 打开工作区会清掉。文件回退在 `~/.litecode/snapshots/<workspace_id>/`。

@@ -359,17 +359,6 @@ function bubbleKey(group: HumanRow[], index: number): string {
   return min === undefined ? String(index) : String(min);
 }
 
-/**
- * True when this user row's turn-start stem (`seq + 1`) is at or before the
- * latest stem that recorded a revertible file patch.
- */
-export function canRevertFiles(
-  userSeq: number,
-  maxFileRevertSeq: number | null | undefined,
-): boolean {
-  return maxFileRevertSeq != null && userSeq + 1 <= maxFileRevertSeq;
-}
-
 /** User message or transcript mark: a row that starts a new bubble by itself. */
 function isBarrierRow(row: HumanRow): boolean {
   return isHumanUserRow(row) || isTranscriptMarkRow(row);

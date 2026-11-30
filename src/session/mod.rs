@@ -19,8 +19,6 @@ pub mod model;
 pub mod owner;
 pub mod pending;
 pub mod service;
-pub mod snapshot;
-pub mod snapshot_paths;
 pub mod store;
 pub mod surface;
 pub mod task_state;

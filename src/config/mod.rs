@@ -35,7 +35,8 @@ pub use workspace::{
     read_contract_result, resolve_workspace_root, workspace_root_from_paths,
 };
 pub use workspace_identity::{
-    ensure_workspace_identity, peek_workspace_id, workspace_identity_path, workspace_registry_path,
+    ensure_workspace_identity, peek_workspace_id, workspace_identity_path, workspace_path_id,
+    workspace_registry_path,
 };
 
 #[derive(Debug, Clone)]

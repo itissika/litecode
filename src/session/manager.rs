@@ -1283,17 +1283,6 @@ impl SessionManager {
         }
     }
 
-    /// File-snapshot stem for a user row: `seq + 1` (`next_seq` at turn start).
-    pub fn entry_snapshot_stem_for_user_seq(&self, session_id: &str, seq: i64) -> Result<i64> {
-        match self.data.read_blocking(SessionRead::UserAnchorStem {
-            session_id: session_id.to_string(),
-            seq,
-        })? {
-            ReadValue::Count(n) => Ok(n),
-            _ => Err(LitecodeError::InvalidRevertAnchor(format!("seq={seq}"))),
-        }
-    }
-
     #[doc(hidden)]
     pub fn records_lock_free(&self) -> bool {
         self.records.try_lock().is_ok()

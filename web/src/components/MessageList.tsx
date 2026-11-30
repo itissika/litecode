@@ -2,7 +2,7 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, type CSSProperties
 
 import type { HumanRow, PendingMessage } from "../api/types";
 import { botSourcesForRows, isBotSourced } from "../lib/botMessage";
-import { canRevertFiles, projectBubbles, withCompacting } from "../lib/transcriptProjection";
+import { projectBubbles, withCompacting } from "../lib/transcriptProjection";
 import { useMessageStore } from "../stores/messageStore";
 import { useTurnStore } from "../stores/turnStore";
 import { CompactingMark, TranscriptMarkForRow } from "./transcriptMarks";
@@ -32,8 +32,6 @@ interface MessageListProps {
   isRunning: boolean;
   scrollRef: RefObject<HTMLDivElement | null>;
   sessionId: string;
-  /** Highest file-snapshot stem with a nonempty patch; null hides Revert files. */
-  maxFileRevertSeq?: number | null;
   /** Human stick intent: true until the user scrolls up. */
   onStickChange?: (stickToEnd: boolean) => void;
   jumpToEndRef?: RefObject<(() => void) | null>;
@@ -64,7 +62,6 @@ export const MessageList = memo(function MessageList({
   isRunning,
   scrollRef,
   sessionId,
-  maxFileRevertSeq = null,
   onStickChange,
   jumpToEndRef,
   revealBashRef,
@@ -254,10 +251,6 @@ export const MessageList = memo(function MessageList({
                 : undefined;
             const botMessage = botSourcesForRows(bubble.rows).length > 0;
             const showRevert = !readOnly && !botMessage && userSeq !== undefined;
-            const showRevertFiles =
-              !botMessage &&
-              userSeq !== undefined &&
-              canRevertFiles(userSeq, maxFileRevertSeq);
             // The queue hands over to its durable row: "sending" — that row,
             // in the slot the bubble already occupied, settles in under the veil
             // instead of snapping to full opacity.
@@ -281,7 +274,6 @@ export const MessageList = memo(function MessageList({
                 rows={bubble.rows}
                 userSeq={userSeq}
                 showRevert={showRevert}
-                showRevertFiles={showRevertFiles}
                 readOnly={readOnly}
                 isRunning={isRunning}
                 followedByUser={bubble.followedByUser}

@@ -322,7 +322,6 @@ pub fn event_needs_snapshot(ev: &InternalEvent) -> bool {
     matches!(
         ev,
         InternalEvent::CompactionLifecycle { .. }
-            | InternalEvent::FileRevertUpdated { .. }
             | InternalEvent::TurnCompleted { .. }
     )
 }
@@ -537,15 +536,6 @@ fn project_with(
         // diagnosis read it. It is not a body — the row the projection writes is
         // the only thing a client renders, and that row is already durable.
         InternalEvent::StreamEvent(_) => None,
-        InternalEvent::SnapshotNotice { level, message } => turn_event_ids(
-            session_id,
-            turn_id,
-            WireEvent::SnapshotNotice {
-                level: level.clone(),
-                message: message.clone(),
-            },
-        ),
-        InternalEvent::FileRevertUpdated { .. } => Some(session_snapshot(snapshot?.clone())),
         InternalEvent::Error(error) => turn_event_ids(
             session_id,
             turn_id,
@@ -1466,7 +1456,6 @@ pub fn buffer_snapshot(
         provider_billed_tokens: None,
         thinking_tier: binding.thinking_tier.clone(),
         context_mode: binding.context_mode.clone(),
-        max_file_revert_seq: None,
         bash: None,
         todos: Vec::new(),
         memory: Vec::new(),
@@ -1629,7 +1618,6 @@ mod wp186_pending_permissions_tests {
             provider_billed_tokens: None,
             thinking_tier: "medium".into(),
             context_mode: "standard".into(),
-            max_file_revert_seq: None,
             bash: None,
             todos: Vec::new(),
             memory: Vec::new(),

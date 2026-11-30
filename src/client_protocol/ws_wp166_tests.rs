@@ -442,38 +442,6 @@ async fn session_list_error_emits_operation_error_and_rpc_error() {
     );
 }
 
-/// WP-166 T2-6: building ServeState no longer prunes snapshots inline; the
-/// P1 upkeep task (warm, then maintenance under the lock) does, with the same
-/// orphan classification as before.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn serve_state_does_not_run_snapshot_maintenance_inline() {
-    let env = env().await;
-    let (root, snaps) = {
-        let rt = env.state.runtime.read().unwrap();
-        (
-            rt.workspace.workspace_root.clone(),
-            rt.workspace.paths.snapshots_dir.clone(),
-        )
-    };
-    std::fs::write(root.join("a.txt"), "v0").unwrap();
-    crate::session::snapshot::snapshot_track(&root, &snaps, "orphan-wp166", 0).unwrap();
-    // A second ServeState over the same workspace would have pruned inline
-    // before WP-166; construction alone must now leave the orphan alone.
-    assert!(crate::session::snapshot::snapshot_exists(
-        &snaps,
-        "orphan-wp166",
-        0
-    ));
-
-    crate::serve::router::spawn_snapshot_upkeep(&env.state)
-        .await
-        .expect("upkeep task");
-    assert!(
-        !crate::session::snapshot::snapshot_exists(&snaps, "orphan-wp166", 0),
-        "P1 upkeep removes the orphan"
-    );
-}
-
 /// WP-166 T3-1: the startup-settled signal fires on the first session/new
 /// reply (or list reply, see T1-1) and only then; there is no timeout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

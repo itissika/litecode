@@ -107,9 +107,6 @@ pub fn execute(
         SessionRead::HasConversationRows { session_id } => {
             Ok(ReadValue::Count(has_conversation_rows(conn, &session_id)?))
         }
-        SessionRead::UserAnchorStem { session_id, seq } => {
-            Ok(ReadValue::Count(user_anchor_stem(conn, &session_id, seq)?))
-        }
         SessionRead::UserAnchors {
             session_id,
             anchor_seq,
@@ -1262,12 +1259,6 @@ fn user_detail_count(conn: &Connection, session_id: &str) -> Result<i64> {
         |row| row.get(0),
     )
     .map_err(Into::into)
-}
-
-fn user_anchor_stem(conn: &Connection, session_id: &str, seq: i64) -> Result<i64> {
-    session::require_user_anchor(conn, session_id, seq)?;
-    seq.checked_add(1)
-        .ok_or_else(|| LitecodeError::InvalidRevertAnchor(format!("seq={seq} overflow")))
 }
 
 /// Kinds the derived index can ever hold.

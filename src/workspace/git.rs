@@ -1,7 +1,4 @@
 //! Human IDE Source Control: git CLI against the **workspace** repository.
-//!
-//! Never points `GIT_DIR` at Litecode snapshot repos. Snapshot tracking stays
-//! in `session::snapshot` and must not be called from this module.
 
 use std::collections::HashMap;
 use std::io;
@@ -12,7 +9,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use serde::Serialize;
 
 use crate::config::git_install::find_git_exe;
-use crate::session::snapshot_paths::{snapshots_dir_for_workspace, snapshots_root};
 use crate::workspace::sandbox::{Sandbox, SandboxError};
 
 const DEFAULT_LOG_LIMIT: usize = 50;
@@ -99,7 +95,7 @@ fn require_git() -> Result<PathBuf, GitError> {
     find_git_exe().ok_or(GitError::GitMissing)
 }
 
-/// Spawn git in `workspace` with snapshot-safe env (no inherited GIT_DIR).
+/// Spawn git in `workspace` with sanitized env (no inherited GIT_DIR).
 fn git_command(workspace: &Path) -> Result<Command, GitError> {
     let git = require_git()?;
     let mut cmd = Command::new(git);
@@ -156,16 +152,6 @@ fn stdout_text(bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).trim().to_string()
 }
 
-/// True when `git_dir` is the Litecode snapshot repo (must never be used here).
-pub fn git_dir_is_snapshot(workspace: &Path, git_dir: &Path) -> bool {
-    let snap = snapshots_dir_for_workspace(workspace);
-    let git_dir = crate::config::path::canon_abs_lossy(git_dir);
-    let snap = crate::config::path::canon_abs_lossy(&snap);
-    git_dir == snap
-        || crate::config::path::is_under(&git_dir, &snap)
-        || crate::config::path::is_under(&git_dir, &snapshots_root())
-}
-
 fn git_ready(workspace: &Path) -> Result<(), GitError> {
     if find_git_exe().is_none() {
         return Err(GitError::GitMissing);
@@ -173,7 +159,7 @@ fn git_ready(workspace: &Path) -> Result<(), GitError> {
     if !is_git_repo(workspace) {
         return Err(GitError::NotARepo);
     }
-    assert_not_snapshot_repo(workspace)
+    Ok(())
 }
 
 /// Commit that last touched `rel`, if the path has ever been committed.
@@ -283,22 +269,6 @@ fn is_git_repo(workspace: &Path) -> bool {
         Ok((0, stdout, _)) => stdout_text(stdout).eq_ignore_ascii_case("true"),
         _ => false,
     }
-}
-
-fn assert_not_snapshot_repo(workspace: &Path) -> Result<(), GitError> {
-    let Ok(stdout) = run_git_ok(
-        workspace,
-        &["rev-parse", "--path-format=absolute", "--git-dir"],
-    ) else {
-        return Ok(());
-    };
-    let git_dir = PathBuf::from(stdout_text(stdout));
-    if git_dir_is_snapshot(workspace, &git_dir) {
-        return Err(GitError::Command(
-            "refusing to use Litecode snapshot git directory".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn workspace_rel(sandbox: &Sandbox, requested: &str) -> Result<String, GitError> {
@@ -433,7 +403,6 @@ pub fn status(workspace: &Path) -> Result<GitStatus, GitError> {
             changes: Vec::new(),
         });
     }
-    assert_not_snapshot_repo(workspace)?;
     let stdout = run_git_ok(
         workspace,
         &[
@@ -463,7 +432,6 @@ pub fn log(workspace: &Path, limit: Option<usize>) -> Result<GitLog, GitError> {
             commits: Vec::new(),
         });
     }
-    assert_not_snapshot_repo(workspace)?;
     let n = limit.unwrap_or(DEFAULT_LOG_LIMIT).clamp(1, MAX_LOG_LIMIT);
     let n_s = n.to_string();
     let stdout = match run_git_ok(
@@ -539,7 +507,7 @@ fn require_repo(workspace: &Path) -> Result<(), GitError> {
     if !is_git_repo(workspace) {
         return Err(GitError::NotARepo);
     }
-    assert_not_snapshot_repo(workspace)
+    Ok(())
 }
 
 fn git_with_paths<'a>(base: &'a [&'a str], paths: &'a [String]) -> Vec<&'a str> {
@@ -685,7 +653,6 @@ pub fn git_error_status(err: &GitError) -> axum::http::StatusCode {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
-    use std::fs;
     use std::process::Command as StdCommand;
 
     #[test]
@@ -705,8 +672,7 @@ mod tests {
         find_git_exe().is_some()
     }
 
-    /// Raw git for fixtures. Clears inherited `GIT_*` the same way production
-    /// does — parallel tests may leave `GIT_DIR` pointing at a bare snapshot.
+    /// Raw git for fixtures. Clears inherited `GIT_*` the same way production does.
     fn git_cmd(dir: &Path) -> StdCommand {
         let git = find_git_exe().expect("git");
         let mut cmd = StdCommand::new(&git);
@@ -762,63 +728,4 @@ mod tests {
         assert!(matches!(err, GitError::PathNotAllowed(_)));
     }
 
-    #[test]
-    fn inherited_git_dir_env_does_not_select_snapshot_repo() {
-        if !git_available() {
-            return;
-        }
-        let workspace = tempfile::tempdir().unwrap();
-        init_repo(workspace.path());
-        fs::write(workspace.path().join("a.txt"), "one\n").unwrap();
-        let sb = sandbox_at(workspace.path());
-        stage(&sb, &["a.txt".into()]).unwrap();
-        commit(&sb, "add a").unwrap();
-
-        let snapshots = tempfile::tempdir().unwrap();
-        let fake_snap = snapshots.path().join("snap");
-        fs::create_dir_all(&fake_snap).unwrap();
-        let git = find_git_exe().unwrap();
-        assert!(
-            StdCommand::new(&git)
-                .args(["init", "--bare"])
-                .arg(&fake_snap)
-                .status()
-                .unwrap()
-                .success()
-        );
-
-        let prev_git_dir = std::env::var_os("GIT_DIR");
-        let prev_snap = std::env::var_os(crate::session::snapshot_paths::SNAPSHOTS_ROOT_ENV);
-        unsafe {
-            std::env::set_var("GIT_DIR", &fake_snap);
-            std::env::set_var(
-                crate::session::snapshot_paths::SNAPSHOTS_ROOT_ENV,
-                snapshots.path(),
-            );
-        }
-        let result = status(workspace.path());
-        unsafe {
-            match prev_git_dir {
-                Some(v) => std::env::set_var("GIT_DIR", v),
-                None => std::env::remove_var("GIT_DIR"),
-            }
-            match prev_snap {
-                Some(v) => std::env::set_var(crate::session::snapshot_paths::SNAPSHOTS_ROOT_ENV, v),
-                None => std::env::remove_var(crate::session::snapshot_paths::SNAPSHOTS_ROOT_ENV),
-            }
-        }
-        let st = result.expect("status with poisoned GIT_DIR");
-        assert!(st.is_repo);
-        assert_eq!(st.branch.as_deref(), Some("main"));
-        assert!(st.staged.is_empty());
-        assert!(st.changes.is_empty());
-    }
-
-    #[test]
-    fn git_dir_is_snapshot_detects_shadow_repo() {
-        let workspace = PathBuf::from("/tmp/litecode-git-ui-ws");
-        let snap = snapshots_dir_for_workspace(&workspace);
-        assert!(git_dir_is_snapshot(&workspace, &snap));
-        assert!(!git_dir_is_snapshot(&workspace, &workspace.join(".git")));
-    }
 }

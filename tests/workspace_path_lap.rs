@@ -1,4 +1,4 @@
-//! Cross-module LAP sameness + wire / filter / snapshot acceptance.
+//! Cross-module LAP sameness + wire / filter / identity acceptance.
 //!
 //! All checks use a real tempdir (and real `canonicalize` on Windows).
 
@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use litecode::config::load_workspace_state;
 use litecode::config::path::{canon_abs, os_probe_abs, strip_verbatim};
 use litecode::lsp::{LspHub, file_to_uri};
-use litecode::session::snapshot_paths::workspace_snapshot_id;
+use litecode::config::workspace_path_id;
 use litecode::workspace::{RelPathCtx, Sandbox, rel_path_under};
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -109,16 +109,16 @@ fn rel_path_ctx_matches_rel_path_under_and_rejects_outside() {
 }
 
 #[test]
-fn snapshot_id_stable_across_verbatim_and_lap_input() {
+fn workspace_path_id_stable_across_verbatim_and_lap_input() {
     let dir = tempfile::tempdir().unwrap();
     let lap = canon_abs(dir.path()).unwrap();
     let raw = dir.path().canonicalize().unwrap();
-    let id_lap = workspace_snapshot_id(&lap);
-    let id_raw = workspace_snapshot_id(&raw);
-    let id_stripped = workspace_snapshot_id(&strip_verbatim(&raw));
+    let id_lap = workspace_path_id(&lap);
+    let id_raw = workspace_path_id(&raw);
+    let id_stripped = workspace_path_id(&strip_verbatim(&raw));
     assert_eq!(id_lap, id_stripped);
     assert_eq!(
         id_lap, id_raw,
-        "workspace_snapshot_id must LAP-normalize before hash"
+        "workspace_path_id must LAP-normalize before hash"
     );
 }

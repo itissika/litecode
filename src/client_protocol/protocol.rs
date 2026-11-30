@@ -60,7 +60,6 @@ pub mod methods {
     /// Full pending list notification (same string on the wire).
     pub const SESSION_PENDING_MESSAGES: &str = "session/pending_messages";
     pub const SESSION_REVERT_TO_USER_ANCHOR: &str = "session/revert-to-user-anchor";
-    pub const SESSION_REVERT_FILES: &str = "session/revert-files";
     pub const AGENT_SET_PRIMARY: &str = "agent/set-primary";
     pub const AGENT_SET_MODEL: &str = "agent/set-model";
     pub const AGENT_SET_THINKING_TIER: &str = "agent/set-thinking-tier";
@@ -96,8 +95,6 @@ pub enum ErrorCode {
     InvalidRequest,
     AgentAlreadyRunning,
     InvalidRevertAnchor,
-    SnapshotUnavailable,
-    NothingToRevert,
     NothingToCompact,
     Internal,
     /// WP-091 K1 / P1: user-side turn starts on a subagent child session.
@@ -500,11 +497,6 @@ pub struct SessionSnapshot {
     pub thinking_tier: String,
     #[serde(default = "default_context_mode")]
     pub context_mode: String,
-    /// Highest file-snapshot stem (`next_seq` at turn start) whose patch lists
-    /// a revertible file. The client shows "Revert files" on a user row when
-    /// `row.seq + 1 <= this`. `None` = no file-level revert available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_file_revert_seq: Option<i64>,
     /// Running agent shell jobs and wait waiters for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bash: Option<crate::terminal::BashJobsSnapshot>,
@@ -636,7 +628,6 @@ pub enum OperationKind {
     ListSessions,
     CompactSession,
     RevertToUserAnchor,
-    RevertFiles,
     SetActivePrimary,
     SetModel,
     SetThinkingTier,
@@ -769,10 +760,6 @@ pub enum WireEvent {
         max_attempts: u32,
         #[serde(default, skip_serializing_if = "u64_is_zero")]
         delay_ms: u64,
-    },
-    SnapshotNotice {
-        level: String,
-        message: String,
     },
 }
 

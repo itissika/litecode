@@ -6,7 +6,7 @@
 //!
 //! Candidate contract operations: `enqueue_user_input`, `enqueue_follow_up`,
 //! `start_turn`, `stop_turn_async`, `revert_to_user_anchor`,
-//! `begin_file_revert`, `start_manual_compaction`.
+//! `start_manual_compaction`.
 
 use super::*;
 
@@ -98,42 +98,6 @@ impl SessionService {
             }
             Err(error) => Err(RevertError::Internal(error.to_string())),
         }
-    }
-
-    /// Claim the exclusive file-revert operation and resolve the snapshot stem.
-    /// The caller performs the workspace restore while holding this plan; the
-    /// lease releases when the plan is dropped.
-    pub(crate) fn begin_file_revert(
-        &self,
-        session_id: &str,
-        seq: u64,
-    ) -> std::result::Result<FileRevertPlan, RevertError> {
-        let lease = match self
-            .sessions
-            .try_begin_operation(session_id, SessionOperationKind::Revert)
-        {
-            Ok(lease) => lease,
-            Err(LitecodeError::AgentAlreadyRunning) => return Err(RevertError::Busy),
-            Err(error) => return Err(RevertError::Fatal(error)),
-        };
-        let anchor = match i64::try_from(seq) {
-            Ok(anchor) => anchor,
-            Err(_) => return Err(RevertError::InvalidAnchor(format!("seq={seq}"))),
-        };
-        let stem = match self
-            .sessions
-            .entry_snapshot_stem_for_user_seq(session_id, anchor)
-        {
-            Ok(stem) => stem,
-            Err(LitecodeError::InvalidRevertAnchor(message)) => {
-                return Err(RevertError::InvalidAnchor(message));
-            }
-            Err(error) => return Err(RevertError::Fatal(error)),
-        };
-        Ok(FileRevertPlan {
-            _lease: lease,
-            stem,
-        })
     }
 
     // ── Message delivery / cancellation ───────────────────────────────────

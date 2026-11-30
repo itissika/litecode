@@ -621,11 +621,6 @@ pub enum SessionRead {
     HasConversationRows {
         session_id: String,
     },
-    /// Snapshot stem (`seq + 1`) when `seq` is an `item/user` row.
-    UserAnchorStem {
-        session_id: String,
-        seq: i64,
-    },
     /// `item/user` seqs around an anchor. `anchor_seq: None` means the latest user row.
     UserAnchors {
         session_id: String,

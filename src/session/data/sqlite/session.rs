@@ -23,7 +23,6 @@ use crate::session::event::{
 use crate::session::media::item_has_media;
 use crate::session::memory::SessionMemory;
 use crate::session::model::{CompactedBody, LogState, SESSION_LOG_SCHEMA_VERSION};
-use crate::session::snapshot;
 use crate::session::surface::{
     Surface, SurfaceOp, apply_plan, fold_surface, plan_surface, project_working_payloads,
 };
@@ -2086,7 +2085,7 @@ impl Session {
         Ok(deleted)
     }
 
-    pub(crate) fn cleanup_deleted_files(data_root: &Path, session_id: &str, project: Option<&str>) {
+    pub(crate) fn cleanup_deleted_files(data_root: &Path, session_id: &str, _project: Option<&str>) {
         let session_dir = data_root.join("sessions").join(session_id);
         if session_dir.exists()
             && let Err(error) = std::fs::remove_dir_all(&session_dir)
@@ -2097,20 +2096,6 @@ impl Session {
                 %error,
                 "cleanup_deleted_files: failed to remove session dir"
             );
-        }
-        if let Some(project) = project {
-            let project_path = std::path::Path::new(project);
-            let snaps = match crate::config::peek_workspace_id(project_path) {
-                Some(id) => crate::session::snapshot_paths::snapshots_dir_for_id(&id),
-                None => crate::session::snapshot_paths::snapshots_dir_for_workspace(project_path),
-            };
-            if let Err(error) = snapshot::delete_session_snapshots(&snaps, session_id) {
-                tracing::warn!(
-                    session_id,
-                    %error,
-                    "cleanup_deleted_files: failed to remove session snapshots"
-                );
-            }
         }
     }
 
@@ -3239,16 +3224,6 @@ impl Session {
                 row.get(0)
             })
             .map_err(Into::into)
-    }
-
-    /// Snapshot file stem for a user row: `next_seq` at turn start.
-    ///
-    /// Track runs once that user row is the last allocated seq, so the stem is
-    /// `seq + 1`.
-    pub fn snapshot_stem_for_user_seq(&self, seq: i64) -> Result<i64> {
-        require_user_anchor(self.conn(), &self.id, seq)?;
-        seq.checked_add(1)
-            .ok_or_else(|| LitecodeError::InvalidRevertAnchor(format!("seq={seq} overflow")))
     }
 
     /// Truncate the log from this user row's `seq`. No file side effects.

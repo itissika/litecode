@@ -328,9 +328,6 @@ function MessageListRegion({
   const userRailNotifyRef = useRef<(() => void) | null>(null);
   const userRail = useScrollUserAnchors(sessionId);
   const { blurOpacity, onScroll } = useTopBlur(listRef);
-  const maxFileRevertSeq = useSessionStore(
-    (s) => s.byId.get(sessionId)?.maxFileRevertSeq ?? null,
-  );
 
   return (
     <>
@@ -397,7 +394,6 @@ function MessageListRegion({
                   isRunning={isRunning}
                   scrollRef={listRef}
                   sessionId={sessionId}
-                  maxFileRevertSeq={maxFileRevertSeq}
                   onStickChange={onStickChange}
                   jumpToEndRef={jumpToEndRef}
                   revealBashRef={revealBashRef}

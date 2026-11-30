@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use crate::config::global_db::{self, RegisteredWorkspace};
-use crate::config::workspace::{WarmSnapshot, load_workspace_state_with};
+use crate::config::workspace::load_workspace_state;
 use crate::config::{ConfigManager, SettingsWriter, TurnGuardRegistry};
 use crate::engines::WorkspaceEngines;
 use crate::optional::EngineManager;
@@ -532,7 +532,7 @@ impl DaemonState {
 
         let global = ConfigManager::load_global_from(&self.db_path)?;
         let catalog = crate::provider_catalog::shared_for_db(&self.db_path)?;
-        let workspace_state = load_workspace_state_with(Some(&root), WarmSnapshot::Deferred)?;
+        let workspace_state = load_workspace_state(Some(&root))?;
         let workspace_id = workspace_state.workspace_id.trim().to_string();
         if workspace_id.is_empty() {
             anyhow::bail!("workspace {} has no identity", root.display());
@@ -765,8 +765,8 @@ fn now_secs() -> i64 {
 mod tests {
     use super::*;
 
-    fn isolate_home() -> crate::session::snapshot_paths::test_home::HomeGuard {
-        crate::session::snapshot_paths::test_home::isolate_home()
+    fn isolate_home() -> crate::config::workspace_identity::test_home::HomeGuard {
+        crate::config::workspace_identity::test_home::isolate_home()
     }
 
     fn daemon_for(db: &Path) -> (DaemonState, Arc<TurnGuardRegistry>) {

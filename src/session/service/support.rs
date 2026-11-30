@@ -19,10 +19,6 @@ impl SessionService {
         self.sessions.idle_child_session_ids()
     }
 
-    pub(crate) fn list_session_ids(&self) -> Result<Vec<String>> {
-        self.sessions.data().list_session_ids_blocking()
-    }
-
     pub(crate) fn llm_reconnect(
         &self,
         session_id: &str,

@@ -172,7 +172,7 @@ struct WriterRuntime {
     data_root: PathBuf,
     live: HashMap<String, Session>,
     hooks: Arc<WriterHooks>,
-    /// Session directories and snapshots to remove **after** the commit lands.
+    /// Session directories to remove **after** the commit lands.
     /// Deleting them during the transaction would leave a rolled-back session
     /// row pointing at files that are already gone.
     deleted_files: Vec<(String, Option<String>)>,

@@ -63,7 +63,6 @@ describe("MiniChatInput", () => {
             contextMode: "standard",
             pendingThinkingTier: null,
             pendingContextMode: null,
-            maxFileRevertSeq: null,
           },
         ],
       ]),

@@ -27,11 +27,11 @@ mod workspace_excludes;
 pub use binary::looks_binary;
 pub use defaults::{
     CODE_INDEX_EXTENSIONS, CODE_INDEX_SKIP_DIRS, FILES_EXCLUDE, PRODUCT_INTERNAL_DIRS,
-    SEARCH_EXCLUDE, SNAPSHOT_ONLY_DIRS, WATCHER_EXCLUDE,
+    SEARCH_EXCLUDE, WATCHER_EXCLUDE,
 };
 pub use dirs::{
     discovery_exclude_dir_basenames, is_agent_knowledge_rel, is_discovery_or_product_dir_name,
-    is_product_internal_dir_name, path_has_product_internal_dir, snapshot_exclude_dir_basenames,
+    is_product_internal_dir_name, path_has_product_internal_dir,
 };
 pub use exclude::{ExcludeMatcher, path_excluded};
 pub use gitignore::path_gitignored;

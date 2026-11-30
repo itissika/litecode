@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::session::snapshot;
 use crate::types::{LitecodeError, Result};
 
 use serde::{Deserialize, Serialize};
@@ -597,48 +596,24 @@ pub fn read_contract_result(workspace_root: &Path) -> ContractRead {
 /// The process cwd is left untouched (no global `chdir` side effect); consumers
 /// take `WorkspacePaths` from the returned state, never from a thread-local.
 pub fn load_workspace_state(override_path: Option<&Path>) -> Result<WorkspaceState> {
-    load_workspace_state_with(override_path, WarmSnapshot::Now)
-}
-
-/// WP-166: whether [`load_workspace_state_with`] warms the shadow snapshot
-/// repo inline. `serve` passes `Deferred` and warms it in the background after
-/// bind (P1, `serve::router::listen`); every other caller keeps `Now`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WarmSnapshot {
-    Now,
-    Deferred,
-}
-
-pub fn load_workspace_state_with(
-    override_path: Option<&Path>,
-    warm: WarmSnapshot,
-) -> Result<WorkspaceState> {
     let workspace_root = resolve_workspace_root(override_path)?;
     init_workspace(&workspace_root)?;
     let workspace_id = super::workspace_identity::ensure_workspace_identity(&workspace_root)?;
     let paths = WorkspacePaths::for_workspace(&workspace_root, &workspace_id);
-    std::fs::create_dir_all(&paths.snapshots_dir)
-        .map_err(|e| LitecodeError::Config(format!("create snapshots dir: {e}")))?;
     let workspace_tool_readiness = workspace_readiness_from_engines(&workspace_root);
     let (workspace_mcp_servers, workspace_custom_tools, workspace_custom_suites) =
         load_workspace_defs(&workspace_root).unwrap_or_default();
-    let state = WorkspaceState {
+    Ok(WorkspaceState {
         workspace_root: workspace_root.clone(),
         workspace_id,
         contract: read_contract(&workspace_root),
         agents_md: read_agents_md(&workspace_root),
-        paths: paths.clone(),
+        paths,
         workspace_tool_readiness,
         workspace_mcp_servers,
         workspace_custom_tools,
         workspace_custom_suites,
-    };
-    if warm == WarmSnapshot::Now
-        && let Err(e) = snapshot::warm_snapshot_repo(&workspace_root, &paths.snapshots_dir)
-    {
-        tracing::warn!(error = %e, "snapshot warm failed");
-    }
-    Ok(state)
+    })
 }
 
 #[cfg(test)]
@@ -658,27 +633,17 @@ pub fn workspace_root_from_paths(paths: &WorkspacePaths) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn isolate_litecode_home() -> crate::session::snapshot_paths::test_home::HomeGuard {
-        crate::session::snapshot_paths::test_home::isolate_home()
+    fn isolate_litecode_home() -> crate::config::workspace_identity::test_home::HomeGuard {
+        crate::config::workspace_identity::test_home::isolate_home()
     }
 
     #[test]
-    fn load_workspace_state_uses_external_snapshots_dir() {
+    fn load_workspace_state_populates_identity_and_paths() {
         let _home = isolate_litecode_home();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join("CLAUDE.md"), "# Contract\n").unwrap();
         let state = load_workspace_state(Some(root)).unwrap();
-        assert!(
-            !crate::session::snapshot_paths::path_is_under(
-                &state.paths.snapshots_dir,
-                &state.workspace_root
-            ),
-            "snapshots_dir={} must not live under workspace {}",
-            state.paths.snapshots_dir.display(),
-            state.workspace_root.display()
-        );
-        assert!(state.paths.snapshots_dir.is_dir());
         assert!(!state.workspace_id.is_empty());
         assert!(
             state
@@ -747,18 +712,4 @@ mod tests {
         assert!(file.tools["stats"].is_suite_member());
     }
 
-    /// WP-166 T2-5: serve's deferred load does not touch the shadow repo; the
-    /// default load still warms it inline (CLI and every other caller).
-    #[test]
-    fn load_workspace_state_deferred_does_not_warm() {
-        let _home = isolate_litecode_home();
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
-        let state = load_workspace_state_with(Some(dir.path()), WarmSnapshot::Deferred).unwrap();
-        assert!(state.paths.snapshots_dir.is_dir(), "dir still created");
-        assert!(
-            git2::Repository::open_bare(&state.paths.snapshots_dir).is_err(),
-            "deferred load must not init/warm the snapshot repo"
-        );
-    }
 }

@@ -43,7 +43,7 @@ use crate::session::event::SessionEvent;
 use crate::session::live::{LifecycleEvent, TurnProgress};
 use crate::session::manager::{
     CancelOutcome, CompactionEpisodeLease, CompactionStateSnapshot, FollowUpOutcome,
-    PendingMessage, SessionManager, SessionOperationKind, SessionOperationLease, SessionStatus,
+    PendingMessage, SessionManager, SessionOperationLease, SessionStatus,
     TurnStatusHook,
 };
 use crate::session::model::{SessionMeta, TurnResult};
@@ -116,8 +116,7 @@ pub(crate) enum RevertError {
     Fatal(LitecodeError),
 }
 
-/// Exclusive file-revert claim plus the snapshot stem resolved from the user
-/// anchor. Holding this value keeps the session operation lease alive.
+/// Exclusive revert claim. Holding this value keeps the session operation lease alive.
 #[must_use = "hold the revert lease until the projection refresh is emitted"]
 pub(crate) struct RevertGuard {
     _lease: Option<SessionOperationLease>,
@@ -147,17 +146,6 @@ impl From<LitecodeError> for ManualCompactionError {
     }
 }
 
-#[must_use = "hold the file-revert lease through the workspace restore"]
-pub(crate) struct FileRevertPlan {
-    _lease: SessionOperationLease,
-    stem: i64,
-}
-
-impl FileRevertPlan {
-    pub(crate) fn stem(&self) -> i64 {
-        self.stem
-    }
-}
 
 #[cfg(test)]
 mod tests {

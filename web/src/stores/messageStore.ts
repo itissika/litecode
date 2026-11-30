@@ -349,7 +349,6 @@ interface MessageStore extends MessageState {
     isCurrent?: () => boolean,
   ) => Promise<boolean>;
   revertToUserAnchor: (sessionId: string, seq: number) => void;
-  revertFiles: (sessionId: string, seq: number) => void;
   reset: (sessionId: string) => void;
 }
 
@@ -681,21 +680,6 @@ export const useMessageStore = create<MessageStore>((set, get) => {
         });
     },
 
-    revertFiles: (sessionId, seq) => {
-      sendSessionRpc(
-        sessionId,
-        "session/revert-files",
-        { seq, session_id: sessionId },
-      )
-        .catch((err) => {
-          useToastStore
-            .getState()
-            .showToast(
-              err instanceof Error ? err.message : "Revert failed",
-              "error",
-            );
-        });
-    },
 
     reset: (sessionId) => {
       const bySession = new Map(get().bySession);

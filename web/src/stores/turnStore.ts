@@ -868,15 +868,6 @@ export const useTurnStore = create<TurnStore>((set, get) => {
             useToastStore.getState().showToast(te.event.message, "error", 8000);
           }
           break;
-        case "snapshot_notice": {
-          const level = te.event.level.toLowerCase();
-          const variant =
-            level === "error" || level === "warn" || level === "warning"
-              ? "error"
-              : "info";
-          useToastStore.getState().showToast(te.event.message, variant, 8000);
-          break;
-        }
         case "permission_resolved":
           notify.add(
             sessionId,

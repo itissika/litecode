@@ -382,8 +382,6 @@ pub(crate) async fn spawn_workspace_upkeep(
             }
         }));
     }
-    // WP-166 (P1): snapshot warm then maintenance, tracked with the mount.
-    handles.push(spawn_snapshot_upkeep(state));
     Ok(handles)
 }
 
@@ -439,37 +437,6 @@ pub async fn listen_daemon(
     }
     serve_result?;
     Ok(())
-}
-
-/// WP-166 (P1): warm the shadow snapshot repo then prune orphan/stale refs.
-pub(crate) fn spawn_snapshot_upkeep(state: &ServeState) -> tokio::task::JoinHandle<()> {
-    let (workspace_root, snapshots_dir) = {
-        let runtime = state.runtime.read().expect("runtime lock");
-        (
-            runtime.workspace.workspace_root.clone(),
-            runtime.workspace.paths.snapshots_dir.clone(),
-        )
-    };
-    let service = state.service.clone();
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = crate::session::snapshot::warm_snapshot_repo(&workspace_root, &snapshots_dir)
-        {
-            tracing::warn!(error = %e, "snapshot warm failed");
-        }
-        match crate::session::snapshot::maintain_snapshots(&workspace_root, &snapshots_dir, || {
-            service.list_session_ids().unwrap_or_default()
-        }) {
-            Ok(report) if report.orphans_removed > 0 || report.stale_removed > 0 => {
-                tracing::info!(
-                    orphans = report.orphans_removed,
-                    stale = report.stale_removed,
-                    "snapshot maintenance"
-                );
-            }
-            Err(e) => tracing::warn!(error = %e, "snapshot maintenance failed"),
-            _ => {}
-        }
-    })
 }
 
 /// Empty-session GC: hourly, TTL `EMPTY_SESSION_TTL`, after startup settles.

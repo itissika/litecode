@@ -1,6 +1,6 @@
 //! Stable workspace identity: local `.litecode/workspace.json` + host registry.
 //!
-//! `workspace_id` associates a project tree with host-global data (snapshots).
+//! `workspace_id` associates a project tree with host-global data.
 //! It is not a connection credential, host key, or Agent session id.
 
 use std::collections::BTreeMap;
@@ -8,13 +8,76 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-
-use crate::session::snapshot_paths::{litecode_data_home, workspace_snapshot_id};
+use sha2::{Digest, Sha256};
 use crate::types::{LitecodeError, Result};
 
 const WORKSPACE_IDENTITY_VERSION: u32 = 1;
 const REGISTRY_VERSION: u32 = 1;
 const IDENTITY_OVERRIDE_ENV: &str = "LITECODE_WORKSPACE_IDENTITY";
+/// Env override for Litecode's host data home.
+pub const LITECODE_HOME_ENV: &str = "LITECODE_HOME";
+
+/// Host data home: `LITECODE_HOME`, else `HOME` / `USERPROFILE`.
+pub fn litecode_data_home() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var(LITECODE_HOME_ENV) {
+        let p = PathBuf::from(dir);
+        if !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    litecode_home_from_env()
+}
+
+fn litecode_home_from_env() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .or_else(|| {
+            std::env::var("USERPROFILE").ok().or_else(|| {
+                let home = std::env::var("HOMEDRIVE").unwrap_or_default();
+                let path = std::env::var("HOMEPATH").unwrap_or_default();
+                let combined = format!("{home}{path}");
+                if combined.is_empty() {
+                    None
+                } else {
+                    Some(combined)
+                }
+            })
+        })
+        .map(PathBuf::from)
+}
+
+/// Path-derived workspace id: `{sanitized_basename}_{sha256(canonical)[0..16 hex]}`.
+pub fn workspace_path_id(workspace: &Path) -> String {
+    let canonical = crate::config::path::canon_abs_lossy(workspace);
+    let normalized = canonical
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_lowercase();
+    let digest = Sha256::digest(normalized.as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+
+    let basename = canonical
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("workspace");
+    let safe: String = basename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    let safe = if safe.is_empty() {
+        "workspace".to_string()
+    } else {
+        safe
+    };
+    format!("{safe}_{hex}")
+}
 
 /// Serializes the host-wide `workspace-registry.json` read-modify-write.
 ///
@@ -67,7 +130,7 @@ pub fn peek_workspace_id(workspace_root: &Path) -> Option<String> {
 
 /// Ensure a stable `workspace_id` for this workspace root (move/copy rules).
 ///
-/// Returns the id that must be used for host-global paths (snapshots, etc.).
+/// Returns the stable workspace id registered in the host registry.
 pub fn ensure_workspace_identity(workspace_root: &Path) -> Result<String> {
     let _guard = REGISTRY_LOCK
         .get_or_init(|| Mutex::new(()))
@@ -88,8 +151,7 @@ fn ensure_workspace_identity_locked(workspace_root: &Path) -> Result<String> {
     let mut local_id = match read_local_identity(&root)? {
         Some(file) if !file.workspace_id.trim().is_empty() => file.workspace_id,
         _ => {
-            // First boot: adopt legacy path-derived id so existing snapshot dirs stay linked.
-            let inherited = workspace_snapshot_id(&root);
+            let inherited = workspace_path_id(&root);
             write_local_identity(&root, &inherited)?;
             inherited
         }
@@ -297,6 +359,46 @@ fn path_exists_as_dir(path: &Path) -> bool {
     match std::fs::metadata(path) {
         Ok(meta) => meta.is_dir(),
         Err(_) => false,
+    }
+}
+
+/// Shared test-only home isolation guarding `LITECODE_HOME` env mutations.
+#[cfg(test)]
+pub(crate) mod test_home {
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard};
+
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) struct HomeGuard {
+        home: Option<OsString>,
+        _dir: tempfile::TempDir,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    pub(crate) fn isolate_home() -> HomeGuard {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = std::env::var_os(super::LITECODE_HOME_ENV);
+        unsafe {
+            std::env::set_var(super::LITECODE_HOME_ENV, dir.path().as_os_str());
+        }
+        HomeGuard {
+            home,
+            _dir: dir,
+            _lock,
+        }
+    }
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.home {
+                    Some(v) => std::env::set_var(super::LITECODE_HOME_ENV, v),
+                    None => std::env::remove_var(super::LITECODE_HOME_ENV),
+                }
+            }
+        }
     }
 }
 

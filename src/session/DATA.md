@@ -300,7 +300,7 @@ AgentView = 装配(脊骨)
 
 ## 旁路
 
-meter、FTS、snapshot、plan 文件正文、配置：派生或邻接，不另立时间线。当前 plan 的 slug 在 SessionMeta。
+meter、FTS、plan 文件正文、配置：派生或邻接，不另立时间线。当前 plan 的 slug 在 SessionMeta。
 
 ---
 

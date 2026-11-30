@@ -19,8 +19,6 @@ type ErrorCode =
   | "invalid_request"
   | "agent_already_running"
   | "invalid_revert_anchor"
-  | "snapshot_unavailable"
-  | "nothing_to_revert"
   | "nothing_to_compact"
   | "internal";
 
@@ -626,12 +624,6 @@ export interface SessionSnapshot {
   provider_billed_tokens?: number | null;
   thinking_tier?: ThinkingTier;
   context_mode?: ContextMode;
-  /**
-   * Highest file-snapshot stem (`next_seq` at turn start) with a revertible
-   * patch. Show "Revert files" when `userSeq + 1 <= max_file_revert_seq`.
-   * Absent / null = no file-level revert available.
-   */
-  max_file_revert_seq?: number | null;
   /** Live command jobs and in-flight waits (reconnect hydrate). */
   bash?: BashJobsSnapshot | null;
   /** Session-scoped todos (reconnect hydrate; not derived from the transcript). */
@@ -862,7 +854,6 @@ export type OperationKind =
   | "list_sessions"
   | "compact_session"
   | "revert_to_user_anchor"
-  | "revert_files"
   | "set_active_primary"
   | "set_model"
   | "set_thinking_tier"
@@ -990,8 +981,7 @@ export type WireEvent =
       attempt: number;
       max_attempts: number;
       delay_ms?: number;
-    }
-  | { type: "snapshot_notice"; level: string; message: string };
+    };
 
 interface LspWireError {
   code: number;

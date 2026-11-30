@@ -105,9 +105,6 @@ impl ServeState {
                     sessions_db_path.display()
                 )
             })?;
-        // WP-166: snapshot maintenance (and the snapshot-repo warm) run in the
-        // background after bind, under workspace_snapshot_lock — see
-        // `serve::router::spawn_snapshot_upkeep`.
         let workspace = WorkspaceService::new(project.clone())?;
         let app_global_data = settings_writer
             .db_path()

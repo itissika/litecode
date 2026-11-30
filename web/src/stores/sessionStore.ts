@@ -118,7 +118,6 @@ interface SessionSlice {
   contextMode: ContextMode;
   pendingThinkingTier: ThinkingTier | null;
   pendingContextMode: ContextMode | null;
-  maxFileRevertSeq: number | null;
 }
 
 function emptySlice(): SessionSlice {
@@ -132,7 +131,6 @@ function emptySlice(): SessionSlice {
     contextMode: "standard",
     pendingThinkingTier: null,
     pendingContextMode: null,
-    maxFileRevertSeq: null,
   };
 }
 
@@ -278,10 +276,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       contextMode: snap.context_mode ?? "standard",
       pendingThinkingTier: null,
       pendingContextMode: null,
-      maxFileRevertSeq:
-        snap.max_file_revert_seq === undefined || snap.max_file_revert_seq === null
-          ? null
-          : snap.max_file_revert_seq,
     });
 
     if (snap.turn) {
@@ -371,9 +365,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         }
         useToastStore.getState().showToast("Transcript reverted", "success");
       }
-      if (op.op === "revert_files") {
-        useToastStore.getState().showToast("Files reverted", "success");
-      }
       if (op.op === "compact_session") {
         applySnapshot(op.snapshot, wsId);
         useToastStore.getState().showToast("Context compacted", "success");
@@ -416,7 +407,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       return;
     }
 
-    if (op.op === "revert_to_user_anchor" || op.op === "revert_files") {
+    if (op.op === "revert_to_user_anchor") {
       useToastStore.getState().showToast(errMsg, "error");
     }
   }

@@ -4,7 +4,6 @@ import type { HumanRow } from "../api/types";
 import { isCompactCutRow, projectionRowKey } from "../api/adapter";
 import {
   bubbleIdentity,
-  canRevertFiles,
   estimateAssistantBubbleHeight,
   estimateUserBubbleHeight,
   groupRowsForBubbles,
@@ -310,21 +309,6 @@ describe("estimateAssistantBubbleHeight", () => {
   it("adds reasoning lines while the process group is still the tail", () => {
     const bubbles = projectBubbles([reasoning("a".repeat(72 * 3))]);
     expect(estimateAssistantBubbleHeight(bubbles[0]!)).toBe(16 + 28 + 3 * 25);
-  });
-});
-
-describe("canRevertFiles", () => {
-  it("hides the button when no patch max is known", () => {
-    expect(canRevertFiles(0, null)).toBe(false);
-    expect(canRevertFiles(0, undefined)).toBe(false);
-  });
-
-  it("shows when this user row's stem is at or before the latest file patch", () => {
-    // stem is user seq + 1 (next_seq at turn start)
-    expect(canRevertFiles(0, 1)).toBe(true);
-    expect(canRevertFiles(4, 5)).toBe(true);
-    expect(canRevertFiles(0, 5)).toBe(true);
-    expect(canRevertFiles(5, 5)).toBe(false);
   });
 });
 

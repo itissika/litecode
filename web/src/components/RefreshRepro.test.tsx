@@ -32,7 +32,6 @@ function seedSession(sessionId: string) {
           contextMode: "standard",
           pendingThinkingTier: null,
           pendingContextMode: null,
-          maxFileRevertSeq: null,
         },
       ],
     ]),

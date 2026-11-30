@@ -129,7 +129,6 @@ function ItemBubbleImpl({
   /** Stable identity of this bubble (`min(seq)`). Namespaces
    *  child FoldCard open-state so it survives virtual-list remounts. */
   bubbleKey?: string;
-  showRevertFiles?: boolean;
   /** The next bubble is a user message, so the last process group is complete. */
   followedByUser: boolean;
   /** The next bubble is a system mark, which also ends the process segment. */
@@ -326,7 +325,6 @@ export const ItemBubble = memo(
     prev.isRunning === next.isRunning &&
     prev.showRevert === next.showRevert &&
     prev.readOnly === next.readOnly &&
-    prev.showRevertFiles === next.showRevertFiles &&
     prev.userSeq === next.userSeq &&
     prev.bubbleKey === next.bubbleKey &&
     prev.followedByUser === next.followedByUser &&

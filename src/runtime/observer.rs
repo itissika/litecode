@@ -347,17 +347,6 @@ pub enum InternalEvent {
         paths: Vec<String>,
         kind: String,
     },
-    /// Snapshot track/record degraded; projected to FE toast (not turn-fatal).
-    SnapshotNotice {
-        level: String,
-        message: String,
-    },
-    /// Highest file-snapshot stem with a nonempty patch (file-revert button gate).
-    /// Emitted after `snapshot_record_patch` so the wire snapshot is not stale
-    /// relative to TurnCompleted (patch I/O runs after the turn goes idle).
-    FileRevertUpdated {
-        max_seq: Option<i64>,
-    },
     /// Session-scoped agent bash jobs (running + current waits). Projected to `bash/jobs`.
     BashJobs {
         snapshot: crate::terminal::BashJobsSnapshot,

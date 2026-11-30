@@ -42,7 +42,6 @@ use crate::runtime::observer::{
     TurnErrorKind, TurnPhase, TurnTokenStats,
 };
 use crate::session::manager::SessionManager;
-use crate::session::snapshot;
 use crate::session::store::SessionApply;
 use crate::session::working::WorkingRow;
 use crate::session::{EventDraft, EventType};
@@ -403,9 +402,8 @@ pub enum AgentIdentity {
 /// seam is the input (reminders, a message already written, or `plan/execute`).
 ///
 /// `anchor_user_seq` is set when this wake belongs to an `item/user` written
-/// just before the turn (a queued flush). File revert looks that row up at
-/// `seq + 1`. Bash, subagent, and plan-execution wakes pass `None` so they do
-/// not reuse an older user row's snapshot.
+/// just before the turn (a queued flush); bash, subagent, and plan-execution
+/// wakes pass `None`.
 #[derive(Clone, Debug)]
 pub enum TurnInput {
     User(UserInput),
@@ -421,18 +419,6 @@ impl From<UserInput> for TurnInput {
 impl From<String> for TurnInput {
     fn from(text: String) -> Self {
         Self::User(UserInput::text(text))
-    }
-}
-
-/// Snapshot ref for this turn.
-///
-/// A turn that has an `item/user` anchor stores the ref at `seq + 1`, matching
-/// revert and the file-revert button. A wake with no new user row keeps
-/// `next_seq` so it does not overwrite an older anchor.
-pub(crate) fn snapshot_stem_for_turn(user_seq: Option<u64>, next_seq: u64) -> i64 {
-    match user_seq {
-        Some(seq) => i64::try_from(seq).unwrap_or(i64::MAX).saturating_add(1),
-        None => i64::try_from(next_seq).unwrap_or(i64::MAX),
     }
 }
 
@@ -582,9 +568,6 @@ pub struct AgentRuntime {
     pub(crate) turn_token_stats: TurnTokenStats,
     /// Stored parameters for deferred build_tool_list (async MCP schema fetch).
     build_tool_params: Option<Arc<BuildToolParams>>,
-    /// In-flight turn-start snapshot_track (parallel with first LLM). Joined
-    /// before any tool execution and again before snapshot_record_patch.
-    pending_snapshot_track: Mutex<Option<tokio::task::JoinHandle<Result<()>>>>,
     /// `run_with_turn` entry, only while `litecode::latency` is enabled; the
     /// first `call_model` of the turn reports `turn_to_first_request` from it.
     pub(crate) latency_turn_start: Option<std::time::Instant>,
@@ -727,7 +710,6 @@ impl AgentRuntime {
             current_step: Arc::new(AtomicU64::new(0)),
             turn_token_stats: TurnTokenStats::default(),
             build_tool_params: Some(build_tool_params),
-            pending_snapshot_track: Mutex::new(None),
             latency_turn_start: None,
             compaction_episode: Mutex::new(None),
             compaction_failed_this_turn: AtomicBool::new(false),
@@ -795,49 +777,6 @@ impl AgentRuntime {
 
     pub(crate) fn emit_internal(&self, event: InternalEvent) {
         self.observer.on_internal(event);
-    }
-
-    /// Join the turn-start `snapshot_track` if still in flight.
-    ///
-    /// Soft-fail: emit `SnapshotNotice` and continue so tools / patch recording
-    /// still run; revert may be incomplete. Idempotent after the first join.
-    pub(crate) async fn await_pending_snapshot_track(&self) {
-        let handle = {
-            let mut slot = self
-                .pending_snapshot_track
-                .lock()
-                .expect("pending_snapshot_track lock poisoned");
-            slot.take()
-        };
-        let Some(handle) = handle else {
-            return;
-        };
-        let anchor_seq = self.rctx().turn_anchor_seq().unwrap_or(-1);
-        // Time the join blocked us; the track's own runtime is `snapshot_track`.
-        let wait = crate::telemetry::latency::lap("snapshot_track.join_wait");
-        let joined = handle.await;
-        wait.done();
-        match joined {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                tracing::warn!(%e, anchor_seq, "snapshot_track failed, revert may be incomplete");
-                self.emit_internal(InternalEvent::SnapshotNotice {
-                    level: "warn".into(),
-                    message: format!(
-                        "Workspace snapshot track failed (anchor {anchor_seq}): {e}; file revert may be unavailable"
-                    ),
-                });
-            }
-            Err(e) => {
-                tracing::warn!(%e, anchor_seq, "snapshot_track join failed");
-                self.emit_internal(InternalEvent::SnapshotNotice {
-                    level: "warn".into(),
-                    message: format!(
-                        "Workspace snapshot track failed (anchor {anchor_seq}): {e}; file revert may be unavailable"
-                    ),
-                });
-            }
-        }
     }
 
     /// Emit the single authoritative `TurnCompleted` for a turn: persist the
@@ -1150,9 +1089,9 @@ impl AgentRuntime {
         turn_id: &str,
         step_max: u32,
     ) -> Result<String> {
-        let (user_input, wake, wake_anchor) = match input {
-            TurnInput::Wake { anchor_user_seq } => (UserInput::text(""), true, anchor_user_seq),
-            TurnInput::User(input) => (input, false, None),
+        let (user_input, wake) = match input {
+            TurnInput::Wake { .. } => (UserInput::text(""), true),
+            TurnInput::User(input) => (input, false),
         };
         // WP-188 observe-only: TLS session/turn for panic hook + tool audit.
         let data_root_for_diag = self.sessions.data_root_path();
@@ -1228,7 +1167,6 @@ impl AgentRuntime {
 
         // User Items are complete before any model stream. Persist
         // so the working set and disk agree before InFlight begins.
-        let fresh_user_seq;
         {
             let commit_lap = crate::telemetry::latency::lap("commit_step.user");
             let commit_outcome = self
@@ -1249,17 +1187,6 @@ impl AgentRuntime {
             if commit_outcome.committed {
                 self.emit_internal(crate::runtime::observer::InternalEvent::StepCommitted);
             }
-            // The file snapshot is named for this user row (`seq + 1`); the
-            // knowledge-status reminder takes the next seq.
-            fresh_user_seq = if !wake && commit_outcome.committed {
-                working
-                    .iter()
-                    .rev()
-                    .find(|row| row.kind() == crate::session::model::SessionKind::ItemUser)
-                    .and_then(|row| row.log_seq)
-            } else {
-                None
-            };
             if !wake && commit_outcome.committed {
                 self.sessions
                     .append_knowledge_status_for(
@@ -1284,36 +1211,8 @@ impl AgentRuntime {
             }
         }
 
-        let (_last_seq, next_seq) = self.sessions.entry_wire_seq_cursor(&self.session_id);
-        let user_seq = if wake { wake_anchor } else { fresh_user_seq };
-        let anchor_seq = snapshot_stem_for_turn(user_seq, next_seq);
-        self.rctx().set_turn_anchor_seq(anchor_seq);
-
-        // Snapshot workspace in parallel with the first LLM call (OpenCode-style
-        // git-based snapshot). Must finish before any tool executes -- we do not
-        // guess which tools write disk -- and again before snapshot_record_patch.
-        let ws = self.rctx().ctx.cwd.clone();
-        let snaps = self.rctx().ctx.workspace_paths.snapshots_dir.clone();
-        let track_ws = ws.clone();
-        let track_snaps = snaps.clone();
-        let track_sid = self.session_id.clone();
-        let track_handle = tokio::task::spawn_blocking(move || {
-            // Background: overlaps the first LLM call; see `join_wait` for the
-            // part that actually blocks the turn.
-            let _lap = crate::telemetry::latency::lap("snapshot_track");
-            snapshot::snapshot_track(&track_ws, &track_snaps, &track_sid, anchor_seq)
-        });
-        {
-            let mut slot = self
-                .pending_snapshot_track
-                .lock()
-                .expect("pending_snapshot_track lock poisoned");
-            *slot = Some(track_handle);
-        }
-
         tracing::info!(
             item_count = self.context_pipeline.working_set().len(),
-            anchor_seq,
             "session transcript loaded"
         );
 
@@ -1375,56 +1274,7 @@ impl AgentRuntime {
             }
         }
 
-        // Idle + TurnCompleted before workspace patch so Running never spans patch I/O.
         let finalize_result = self.finalize_agent_outcome(turn_id, outcome).await;
-
-        // Ensure track finished even when the turn had no tools (join is idempotent).
-        self.await_pending_snapshot_track().await;
-
-        // OpenCode-style: record which paths changed this turn (file-level revert).
-        let patch_ws = ws.clone();
-        let patch_snaps = snaps.clone();
-        let patch_sid = self.session_id.clone();
-        let patch_result = tokio::task::spawn_blocking(move || {
-            snapshot::snapshot_record_patch(&patch_ws, &patch_snaps, &patch_sid, anchor_seq)
-        })
-        .await;
-        match patch_result {
-            Ok(Ok(patch)) if patch.track_failed => {
-                tracing::warn!(
-                    anchor_seq,
-                    "snapshot_record_patch wrote track_failed marker"
-                );
-                self.emit_internal(InternalEvent::SnapshotNotice {
-                    level: "warn".into(),
-                    message: format!(
-                        "Workspace snapshot unavailable for this turn (anchor {anchor_seq}); file revert will fail"
-                    ),
-                });
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                tracing::warn!(%e, anchor_seq, "snapshot_record_patch failed");
-                self.emit_internal(InternalEvent::SnapshotNotice {
-                    level: "warn".into(),
-                    message: format!(
-                        "Workspace snapshot patch record failed (anchor {anchor_seq}): {e}"
-                    ),
-                });
-            }
-            Err(e) => {
-                tracing::warn!(%e, anchor_seq, "snapshot_record_patch join failed");
-                self.emit_internal(InternalEvent::SnapshotNotice {
-                    level: "warn".into(),
-                    message: format!(
-                        "Workspace snapshot patch record failed (anchor {anchor_seq}): {e}"
-                    ),
-                });
-            }
-        }
-
-        let max_seq = snapshot::max_file_revert_seq(&snaps, &self.session_id);
-        self.emit_internal(InternalEvent::FileRevertUpdated { max_seq });
 
         tracing::info!(
             session_id = %self.session_id,
@@ -1454,9 +1304,6 @@ fn turn_error_kind(err: &LitecodeError) -> Option<TurnErrorKind> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod pending_snapshot_tests {}
 
 #[cfg(test)]
 mod domain_cursor_tests {
