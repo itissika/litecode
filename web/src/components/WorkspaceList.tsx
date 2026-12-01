@@ -13,11 +13,6 @@ import type { WorkspaceListEntry } from "../api/workspaces";
 import i18n from "../i18n";
 import { openSessionPanel } from "../lib/sessionPanelNav";
 import { useBotStore } from "../stores/botStore";
-import {
-  useRemoteRailStore,
-  type LocalWorkspaceSummary,
-  type RemoteRailTarget,
-} from "../stores/remoteRailStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useToastStore } from "../stores/toastStore";
 import { useUnreadStore } from "../stores/unreadStore";
@@ -27,6 +22,7 @@ import {
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { BotDialog, type BotDialogMode } from "./BotDialog";
 import { SessionList } from "./SessionList";
+import { RemoteFolderDialog } from "./RemoteFolderDialog";
 import { WorkspaceUsage } from "./WorkspaceUsage";
 import { ContextMenu, type ContextMenuItem } from "./ui/ContextMenu";
 import { ListRow } from "./ui/ListRow";
@@ -144,11 +140,10 @@ export const WorkspaceList = memo(function WorkspaceList({
   const activeId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const loading = useWorkspaceStore((s) => s.loading);
   const error = useWorkspaceStore((s) => s.error);
-  const sessionMode = useRemoteRailStore((s) => s.sessionMode);
-  const remoteTargets = useRemoteRailStore((s) => s.remoteTargets);
-  const localWorkspaces = useRemoteRailStore((s) => s.localWorkspaces);
-  const connectingId = useRemoteRailStore((s) => s.connectingId);
-  const railError = useRemoteRailStore((s) => s.error);
+  const [sessionMode] = useState<"local" | "remote">(() =>
+    window.litecode?.getSessionMode?.() === "remote" ? "remote" : "local",
+  );
+  const [remoteFolderOpen, setRemoteFolderOpen] = useState(false);
   const byWorkspace = useWorkspaceBadgesStore((s) => s.byWorkspace);
   const unread = useUnreadStore((s) => s.unread);
   const unreadOwners = useUnreadStore((s) => s.wsBySession);
@@ -164,18 +159,19 @@ export const WorkspaceList = memo(function WorkspaceList({
   const [usageWsId, setUsageWsId] = useState<string | null>(null);
 
   useEffect(() => {
-    // Non-blocking: browser mode resolves to a no-op.
-    void useRemoteRailStore.getState().refresh();
-  }, []);
-
-  useEffect(() => {
     if (collapsed) {
       setMenu(null);
       setUsageWsId(null);
     }
   }, [collapsed]);
 
-  const addWorkspace = () => addWorkspaceViaPicker();
+  const addWorkspace = () => {
+    if (sessionMode === "remote") {
+      setRemoteFolderOpen(true);
+      return;
+    }
+    void addWorkspaceViaPicker();
+  };
 
   const newSession = async (wsId: string) => {
     if (!(await routeToWorkspace(wsId))) return;
@@ -214,57 +210,9 @@ export const WorkspaceList = memo(function WorkspaceList({
     if (sessionId) openSessionPanel(sessionId, undefined, botWorkspaceId ?? undefined);
   };
 
-  const connectRemote = (target: RemoteRailTarget) => {
-    void useRemoteRailStore.getState().connectRemote(target.id);
-  };
-
-  const returnToLocal = (ws: LocalWorkspaceSummary) => {
-    void useRemoteRailStore.getState().switchBackToLocal(ws.root);
-  };
-
-  const renderLocalWorkspaceRow = (ws: LocalWorkspaceSummary) => (
-    <ListRow
-      key={`local:${ws.workspaceId}`}
-      as="button"
-      size="section"
-      depth={0}
-      title={ws.root}
-      className="text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover)"
-      onClick={() => returnToLocal(ws)}
-    >
-      <FolderSimple size={13} className="shrink-0 text-(--_dk-text-muted)" />
-      <span className="min-w-0 truncate text-[11px]">{ws.displayName}</span>
-      {ws.activeTurns && (
-        <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-(--_dk-cat-blue)" />
-      )}
-    </ListRow>
-  );
-
-  const renderRemoteWorkspaceRow = (target: RemoteRailTarget) => (
-    <ListRow
-      key={`remote:${target.id}`}
-      as="button"
-      size="section"
-      depth={0}
-      title={target.workspace ?? target.host ?? target.label}
-      aria-disabled={connectingId === target.id}
-      className="text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover)"
-      onClick={() => {
-        if (connectingId !== target.id) connectRemote(target);
-      }}
-    >
-      <Cloud size={13} className="shrink-0 text-(--_dk-text-muted)" />
-      <span className="min-w-0 truncate text-[11px]">{target.label}</span>
-      {connectingId === target.id && (
-        <span className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent" />
-      )}
-    </ListRow>
-  );
-
   const renderWorkspace = (ws: WorkspaceListEntry) => {
     const isActive = ws.workspace_id === activeId;
     const isRemote = sessionMode === "remote";
-    const remoteActive = isRemote && isActive;
     const open = openIds[ws.workspace_id] ?? isActive;
     // The permanent default workspace cannot be unmounted (daemon rejects it).
     const removable = ws.is_default !== true;
@@ -282,7 +230,6 @@ export const WorkspaceList = memo(function WorkspaceList({
           size="section"
           depth={0}
           data-workspace-active={isActive ? "true" : undefined}
-          data-remote-active={remoteActive ? "true" : undefined}
           onContextMenu={(event) => {
             const items: ContextMenuItem[] = [];
             items.push({
@@ -290,15 +237,6 @@ export const WorkspaceList = memo(function WorkspaceList({
               label: "Usage",
               onClick: () => setUsageWsId(ws.workspace_id),
             });
-            if (remoteActive) {
-              items.push({
-                id: "disconnect-ssh",
-                label: "Disconnect SSH",
-                onClick: () => {
-                  void useRemoteRailStore.getState().switchBackToLocal();
-                },
-              });
-            }
             if (removable) {
               items.push({
                 id: "unmount",
@@ -429,7 +367,7 @@ export const WorkspaceList = memo(function WorkspaceList({
               <span className="h-3 w-3 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent" />
             )}
             <IconAction
-              label={i18n.t("session.addWorkspace")}
+              label={sessionMode === "remote" ? i18n.t("session.addRemoteWorkspace") : i18n.t("session.addWorkspace")}
               onClick={() => void addWorkspace()}
             >
               <Plus size={13} />
@@ -447,13 +385,7 @@ export const WorkspaceList = memo(function WorkspaceList({
         aria-hidden={collapsed || undefined}
       >
         {workspaces.map(renderWorkspace)}
-        {railError && (
-          <p className="px-2 py-1 text-[10px] text-(--_dk-ix-danger-fg)" title={railError}>
-            {railError}
-          </p>
-        )}
-        {sessionMode === "remote" && localWorkspaces.map(renderLocalWorkspaceRow)}
-        {sessionMode === "local" && remoteTargets.map(renderRemoteWorkspaceRow)}
+
       </div>
       {menu && (
         <ContextMenu
@@ -464,6 +396,14 @@ export const WorkspaceList = memo(function WorkspaceList({
         />
       )}
       {dialog}
+      <RemoteFolderDialog
+        visible={remoteFolderOpen}
+        onClose={() => setRemoteFolderOpen(false)}
+        onSelect={async (root) => {
+          await useWorkspaceStore.getState().addWorkspace(root);
+          return useWorkspaceStore.getState().error;
+        }}
+      />
       {botDialog && (
         <BotDialog
           mode={botDialog}

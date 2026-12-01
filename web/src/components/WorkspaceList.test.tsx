@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WorkspaceListEntry } from "../api/workspaces";
-import { useRemoteRailStore } from "../stores/remoteRailStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { useUnreadStore } from "../stores/unreadStore";
 import { useWorkspaceBadgesStore } from "../stores/workspaceBadges";
@@ -52,14 +51,6 @@ beforeEach(() => {
     error: null,
     booted: true,
   });
-  useRemoteRailStore.setState({
-    sessionMode: "local",
-    remoteTargets: [],
-    localWorkspaces: [],
-    connectingId: null,
-    error: null,
-    refresh: vi.fn(async () => {}),
-  });
   useWorkspaceBadgesStore.setState({ byWorkspace: {} });
   useUnreadStore.setState({ unread: {}, wsBySession: {} });
   useSessionStore.setState({ sessions: [] } as never);
@@ -101,23 +92,55 @@ describe("WorkspaceList unified roster", () => {
     expect(screen.getByRole("menuitem", { name: "Unmount workspace" })).toBeTruthy();
   });
 
-  it("offers Disconnect SSH in the right-click menu for active remote SSH workspaces", () => {
-    const switchBackToLocal = vi.fn(async () => {});
-    useRemoteRailStore.setState({
-      sessionMode: "remote",
-      remoteTargets: [],
-      localWorkspaces: [],
-      connectingId: null,
-      error: null,
-      refresh: vi.fn(async () => {}),
-      switchBackToLocal,
-    });
+  it("uses the local folder picker on + in local mode", async () => {
+    const pickWorkspaceFolder = vi.fn(async () => "/local/new-proj");
+    const addWorkspace = vi.fn(async () => {});
+    useWorkspaceStore.setState({ addWorkspace });
+    (window as unknown as { litecode?: Record<string, unknown> }).litecode = {
+      getSessionMode: () => "local",
+      pickWorkspaceFolder,
+    };
+    try {
+      render(<WorkspaceList />);
+      fireEvent.click(screen.getByRole("button", { name: "Add workspace" }));
+      await vi.waitFor(() => {
+        expect(pickWorkspaceFolder).toHaveBeenCalledTimes(1);
+        expect(addWorkspace).toHaveBeenCalledWith("/local/new-proj");
+      });
+    } finally {
+      delete (window as unknown as { litecode?: unknown }).litecode;
+    }
+  });
 
-    render(<WorkspaceList />);
-    fireEvent.contextMenu(screen.getByTitle("/repo/ws-def"));
-    const disconnect = screen.getByRole("menuitem", { name: "Disconnect SSH" });
-    fireEvent.click(disconnect);
-    expect(switchBackToLocal).toHaveBeenCalledTimes(1);
+  it("opens RemoteFolderDialog on + in remote mode without calling local pickWorkspaceFolder", async () => {
+    const pickWorkspaceFolder = vi.fn(async () => "/should/not/be/called");
+    const listActiveRemoteDirs = vi.fn(async () => ({
+      path: ".",
+      home: "/home/dev",
+      entries: [{ name: "project-a" }],
+    }));
+    const addWorkspace = vi.fn(async () => {});
+    useWorkspaceStore.setState({ addWorkspace });
+    (window as unknown as { litecode?: Record<string, unknown> }).litecode = {
+      getSessionMode: () => "remote",
+      pickWorkspaceFolder,
+      listActiveRemoteDirs,
+    };
+    try {
+      render(<WorkspaceList />);
+      fireEvent.click(screen.getByRole("button", { name: "Add remote workspace" }));
+      await vi.waitFor(() => {
+        expect(listActiveRemoteDirs).toHaveBeenCalledWith(".");
+      });
+      expect(pickWorkspaceFolder).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByText("project-a"));
+      fireEvent.click(screen.getByRole("button", { name: "Add workspace" }));
+      await vi.waitFor(() => {
+        expect(addWorkspace).toHaveBeenCalledWith("/home/dev/project-a");
+      });
+    } finally {
+      delete (window as unknown as { litecode?: unknown }).litecode;
+    }
   });
 
   it("moves workspace usage into the right-click menu with no inline button", () => {
@@ -213,22 +236,30 @@ describe("WorkspaceList unified roster", () => {
     expect(hiddenBody).toBeTruthy();
   });
 
-  it("renders remote SSH targets as peer top-level workspace rows without a separate section", () => {
-    useRemoteRailStore.setState({
-      sessionMode: "local",
-      remoteTargets: [{ id: "ssh-1", label: "devbox", host: "10.0.0.2" }],
-      localWorkspaces: [],
-      connectingId: null,
-      error: null,
-      refresh: vi.fn(async () => {}),
+  it("keeps RemoteFolderDialog open and shows error when remote mount fails", async () => {
+    const listActiveRemoteDirs = vi.fn(async () => ({
+      path: ".",
+      home: "/home/dev",
+      entries: [{ name: "bad-dir" }],
+    }));
+    const addWorkspace = vi.fn(async () => {
+      useWorkspaceStore.setState({ error: "Permission denied" });
     });
-
-    render(<WorkspaceList />);
-
-    expect(screen.queryByTestId("rail-remote-targets")).toBeNull();
-    expect(screen.queryByTestId("rail-local-bridges")).toBeNull();
-    expect(screen.getByText("devbox")).toBeTruthy();
-    // The remote icon carries the distinction; no SSH text is repeated.
-    expect(screen.queryByText("SSH · 10.0.0.2")).toBeNull();
+    useWorkspaceStore.setState({ addWorkspace, error: null });
+    (window as unknown as { litecode?: Record<string, unknown> }).litecode = {
+      getSessionMode: () => "remote",
+      listActiveRemoteDirs,
+    };
+    try {
+      render(<WorkspaceList />);
+      fireEvent.click(screen.getByRole("button", { name: "Add remote workspace" }));
+      fireEvent.click(await screen.findByText("bad-dir"));
+      fireEvent.click(screen.getByRole("button", { name: "Add workspace" }));
+      await vi.waitFor(() => {
+        expect(screen.getByRole("alert").textContent).toContain("Permission denied");
+      });
+    } finally {
+      delete (window as unknown as { litecode?: unknown }).litecode;
+    }
   });
 });

@@ -44,12 +44,16 @@ export const APP_QUIT_CHANNEL = "litecode:app-quit";
 export const PICK_WORKSPACE_FOLDER_CHANNEL = "litecode:pick-workspace-folder";
 /** main -> renderer: a workspace was mounted on the shared daemon. */
 export const WORKSPACE_MOUNTED_CHANNEL = "litecode:workspace-mounted";
-/** renderer -> main: saved SSH hosts for the rail (hub and workbench). */
+/** renderer -> main: saved SSH hosts for the dedicated remote connect window. */
 export const LIST_REMOTE_HISTORY_CHANNEL = "litecode:list-remote-history";
-/** renderer -> main: reconnect a saved SSH host (hub and workbench). */
+/** renderer -> main: reconnect a saved SSH host inside a remote window. */
 export const RECONNECT_REMOTE_CHANNEL = "litecode:reconnect-remote";
-/** renderer -> main: local daemon roster, also readable while remote. */
-export const LIST_LOCAL_WORKSPACES_CHANNEL = "litecode:list-local-workspaces";
+/** renderer -> main: open a dedicated remote connection window. */
+export const OPEN_REMOTE_WINDOW_CHANNEL = "litecode:open-remote-window";
+/** renderer -> main: human label of the active remote host in this window. */
+export const GET_REMOTE_LABEL_CHANNEL = "litecode:get-remote-label";
+/** renderer -> main: browse directories on this remote window's active SSH host. */
+export const LIST_ACTIVE_REMOTE_DIRS_CHANNEL = "litecode:list-active-remote-dirs";
 
 export type TrayStatusEvent = { visible: boolean; closeToTray: boolean };
 
@@ -65,7 +69,6 @@ export type CloseAnswer = "shown" | "close" | "cancel";
  * Triggers:
  * - SSH tunnel disconnected unexpectedly ("SSH tunnel disconnected.");
  * - tunnel auto-reconnect failed (the error message);
- * - local sidecar crashed while in remote mode ("Local sidecar crashed.").
  *
  * Payload `{ reason: string }`: diagnostic only; the UI shows no text for it.
  *
@@ -132,27 +135,11 @@ export type ComponentStatus = {
 
 export type EnsureComponentResult = { id: ComponentId; path: string; downloaded: boolean };
 
-export type RecentWorkspace = {
-  path: string;
-  pinned: boolean;
-  lastOpenedAt: number;
-};
-
 /** See WORKSPACE_MOUNTED_CHANNEL. `workspaceId` is the daemon's id. */
 export type WorkspaceMountedEvent = {
   workspaceId: string;
   root: string;
   displayName?: string;
-};
-
-/** One row of the local daemon roster (`GET /api/workspaces`). */
-export type LocalWorkspaceSummary = {
-  workspaceId: string;
-  root: string;
-  displayName: string;
-  mounted: boolean;
-  /** Rust `WorkspaceListEntry.active_turns: bool` — never a count. */
-  activeTurns: boolean;
 };
 
 /** Shared shape for switching the window to a local workspace. */
@@ -233,20 +220,22 @@ export type LitecodeDesktopBridge = {
   getAuthToken(): string | undefined;
   getPathForFile(file: File): string;
   getSessionMode(): SessionMode;
+  /** Remote host label for a remote window; `null` in local windows. */
+  getRemoteLabel(): string | null;
   /** `workspaceId` selects a per-workspace layout; omitted = current. */
   loadLayout(workspaceId?: string): string | null;
   saveLayout(payload: string, workspaceId?: string): void;
-  pickFolder(): Promise<string | null>;
-  /** Directory picker reachable from hub and workbench alike. */
+  /** Native local folder picker for adding a local workspace. */
   pickWorkspaceFolder(): Promise<string | null>;
   /** See WORKSPACE_MOUNTED_CHANNEL. */
   onWorkspaceMounted(handler: (event: WorkspaceMountedEvent) => void): Unsubscribe;
-  listRecents(): Promise<RecentWorkspace[]>;
-  setRecentPinned(workspacePath: string, pinned: boolean): Promise<RecentWorkspace[]>;
-  removeRecent(workspacePath: string): Promise<RecentWorkspace[]>;
   listRemoteHistory(): Promise<RemoteHistoryItem[]>;
-  /** Local daemon workspaces; `[]` when no local daemon is running. */
-  listLocalWorkspaces(): Promise<LocalWorkspaceSummary[]>;
+  /** Open a dedicated remote connection window without affecting the local window. */
+  openRemoteWindow(): Promise<void>;
+  /** Browse directories on the current remote window's connected SSH host. */
+  listActiveRemoteDirs(
+    remotePath?: string,
+  ): Promise<{ path: string; home: string; entries: Array<{ name: string }> }>;
   setRemoteHistoryPinned(id: string, pinned: boolean): Promise<void>;
   removeSshTarget(id: string): Promise<void>;
   startRemoteSession(
@@ -276,9 +265,7 @@ export type LitecodeDesktopBridge = {
   onTurnNotificationClick(handler: (event: TurnNotificationClickEvent) => void): Unsubscribe;
   /** `mounted` = the shared daemon took the folder, no restart happened. */
   openWorkspace(workspacePath: string): Promise<WorkspaceSwitchResult>;
-  /** Leave remote for a local workspace without restarting a live daemon. */
-  returnToLocal(workspacePath: string): Promise<WorkspaceSwitchResult>;
-  returnToHub(): Promise<void>;
+  /** Retired: dedicated remote windows replace hub/in-place remote switching. */
   getUiTheme(): UiTheme;
   setUiTheme(theme: UiTheme): Promise<void>;
   windowMinimize(): Promise<void>;

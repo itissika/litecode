@@ -276,6 +276,9 @@ function hubScript(i18nBag: Record<string, string>): string {
   let remotePath = ".";
   let selectedDir = null;
   let stopProgress = null;
+  let connectGen = 0;
+  let busyReconnect = false;
+  let busyDirUse = false;
 
   const message = (text, isError) => {
     statusEl.textContent = text || "";
@@ -290,6 +293,9 @@ function hubScript(i18nBag: Record<string, string>): string {
   };
 
   const openHome = () => {
+    connectGen += 1;
+    busyReconnect = false;
+    busyDirUse = false;
     show(homeView, true);
     show(remoteView, false);
     setStep("step-auth");
@@ -306,6 +312,8 @@ function hubScript(i18nBag: Record<string, string>): string {
     $("password").value = "";
     $("auth-mode").value = "password";
     $("identity-file").value = "";
+    const adv = document.querySelector("details.advanced");
+    if (adv) adv.open = false;
     show($("password-field"), true);
     show($("key-field"), false);
     progressBar.style.width = "0%";
@@ -320,28 +328,14 @@ function hubScript(i18nBag: Record<string, string>): string {
     const label = maximized ? tr("hub.chrome.restore") : tr("hub.chrome.maximize");
     maxBtn.setAttribute("aria-label", label);
     maxBtn.title = label;
+    maxBtn.innerHTML = maximized
+      ? '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 3h5v5H2V3zm1-1h5v5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>'
+      : '<svg width="10" height="10" viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8" rx="0.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
   };
   maxBtn.onclick = async () => { await bridge.windowMaximizeToggle?.(); syncMax(); };
   void syncMax();
 
-  const openLocal = async (target) => {
-    try {
-      message(tr("hub.status.openingWorkspace"));
-      await bridge.openWorkspace(target);
-      message("");
-    } catch (error) {
-      message(error instanceof Error ? error.message : String(error), true);
-    }
-  };
 
-  $("open-local").onclick = async () => {
-    try {
-      const folder = await bridge.pickFolder();
-      if (folder) await openLocal(folder);
-    } catch (error) {
-      message(error instanceof Error ? error.message : String(error), true);
-    }
-  };
   $("open-remote").onclick = () => openRemoteWizard();
   $("remote-cancel").onclick = async () => {
     try {
@@ -352,6 +346,7 @@ function hubScript(i18nBag: Record<string, string>): string {
   };
   $("remote-cancel-path").onclick = $("remote-cancel").onclick;
   $("remote-back-home").onclick = $("remote-cancel").onclick;
+  $("token-cancel").onclick = $("remote-cancel").onclick;
 
   $("auth-mode").onchange = () => {
     const mode = $("auth-mode").value;
@@ -367,12 +362,13 @@ function hubScript(i18nBag: Record<string, string>): string {
     }) || null;
   };
 
-  $("remote-connect").onclick = async () => {
+  const submitConnect = async () => {
     const userAtHost = $("user-at-host").value.trim();
     const authMode = $("auth-mode").value;
     const password = $("password").value;
     const identityFile = $("identity-file").value.trim();
     if (!userAtHost) { message(tr("hub.status.enterUserAtHost"), true); return; }
+    const gen = ++connectGen;
     setStep("step-deploy");
     bindProgress();
     progressBar.style.width = "4%";
@@ -385,17 +381,26 @@ function hubScript(i18nBag: Record<string, string>): string {
         password: authMode === "password" ? password : undefined,
         identityFile: authMode === "private_key" ? identityFile : undefined,
       });
+      if (gen !== connectGen) {
+        try { await bridge.cancelRemoteSession?.(result.sessionId); } catch (_) {}
+        return;
+      }
       sessionId = result.sessionId;
       remotePath = ".";
       selectedDir = null;
-      await refreshDirs();
+      await refreshDirs(".");
+      if (gen !== connectGen) return;
       setStep("step-path");
       message(tr("hub.status.connected"));
     } catch (error) {
+      if (gen !== connectGen) return;
+      if (stopProgress) { stopProgress(); stopProgress = null; }
       setStep("step-auth");
       message(error instanceof Error ? error.message : String(error), true);
     }
   };
+  $("remote-connect").onclick = () => void submitConnect();
+  $("step-auth").onsubmit = (e) => { e.preventDefault(); void submitConnect(); };
 
   const refreshDirs = async () => {
     const result = await bridge.listPendingRemoteDirs(sessionId, remotePath);
@@ -443,6 +448,7 @@ function hubScript(i18nBag: Record<string, string>): string {
   };
 
   $("dir-use").onclick = async () => {
+    if (busyDirUse) return;
     const workspace = selectedDir
       ? (remotePath === "." ? selectedDir : remotePath + "/" + selectedDir)
       : remotePath;
@@ -450,13 +456,15 @@ function hubScript(i18nBag: Record<string, string>): string {
       message(tr("hub.status.pickFolderInHome"), true);
       return;
     }
+    busyDirUse = true;
+    setStep("step-deploy");
     bindProgress();
+    progressBar.style.width = "88%";
+    progressMsg.textContent = tr("hub.status.startingRemoteServer");
+    message("");
     try {
-      message(tr("hub.status.startingRemoteServer"));
       const done = await bridge.completeRemoteSession(sessionId, workspace);
       tokenBox.textContent = done.token;
-      // A4: token is filled in automatically, so go straight into the workspace.
-      // Step 4 is only the fallback when that automatic entry fails.
       if (!done.token) {
         setStep("step-token");
         message(tr("hub.status.tokenMissing"), true);
@@ -469,7 +477,10 @@ function hubScript(i18nBag: Record<string, string>): string {
         message(error instanceof Error ? error.message : String(error), true);
       }
     } catch (error) {
+      setStep("step-path");
       message(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      busyDirUse = false;
     }
   };
 
@@ -497,14 +508,10 @@ function hubScript(i18nBag: Record<string, string>): string {
       '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg>';
   }
 
-  /** Build one merged workspace row: kind tag + left-aligned text + pin icon + remove. */
-  function buildRow({ kind, title, meta, pinned, onOpen, onPin, onRemove }) {
+  /** Build one saved remote host row: title + workspace meta + pin icon + remove. */
+  function buildRow({ title, meta, pinned, onOpen, onPin, onRemove }) {
     const el = document.createElement("div");
     el.className = "row";
-
-    const tag = document.createElement("span");
-    tag.className = "tag tag-" + kind;
-    tag.textContent = kind === "local" ? tr("hub.tag.local") : tr("hub.tag.remote");
 
     const openButton = document.createElement("button");
     openButton.type = "button";
@@ -532,7 +539,7 @@ function hubScript(i18nBag: Record<string, string>): string {
     remove.textContent = tr("hub.home.remove");
     remove.onclick = onRemove;
 
-    el.append(tag, openButton, pinBtn, remove);
+    el.append(openButton, pinBtn, remove);
     return el;
   }
 
@@ -546,56 +553,54 @@ function hubScript(i18nBag: Record<string, string>): string {
 
   async function render() {
     try {
-      const [localRows, remoteRows] = await Promise.all([
-        bridge.listRecents(),
-        bridge.listRemoteHistory(),
-      ]);
+      const remoteRows = await bridge.listRemoteHistory();
       list.replaceChildren();
-      if (!localRows.length && !remoteRows.length) {
+      if (!remoteRows.length) {
         const empty = document.createElement("div");
         empty.className = "empty";
         empty.textContent = tr("hub.home.empty");
         list.append(empty);
         return;
       }
-      // Merge local + remote into one list, pinned items always first (across
-      // both kinds) so pinning actually brings a workspace to the front.
       const items = [];
-      for (const row of localRows) {
-        items.push({
-          pinned: row.pinned,
-          lastUsedAt: row.lastOpenedAt,
-          build: () => buildRow({
-            kind: "local",
-            title: row.path,
-            meta: "",
-            pinned: row.pinned,
-            onOpen: () => openLocal(row.path),
-            onPin: async () => { await bridge.setRecentPinned(row.path, !row.pinned); render(); },
-            onRemove: async () => { await bridge.removeRecent(row.path); render(); },
-          }),
-        });
-      }
       for (const row of remoteRows) {
         items.push({
           pinned: Boolean(row.pinned),
           lastUsedAt: row.lastConnectedAt ?? 0,
           build: () => buildRow({
-            kind: "remote",
             title: row.label,
             meta: row.lastWorkspace || "",
             pinned: Boolean(row.pinned),
             onOpen: async () => {
+              if (busyReconnect) return;
+              busyReconnect = true;
+              show(homeView, false);
+              show(remoteView, true);
+              setStep("step-deploy");
+              progressBar.style.width = "5%";
+              progressMsg.textContent = tr("hub.status.reconnecting", { label: row.label });
+              message("");
+              bindProgress();
               try {
-                message(tr("hub.status.reconnecting", { label: row.label }));
-                bindProgress();
                 await bridge.reconnectRemote(row.id);
               } catch (error) {
+                if (stopProgress) { stopProgress(); stopProgress = null; }
+                show(homeView, true);
+                show(remoteView, false);
                 message(error instanceof Error ? error.message : String(error), true);
+              } finally {
+                busyReconnect = false;
               }
             },
-            onPin: async () => { await bridge.setRemoteHistoryPinned(row.id, !row.pinned); render(); },
-            onRemove: async () => { await bridge.removeSshTarget(row.id); render(); },
+            onPin: async () => {
+              try { await bridge.setRemoteHistoryPinned(row.id, !row.pinned); render(); }
+              catch (error) { message(error instanceof Error ? error.message : String(error), true); }
+            },
+            onRemove: async () => {
+              if (!window.confirm(tr("hub.home.remove") + " " + row.label + "?")) return;
+              try { await bridge.removeSshTarget(row.id); render(); }
+              catch (error) { message(error instanceof Error ? error.message : String(error), true); }
+            },
           }),
         });
       }
@@ -624,7 +629,6 @@ function escapeHubText(value: string): string {
 function hubScriptI18nBag(): Record<string, string> {
   const keys = [
     "hub.status.bridgeUnavailable",
-    "hub.status.openingWorkspace",
     "hub.status.enterUserAtHost",
     "hub.status.starting",
     "hub.status.connected",
@@ -637,8 +641,6 @@ function hubScriptI18nBag(): Record<string, string> {
     "hub.status.reconnecting",
     "hub.chrome.restore",
     "hub.chrome.maximize",
-    "hub.tag.local",
-    "hub.tag.remote",
     "hub.home.pin",
     "hub.home.unpin",
     "hub.home.remove",
@@ -663,7 +665,6 @@ function buildHubHtml(theme: UiThemeName = readUiTheme()): string {
   const e = escapeHubText;
   const homeTitle = e(t("hub.home.title"));
   const lead = e(t("hub.home.lead"));
-  const openLocal = e(t("hub.home.openLocal"));
   const openRemote = e(t("hub.home.openRemote"));
   const minLabel = e(t("hub.chrome.minimize"));
   const maxLabel = e(t("hub.chrome.maximize"));
@@ -722,8 +723,7 @@ ${hubLayoutCss(logoFontSrc)}
     <div class="home-header">
       <h1 class="home-title">${homeTitle}</h1>
       <div class="home-actions">
-        <button type="button" class="btn-primary" id="open-local">${openLocal}</button>
-        <button type="button" class="btn" id="open-remote">${openRemote}</button>
+        <button type="button" class="btn-primary" id="open-remote">${openRemote}</button>
       </div>
     </div>
     <div class="home-divider"></div>
@@ -733,7 +733,7 @@ ${hubLayoutCss(logoFontSrc)}
 
 <section id="remote-view" class="hidden">
   <h1>${remoteTitle}</h1>
-  <div class="panel" id="step-auth">
+  <form class="panel" id="step-auth">
     <h2>${stepAuth}</h2>
     <label class="field">${userAtHost}
       <input id="user-at-host" type="text" placeholder="${phUser}" autocomplete="off" spellcheck="false" />
@@ -756,9 +756,9 @@ ${hubLayoutCss(logoFontSrc)}
     </details>
     <div class="panel-actions">
       <button type="button" class="btn-ghost" id="remote-back-home">${cancel}</button>
-      <button type="button" class="btn-primary" id="remote-connect">${connect}</button>
+      <button type="submit" class="btn-primary" id="remote-connect">${connect}</button>
     </div>
-  </div>
+  </form>
 
   <div class="panel hidden" id="step-deploy">
     <h2>${stepDeploy}</h2>
@@ -789,6 +789,7 @@ ${hubLayoutCss(logoFontSrc)}
     <p class="lead">${tokenLead}</p>
     <div class="token-box" id="token-box"></div>
     <div class="panel-actions">
+      <button type="button" class="btn-ghost" id="token-cancel">${cancel}</button>
       <button type="button" class="btn" id="token-copy">${copyToken}</button>
       <button type="button" class="btn-primary" id="token-enter">${enterWorkspace}</button>
     </div>

@@ -404,17 +404,15 @@
   },
   "hub": {
     "home": {
-      "title": "Workspace",
-      "lead": "Open a local folder, or connect a remote machine over SSH.",
-      "openLocal": "Local",
-      "openRemote": "Remote",
-      "empty": "No workspaces yet.",
+      "title": "Remote Hosts",
+      "lead": "Connect to a remote machine over SSH in a dedicated multi-workspace window.",
+      "openRemote": "New Connection",
+      "empty": "No saved remote hosts yet.",
       "remove": "Remove",
       "pin": "Pin",
       "unpin": "Unpin"
     },
     "tag": {
-      "local": "local",
       "remote": "remote"
     },
     "chrome": {
@@ -425,7 +423,6 @@
     },
     "status": {
       "bridgeUnavailable": "Desktop bridge unavailable. Restart Litecode.",
-      "openingWorkspace": "Opening workspace…",
       "enterUserAtHost": "Enter user@host.",
       "starting": "Starting…",
       "connected": "Connected.",
@@ -508,11 +505,11 @@
   },
   "menu": {
     "options": "Options",
-    "home": "Home",
     "settings": "Settings...",
     "themeDark": "Theme: Dark",
     "themeLight": "Theme: Light",
-    "about": "About"
+    "about": "About",
+    "remoteWindow": "Remote Window"
   },
   "chrome": {
     "remoteServeHint": "Connected to a remote litecode serve (no local sidecar)",
@@ -595,7 +592,12 @@
     "restoreSession": "Restore session",
     "emptyTrash": "Empty trash",
     "emptyTrashTitle": "Empty trash?",
-    "emptyTrashConfirm": "Permanently delete all {{count}} trashed sessions? This cannot be undone."
+    "emptyTrashConfirm": "Permanently delete all {{count}} trashed sessions? This cannot be undone.",
+    "addRemoteWorkspace": "Add remote workspace",
+    "remoteFolderTitle": "Choose remote folder",
+    "remoteFolderLoading": "Loading remote directories…",
+    "remoteFolderEmpty": "No subdirectories found.",
+    "remoteFolderUse": "Add workspace"
   },
   "search": {
     "workspace": "Workspace",

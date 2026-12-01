@@ -43,17 +43,10 @@ import {
 } from "./ipc-trust";
 import { formatUserAtHost, parseUserAtHost } from "./parse-user-host";
 import {
-  clearAllPendingRemotes,
   createPendingId,
-  deletePendingRemote,
-  getPendingRemote,
-  setPendingRemote,
-  takePendingRemote,
   type PendingRemoteSession,
 } from "./pending-remote";
-import { RecentWorkspaces, type RecentWorkspace } from "./recents";
 import { deleteSecret, getSecret, setSecret } from "./secure-store";
-import { RemoteTargets } from "./remote-targets";
 import {
   ensureComponentForRemote as ensureComponentForRemoteCore,
   type RemoteProgressEvent,
@@ -86,7 +79,9 @@ import {
   NATIVE_VIEW_GET_SNAPSHOT_CHANNEL,
   NATIVE_VIEW_SET_OCCLUDED_CHANNEL,
   PICK_WORKSPACE_FOLDER_CHANNEL,
-  LIST_LOCAL_WORKSPACES_CHANNEL,
+  GET_REMOTE_LABEL_CHANNEL,
+  LIST_ACTIVE_REMOTE_DIRS_CHANNEL,
+  OPEN_REMOTE_WINDOW_CHANNEL,
   LIST_REMOTE_HISTORY_CHANNEL,
   RECONNECT_REMOTE_CHANNEL,
   REMOTE_DISCONNECTED_CHANNEL,
@@ -94,7 +89,6 @@ import {
   TRAY_STATUS_CHANNEL,
   TURN_NOTIFICATION_CLICK_CHANNEL,
   WORKSPACE_MOUNTED_CHANNEL,
-  type LocalWorkspaceSummary,
   type RemoteHistoryItem,
   type WorkspaceMountedEvent,
 } from "./bridge-contract";
@@ -169,14 +163,13 @@ let sidecar: SidecarHandle | null = null;
 let authToken = "";
 let sessionMode: SessionMode = "local";
 let registry: InstanceRegistry | null = null;
-let recents: RecentWorkspaces | null = null;
-let remoteTargets: RemoteTargets | null = null;
 let sshTargets: SshTargets | null = null;
 
 type ManagedRemote = {
   session: SshSession;
   serve: RemoteServeHandle;
   tunnel: SshTunnelHandle;
+  home: string;
   keyFile?: string;
   keyDirectory?: string;
   /** SSH target id for limited auto-reconnect (D1). */
@@ -184,7 +177,35 @@ type ManagedRemote = {
   workspace?: string;
 };
 
-let managedRemote: ManagedRemote | null = null;
+type RemoteWindowState = {
+  win: BrowserWindow;
+  trustContext: IpcTrustContext;
+  authToken: string;
+  remoteLabel: string | null;
+  managedRemote: ManagedRemote | null;
+  pendingRemote: PendingRemoteSession | null;
+  connectingTargetId: string | null;
+  startFlight: SingleFlight<{ sessionId: string; home: string; label: string }>;
+  completeFlight: SingleFlight<{ token: string; baseUrl: string; workspace: string; label: string }>;
+  tunnelRecovery: RecoveryCounter;
+  tunnelReconnectTimer: NodeJS.Timeout | null;
+  sessionsActive: boolean;
+  closeConfirmed: boolean;
+  closePromptOpen: boolean;
+  closeRequestTimer: NodeJS.Timeout | null;
+  connectHtmlPath: string;
+};
+
+/** Dedicated remote windows, keyed by each window's webContents.id. */
+const remoteWindows = new Map<number, RemoteWindowState>();
+
+function anySessionsActive(): boolean {
+  if (sessionsActive) return true;
+  for (const rw of remoteWindows.values()) {
+    if (!rw.win.isDestroyed() && rw.sessionsActive) return true;
+  }
+  return false;
+}
 let quitting = false;
 /** Renderer-pushed: a session is running or cancelling in this workspace. */
 let sessionsActive = false;
@@ -208,25 +229,14 @@ let trustContext: IpcTrustContext | null = null;
 
 /** Serialise sidecar stop/start so concurrent relaunch cannot orphan (D5). */
 const sidecarLifecycle = new LifecycleMutex();
-/** Single-flight Open Remote start (D4). */
-const openRemoteStartFlight = new SingleFlight<{ sessionId: string; home: string; label: string }>();
-/** Single-flight Open Remote complete (D4). */
-const openRemoteCompleteFlight = new SingleFlight<{
-  token: string;
-  baseUrl: string;
-  workspace: string;
-  label: string;
-}>();
-const tunnelRecovery = new RecoveryCounter();
 const sidecarRecovery = new RecoveryCounter();
-let tunnelReconnectTimer: NodeJS.Timeout | null = null;
 let sidecarRestartTimer: NodeJS.Timeout | null = null;
 
 function createToken(): string {
   return crypto.randomBytes(32).toString("base64url");
 }
 
-type BootContent = { kind: "hub" } | { kind: "skeleton" };
+type BootContent = { kind: "skeleton" };
 
 /**
  * Skeleton: theme background only, whole page draggable (frameless window), no
@@ -437,17 +447,6 @@ function asRecord(payload: unknown): Record<string, unknown> {
   return payload as Record<string, unknown>;
 }
 
-async function loadHub(win: BrowserWindow): Promise<void> {
-  disposeBrowserHost();
-  const filePath = writeHubPage(hubPagePath());
-  trustContext = {
-    activeSurface: "hub",
-    hubFileUrl: pathToFileURL(filePath).toString(),
-    workbenchOrigin: trustContext?.workbenchOrigin ?? null,
-  };
-  await win.loadFile(filePath);
-}
-
 /** The workbench surface for `url`: the only one that may hold the daemon token. */
 function localTrustContext(url: string): IpcTrustContext {
   return {
@@ -547,7 +546,7 @@ function startTray(): void {
   try {
     tray = createAppTray({
       iconPath: path.join(__dirname, "..", "build", "icon.ico"),
-      activeSessions: sessionsActive ? 1 : 0,
+      activeSessions: anySessionsActive() ? 1 : 0,
       closeToTray,
       onShow: showFromTray,
       onToggleCloseToTray: (next) => {
@@ -571,7 +570,7 @@ function startTray(): void {
 
 /** The tray "Quit" item and `litecode:app-quit` share this guarded path. */
 function requestAppQuit(): void {
-  if (quitNeedsConfirm({ quitConfirmed, sessionsActive })) {
+  if (quitNeedsConfirm({ quitConfirmed, sessionsActive: anySessionsActive() })) {
     void confirmQuitWhileRunning().catch(() => undefined);
     return;
   }
@@ -710,18 +709,13 @@ async function createWindow(content: BootContent): Promise<BrowserWindow> {
   });
   win.on("closed", () => {
     mainWindowHiddenByTray = false;
-    tray?.setActiveSessions(sessionsActive ? 1 : 0);
+    tray?.setActiveSessions(anySessionsActive() ? 1 : 0);
     clearCloseRequest();
   });
 
-  if (content.kind === "hub") {
-    await loadHub(win);
-  } else {
-    // Skeleton: no trusted surface while the backend is starting. The
-    // workbench later goes through safeLoadURL into this same window.
-    trustContext = null;
-    await win.loadURL(SKELETON_URL);
-  }
+  void content;
+  trustContext = null;
+  await win.loadURL(SKELETON_URL);
   return win;
 }
 
@@ -744,14 +738,6 @@ function requireWorkspaceDirectory(workspacePath: string): string {
     throw new Error(`Workspace folder is unavailable: ${workspace}`);
   }
   return workspace;
-}
-
-function recordRecent(workspace: string): void {
-  try {
-    recents?.record(workspace);
-  } catch (error) {
-    console.error("Unable to persist recent workspace", error);
-  }
 }
 
 function productVersion(): string {
@@ -814,6 +800,7 @@ function componentManager(): ComponentManager {
 async function ensureComponentForRemote(
   id: ComponentId,
   range: [number, number],
+  targetWin?: BrowserWindow | null,
 ): Promise<EnsureResult> {
   return ensureComponentForRemoteCore({
     id,
@@ -825,7 +812,7 @@ async function ensureComponentForRemote(
     unsubscribe: (listener) => {
       componentListeners.delete(listener);
     },
-    emit: emitRemoteProgress,
+    emit: (ev) => emitRemoteProgress(ev, targetWin),
   });
 }
 
@@ -858,12 +845,156 @@ async function materializeSshTarget(target: SavedSshTarget): Promise<{
   };
 }
 
-function emitRemoteProgress(event: RemoteProgressEvent): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(REMOTE_PROGRESS_CHANNEL, event);
+function remoteWindowFor(
+  event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
+): RemoteWindowState | null {
+  const rw = remoteWindows.get(event.sender.id);
+  if (!rw || rw.win.isDestroyed()) return null;
+  return rw;
 }
 
-/** Renderer-facing history row: credential and identity fields stay in main. */
+function requireRemoteWindow(
+  event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
+): RemoteWindowState {
+  const rw = remoteWindowFor(event);
+  if (!rw) throw new Error("Remote operation requires a dedicated remote window.");
+  return rw;
+}
+
+function emitRemoteProgress(event: RemoteProgressEvent, targetWin?: BrowserWindow | null): void {
+  const win = targetWin ?? mainWindow;
+  if (!win || win.isDestroyed()) return;
+  win.webContents.send(REMOTE_PROGRESS_CHANNEL, event);
+}
+
+/** Open a standalone remote connection window without affecting the local window. */
+async function openRemoteWindow(): Promise<BrowserWindow> {
+  const iconPath = path.join(__dirname, "..", "build", "icon.ico");
+  const bg = readUiTheme() === "light" ? "#ffffff" : "#0a0a0a";
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    show: false,
+    frame: false,
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    backgroundColor: bg,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  const wcId = win.webContents.id;
+  const connectHtmlPath = path.join(app.getPath("userData"), `remote-connect-${wcId}.html`);
+  const filePath = writeHubPage(connectHtmlPath);
+  const rw: RemoteWindowState = {
+    win,
+    trustContext: {
+      activeSurface: "hub",
+      hubFileUrl: pathToFileURL(filePath).toString(),
+      workbenchOrigin: null,
+    },
+    authToken: "",
+    remoteLabel: null,
+    managedRemote: null,
+    pendingRemote: null,
+    connectingTargetId: null,
+    startFlight: new SingleFlight(),
+    completeFlight: new SingleFlight(),
+    tunnelRecovery: new RecoveryCounter(),
+    tunnelReconnectTimer: null,
+    sessionsActive: false,
+    closeConfirmed: false,
+    closePromptOpen: false,
+    closeRequestTimer: null,
+    connectHtmlPath,
+  };
+  remoteWindows.set(wcId, rw);
+
+  const clearRwCloseRequest = () => {
+    rw.closePromptOpen = false;
+    if (rw.closeRequestTimer) {
+      clearTimeout(rw.closeRequestTimer);
+      rw.closeRequestTimer = null;
+    }
+  };
+
+  win.once("ready-to-show", () => win.show());
+  win.webContents.on("preload-error", (_event, preloadPath, error) => {
+    console.error(`[litecode] remote preload failed (${preloadPath}):`, error);
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    const decision = resolveWindowOpen(url, rw.trustContext);
+    if (decision === "external") void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  const guardNavigation = (event: Electron.Event, url: string) => {
+    if (!isAllowedNavigation(rw.trustContext.activeSurface, url, rw.trustContext)) {
+      event.preventDefault();
+    }
+  };
+  win.webContents.on("will-navigate", guardNavigation);
+  win.webContents.on("will-redirect", guardNavigation);
+  win.on("close", (event) => {
+    const decision = closeDecision({
+      sessionsActive: rw.sessionsActive,
+      confirmed: rw.closeConfirmed,
+      promptOpen: rw.closePromptOpen,
+      quitting,
+    });
+    if (decision === "close") {
+      clearRwCloseRequest();
+      return;
+    }
+    event.preventDefault();
+    if (decision === "wait") return;
+    rw.closePromptOpen = true;
+    win.webContents.send(CLOSE_REQUEST_CHANNEL);
+    rw.closeRequestTimer = setTimeout(() => {
+      rw.closeRequestTimer = null;
+      rw.closePromptOpen = false;
+      void (async () => {
+        if (win.isDestroyed()) return;
+        const { response } = await dialog.showMessageBox(win, {
+          type: "warning",
+          buttons: [t("chrome.closeRunning.confirm"), t("chrome.closeRunning.cancel")],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+          title: t("chrome.closeRunning.title"),
+          message: t("chrome.closeRunning.body"),
+        });
+        if (response !== 0 || win.isDestroyed()) return;
+        rw.closeConfirmed = true;
+        win.close();
+      })().catch(() => undefined);
+    }, CLOSE_REQUEST_TIMEOUT_MS);
+  });
+  win.on("closed", () => {
+    clearRwCloseRequest();
+    rw.sessionsActive = false;
+    tray?.setActiveSessions(anySessionsActive() ? 1 : 0);
+    remoteWindows.delete(wcId);
+    clearPendingRemoteFor(rw);
+    void stopManagedRemoteFor(rw).catch(() => undefined);
+    try { fs.unlinkSync(rw.connectHtmlPath); } catch { /* ignore */ }
+  });
+
+  await win.loadFile(filePath);
+  return win;
+}
+
+function clearPendingRemoteFor(rw: RemoteWindowState): void {
+  const stale = rw.pendingRemote;
+  rw.pendingRemote = null;
+  if (!stale) return;
+  if (rw.managedRemote?.session !== stale.session) {
+    removeMaterializedKey(stale.keyDirectory);
+  }
+}
+
 function remoteHistoryItem(target: SavedSshTarget): RemoteHistoryItem {
   return {
     id: target.id,
@@ -879,7 +1010,7 @@ function remoteHistoryItem(target: SavedSshTarget): RemoteHistoryItem {
 
 type TrustedHost = { fingerprint: string; entry: string };
 
-async function ensureSshHostTrusted(target: SavedSshTarget): Promise<string> {
+async function ensureSshHostTrusted(target: SavedSshTarget, parentWin?: BrowserWindow | null): Promise<string> {
   const userData = app.getPath("userData");
   const recordPath = path.join(userData, "ssh-host-keys.json");
   const knownHostsPath = path.join(userData, "ssh-known_hosts");
@@ -936,6 +1067,7 @@ async function unusedLoopbackPort(): Promise<number> {
 type HealthPayload = {
   ok?: boolean;
   workspace_root?: string;
+  workspaces?: Array<{ workspace_id?: string; root?: string }>;
   workspace_id?: string;
 };
 
@@ -984,7 +1116,11 @@ async function waitForWorkspaceHealth(
         } else if (!reportedRoot) {
           lastError =
             "Health missing workspace_id/workspace_root (not WorkspaceVerified).";
-        } else if (expectedRoot && !healthRootsMatch(reportedRoot, expectedRoot)) {
+        } else if (
+          expectedRoot &&
+          !healthRootsMatch(reportedRoot, expectedRoot) &&
+          !(Array.isArray(body.workspaces) && body.workspaces.some((w) => typeof w.root === "string" && healthRootsMatch(w.root, expectedRoot)))
+        ) {
           lastError = `Workspace root mismatch: expected ${expectedRoot}, got ${reportedRoot}.`;
         } else {
           return body;
@@ -1016,10 +1152,10 @@ async function verifySidecarAttached(handle: SidecarHandle): Promise<HealthPaylo
   return waitForRemoteHealth(Number(port), handle.workspace);
 }
 
-function cancelTunnelReconnect(): void {
-  if (tunnelReconnectTimer) {
-    clearTimeout(tunnelReconnectTimer);
-    tunnelReconnectTimer = null;
+function cancelTunnelReconnectFor(rw: RemoteWindowState): void {
+  if (rw.tunnelReconnectTimer) {
+    clearTimeout(rw.tunnelReconnectTimer);
+    rw.tunnelReconnectTimer = null;
   }
 }
 
@@ -1030,20 +1166,21 @@ function cancelSidecarRestart(): void {
   }
 }
 
-function emitRemoteDisconnected(reason: string): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+function emitRemoteDisconnectedFor(rw: RemoteWindowState | null, reason: string): void {
+  const win = rw ? rw.win : mainWindow;
+  if (!win || win.isDestroyed()) return;
   try {
-    mainWindow.webContents.send(REMOTE_DISCONNECTED_CHANNEL, { reason });
+    win.webContents.send(REMOTE_DISCONNECTED_CHANNEL, { reason });
   } catch (error) {
     console.warn("Failed to emit remote-disconnected", error);
   }
 }
 
-async function stopManagedRemote(): Promise<void> {
-  cancelTunnelReconnect();
-  tunnelRecovery.reset();
-  const active = managedRemote;
-  managedRemote = null;
+async function stopManagedRemoteFor(rw: RemoteWindowState): Promise<void> {
+  cancelTunnelReconnectFor(rw);
+  rw.tunnelRecovery.reset();
+  const active = rw.managedRemote;
+  rw.managedRemote = null;
   if (!active) return;
   active.tunnel.markIntentionalStop();
   active.session.stopTunnel(active.tunnel);
@@ -1053,57 +1190,78 @@ async function stopManagedRemote(): Promise<void> {
   removeMaterializedKey(active.keyDirectory);
 }
 
-function scheduleTunnelReconnect(targetId: string, attempt: number): void {
-  cancelTunnelReconnect();
+async function stopAllManagedRemotes(): Promise<void> {
+  const all = [...remoteWindows.values()];
+  for (const rw of all) clearPendingRemoteFor(rw);
+  const work = Promise.all(all.map((rw) => stopManagedRemoteFor(rw).catch(() => undefined)));
+  await Promise.race([work, new Promise((resolve) => setTimeout(resolve, 4_000))]);
+}
+
+function scheduleTunnelReconnectFor(rw: RemoteWindowState, targetId: string, attempt: number): void {
+  cancelTunnelReconnectFor(rw);
+  if (rw.win.isDestroyed()) return;
   const delay = recoveryDelayMs(attempt, DEFAULT_TUNNEL_RECOVERY);
-  tunnelReconnectTimer = setTimeout(() => {
-    tunnelReconnectTimer = null;
+  rw.tunnelReconnectTimer = setTimeout(() => {
+    rw.tunnelReconnectTimer = null;
+    if (rw.win.isDestroyed()) return;
     void (async () => {
       try {
         console.warn(`[litecode] auto-reconnecting remote tunnel (attempt ${attempt})…`);
-        await reconnectRemote(targetId);
-        tunnelRecovery.reset();
+        await reconnectRemoteInWindow(rw, targetId);
+        rw.tunnelRecovery.reset();
       } catch (error) {
         console.warn("[litecode] tunnel auto-reconnect failed", error);
-        emitRemoteDisconnected(
+        emitRemoteDisconnectedFor(
+          rw,
           error instanceof Error ? error.message : "Tunnel reconnect failed.",
         );
+        if (!quitting && !rw.win.isDestroyed() && rw.tunnelRecovery.recordUnexpected(DEFAULT_TUNNEL_RECOVERY)) {
+          scheduleTunnelReconnectFor(rw, targetId, rw.tunnelRecovery.count);
+        }
       }
     })();
   }, delay);
 }
 
-function onTunnelUnexpectedExit(info: TunnelExitInfo, binding: ManagedRemote): void {
-  if (info.intentional || quitting) return;
-  // Only act if this tunnel is still the active managed remote.
-  if (managedRemote?.tunnel !== binding.tunnel) return;
+function onTunnelUnexpectedExitFor(
+  rw: RemoteWindowState,
+  info: TunnelExitInfo,
+  binding: ManagedRemote,
+): void {
+  if (info.intentional || quitting || rw.win.isDestroyed()) return;
+  if (rw.managedRemote?.tunnel !== binding.tunnel) return;
   console.warn(
     `[litecode] SSH tunnel exited unexpectedly (code=${info.code} signal=${info.signal})`,
   );
   const targetId = binding.targetId;
   const workspace = binding.workspace;
-  managedRemote = null;
-  void binding.session.stopServe(binding.serve).catch(() => undefined);
-  removeMaterializedKey(binding.keyDirectory);
-  emitRemoteDisconnected("SSH tunnel disconnected.");
+  rw.managedRemote = null;
+  void binding.session
+    .stopServe(binding.serve)
+    .catch(() => undefined)
+    .finally(() => removeMaterializedKey(binding.keyDirectory));
+  emitRemoteDisconnectedFor(rw, "SSH tunnel disconnected.");
   if (!targetId || !workspace) return;
-  if (!tunnelRecovery.recordUnexpected(DEFAULT_TUNNEL_RECOVERY)) {
+  if (!rw.tunnelRecovery.recordUnexpected(DEFAULT_TUNNEL_RECOVERY)) {
     console.warn("[litecode] tunnel auto-reconnect exhausted");
     return;
   }
-  scheduleTunnelReconnect(targetId, tunnelRecovery.count);
+  scheduleTunnelReconnectFor(rw, targetId, rw.tunnelRecovery.count);
 }
 
-function attachTunnelWatch(binding: ManagedRemote): void {
+function attachTunnelWatchFor(rw: RemoteWindowState, binding: ManagedRemote): void {
   const child = binding.tunnel.process;
-  // startTunnel already attached onExit once; also listen here in case options
-  // were omitted (tests / older callers). Use a dedicated once per binding.
   const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-    onTunnelUnexpectedExit(
+    onTunnelUnexpectedExitFor(
+      rw,
       { code, signal, intentional: binding.tunnel.intentionalStop },
       binding,
     );
   };
+  if (child.exitCode !== null || child.killed) {
+    onExit(child.exitCode, child.signalCode);
+    return;
+  }
   child.prependOnceListener("exit", onExit);
 }
 
@@ -1122,7 +1280,7 @@ function attachSidecarWatch(handle: SidecarHandle): void {
       return;
     }
     if (!currentWorkspace) {
-      emitRemoteDisconnected("Local sidecar crashed.");
+      emitRemoteDisconnectedFor(null, "Local sidecar crashed.");
       return;
     }
     if (!sidecarRecovery.recordUnexpected(DEFAULT_SIDECAR_RECOVERY)) {
@@ -1168,7 +1326,7 @@ function attachSidecarWatch(handle: SidecarHandle): void {
   });
 }
 
-async function installLinuxBundle(session: SshSession): Promise<void> {
+async function installLinuxBundle(session: SshSession, targetWin?: BrowserWindow | null): Promise<void> {
   const dest = remoteBundleInstallDir();
   let modelDir = resolveBundledModelDir({
     sidecarRoot: sidecarRoot(),
@@ -1177,7 +1335,7 @@ async function installLinuxBundle(session: SshSession): Promise<void> {
   if (!modelDir) {
     // Best effort: remote code search needs it, Open Remote itself does not.
     try {
-      modelDir = (await ensureComponentForRemote("embed-model", [0.06, 0.12])).path;
+      modelDir = (await ensureComponentForRemote("embed-model", [0.06, 0.12], targetWin)).path;
     } catch (error) {
       console.warn("Embed model download failed; continuing Open Remote without it", error);
       emitRemoteProgress({
@@ -1202,7 +1360,7 @@ async function installLinuxBundle(session: SshSession): Promise<void> {
     console.warn("Embed model not found at convention paths; remote code search will be unavailable until models are synced.");
   }
 
-  const linux = await ensureComponentForRemote("linux-server", [0.14, 0.38]);
+  const linux = await ensureComponentForRemote("linux-server", [0.14, 0.38], targetWin);
   const tar = linux.path;
   const checksum = `${tar}.sha256`;
   const hash = fs.readFileSync(checksum, "utf8").trim().split(/\s+/)[0];
@@ -1225,8 +1383,9 @@ async function startRemoteServeAndTunnel(
   session: SshSession,
   home: string,
   workspace: string,
+  targetWin?: BrowserWindow | null,
 ): Promise<{ serve: RemoteServeHandle; tunnel: SshTunnelHandle; token: string; localPort: number }> {
-  emitRemoteProgress({ stage: "starting", ratio: 0.9, message: t("desktop.progress.startingRemoteServe") });
+  emitRemoteProgress({ stage: "starting", ratio: 0.9, message: t("desktop.progress.startingRemoteServe") }, targetWin);
   const remotePort = await unusedLoopbackPort();
   const localPort = await unusedLoopbackPort();
   const token = createToken();
@@ -1238,7 +1397,7 @@ async function startRemoteServeAndTunnel(
   });
   // Exit listener is attached after managedRemote is bound (see bindManagedRemote).
   const tunnel = session.startTunnel(localPort, remotePort);
-  const expectedRoot = `${home.replace(/\/$/, "")}/${workspace.replace(/^\//, "")}`;
+  const expectedRoot = serve.resolvedWorkspace ?? `${home.replace(/\/$/, "")}/${workspace.replace(/^\//, "")}`;
   try {
     await waitForRemoteHealth(localPort, expectedRoot);
   } catch (error) {
@@ -1251,57 +1410,136 @@ async function startRemoteServeAndTunnel(
   return { serve, tunnel, token, localPort };
 }
 
-function bindManagedRemote(
+function bindManagedRemoteFor(
+  rw: RemoteWindowState,
   partial: Omit<ManagedRemote, "tunnel"> & { tunnel: SshTunnelHandle },
 ): ManagedRemote {
   const binding: ManagedRemote = { ...partial };
-  managedRemote = binding;
-  attachTunnelWatch(binding);
-  tunnelRecovery.reset();
+  rw.managedRemote = binding;
+  attachTunnelWatchFor(rw, binding);
+  rw.tunnelRecovery.reset();
   return binding;
 }
 
-async function connectManagedSsh(targetId: string, workspace: string): Promise<{ ok: true; mode: "remote" }> {
+async function connectRemoteInWindow(
+  rw: RemoteWindowState,
+  baseUrl: string,
+  token: string,
+  label: string | null,
+): Promise<{ ok: true; mode: "remote" }> {
+  if (rw.win.isDestroyed()) {
+    throw new Error("Remote window was closed before connection completed.");
+  }
+  const url = handshakeUrl(baseUrl, token);
+  if (!isAllowedLoadUrl(url)) {
+    throw new Error(`Refusing to load a non-http(s) URL: ${url}`);
+  }
+  const workbenchOrigin = exactHttpOrigin(url);
+  if (!workbenchOrigin) {
+    throw new Error(`Refusing to load an untrusted workbench URL: ${url}`);
+  }
+  rw.authToken = token;
+  rw.remoteLabel = label;
+  rw.trustContext = localTrustContext(url);
+  await rw.win.loadURL(url);
+  return { ok: true, mode: "remote" } as const;
+}
+
+function findConnectedRemoteWindow(targetId: string, exclude?: RemoteWindowState): RemoteWindowState | null {
+  for (const candidate of remoteWindows.values()) {
+    if (candidate === exclude || candidate.win.isDestroyed()) continue;
+    if (candidate.managedRemote?.targetId === targetId || candidate.connectingTargetId === targetId) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function findConnectedRemoteWindowByHost(
+  host: string,
+  user: string | undefined,
+  port: number | undefined,
+  exclude?: RemoteWindowState,
+): RemoteWindowState | null {
+  for (const candidate of remoteWindows.values()) {
+    if (candidate === exclude || candidate.win.isDestroyed() || !candidate.managedRemote?.targetId) continue;
+    const saved = sshTargets?.get(candidate.managedRemote.targetId);
+    if (saved && saved.host === host && saved.user === user && saved.port === port) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function connectManagedSsh(
+  rw: RemoteWindowState,
+  targetId: string,
+  workspace: string,
+): Promise<{ ok: true; mode: "remote" }> {
+  const existing = findConnectedRemoteWindow(targetId, rw);
+  if (existing) {
+    if (existing.win.isMinimized()) existing.win.restore();
+    existing.win.show();
+    existing.win.focus();
+    if (!rw.managedRemote && !rw.win.isDestroyed()) {
+      rw.win.close();
+    }
+    return { ok: true, mode: "remote" } as const;
+  }
   const target = sshTargets?.get(targetId);
   if (!target) throw new Error(t("desktop.error.sshTargetNotFound"));
-  emitRemoteProgress({ stage: "authenticating", ratio: 0.05, message: t("desktop.progress.connectingSsh") });
-  const knownHostsFile = await ensureSshHostTrusted(target);
-  const materialized = await materializeSshTarget(target);
-  const session = new SshSession({
-    target: materialized.target,
-    askPassCommand: materialized.askPassCommand,
-    knownHostsFile,
-  });
+  emitRemoteProgress({ stage: "authenticating", ratio: 0.05, message: t("desktop.progress.connectingSsh") }, rw.win);
+  rw.connectingTargetId = target.id;
   let serve: RemoteServeHandle | null = null;
   let tunnel: SshTunnelHandle | null = null;
+  let keyDirectory: string | undefined;
+  let session: SshSession | null = null;
   try {
+    const knownHostsFile = await ensureSshHostTrusted(target, rw.win);
+    if (rw.win.isDestroyed()) throw new Error("Remote window was closed.");
+    const materialized = await materializeSshTarget(target);
+    keyDirectory = materialized.keyDirectory;
+    session = new SshSession({
+      target: materialized.target,
+      askPassCommand: materialized.askPassCommand,
+      knownHostsFile,
+    });
     const { home } = await session.probeRemoteHome();
-    await installLinuxBundle(session);
-    const started = await startRemoteServeAndTunnel(session, home, workspace);
+    await installLinuxBundle(session, rw.win);
+    if (rw.win.isDestroyed()) throw new Error("Remote window was closed.");
+    const started = await startRemoteServeAndTunnel(session, home, workspace, rw.win);
     serve = started.serve;
     tunnel = started.tunnel;
-    await stopManagedRemote();
-    // D8: bind only after connectRemote succeeds so a failed attach cannot
-    // leave managedRemote pointing at a stopped tunnel/serve.
-    sshTargets?.updateConnection(target.id, workspace);
-    emitRemoteProgress({ stage: "attaching", ratio: 1, message: t("desktop.progress.openingWorkspace") });
-    const result = await connectRemote(`http://127.0.0.1:${started.localPort}`, started.token);
-    bindManagedRemote({
+    if (rw.win.isDestroyed()) throw new Error("Remote window was closed.");
+    await stopManagedRemoteFor(rw);
+    bindManagedRemoteFor(rw, {
       session,
       serve,
       tunnel,
+      home,
       keyFile: materialized.keyFile,
       keyDirectory: materialized.keyDirectory,
       targetId: target.id,
       workspace,
     });
-    return result;
+    sshTargets?.updateConnection(target.id, workspace);
+    emitRemoteProgress({ stage: "attaching", ratio: 1, message: t("desktop.progress.openingWorkspace") }, rw.win);
+    return await connectRemoteInWindow(
+      rw,
+      `http://127.0.0.1:${started.localPort}`,
+      started.token,
+      target.label,
+    );
   } catch (error) {
-    session.stopTunnel(tunnel);
-    await session.stopServe(serve).catch(() => undefined);
-    removeMaterializedKey(materialized.keyDirectory);
-    managedRemote = clearManagedRemoteIfSession(managedRemote, session);
+    if (session) {
+      session.stopTunnel(tunnel);
+      await session.stopServe(serve).catch(() => undefined);
+      rw.managedRemote = clearManagedRemoteIfSession(rw.managedRemote, session);
+    }
+    removeMaterializedKey(keyDirectory);
     throw error;
+  } finally {
+    if (rw.connectingTargetId === target.id) rw.connectingTargetId = null;
   }
 }
 
@@ -1313,15 +1551,21 @@ type StartRemoteInput = {
   label?: string;
 };
 
-async function startRemoteSession(input: StartRemoteInput): Promise<{
+async function startRemoteSession(
+  rw: RemoteWindowState,
+  input: StartRemoteInput,
+): Promise<{
   sessionId: string;
   home: string;
   label: string;
 }> {
-  return openRemoteStartFlight.run(() => startRemoteSessionBody(input));
+  return rw.startFlight.run(() => startRemoteSessionBody(rw, input));
 }
 
-async function startRemoteSessionBody(input: StartRemoteInput): Promise<{
+async function startRemoteSessionBody(
+  rw: RemoteWindowState,
+  input: StartRemoteInput,
+): Promise<{
   sessionId: string;
   home: string;
   label: string;
@@ -1335,7 +1579,7 @@ async function startRemoteSessionBody(input: StartRemoteInput): Promise<{
     throw new Error(t("desktop.error.privateKeyRequired"));
   }
 
-  emitRemoteProgress({ stage: "authenticating", ratio: 0.05, message: t("desktop.progress.verifyingSsh") });
+  emitRemoteProgress({ stage: "authenticating", ratio: 0.05, message: t("desktop.progress.verifyingSsh") }, rw.win);
 
   const draft: SavedSshTarget = {
     id: createPendingId(),
@@ -1364,7 +1608,7 @@ async function startRemoteSessionBody(input: StartRemoteInput): Promise<{
       identityFile = materialized.keyFile;
     }
 
-    const knownHostsFile = await ensureSshHostTrusted(draft);
+    const knownHostsFile = await ensureSshHostTrusted(draft, rw.win);
     const session = new SshSession({
       target: {
         host: draft.host,
@@ -1377,7 +1621,7 @@ async function startRemoteSessionBody(input: StartRemoteInput): Promise<{
     });
 
     const { home } = await session.probeRemoteHome();
-    await installLinuxBundle(session);
+    await installLinuxBundle(session, rw.win);
 
     const pending: PendingRemoteSession = {
       id: draft.id,
@@ -1393,10 +1637,12 @@ async function startRemoteSessionBody(input: StartRemoteInput): Promise<{
       knownHostsFile,
       ...(credentialMaterial ? { credentialMaterial } : {}),
     };
-    setPendingRemote(pending);
-    emitRemoteProgress({ stage: "ready", ratio: 0.88, message: t("desktop.progress.connected") });
-    // Ownership of the temp key dir now lives in the pending session (cleaned
-    // on cancel/complete/stale-clear); clear it so finally does not remove it.
+    if (rw.win.isDestroyed()) {
+      throw new Error("Remote window was closed.");
+    }
+    clearPendingRemoteFor(rw);
+    rw.pendingRemote = pending;
+    emitRemoteProgress({ stage: "ready", ratio: 0.88, message: t("desktop.progress.connected") }, rw.win);
     keyDirectory = undefined;
     return { sessionId: pending.id, home, label: pending.label };
   } finally {
@@ -1406,28 +1652,39 @@ async function startRemoteSessionBody(input: StartRemoteInput): Promise<{
   }
 }
 
+function requirePendingRemoteFor(rw: RemoteWindowState, sessionId: string): PendingRemoteSession {
+  const pending = rw.pendingRemote;
+  if (!pending || pending.id !== sessionId) {
+    throw new Error(t("desktop.error.sessionExpired"));
+  }
+  return pending;
+}
+
 async function listPendingRemoteDirs(
+  rw: RemoteWindowState,
   sessionId: string,
   relativePath = ".",
 ): Promise<{ path: string; home: string; entries: Array<{ name: string }> }> {
-  const pending = getPendingRemote(sessionId);
+  const pending = requirePendingRemoteFor(rw, sessionId);
   const dir = String(relativePath ?? ".").trim() || ".";
   const entries = await pending.session.listDirectory(dir);
   return { path: dir, home: pending.home, entries };
 }
 
 async function completeRemoteSession(
+  rw: RemoteWindowState,
   sessionId: string,
   workspace: string,
 ): Promise<{ token: string; baseUrl: string; workspace: string; label: string }> {
-  return openRemoteCompleteFlight.run(() => completeRemoteSessionBody(sessionId, workspace));
+  return rw.completeFlight.run(() => completeRemoteSessionBody(rw, sessionId, workspace));
 }
 
 async function completeRemoteSessionBody(
+  rw: RemoteWindowState,
   sessionId: string,
   workspace: string,
 ): Promise<{ token: string; baseUrl: string; workspace: string; label: string }> {
-  const pending = getPendingRemote(sessionId);
+  const pending = requirePendingRemoteFor(rw, sessionId);
   const relative = String(workspace ?? "").trim() || ".";
   if (relative === ".") {
     throw new Error(t("hub.status.pickFolderInHome"));
@@ -1443,12 +1700,13 @@ async function completeRemoteSessionBody(
     };
   }
 
-  const started = await startRemoteServeAndTunnel(pending.session, pending.home, relative);
-  await stopManagedRemote();
-  bindManagedRemote({
+  const started = await startRemoteServeAndTunnel(pending.session, pending.home, relative, rw.win);
+  await stopManagedRemoteFor(rw);
+  bindManagedRemoteFor(rw, {
     session: pending.session,
     serve: started.serve,
     tunnel: started.tunnel,
+    home: pending.home,
     keyDirectory: pending.keyDirectory,
     targetId: pending.id,
     workspace: relative,
@@ -1456,14 +1714,12 @@ async function completeRemoteSessionBody(
 
   const baseUrl = `http://127.0.0.1:${started.localPort}`;
   pending.ready = { token: started.token, baseUrl, workspace: relative };
-  setPendingRemote(pending);
 
   emitRemoteProgress({
     stage: "ready",
     ratio: 0.96,
-    // A4: transient — the hub enters the workspace right after this.
     message: t("desktop.progress.sessionReady"),
-  });
+  }, rw.win);
 
   return {
     token: started.token,
@@ -1473,20 +1729,27 @@ async function completeRemoteSessionBody(
   };
 }
 
-async function enterRemoteWorkbench(sessionId: string): Promise<{ ok: true; mode: "remote" }> {
-  const pending = getPendingRemote(sessionId);
+async function enterRemoteWorkbench(
+  rw: RemoteWindowState,
+  sessionId: string,
+): Promise<{ ok: true; mode: "remote" }> {
+  const pending = requirePendingRemoteFor(rw, sessionId);
   if (!pending.ready) {
     throw new Error(t("desktop.error.sessionNotReady"));
   }
-  emitRemoteProgress({ stage: "attaching", ratio: 1, message: t("desktop.progress.openingWorkspace") });
-  let result: { ok: true; mode: "remote" };
-  try {
-    result = await connectRemote(pending.ready.baseUrl, pending.ready.token);
-  } catch (error) {
-    managedRemote = clearManagedRemoteIfSession(managedRemote, pending.session);
-    throw error;
+  const existing = findConnectedRemoteWindowByHost(pending.host, pending.user, pending.port, rw);
+  if (existing) {
+    if (existing.win.isMinimized()) existing.win.restore();
+    existing.win.show();
+    existing.win.focus();
+    await stopManagedRemoteFor(rw);
+    clearPendingRemoteFor(rw);
+    if (!rw.win.isDestroyed()) rw.win.close();
+    return { ok: true, mode: "remote" } as const;
   }
-  takePendingRemote(sessionId);
+  emitRemoteProgress({ stage: "attaching", ratio: 1, message: t("desktop.progress.openingWorkspace") }, rw.win);
+  const result = await connectRemoteInWindow(rw, pending.ready.baseUrl, pending.ready.token, pending.label);
+  rw.pendingRemote = null;
 
   const store = sshTargets;
   if (store) {
@@ -1517,11 +1780,12 @@ async function enterRemoteWorkbench(sessionId: string): Promise<{ ok: true; mode
   return result;
 }
 
-async function cancelRemoteSession(sessionId: string): Promise<void> {
-  const pending = deletePendingRemote(sessionId);
-  if (!pending) return;
-  if (managedRemote?.session === pending.session) {
-    await stopManagedRemote();
+async function cancelRemoteSession(rw: RemoteWindowState, sessionId: string): Promise<void> {
+  const pending = rw.pendingRemote;
+  if (!pending || (sessionId && pending.id !== sessionId)) return;
+  rw.pendingRemote = null;
+  if (rw.managedRemote?.session === pending.session) {
+    await stopManagedRemoteFor(rw);
   }
   removeMaterializedKey(pending.keyDirectory);
 }
@@ -1536,9 +1800,12 @@ function requireRemoteTarget(targetId: string): { id: string; lastWorkspace: str
   return { id: target.id, lastWorkspace };
 }
 
-async function reconnectRemote(targetId: string): Promise<{ ok: true; mode: "remote" }> {
+async function reconnectRemoteInWindow(
+  rw: RemoteWindowState,
+  targetId: string,
+): Promise<{ ok: true; mode: "remote" }> {
   const target = requireRemoteTarget(targetId);
-  return connectManagedSsh(target.id, target.lastWorkspace);
+  return connectManagedSsh(rw, target.id, target.lastWorkspace);
 }
 
 const DEV_UI_WAIT_MS = 30_000;
@@ -1662,117 +1929,12 @@ async function relaunchSidecar(workspacePath: string): Promise<{ ok: true; proje
     attachSidecarWatch(next);
     currentWorkspace = workspace;
     registry?.setWorkspace(workspace);
-    recordRecent(workspace);
 
     if (mainWindow && !mainWindow.isDestroyed()) {
       await loadLocalWorkbench(mainWindow, sidecar.readyUrl);
     }
     return { ok: true, project: workspace };
   });
-}
-
-/**
- * Start the shared daemon for an existing window and load the aggregated
- * workbench. `null` keeps the daemon on its permanent default workspace.
- */
-async function bootLocalDaemon(win: BrowserWindow, workspace: string | null): Promise<void> {
-  await sidecarLifecycle.run(async () => {
-    cancelSidecarRestart();
-    sidecarRecovery.reset();
-    const next = await startSidecar({
-      token: authToken,
-      parentPid: process.pid,
-      workspace: workspace ?? undefined,
-      daemon: true,
-    });
-    await verifySidecarAttached(next);
-    sidecar = next;
-    attachSidecarWatch(next);
-    sessionMode = "local";
-    currentWorkspace = workspace;
-    registry?.setWorkspace(workspace);
-    await loadLocalWorkbench(win, next.readyUrl);
-  });
-}
-
-async function connectRemote(baseUrl: string, token: string): Promise<{ ok: true; mode: "remote" }> {
-  const url = handshakeUrl(baseUrl, token);
-  await waitForWorkspaceHealth(healthUrlFromBase(baseUrl));
-  return sidecarLifecycle.run(async () => {
-    cancelSidecarRestart();
-    sidecarRecovery.reset();
-    // A live daemon keeps its turns running while we view a remote.
-    if (!sidecar?.isDaemon) {
-      await stopSidecar(sidecar);
-      sidecar = null;
-      syncDevUpstream(null);
-    }
-    sessionMode = "remote";
-    authToken = token;
-    currentWorkspace = null;
-    registry?.setWorkspace(null);
-
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      await safeLoadURL(mainWindow, url);
-    }
-    return { ok: true, mode: "remote" } as const;
-  });
-}
-
-/** Drop the remote attach and keep a surviving local daemon handle. */
-async function detachManagedRemote(): Promise<SidecarHandle | null> {
-  await sidecarLifecycle.run(async () => {
-    cancelSidecarRestart();
-    sidecarRecovery.reset();
-    await stopManagedRemote();
-    sessionMode = "local";
-    currentWorkspace = null;
-    registry?.setWorkspace(null);
-  });
-  return sidecar?.isDaemon ? sidecar : null;
-}
-
-/** Local daemon roster for the rail; empty without a live local daemon. */
-async function listLocalWorkbenchSummaries(): Promise<LocalWorkspaceSummary[]> {
-  const handle = sidecar?.isDaemon ? sidecar : null;
-  if (!handle) return [];
-  const headers: Record<string, string> = handle.token
-    ? { authorization: `Bearer ${handle.token}` }
-    : {};
-  const res = await fetch(new URL("/api/workspaces", handle.readyUrl), { headers });
-  if (!res.ok) {
-    throw new Error(`Listing local workspaces failed (HTTP ${res.status})`);
-  }
-  const body = (await res.json()) as {
-    workspaces?: Array<{
-      workspace_id?: unknown;
-      root?: unknown;
-      display_name?: unknown;
-      mounted?: unknown;
-      active_turns?: unknown;
-    }>;
-  };
-  const rows = Array.isArray(body.workspaces) ? body.workspaces : [];
-  const summaries: LocalWorkspaceSummary[] = [];
-  for (const row of rows) {
-    if (typeof row.workspace_id !== "string" || typeof row.root !== "string") continue;
-    summaries.push({
-      workspaceId: row.workspace_id,
-      root: row.root,
-      displayName: typeof row.display_name === "string" ? row.display_name : "",
-      mounted: row.mounted === true,
-      activeTurns: row.active_turns === true,
-    });
-  }
-  return summaries;
-}
-
-async function connectSavedRemote(targetId: string): Promise<{ ok: true; mode: "remote" }> {
-  const target = remoteTargets?.get(targetId);
-  if (!target) throw new Error("Remote server target was not found.");
-  const token = await getSecret(target.credentialId);
-  if (!token) throw new Error("The saved token for this remote server is unavailable.");
-  return connectRemote(target.baseUrl, token);
 }
 
 async function boot(): Promise<void> {
@@ -1854,7 +2016,6 @@ async function boot(): Promise<void> {
     closeSkeleton: closeFailedBootSkeleton,
     // Boot-time recents write only after the workbench loaded.
     recordRecent: () => {
-      if (workspace) recordRecent(workspace);
     },
     onAbort: (cleanup) => {
       bootAbortCleanup = cleanup;
@@ -1900,12 +2061,26 @@ function targetWindow(
   ) as BrowserWindow | null;
 }
 
+function requireLocalWindow(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): void {
+  if (remoteWindowFor(event)) {
+    throw new Error("This operation is only available in the local window.");
+  }
+}
+
 function requireTrustedIpc(
   event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
   allowed: AllowedSurface,
 ): void {
-  const context = trustContext;
   const win = targetWindow(event);
+  if (!win) {
+    throw new Error("Rejected IPC without trusted window ownership");
+  }
+  const rw = remoteWindows.get(event.sender.id);
+  if (rw && rw.win === win) {
+    assertIpcSurface(event, rw.win.webContents, rw.trustContext, allowed);
+    return;
+  }
+  const context = trustContext;
   if (!context || !mainWindow || win !== mainWindow) {
     throw new Error("Rejected IPC without trusted window ownership");
   }
@@ -1962,7 +2137,8 @@ async function pickDirectory(
 }
 
 function registerNativeViewIpc(): void {
-  handleTrusted(NATIVE_VIEW_GET_SNAPSHOT_CHANNEL, "workbench", (_event, payload: unknown) => {
+  handleTrusted(NATIVE_VIEW_GET_SNAPSHOT_CHANNEL, "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     const kind = body.kind === "app" ? "app" : body.kind === "browser" ? "browser" : null;
     const id = typeof body.id === "string" ? body.id : "";
@@ -1971,7 +2147,8 @@ function registerNativeViewIpc(): void {
     return host ? host.getSnapshot(id) : "";
   });
 
-  onTrusted(NATIVE_VIEW_SET_OCCLUDED_CHANNEL, "workbench", (_event, payload: unknown) => {
+  onTrusted(NATIVE_VIEW_SET_OCCLUDED_CHANNEL, "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     const kind = body.kind === "app" ? "app" : body.kind === "browser" ? "browser" : null;
     const id = typeof body.id === "string" ? body.id : "";
@@ -1982,72 +2159,84 @@ function registerNativeViewIpc(): void {
 }
 
 function registerBrowserIpc(): void {
-  handleTrusted("litecode:browser-create", "workbench", (_event, payload: unknown) => {
+  handleTrusted("litecode:browser-create", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const host = ensureBrowserHost();
     if (!host) throw new Error("Browser is unavailable");
     const body = asRecord(payload);
     return host.create(typeof body.id === "string" ? body.id : "", body.backgroundColor);
   });
 
-  handleTrusted("litecode:browser-navigate", "workbench", (_event, payload: unknown) => {
+  handleTrusted("litecode:browser-navigate", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const host = ensureBrowserHost();
     if (!host) throw new Error("Browser is unavailable");
     const body = asRecord(payload);
     return host.navigate(typeof body.id === "string" ? body.id : "", body.url);
   });
 
-  handleTrusted("litecode:browser-go-back", "workbench", (_event, id: unknown) => {
+  handleTrusted("litecode:browser-go-back", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const host = ensureBrowserHost();
     if (!host) throw new Error("Browser is unavailable");
     return host.goBack(typeof id === "string" ? id : "");
   });
 
-  handleTrusted("litecode:browser-go-forward", "workbench", (_event, id: unknown) => {
+  handleTrusted("litecode:browser-go-forward", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const host = ensureBrowserHost();
     if (!host) throw new Error("Browser is unavailable");
     return host.goForward(typeof id === "string" ? id : "");
   });
 
-  handleTrusted("litecode:browser-reload", "workbench", (_event, id: unknown) => {
+  handleTrusted("litecode:browser-reload", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const host = ensureBrowserHost();
     if (!host) throw new Error("Browser is unavailable");
     return host.reload(typeof id === "string" ? id : "");
   });
 
-  handleTrusted("litecode:browser-stop", "workbench", (_event, id: unknown) => {
+  handleTrusted("litecode:browser-stop", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const host = ensureBrowserHost();
     if (!host) throw new Error("Browser is unavailable");
     return host.stop(typeof id === "string" ? id : "");
   });
 
-  onTrusted("litecode:browser-set-bounds", "workbench", (_event, payload: unknown) => {
+  onTrusted("litecode:browser-set-bounds", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     browserHost?.setBounds(body.id, body.bounds, body.place);
   });
 
   onTrusted("litecode:browser-set-host", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     const host = ensureBrowserHost();
     event.returnValue = host ? host.setHost(body.id, body.popoutId ?? null) : false;
   });
 
-  onTrusted("litecode:browser-set-visible", "workbench", (_event, payload: unknown) => {
+  onTrusted("litecode:browser-set-visible", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     browserHost?.setVisible(body.id, body.visible === true);
   });
 
-  onTrusted("litecode:browser-set-active", "workbench", (_event, payload: unknown) => {
+  onTrusted("litecode:browser-set-active", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     browserHost?.setActive(body.id, body.active === true);
   });
 
-  onTrusted("litecode:browser-destroy", "workbench", (_event, id: unknown) => {
+  onTrusted("litecode:browser-destroy", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     browserHost?.destroy(id);
   });
 }
 
 function registerAppViewIpc(): void {
-  handleTrusted("litecode:app-view-create", "workbench", (_event, payload: unknown) => {
+  handleTrusted("litecode:app-view-create", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     const id = typeof body.id === "string" ? body.id : "";
     const viewKey = typeof body.viewKey === "string" ? body.viewKey : "";
@@ -2075,46 +2264,54 @@ function registerAppViewIpc(): void {
     }
   });
 
-  handleTrusted("litecode:app-view-go-back", "workbench", (_event, id: unknown) => {
+  handleTrusted("litecode:app-view-go-back", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const host = ensureAppViewHost();
     if (!host) throw new Error("App view is unavailable");
     return host.goBack(typeof id === "string" ? id : "");
   });
 
-  handleTrusted("litecode:app-view-go-forward", "workbench", (_event, id: unknown) => {
+  handleTrusted("litecode:app-view-go-forward", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const host = ensureAppViewHost();
     if (!host) throw new Error("App view is unavailable");
     return host.goForward(typeof id === "string" ? id : "");
   });
 
-  handleTrusted("litecode:app-view-reload", "workbench", (_event, id: unknown) => {
+  handleTrusted("litecode:app-view-reload", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const host = ensureAppViewHost();
     if (!host) throw new Error("App view is unavailable");
     return host.reload(typeof id === "string" ? id : "");
   });
 
-  handleTrusted("litecode:app-view-stop", "workbench", (_event, id: unknown) => {
+  handleTrusted("litecode:app-view-stop", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const host = ensureAppViewHost();
     if (!host) throw new Error("App view is unavailable");
     return host.stop(typeof id === "string" ? id : "");
   });
 
-  onTrusted("litecode:app-view-set-bounds", "workbench", (_event, payload: unknown) => {
+  onTrusted("litecode:app-view-set-bounds", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     appViewHost?.setBounds(body.id, body.bounds, "main");
   });
 
-  onTrusted("litecode:app-view-set-visible", "workbench", (_event, payload: unknown) => {
+  onTrusted("litecode:app-view-set-visible", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     appViewHost?.setVisible(body.id, body.visible === true);
   });
 
-  onTrusted("litecode:app-view-set-active", "workbench", (_event, payload: unknown) => {
+  onTrusted("litecode:app-view-set-active", "workbench", (event, payload: unknown) => {
+    requireLocalWindow(event);
     const body = asRecord(payload);
     appViewHost?.setActive(body.id, body.active === true);
   });
 
-  onTrusted("litecode:app-view-destroy", "workbench", (_event, id: unknown) => {
+  onTrusted("litecode:app-view-destroy", "workbench", (event, id: unknown) => {
+    requireLocalWindow(event);
     const key = typeof id === "string" ? id : "";
     appViewHost?.destroy(key);
     appViewPartitions.delete(key);
@@ -2156,11 +2353,18 @@ function registerIpc(): void {
   registerNativeViewIpc();
 
   onTrusted("litecode:get-auth-token", "workbench", (event) => {
-    event.returnValue = authToken || undefined;
+    const rw = remoteWindowFor(event);
+    event.returnValue = (rw ? rw.authToken : authToken) || undefined;
   });
 
   onTrusted("litecode:get-session-mode", "workbench", (event) => {
-    event.returnValue = sessionMode;
+    const rw = remoteWindowFor(event);
+    event.returnValue = rw ? "remote" : sessionMode;
+  });
+
+  onTrusted(GET_REMOTE_LABEL_CHANNEL, "workbench", (event) => {
+    const rw = remoteWindowFor(event);
+    event.returnValue = rw ? rw.remoteLabel : null;
   });
 
   handleTrusted("litecode:component-status", "workbench", (_e, id: unknown) => {
@@ -2170,9 +2374,9 @@ function registerIpc(): void {
 
   // The workbench may only ask for the embed model (code_search); the Linux
   // server bundle is fetched by Open Remote in this process.
-  handleTrusted("litecode:ensure-component", "workbench", async (_e, id: unknown) => {
+  handleTrusted("litecode:ensure-component", "workbench", async (event, id: unknown) => {
     if (id !== "embed-model") throw new Error("Only embed-model can be requested here");
-    if (sessionMode === "remote") {
+    if (remoteWindowFor(event) || sessionMode === "remote") {
       throw new Error("Remote workspaces use the embed model on the remote host.");
     }
     const result = await componentManager().ensure(id);
@@ -2193,6 +2397,15 @@ function registerIpc(): void {
   // Keyed by `workspaceId` when given, else `currentWorkspace`; null (hub,
   // remote) means no host storage.
   onTrusted("litecode:load-layout", "workbench", (event, workspaceId?: unknown) => {
+    const rw = remoteWindowFor(event);
+    if (rw) {
+      const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
+      if (!id) { event.returnValue = undefined; return; }
+      const prefix = rw.managedRemote?.targetId ?? "remote";
+      event.returnValue =
+        readWorkspaceLayout(app.getPath("userData"), layoutKey(`${prefix}-${id}`)) ?? undefined;
+      return;
+    }
     event.returnValue =
       readWorkspaceLayout(app.getPath("userData"), layoutKey(workspaceId)) ?? undefined;
   });
@@ -2200,35 +2413,49 @@ function registerIpc(): void {
   handleTrusted(
     "litecode:save-layout",
     "workbench",
-    (_e, payload: unknown, workspaceId?: unknown) => {
+    (event, payload: unknown, workspaceId?: unknown) => {
+      const rw = remoteWindowFor(event);
+      if (rw) {
+        const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
+        if (!id) return;
+        const prefix = rw.managedRemote?.targetId ?? "remote";
+        writeWorkspaceLayout(app.getPath("userData"), layoutKey(`${prefix}-${id}`), payload);
+        return;
+      }
       writeWorkspaceLayout(app.getPath("userData"), layoutKey(workspaceId), payload);
     },
   );
 
-  handleTrusted("litecode:pick-folder", "hub", (event) => pickDirectory(event));
-  // Both surfaces: add-workspace starts at the hub, and at the workbench too.
   handleTrusted(
     PICK_WORKSPACE_FOLDER_CHANNEL,
     allowedSurfaceForChannel(PICK_WORKSPACE_FOLDER_CHANNEL),
-    (event) => pickDirectory(event),
+    (event) => {
+      requireLocalWindow(event);
+      return pickDirectory(event);
+    },
   );
 
-  handleTrusted("litecode:list-recents", "hub", (): RecentWorkspace[] => {
-    try {
-      return recents?.list() ?? [];
-    } catch (error) {
-      console.error("Unable to read recent workspaces", error);
-      return [];
-    }
-  });
+  handleTrusted(
+    OPEN_REMOTE_WINDOW_CHANNEL,
+    allowedSurfaceForChannel(OPEN_REMOTE_WINDOW_CHANNEL),
+    async () => {
+      await openRemoteWindow();
+    },
+  );
 
-  handleTrusted("litecode:set-recent-pinned", "hub", (_e, workspacePath: string, pinned: boolean) => {
-    return recents?.setPinned(String(workspacePath), Boolean(pinned)) ?? [];
-  });
-
-  handleTrusted("litecode:remove-recent", "hub", (_e, workspacePath: string) => {
-    return recents?.remove(String(workspacePath)) ?? [];
-  });
+  handleTrusted(
+    LIST_ACTIVE_REMOTE_DIRS_CHANNEL,
+    allowedSurfaceForChannel(LIST_ACTIVE_REMOTE_DIRS_CHANNEL),
+    async (event, opts: { path?: string }) => {
+      const rw = requireRemoteWindow(event);
+      if (!rw.managedRemote) {
+        throw new Error("No active remote SSH session in this window.");
+      }
+      const dir = String(opts?.path ?? ".").trim() || ".";
+      const entries = await rw.managedRemote.session.listDirectory(dir);
+      return { path: dir, home: rw.managedRemote.home, entries };
+    },
+  );
 
   handleTrusted(
     LIST_REMOTE_HISTORY_CHANNEL,
@@ -2236,52 +2463,47 @@ function registerIpc(): void {
     (): RemoteHistoryItem[] => (sshTargets?.listConnected() ?? []).map(remoteHistoryItem),
   );
 
-  // Rail roster of local daemon workspaces; also readable on a remote origin.
-  handleTrusted(
-    LIST_LOCAL_WORKSPACES_CHANNEL,
-    allowedSurfaceForChannel(LIST_LOCAL_WORKSPACES_CHANNEL),
-    (): Promise<LocalWorkspaceSummary[]> => listLocalWorkbenchSummaries(),
-  );
-
-  handleTrusted("litecode:start-remote-session", "hub", async (_e, input: StartRemoteInput) => {
-    for (const stale of clearAllPendingRemotes()) {
-      removeMaterializedKey(stale.keyDirectory);
-    }
-    return startRemoteSession(input ?? { userAtHost: "" });
+  handleTrusted("litecode:start-remote-session", "hub", async (event, input: StartRemoteInput) => {
+    const rw = requireRemoteWindow(event);
+    clearPendingRemoteFor(rw);
+    return startRemoteSession(rw, input ?? { userAtHost: "" });
   });
 
   handleTrusted(
     "litecode:list-pending-remote-dirs",
     "hub",
-    async (_e, opts: { sessionId: string; path?: string }) => {
-      return listPendingRemoteDirs(String(opts?.sessionId ?? ""), opts?.path);
+    async (event, opts: { sessionId: string; path?: string }) => {
+      const rw = requireRemoteWindow(event);
+      return listPendingRemoteDirs(rw, String(opts?.sessionId ?? ""), opts?.path);
     },
   );
 
   handleTrusted(
     "litecode:complete-remote-session",
     "hub",
-    async (_e, opts: { sessionId: string; workspace: string }) => {
-      return completeRemoteSession(String(opts?.sessionId ?? ""), String(opts?.workspace ?? ""));
+    async (event, opts: { sessionId: string; workspace: string }) => {
+      const rw = requireRemoteWindow(event);
+      return completeRemoteSession(rw, String(opts?.sessionId ?? ""), String(opts?.workspace ?? ""));
     },
   );
 
-  handleTrusted("litecode:enter-remote-workbench", "hub", async (_e, sessionId: string) => {
-    return enterRemoteWorkbench(String(sessionId ?? ""));
+  handleTrusted("litecode:enter-remote-workbench", "hub", async (event, sessionId: string) => {
+    const rw = requireRemoteWindow(event);
+    return enterRemoteWorkbench(rw, String(sessionId ?? ""));
   });
 
-  handleTrusted("litecode:cancel-remote-session", "hub", async (_e, sessionId: string) => {
-    await cancelRemoteSession(String(sessionId ?? ""));
+  handleTrusted("litecode:cancel-remote-session", "hub", async (event, sessionId: string) => {
+    const rw = requireRemoteWindow(event);
+    await cancelRemoteSession(rw, String(sessionId ?? ""));
   });
 
   handleTrusted(
     RECONNECT_REMOTE_CHANNEL,
     allowedSurfaceForChannel(RECONNECT_REMOTE_CHANNEL),
-    async (_e, targetId: string) => {
-      // Resolve first: an unknown id must never kill a healthy remote.
+    async (event, targetId: string) => {
+      const rw = requireRemoteWindow(event);
       const target = requireRemoteTarget(String(targetId ?? ""));
-      await stopManagedRemote();
-      return connectManagedSsh(target.id, target.lastWorkspace);
+      return connectManagedSsh(rw, target.id, target.lastWorkspace);
     },
   );
 
@@ -2289,68 +2511,22 @@ function registerIpc(): void {
     sshTargets?.setPinned(String(id), Boolean(pinned));
   });
 
-  handleTrusted("litecode:save-ssh-target", "hub", async (_e, target: Omit<SavedSshTarget, "id" | "lastConnectedAt"> & { id?: string; password?: string }) => {
-    const store = sshTargets;
-    if (!store) throw new Error("SSH target storage is unavailable.");
-    const saved = store.save(target);
-    if (!target.identityFile && !target.password) return saved;
-    if (target.identityFile && target.password) throw new Error("Choose either an SSH private key or password, not both.");
-    const credentialKind = target.password ? "password" as const : "private_key" as const;
-    const credential = target.password ?? readPrivateKeyFile(target.identityFile!);
-    const credentialId = `ssh-${credentialKind}:${saved.id}`;
-    await setSecret(credentialId, credential);
-    return store.save({ ...saved, credentialId, credentialKind });
-  });
-
   handleTrusted("litecode:remove-ssh-target", "hub", async (_e, id: string) => {
     const removed = sshTargets?.remove(String(id));
     if (removed?.credentialId) await deleteSecret(removed.credentialId);
   });
 
-  handleTrusted("litecode:connect-saved-remote", "hub", async (_e, id: string) => {
-    await stopManagedRemote();
-    return connectSavedRemote(String(id));
-  });
-
-  handleTrusted("litecode:set-remote-target-pinned", "hub", (_e, id: string, pinned: boolean) => {
-    remoteTargets?.setPinned(String(id), Boolean(pinned));
-  });
-
-  handleTrusted("litecode:remove-remote-target", "hub", async (_e, id: string) => {
-    const removed = remoteTargets?.remove(String(id));
-    if (removed) await deleteSecret(removed.credentialId);
-  });
-
-  handleTrusted("litecode:list-ssh-directory", "hub", async (_e, opts: { targetId: string; path?: string }) => {
-    const target = sshTargets?.get(String(opts?.targetId ?? ""));
-    if (!target) throw new Error(t("desktop.error.sshTargetNotFound"));
-    const knownHostsFile = await ensureSshHostTrusted(target);
-    const materialized = await materializeSshTarget(target);
-    return withMaterializedKeyDirectory(materialized.keyDirectory, async () => {
-      const session = new SshSession({ target: materialized.target, askPassCommand: materialized.askPassCommand, knownHostsFile });
-      const path = String(opts?.path ?? ".").trim() || ".";
-      const entries = await session.listDirectory(path);
-      return { path, entries };
-    });
-  });
-
-  handleTrusted("litecode:connect-ssh-workspace", "hub", async (_e, opts: { targetId: string; workspace: string }) => {
-    const targetId = String(opts?.targetId ?? "").trim();
-    const workspace = String(opts?.workspace ?? "").trim();
-    if (!targetId || !workspace) throw new Error("SSH target and remote workspace are required.");
-    return connectManagedSsh(targetId, workspace);
-  });
-
-  handleTrusted("litecode:notify-workspace", "workbench", async (_e, workspacePath: string | null) => {
+  handleTrusted("litecode:notify-workspace", "workbench", async (event, workspacePath: string | null) => {
+    if (remoteWindowFor(event)) return;
     currentWorkspace = workspacePath ? normalizeWorkspace(String(workspacePath)) : null;
     registry?.setWorkspace(currentWorkspace);
   });
 
   // Turn-end toast. The renderer already gated visibility and subagent events;
   // this only shows the toast and brings the workbench forward on click.
-  onTrusted("litecode:notify-turn-end", "workbench", (_e, payload: unknown) => {
-    // Re-check focus at show time: the user may have returned between send and show.
-    if (!Notification.isSupported() || mainWindow?.isFocused()) return;
+  onTrusted("litecode:notify-turn-end", "workbench", (event, payload: unknown) => {
+    const ownerWin = targetWindow(event);
+    if (!Notification.isSupported() || !ownerWin || ownerWin.isFocused()) return;
     const body = asRecord(payload);
     const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
     const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -2360,14 +2536,13 @@ function registerIpc(): void {
     liveTurnToasts.push(toast);
     if (liveTurnToasts.length > MAX_LIVE_TOASTS) liveTurnToasts.shift();
     toast.on("click", () => {
-      const win = mainWindow;
-      if (!win || win.isDestroyed()) return;
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.moveTop();
-      win.focus();
+      if (ownerWin.isDestroyed()) return;
+      if (ownerWin.isMinimized()) ownerWin.restore();
+      ownerWin.show();
+      ownerWin.moveTop();
+      ownerWin.focus();
       if (sessionId) {
-        win.webContents.send(TURN_NOTIFICATION_CLICK_CHANNEL, { sessionId });
+        ownerWin.webContents.send(TURN_NOTIFICATION_CLICK_CHANNEL, { sessionId });
       }
     });
     toast.show();
@@ -2377,13 +2552,12 @@ function registerIpc(): void {
   handleTrusted(
     OPEN_WORKSPACE_CHANNEL,
     allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL),
-    async (_e, workspacePath: string) => {
-      if (sessionMode === "remote") {
+    async (event, workspacePath: string) => {
+      if (remoteWindowFor(event) || sessionMode === "remote") {
         throw new Error(t("desktop.error.remoteModeOneWorkspace"));
       }
       const target = normalizeWorkspace(String(workspacePath));
       if (await InstanceRegistry.tryFocusWorkspace(target)) {
-        recordRecent(target);
         return { ok: true, focused: true, project: target };
       }
       if (currentWorkspace && normalizeWorkspace(currentWorkspace) === target && sidecar) {
@@ -2391,7 +2565,6 @@ function registerIpc(): void {
       }
       if (sidecar?.isDaemon) {
         const mounted = await mountWorkspaceOnDaemon(sidecar, target);
-        recordRecent(target);
         if (mainWindow && !mainWindow.isDestroyed()) {
           const mountedEvent: WorkspaceMountedEvent = {
             workspaceId: mounted.workspaceId,
@@ -2405,110 +2578,6 @@ function registerIpc(): void {
       return relaunchSidecar(target);
     },
   );
-
-  handleTrusted(
-    "litecode:connect-remote",
-    "hub",
-    async (_e, opts: { baseUrl: string; token: string }) => {
-      const baseUrl = String(opts?.baseUrl ?? "").trim();
-      const token = String(opts?.token ?? "").trim();
-      if (!baseUrl || !token) {
-        throw new Error("Base URL and token are required.");
-      }
-      try {
-        // Validate URL early so we fail before tearing down local sidecar.
-        handshakeUrl(baseUrl, token);
-      } catch {
-        throw new Error(`Invalid base URL: ${baseUrl}`);
-      }
-      await stopManagedRemote();
-      const result = await connectRemote(baseUrl, token);
-      const credentialId = `remote-token:${crypto.createHash("sha256").update(baseUrl).digest("hex")}`;
-      await setSecret(credentialId, token);
-      remoteTargets?.record(baseUrl, credentialId);
-      return result;
-    },
-  );
-
-  /** Leave remote for a local workspace; a live daemon is kept, not relaunched. */
-  handleTrusted("litecode:return-to-local", "workbench", async (_e, workspacePath: unknown) => {
-    const requested = typeof workspacePath === "string" ? workspacePath.trim() : "";
-    // Validate before recents or any session mutation; empty means "just reload".
-    const target = requested ? requireWorkspaceDirectory(requested) : "";
-    if (target && (await InstanceRegistry.tryFocusWorkspace(target))) {
-      recordRecent(target);
-      return { ok: true, focused: true, project: target };
-    }
-    const daemon = await detachManagedRemote();
-    if (!daemon) {
-      authToken = createToken();
-      if (target) return relaunchSidecar(target);
-      sessionMode = "local";
-      currentWorkspace = null;
-      registry?.setWorkspace(null);
-      // No surviving daemon: boot one and load the rail, never the hub.
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        await bootLocalDaemon(mainWindow, null);
-      }
-      return { ok: true, project: "" };
-    }
-    // Mount before claiming local mode: a failure must not rewrite state.
-    const mounted = target ? await mountWorkspaceOnDaemon(daemon, target) : null;
-    if (target) {
-      currentWorkspace = target;
-      registry?.setWorkspace(target);
-      recordRecent(target);
-    }
-    sessionMode = "local";
-    // Drop the remote document's surface before the daemon token exists (P1-2).
-    if (trustContext) {
-      trustContext = { ...trustContext, activeSurface: "hub", workbenchOrigin: null };
-    }
-    authToken = daemon.token;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mounted) {
-        const mountedEvent: WorkspaceMountedEvent = {
-          workspaceId: mounted.workspaceId,
-          root: target,
-          ...(mounted.displayName ? { displayName: mounted.displayName } : {}),
-        };
-        mainWindow.webContents.send(WORKSPACE_MOUNTED_CHANNEL, mountedEvent);
-      }
-      await loadLocalWorkbench(mainWindow, daemon.readyUrl);
-    }
-    return { ok: true, mounted: mounted !== null, project: target };
-  });
-
-  handleTrusted("litecode:return-to-hub", "workbench", async () => {
-    for (const stale of clearAllPendingRemotes()) {
-      removeMaterializedKey(stale.keyDirectory);
-    }
-    await sidecarLifecycle.run(async () => {
-      cancelSidecarRestart();
-      sidecarRecovery.reset();
-      await stopSidecar(sidecar);
-      await stopManagedRemote();
-      sidecar = null;
-      syncDevUpstream(null);
-      sessionMode = "local";
-      authToken = createToken();
-      currentWorkspace = null;
-      registry?.setWorkspace(null);
-      // This path killed the daemon: no mounted work is left to warn about.
-      sessionsActive = false;
-      closeConfirmed = false;
-    });
-    if (mainWindow && mainWindow.isDestroyed() === false) {
-      const win = mainWindow;
-      // Never paint the legacy hub: restart the shared daemon in place.
-      try {
-        await bootLocalDaemon(win, null);
-      } catch (error) {
-        console.error("[litecode] daemon restart after return-to-hub failed", error);
-        await loadHub(win);
-      }
-    }
-  });
 
   handleTrusted("litecode:window-minimize", "both", (event) => {
     targetWindow(event)?.minimize();
@@ -2533,9 +2602,14 @@ function registerIpc(): void {
     targetWindow(event)?.close();
   });
 
-  handleTrusted("litecode:sessions-active", "workbench", (_event, active: unknown) => {
-    sessionsActive = active === true;
-    tray?.setActiveSessions(sessionsActive ? 1 : 0);
+  handleTrusted("litecode:sessions-active", "workbench", (event, active: unknown) => {
+    const rw = remoteWindowFor(event);
+    if (rw) {
+      rw.sessionsActive = active === true;
+    } else {
+      sessionsActive = active === true;
+    }
+    tray?.setActiveSessions(anySessionsActive() ? 1 : 0);
   });
 
   handleTrusted(APP_QUIT_CHANNEL, "both", () => {
@@ -2543,11 +2617,28 @@ function registerIpc(): void {
   });
 
   handleTrusted("litecode:close-response", "workbench", (event, answer: unknown) => {
-    // No question is pending: the renderer answered late or on its own.
+    const rw = remoteWindowFor(event);
+    if (rw) {
+      if (!rw.closePromptOpen) return;
+      if (answer === "shown") {
+        if (rw.closeRequestTimer) {
+          clearTimeout(rw.closeRequestTimer);
+          rw.closeRequestTimer = null;
+        }
+        return;
+      }
+      rw.closePromptOpen = false;
+      if (rw.closeRequestTimer) {
+        clearTimeout(rw.closeRequestTimer);
+        rw.closeRequestTimer = null;
+      }
+      if (answer !== "close") return;
+      rw.closeConfirmed = true;
+      if (!rw.win.isDestroyed()) rw.win.close();
+      return;
+    }
     if (!closePromptOpen) return;
     if (answer === "shown") {
-      // The dialog is on screen. The fallback exists for a renderer that cannot
-      // answer at all, not for a person taking their time deciding.
       if (closeRequestTimer) {
         clearTimeout(closeRequestTimer);
         closeRequestTimer = null;
@@ -2569,7 +2660,8 @@ function registerIpc(): void {
   handleTrusted(
     "litecode:popout-set-always-on-top",
     "workbench",
-    (_event, dockId: unknown, onTop: unknown) => {
+    (event, dockId: unknown, onTop: unknown) => {
+      requireLocalWindow(event);
       const child = popoutChild(dockId);
       if (!child) return false;
       child.setAlwaysOnTop(onTop === true);
@@ -2580,7 +2672,8 @@ function registerIpc(): void {
   handleTrusted(
     "litecode:popout-window-minimize",
     "workbench",
-    (_event, dockId: unknown) => {
+    (event, dockId: unknown) => {
+      requireLocalWindow(event);
       popoutChild(dockId)?.minimize();
     },
   );
@@ -2588,7 +2681,8 @@ function registerIpc(): void {
   handleTrusted(
     "litecode:popout-window-maximize-toggle",
     "workbench",
-    (_event, dockId: unknown) => {
+    (event, dockId: unknown) => {
+      requireLocalWindow(event);
       const child = popoutChild(dockId);
       if (!child) return false;
       if (child.isMaximized()) {
@@ -2603,7 +2697,8 @@ function registerIpc(): void {
   handleTrusted(
     "litecode:popout-window-is-maximized",
     "workbench",
-    (_event, dockId: unknown) => {
+    (event, dockId: unknown) => {
+      requireLocalWindow(event);
       return popoutChild(dockId)?.isMaximized() ?? false;
     },
   );
@@ -2627,8 +2722,6 @@ app.whenReady().then(async () => {
   }
   startTray();
   await startBrowserAutomationBridge();
-  recents = new RecentWorkspaces(path.join(app.getPath("userData"), "recent-workspaces.json"));
-  remoteTargets = new RemoteTargets(path.join(app.getPath("userData"), "remote-targets.json"));
   sshTargets = new SshTargets(path.join(app.getPath("userData"), "ssh-targets.json"));
   try {
     await boot();
@@ -2659,7 +2752,7 @@ app.on("window-all-closed", () => {
 app.on("before-quit", (e) => {
   if (quitting) return;
   // A running turn dies with the daemon: ask before throwing it away.
-  if (quitNeedsConfirm({ quitConfirmed, sessionsActive })) {
+  if (quitNeedsConfirm({ quitConfirmed, sessionsActive: anySessionsActive() })) {
     e.preventDefault();
     void confirmQuitWhileRunning().catch(() => undefined);
     return;
@@ -2670,7 +2763,6 @@ app.on("before-quit", (e) => {
     tray?.destroy();
     tray = null;
     trayReady = false;
-    cancelTunnelReconnect();
     cancelSidecarRestart();
     try {
       componentManagerInstance?.abortAll();
@@ -2684,7 +2776,7 @@ app.on("before-quit", (e) => {
     await bootAbortCleanup?.catch(() => undefined);
     await sidecarLifecycle.run(async () => {
       await stopSidecar(sidecar);
-      await stopManagedRemote();
+      await stopAllManagedRemotes();
       sidecar = null;
       syncDevUpstream(null);
     });

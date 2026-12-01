@@ -404,17 +404,15 @@
   },
   "hub": {
     "home": {
-      "title": "工作区",
-      "lead": "打开本地文件夹，或通过 SSH 连接远程机器。",
-      "openLocal": "本地",
-      "openRemote": "远程",
-      "empty": "暂无工作区。",
+      "title": "远程主机",
+      "lead": "在独立的远程多工作区窗口中通过 SSH 连接远程机器。",
+      "openRemote": "新建连接",
+      "empty": "暂无已保存的远程主机。",
       "remove": "移除",
       "pin": "置顶",
       "unpin": "取消置顶"
     },
     "tag": {
-      "local": "本地",
       "remote": "远程"
     },
     "chrome": {
@@ -425,7 +423,6 @@
     },
     "status": {
       "bridgeUnavailable": "桌面桥接不可用。请重启 Litecode。",
-      "openingWorkspace": "正在打开工作区…",
       "enterUserAtHost": "请输入 user@host。",
       "starting": "正在启动…",
       "connected": "已连接。",
@@ -508,11 +505,11 @@
   },
   "menu": {
     "options": "选项",
-    "home": "主页",
     "settings": "设置...",
     "themeDark": "主题：深色",
     "themeLight": "主题：浅色",
-    "about": "关于"
+    "about": "关于",
+    "remoteWindow": "远程窗口"
   },
   "chrome": {
     "remoteServeHint": "已连接到远程 litecode serve（无本地 sidecar）",
@@ -595,7 +592,12 @@
     "restoreSession": "恢复会话",
     "emptyTrash": "清空垃圾桶",
     "emptyTrashTitle": "确认清空垃圾桶？",
-    "emptyTrashConfirm": "将永久删除垃圾桶中的全部 {{count}} 个会话，此操作不可恢复。"
+    "emptyTrashConfirm": "将永久删除垃圾桶中的全部 {{count}} 个会话，此操作不可恢复。",
+    "addRemoteWorkspace": "添加远程工作区",
+    "remoteFolderTitle": "选择远程目录",
+    "remoteFolderLoading": "正在加载远程目录…",
+    "remoteFolderEmpty": "没有子目录。",
+    "remoteFolderUse": "添加工作区"
   },
   "search": {
     "workspace": "工作区",
