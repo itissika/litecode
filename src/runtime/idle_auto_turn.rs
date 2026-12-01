@@ -188,29 +188,19 @@ pub(crate) fn spawn_prepared(
 /// Run `on_finished` for every finished turn on a dedicated thread.
 pub(crate) fn install_turn_finished_flush<F>(
     service: &Arc<SessionService>,
-    thread_name: &'static str,
+    _thread_name: &'static str,
     on_finished: F,
 ) where
     F: Fn(&str) + Send + 'static,
 {
-    let mut rx = service.subscribe_lifecycle();
-    let spawned = std::thread::Builder::new()
-        .name(thread_name.to_string())
-        .spawn(move || loop {
-            match rx.blocking_recv() {
-                Ok(LifecycleEvent::TurnFinished { session_id, .. }) => on_finished(&session_id),
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(
-            %error,
-            thread_name = thread_name,
-            "idle auto-turn flush thread failed to spawn"
-        );
-    }
+    service.on_lifecycle(move |event| match event {
+        Ok(LifecycleEvent::TurnFinished { session_id, .. }) => {
+            on_finished(&session_id);
+            true
+        }
+        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+        Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
+    });
 }
 
 /// Read the runtime snapshot once and let `plan` decide from it.

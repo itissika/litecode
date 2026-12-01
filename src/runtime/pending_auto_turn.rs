@@ -245,28 +245,19 @@ pub fn install_pending_flush(
     service: Arc<SessionService>,
     workspace_root: PathBuf,
 ) {
-    let mut rx = service.subscribe_lifecycle();
     let runtime = Arc::downgrade(&runtime);
-    let service = Arc::downgrade(&service);
-    let _ = std::thread::Builder::new()
-        .name("pending-flush".into())
-        .spawn(move || {
-            loop {
-                match rx.blocking_recv() {
-                    Ok(LifecycleEvent::TurnFinished { session_id, .. }) => {
-                        let (Some(runtime), Some(service)) =
-                            (runtime.upgrade(), service.upgrade())
-                        else {
-                            break;
-                        };
-                        maybe_spawn_pending_flush(&runtime, &service, &workspace_root, &session_id);
-                    }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
+    let weak_service = Arc::downgrade(&service);
+    service.on_lifecycle(move |event| match event {
+        Ok(LifecycleEvent::TurnFinished { session_id, .. }) => {
+            let (Some(runtime), Some(service)) = (runtime.upgrade(), weak_service.upgrade()) else {
+                return false;
+            };
+            maybe_spawn_pending_flush(&runtime, &service, &workspace_root, &session_id);
+            true
+        }
+        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+        Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
+    });
 }
 
 #[cfg(test)]

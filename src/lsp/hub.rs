@@ -133,7 +133,6 @@ pub struct LspHub {
     inner: Arc<Mutex<LspHubInner>>,
     // `ManuallyDrop` so `Drop` can leak the runtime instead of dropping it from
     // within an async context (which panics tokio). See `Drop for LspHub`.
-    rt: std::mem::ManuallyDrop<Runtime>,
     handle: Handle,
     diag_tx: broadcast::Sender<LspDiagnosticEvent>,
     /// Stops the idle reaper (drop / final shutdown).
@@ -254,10 +253,18 @@ fn spawn_idle_reaper(
     });
 }
 
+static SHARED_LSP_RUNTIME: std::sync::LazyLock<Runtime> = std::sync::LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("litecode-lsp")
+        .enable_all()
+        .build()
+        .expect("shared lsp runtime")
+});
+
 impl LspHub {
     pub fn new() -> Self {
-        let rt = Runtime::new().expect("lsp runtime");
-        let handle = rt.handle().clone();
+        let handle = SHARED_LSP_RUNTIME.handle().clone();
         let (diag_tx, _) = broadcast::channel(256);
         let inner = Arc::new(Mutex::new(LspHubInner {
             workspace_root: None,
@@ -289,7 +296,6 @@ impl LspHub {
         );
         Self {
             inner,
-            rt: std::mem::ManuallyDrop::new(rt),
             handle,
             diag_tx,
             shutdown,
@@ -1552,20 +1558,12 @@ impl Drop for LspHub {
                 server.kill_child();
             }
         } else {
-            (*self.rt).block_on(async {
+            SHARED_LSP_RUNTIME.block_on(async {
                 for server in servers {
                     server.shutdown().await;
                 }
             });
         }
-        // `rt` is `ManuallyDrop`, so `drop_in_place::<LspHub>` will NOT drop the
-        // field on its own. We extract it here and `forget` it; this avoids the
-        // double-drop that `ptr::read` + `forget` would otherwise cause (the
-        // field would be dropped again as an uninitialized value).
-        // SAFETY: `ManuallyDrop::take` moves the `Runtime` out; we never touch
-        // `self.rt` again, and `forget` prevents its `Drop` from running.
-        let rt = unsafe { std::mem::ManuallyDrop::take(&mut self.rt) };
-        std::mem::forget(rt);
     }
 }
 

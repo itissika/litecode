@@ -14,7 +14,6 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
-use tokio_util::sync::CancellationToken;
 
 use super::{McpClient, McpStdioClient, McpToolSchema};
 use crate::config::schema::McpServerDefinition;
@@ -82,35 +81,26 @@ impl Entry {
 type Inner = Arc<Mutex<HashMap<String, Entry>>>;
 
 /// Process-level MCP stdio connections. One child per server id until Stop/Restart.
+static SHARED_MCP_RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
+    std::sync::LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .thread_name("litecode-mcp")
+            .build()
+            .expect("shared mcp runtime")
+    });
+
 pub struct McpConnectionPool {
     inner: Inner,
     handle: Handle,
-    shutdown: CancellationToken,
 }
 
 impl McpConnectionPool {
     pub fn new() -> Self {
-        let shutdown = CancellationToken::new();
-        let stop = shutdown.clone();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("litecode-mcp".into())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .enable_all()
-                    .thread_name("litecode-mcp-worker")
-                    .build()
-                    .expect("mcp runtime");
-                let _ = tx.send(rt.handle().clone());
-                rt.block_on(stop.cancelled());
-            })
-            .expect("mcp hub thread");
-        let handle = rx.recv().expect("mcp hub handle");
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
-            handle,
-            shutdown,
+            handle: SHARED_MCP_RUNTIME.handle().clone(),
         }
     }
 
@@ -363,15 +353,12 @@ impl Drop for McpConnectionPool {
                     guard.start_kill();
                 }
             }
-            self.shutdown.cancel();
             return;
         }
-        // 锁被占用时不能放任子进程泄漏：交给 hub 收口，完成后才退出 hub 线程。
+        // 锁被占用时不能放任子进程泄漏：交给共享 hub 异步收口。
         let inner = Arc::clone(&self.inner);
-        let shutdown = self.shutdown.clone();
         self.handle.spawn(async move {
             stop_all_inner(&inner).await;
-            shutdown.cancel();
         });
     }
 }

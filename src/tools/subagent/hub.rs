@@ -37,22 +37,19 @@ impl SubagentHub {
     }
 
     pub fn attach_service(&self, service: Arc<SessionService>) {
-        let rx = service.subscribe_lifecycle();
         let weak = Arc::downgrade(&service);
         let mut slot = self.service.lock().expect("hub service lock");
         let first = slot.is_none();
         *slot = Some(weak.clone());
         drop(slot);
         if first {
-            spawn_completion_router(
-                rx,
-                Router::new(
-                    Arc::clone(&self.completions),
-                    Arc::clone(&self.notices),
-                    weak,
-                    Arc::clone(&self.exit_handler),
-                ),
+            let mut router = Router::new(
+                Arc::clone(&self.completions),
+                Arc::clone(&self.notices),
+                weak,
+                Arc::clone(&self.exit_handler),
             );
+            service.on_lifecycle(move |event| router.handle(event));
         }
     }
 
@@ -224,15 +221,6 @@ impl Router {
                 cancelled_by,
             });
         }
-    }
-}
-
-fn spawn_completion_router(mut rx: broadcast::Receiver<LifecycleEvent>, mut router: Router) {
-    if let Err(error) = std::thread::Builder::new()
-        .name("subagent-completion-router".into())
-        .spawn(move || while router.handle(rx.blocking_recv()) {})
-    {
-        tracing::error!(%error, "failed to spawn subagent completion router");
     }
 }
 

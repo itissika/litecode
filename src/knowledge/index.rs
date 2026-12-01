@@ -77,17 +77,20 @@ pub struct Counters {
 }
 
 struct TextEntry {
-    content: String,
+    /// Dropped immediately once `scopes` is initialized (or upfront for unsupported languages)
+    /// so full cited source texts do not stay resident in RAM.
+    content: Mutex<Option<String>>,
     line_count: u32,
     /// `None` = unsupported language. Parsed at most once per entry.
     scopes: OnceLock<Option<Arc<Vec<ScopeEntry>>>>,
 }
 
 impl TextEntry {
-    fn new(content: String) -> Self {
+    fn new(path: &str, content: String) -> Self {
         let line_count = fsref::line_count(&content);
+        let kept = supports_scopes(path).then_some(content);
         Self {
-            content,
+            content: Mutex::new(kept),
             line_count,
             scopes: OnceLock::new(),
         }
@@ -99,8 +102,9 @@ impl TextEntry {
                 if !supports_scopes(path) {
                     return None;
                 }
+                let text = self.content.lock().expect("text entry content").take()?;
                 *parses += 1;
-                Some(Arc::new(list_scopes(path, &self.content)))
+                Some(Arc::new(list_scopes(path, &text)))
             })
             .clone()
     }
@@ -406,7 +410,7 @@ impl Engine {
                 Kind::File => {
                     self.counters.file_reads += 1;
                     match fsref::read_text(&self.workspace, path, &mut Listings::default()).1 {
-                        TextRead::Text(text) => Some(Loaded::Text(Arc::new(TextEntry::new(text)))),
+                        TextRead::Text(text) => Some(Loaded::Text(Arc::new(TextEntry::new(path, text)))),
                         TextRead::Unreadable(why) => Some(Loaded::Unreadable(why)),
                         TextRead::Missing | TextRead::Escape => None,
                     }
@@ -1019,26 +1023,13 @@ impl KnowledgeIndex {
         loop {
             let (hint, target) = {
                 let mut queue = self.queue.lock().expect("knowledge queue");
-                let deadline = Instant::now() + SWEEP_EVERY;
                 while queue.queued == queue.done && !queue.stop {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
-                    queue = self
-                        .wake
-                        .wait_timeout(queue, deadline - now)
-                        .expect("knowledge queue")
-                        .0;
+                    queue = self.wake.wait(queue).expect("knowledge queue");
                 }
                 if queue.stop {
                     return;
                 }
-                if queue.queued == queue.done {
-                    (Hint::full(), queue.done)
-                } else {
-                    (std::mem::take(&mut queue.hint), queue.queued)
-                }
+                (std::mem::take(&mut queue.hint), queue.queued)
             };
             let content = self.engine.lock().expect("knowledge engine").refresh(&hint);
             self.publish(content);

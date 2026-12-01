@@ -54,14 +54,79 @@ use crate::session::working::WorkingRow;
 use crate::types::{LitecodeError, Result, StopOrigin, UserInput};
 
 /// Process-level facade over the one `SessionManager`.
+type LifecycleListener = Box<
+    dyn FnMut(
+            std::result::Result<
+                crate::session::LifecycleEvent,
+                tokio::sync::broadcast::error::RecvError,
+            >,
+        ) -> bool
+        + Send,
+>;
+
 #[derive(Clone)]
 pub struct SessionService {
     sessions: Arc<SessionManager>,
+    lifecycle_pending: Arc<std::sync::Mutex<Vec<LifecycleListener>>>,
+    lifecycle_started: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SessionService {
     pub fn new(sessions: Arc<SessionManager>) -> Self {
-        Self { sessions }
+        Self {
+            sessions,
+            lifecycle_pending: Arc::new(std::sync::Mutex::new(Vec::new())),
+            lifecycle_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Register a synchronous lifecycle listener multiplexed onto one shared OS
+    /// thread per workspace instead of spawning a separate blocking_recv thread
+    /// per listener. Return `false` to unsubscribe.
+    pub(crate) fn on_lifecycle<F>(&self, listener: F)
+    where
+        F: FnMut(
+                std::result::Result<crate::session::LifecycleEvent, tokio::sync::broadcast::error::RecvError>,
+            ) -> bool
+            + Send
+            + 'static,
+    {
+        self.lifecycle_pending
+            .lock()
+            .expect("lifecycle listeners")
+            .push(Box::new(listener));
+        if !self
+            .lifecycle_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let mut rx = self.subscribe_lifecycle();
+            let pending = Arc::clone(&self.lifecycle_pending);
+            let spawned = std::thread::Builder::new()
+                .name("session-lifecycle".into())
+                .spawn(move || {
+                    let mut listeners: Vec<LifecycleListener> = Vec::new();
+                    loop {
+                        let event = rx.blocking_recv();
+                        {
+                            let mut newly_added = pending.lock().expect("lifecycle listeners");
+                            if !newly_added.is_empty() {
+                                listeners.append(&mut newly_added);
+                            }
+                        }
+                        let closed = matches!(
+                            event,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed)
+                        );
+                        listeners.retain_mut(|f| f(event.clone()));
+                        if closed {
+                            break;
+                        }
+                    }
+                });
+            if let Err(error) = spawned {
+                tracing::error!(%error, "failed to spawn session-lifecycle dispatcher");
+            }
+        }
     }
 
     /// Shared identity query: which bot, if any, owns this ordinary session.
