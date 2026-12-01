@@ -113,11 +113,10 @@ impl CapabilityCatalog {
             .iter()
             .filter(|capability| {
                 capability.scope.allows(profile.role, depth)
-                    && (matches!(capability.id.as_str(), "code_search" | "lsp")
-                        || profile
-                            .tools
-                            .get(&capability.id)
-                            .is_some_and(|binding| binding.enabled))
+                    && profile
+                        .tools
+                        .get(&capability.id)
+                        .is_some_and(|binding| binding.enabled)
             })
             .collect()
     }

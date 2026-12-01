@@ -627,7 +627,7 @@ fn the_cli_applies_the_repository_profile() {
 /// evaluator needs its own channel (I6).
 const ABLATED: &str = r#"name = "ablated"
 [tools]
-on = ["read", "grep", "glob", "exec_command", "run_code"]
+on = ["read", "grep", "glob", "exec_command", "stop_command", "run_code"]
 off = [
   "write",
   "apply_edits",
@@ -710,7 +710,7 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
         .cloned()
         .expect("default agent");
     request.tools.insert(
-        "code_search".to_string(),
+        "webfetch".to_string(),
         AgentToolBinding {
             enabled: false,
             preset: None,
@@ -727,7 +727,7 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
         "write_agent must not touch meta.eval_surface"
     );
     assert_eq!(
-        fixture.agent_tool_row("code_search"),
+        fixture.agent_tool_row("webfetch"),
         Some(false),
         "the user's switch was recorded"
     );
@@ -755,7 +755,7 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
         .cloned()
         .expect("default agent");
     request.tools.insert(
-        "code_search".to_string(),
+        "webfetch".to_string(),
         AgentToolBinding {
             enabled: false,
             preset: None,
@@ -795,7 +795,7 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
         "the spec's tier is back"
     );
     assert!(
-        !restored["code_search"].enabled,
+        !restored["webfetch"].enabled,
         "the user's own off survived the whole round trip"
     );
 

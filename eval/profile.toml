@@ -27,6 +27,7 @@ on = [
   "write",          # create files
   "apply_edits",    # exact-string edits; single edit is an array of one
   "exec_command",   # shell command execution (foreground / background)
+  "stop_command",   # stop a running background job by job_id
   "run_code",       # the code transport: code tools are called through it
   "todo.write",     # structured multi-step progress tracking
 ]
