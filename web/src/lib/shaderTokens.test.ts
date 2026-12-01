@@ -6,7 +6,7 @@ import { getMarkdownHighlighter } from "./shiki";
 
 describe("shader shiki grammars", () => {
   it("tokenizes HLSL keywords", async () => {
-    const highlighter = await getMarkdownHighlighter();
+    const highlighter = await getMarkdownHighlighter(["hlsl"]);
     const grammar = highlighter.getLanguage("hlsl");
     const result = grammar.tokenizeLine(
       "float4 color = lerp(a, b, t);",
@@ -22,7 +22,7 @@ describe("shader shiki grammars", () => {
   });
 
   it("tokenizes ShaderLab wrappers", async () => {
-    const highlighter = await getMarkdownHighlighter();
+    const highlighter = await getMarkdownHighlighter(["shaderlab"]);
     const grammar = highlighter.getLanguage("shaderlab");
     const result = grammar.tokenizeLine('Shader "Unlit/Color" {', INITIAL);
     const scopes = result.tokens.flatMap((token) => token.scopes);

@@ -1,13 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
-import { ReactFlowProvider } from "@xyflow/react";
 
 import { KnowledgeDocument } from "../../components/knowledge/KnowledgeDocument";
-import {
-  KnowledgeModeSwitch,
-  type KnowledgeSurface,
-} from "../../components/knowledge/KnowledgeModeSwitch";
-import { KnowledgeGraph } from "../../components/knowledge/KnowledgeGraph";
 import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import {
   getKnowledgeBucket,
@@ -22,8 +16,6 @@ function storedNodeId(params: Record<string, unknown>): string | null {
 export function KnowledgeGraphPanel({ api, params }: IDockviewPanelProps) {
   const dockWsId = useDockWorkspaceId();
   const wsScope = dockWsId || undefined;
-  const [visible, setVisible] = useState(() => api.isVisible);
-  const [mode, setMode] = useState<KnowledgeSurface>("document");
   const focusedId = useKnowledgeStore(
     (s) => getKnowledgeBucket(s, wsScope).focusedId,
   );
@@ -61,7 +53,6 @@ export function KnowledgeGraphPanel({ api, params }: IDockviewPanelProps) {
 
   useEffect(() => {
     const note = (visible: boolean) => {
-      setVisible(visible);
       useKnowledgeStore.getState().notePanelVisible(api.id, visible, wsScope);
     };
     note(api.isVisible);
@@ -76,22 +67,9 @@ export function KnowledgeGraphPanel({ api, params }: IDockviewPanelProps) {
 
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col bg-(--_dk-editor)">
-      {mode === "document" ? (
-        // Keyed by node: switching documents resets the draft/editor state and
-        // runs the outgoing document's save-on-unmount.
-        <KnowledgeDocument key={focusedId ?? "empty"} />
-      ) : (
-        <div
-          className="knowledge-graph min-h-0 w-full flex-1"
-          style={{ display: visible ? undefined : "none" }}
-          aria-hidden={!visible}
-        >
-          <ReactFlowProvider>
-            <KnowledgeGraph />
-          </ReactFlowProvider>
-        </div>
-      )}
-      <KnowledgeModeSwitch mode={mode} onChange={setMode} />
+      {/* Keyed by node: switching documents resets the draft/editor state and
+          runs the outgoing document's save-on-unmount. */}
+      <KnowledgeDocument key={focusedId ?? "empty"} />
     </div>
   );
 }

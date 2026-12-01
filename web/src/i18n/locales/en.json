@@ -839,5 +839,6 @@
       "ready": "{{label}} ready",
       "downloadFailed": "{{label}} download failed"
     }
-  }
+  },
+  "knowledge.emptyHint": "Create a node on the left to start organizing."
 }

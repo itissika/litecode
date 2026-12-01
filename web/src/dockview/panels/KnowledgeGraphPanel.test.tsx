@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -37,10 +37,6 @@ function resetKnowledgeBucket(patch: Partial<KnowledgeBucket>, actions?: Partial
 
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
 
-vi.mock("../../components/knowledge/KnowledgeGraph", () => ({
-  KnowledgeGraph: () => <div data-testid="knowledge-canvas" />,
-}));
-
 const updateParameters = vi.fn();
 const api = {
   id: "knowledge-graph",
@@ -72,24 +68,13 @@ afterEach(() => {
 });
 
 describe("KnowledgeGraphPanel", () => {
-  it("opens as a document and switches surfaces from the bottom capsule", () => {
+  it("opens directly in document mode without a canvas mode switch", () => {
     render(
       <KnowledgeGraphPanel api={api} containerApi={{} as never} params={{}} />,
     );
 
     expect(document.querySelector(".knowledge-document")).not.toBeNull();
-    expect(screen.queryByTestId("knowledge-canvas")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Document" }).getAttribute("aria-pressed"),
-    ).toBe("true");
-
-    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
-    expect(screen.getByTestId("knowledge-canvas")).toBeTruthy();
-    expect(document.querySelector(".knowledge-document")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Document" }));
-    expect(document.querySelector(".knowledge-document")).not.toBeNull();
-    expect(screen.queryByTestId("knowledge-canvas")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Canvas" })).toBeNull();
   });
 
   it("opens the document stored in the layout params after a restart", () => {

@@ -839,5 +839,6 @@
       "ready": "{{label}} 已就绪",
       "downloadFailed": "{{label}} 下载失败"
     }
-  }
+  },
+  "knowledge.emptyHint": "在左侧新建节点开始整理。"
 }

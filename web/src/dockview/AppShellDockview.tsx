@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { lazy, Suspense, useEffect, useState, useCallback, useMemo } from "react";
 
 import { ShellRail } from "./shell/ShellRail";
 import { WorkspaceStage } from "./shell/WorkspaceStage";
@@ -12,13 +12,14 @@ import {
   THEME_CHANGE_EVENT,
   type ThemeName,
 } from "../lib/theme";
-import { SettingsDialog } from "./panels/SettingsDialog";
 import { useSettingsStore } from "../stores/settingsStore";
 import { AboutContent } from "./panels/AboutPanel";
 import { Logo } from "../components/Logo";
 import { foreignDropIntent, previewForeignDrop } from "../lib/externalDrop";
 import { installNativeViewOcclusion } from "../lib/nativeViewOcclusion";
 import "../lib/litecodeTerminal";
+
+const LazySettingsDialog = lazy(() => import("./panels/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 
 function readSessionMode(): "local" | "remote" {
   return window.litecode?.getSessionMode?.() === "remote" ? "remote" : "local";
@@ -40,6 +41,7 @@ export function AppShellDockview() {
   );
 
   const openSettings = useSettingsStore((s) => s.openSettings);
+  const settingsOpen = useSettingsStore((s) => s.open);
 
   useEffect(() => installNativeViewOcclusion(), []);
 
@@ -114,7 +116,7 @@ export function AppShellDockview() {
         >
           <AboutContent replay={aboutReplay} />
         </FloatingDialog>
-        <SettingsDialog />
+        {settingsOpen ? <Suspense fallback={null}><LazySettingsDialog /></Suspense> : null}
       </div>
     </>
   );

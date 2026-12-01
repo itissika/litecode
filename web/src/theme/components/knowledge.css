@@ -193,66 +193,6 @@
 
 /* `clip`, not `hidden`: hidden is still a scroll container. The focus scrim
    is 100000px and a node sits on a large translate, so focus scrolls it. */
-.knowledge-graph {
-  overflow: clip;
-  isolation: isolate;
-  background: var(--_dk-editor);
-  color: var(--_dk-text-body);
-  /* Frosted cards: low editor mix so blur reads on the same-tone canvas. */
-  --_dk-knowledge-card-fill: color-mix(in srgb, var(--_dk-editor) 40%, transparent);
-}
-
-:root[data-dv-theme="light"] .knowledge-graph {
-  --_dk-knowledge-card-fill: color-mix(in srgb, var(--_dk-editor) 58%, transparent);
-}
-
-.knowledge-graph .react-flow {
-  overflow: clip;
-  background: var(--_dk-editor);
-}
-
-.knowledge-graph .react-flow__node-knowledge {
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.knowledge-graph .react-flow__node-knowledge.knowledge-node-leave {
-  pointer-events: none;
-}
-
-.knowledge-graph .react-flow__handle {
-  width: 6px;
-  height: 6px;
-  border: none;
-  background: var(--_dk-text-muted);
-}
-
-.knowledge-graph .react-flow__controls {
-  overflow: hidden;
-  border: 1px solid var(--_dk-line);
-  border-radius: var(--radius-sm);
-  box-shadow: none;
-}
-
-.knowledge-graph .react-flow__controls-button {
-  border-bottom-color: var(--_dk-line);
-  background: var(--_dk-surface-raised);
-  fill: var(--_dk-text-secondary);
-}
-
-.knowledge-graph .react-flow__controls-button:hover {
-  background: var(--_dk-hover);
-}
-
-.knowledge-graph .react-flow__minimap {
-  overflow: hidden;
-  border: 1px solid var(--_dk-line);
-  border-radius: var(--radius-sm);
-  background: var(--_dk-editor);
-}
 
 .knowledge-card-label {
   display: flex;
@@ -353,79 +293,9 @@
   background: var(--_dk-editor);
 }
 
-.knowledge-graph .react-flow__attribution {
-  background: transparent;
-  color: var(--_dk-text-muted);
-}
-
 /* Glass: lighter fill than composer — canvas is the same editor tone. */
-.knowledge-flow-card {
-  position: relative;
-  box-sizing: border-box;
-  display: flex;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--_dk-line);
-  border-radius: var(--radius-md);
-  background: var(--_dk-knowledge-card-fill);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  backdrop-filter: blur(14px) saturate(1.2);
-  box-shadow: var(--_dk-composer-card-shadow);
-  color: var(--_dk-text-body);
-  font-size: var(--_dk-text-xs);
-  transform-origin: top left;
-  transition:
-    box-shadow 150ms ease,
-    border-color 150ms ease;
-}
 
 /* Cards: border-only ix feedback (enter/leave/expand anim excluded). */
-.knowledge-flow-card:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave) {
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.knowledge-flow-card:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave):hover {
-  border-color: var(--_dk-ix-border-hover);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    0 0 0 1px var(--_dk-ix-border-hover);
-}
-
-.knowledge-flow-card:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave):active {
-  border-color: var(--_dk-line);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    inset 0 0 0 1px color-mix(in srgb, var(--_dk-text-primary) 10%, transparent);
-}
-
-.knowledge-flow-card.is-focused:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave):hover {
-  border-color: var(--_dk-ix-border-hover);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    0 0 0 1px var(--_dk-accent-ring),
-    0 0 0 2px var(--_dk-ix-border-hover);
-}
-
-.knowledge-flow-card.is-focused:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave):active {
-  border-color: var(--_dk-line);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    0 0 0 1px var(--_dk-accent-ring),
-    inset 0 0 0 1px color-mix(in srgb, var(--_dk-text-primary) 10%, transparent);
-}
-
-.knowledge-flow-card.is-scale-in {
-  animation: knowledge-flow-card-scale-in 240ms cubic-bezier(0.34, 1.12, 0.64, 1);
-}
-
-.knowledge-flow-card.is-scale-out {
-  animation: knowledge-flow-card-scale-out 220ms cubic-bezier(0.4, 0, 0.2, 1);
-}
 
 @keyframes knowledge-flow-card-scale-in {
   from {
@@ -445,25 +315,6 @@
   to {
     transform: scale(0.94);
   }
-}
-
-.knowledge-flow-card.is-arrive {
-  transform-origin: center;
-  animation: knowledge-card-arrive 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.knowledge-flow-card.is-leave {
-  transform-origin: center;
-  pointer-events: none;
-  animation: knowledge-card-leave 220ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-.knowledge-graph .react-flow__handle.is-arrive {
-  animation: knowledge-handle-arrive 240ms ease;
-}
-
-.knowledge-graph .react-flow__handle.is-leave {
-  animation: knowledge-handle-fade 220ms ease forwards;
 }
 
 .knowledge-content-wave {
@@ -529,26 +380,7 @@
   }
 }
 
-.knowledge-flow-card.is-focused {
-  border-color: var(--_dk-border-visible);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    0 0 0 1px var(--_dk-accent-ring);
-}
-
 /* Viewport-sized scrim (see KnowledgeFocusScrim); sits above folders/edges/cards, below focused card z-index. */
-.knowledge-focus-scrim {
-  position: absolute;
-  left: -50000px;
-  top: -50000px;
-  width: 100000px;
-  height: 100000px;
-  z-index: 35; /* sync KNOWLEDGE_FOCUS_SCRIM_Z */
-  pointer-events: none;
-  background: color-mix(in srgb, var(--_dk-editor) 33%, transparent);
-  -webkit-backdrop-filter: blur(8px) saturate(0.94);
-  backdrop-filter: blur(8px) saturate(0.94);
-}
 
 .knowledge-flow-disabled-veil {
   position: absolute;
@@ -603,28 +435,6 @@
    and the grip icon never read. Five classes out-specify React Flow's
    `.react-flow__resize-control.handle.bottom.right` — its sheet is imported
    first in index.css — and the grip now sits fully inside the card. */
-.knowledge-flow-card .react-flow__resize-control.knowledge-flow-resize-handle.bottom.right {
-  inset: auto 0 0 auto;
-  translate: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 0 0 var(--radius-md) 0;
-  background: transparent;
-  color: var(--_dk-text-muted);
-  cursor: nwse-resize;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
-}
-
-.knowledge-flow-card .knowledge-flow-resize-handle:hover {
-  background: var(--_dk-ix-bg-selected);
-  color: var(--_dk-text-primary);
-}
 
 .knowledge-flow-foldcard .foldcard-title {
   font-family: var(--_dk-font-code);
@@ -873,12 +683,6 @@
   font-size: var(--_dk-text-xs);
   line-height: 1.4;
   padding: 0.25rem 0.35rem;
-}
-
-.knowledge-flow-card .knowledge-source-input,
-.knowledge-flow-card .knowledge-source-body,
-.knowledge-flow-card .knowledge-source-body .ProseMirror {
-  background: transparent;
 }
 
 .knowledge-source-input.is-invalid {
@@ -1489,12 +1293,7 @@ button.knowledge-token-label {
     transition: none;
   }
 
-  .knowledge-flow-card.is-scale-in,
-  .knowledge-flow-card.is-scale-out,
-  .knowledge-flow-card.is-arrive,
-  .knowledge-flow-card.is-leave,
   .knowledge-content-wave,
-  .knowledge-graph .react-flow__handle.is-arrive,
   .knowledge-graph .react-flow__handle.is-leave {
     animation: none;
   }

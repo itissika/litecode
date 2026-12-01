@@ -1,20 +1,22 @@
 import type { IDockviewPanelProps } from "dockview-react";
 
 import { LazyEditorPanel } from "./lazyEditorPanel";
+import { LazyTerminalPanel } from "./lazyTerminalPanel";
+import {
+  LazyAboutPanel,
+  LazyAppsPanel,
+  LazyAppViewPanel,
+  LazyBrowserPanel,
+  LazyGalleryPanel,
+  LazyGitPanel,
+  LazyKnowledgeGraphPanel,
+  LazyKnowledgePanel,
+  LazySearchPanel,
+  LazySubagentPanel,
+} from "./lazyPanels";
 
 import { FileTreePanel } from "../panels/FileTreePanel";
-import { GalleryPanel } from "../../components/gallery/GalleryPanel";
-import { SearchPanel } from "../panels/SearchPanel";
-import { GitPanelHost as GitPanel } from "../panels/GitPanel";
 import { AgentPanel } from "../panels/AgentPanel";
-import { SubagentReadOnlyPanel } from "../panels/SubagentReadOnlyPanel";
-import { AboutPanel } from "../panels/AboutPanel";
-import { TerminalPanel } from "../panels/TerminalPanel";
-import { KnowledgePanel } from "../panels/KnowledgePanel";
-import { KnowledgeGraphPanel } from "../panels/KnowledgeGraphPanel";
-import { BrowserPanel } from "../panels/BrowserPanel";
-import { AppsPanel } from "../../components/apps/AppsPanel";
-import { AppViewPanel } from "../panels/AppViewPanel";
 
 import { EdgeTab } from "../tabs/EdgeTab";
 import { EditorTab } from "../tabs/EditorTab";
@@ -27,19 +29,19 @@ export const panelComponents: Record<
   React.FunctionComponent<IDockviewPanelProps>
 > = {
   filetree: FileTreePanel,
-  gallery: GalleryPanel,
-  search: SearchPanel,
-  git: GitPanel,
+  gallery: LazyGalleryPanel,
+  search: LazySearchPanel,
+  git: LazyGitPanel,
+  knowledge: LazyKnowledgePanel,
+  knowledgeGraph: LazyKnowledgeGraphPanel,
   editor: LazyEditorPanel,
   agent: AgentPanel,
-  subagent: SubagentReadOnlyPanel,
-  about: AboutPanel, // registered; not in the default layout, kept for a future standalone panel
-  terminal: TerminalPanel,
-  knowledge: KnowledgePanel,
-  knowledgeGraph: KnowledgeGraphPanel,
-  browser: BrowserPanel,
-  apps: AppsPanel,
-  appview: AppViewPanel,
+  subagent: LazySubagentPanel,
+  about: LazyAboutPanel, // registered; not in the default layout, kept for a future standalone panel
+  terminal: LazyTerminalPanel,
+  browser: LazyBrowserPanel,
+  apps: LazyAppsPanel,
+  appview: LazyAppViewPanel,
 };
 
 export const tabComponents: Record<
