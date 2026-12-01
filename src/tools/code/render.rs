@@ -179,7 +179,7 @@ pub(super) fn render_model_view_in(
         let total = call_total(report);
         if report.failure_kind.is_none() && total > 0 {
             let hint = format!(
-                "{REMINDER_MARK}no inspect() output ({total} tool call(s) settled); call inspect(value) to view results"
+                "{REMINDER_MARK}warning: no inspect() output ({total} tool call(s) settled); call inspect(value) to view results"
             );
             if prefix.is_empty() {
                 prefix = hint;
@@ -3804,7 +3804,7 @@ mod metadata_reminder_tests {
         let empty_view = render_model_view(&report);
         assert_eq!(
             empty_view,
-            "↳ no inspect() output (1 tool call(s) settled); call inspect(value) to view results"
+            "↳ warning: no inspect() output (1 tool call(s) settled); call inspect(value) to view results"
         );
     }
 
