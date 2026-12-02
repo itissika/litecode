@@ -107,6 +107,32 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function pruneRemovedWorkspaces(
+  prev: readonly WorkspaceListEntry[],
+  next: readonly WorkspaceListEntry[],
+  openByWorkspace: Record<string, boolean>,
+): Record<string, boolean> {
+  const nextIds = new Set(next.map((w) => w.workspace_id));
+  let nextOpen = openByWorkspace;
+  let openChanged = false;
+  for (const id of Object.keys(openByWorkspace)) {
+    if (!nextIds.has(id)) {
+      if (!openChanged) {
+        nextOpen = { ...openByWorkspace };
+        openChanged = true;
+      }
+      delete nextOpen[id];
+    }
+  }
+  if (openChanged) persistOpenMap(nextOpen);
+  for (const old of prev) {
+    if (!nextIds.has(old.workspace_id)) {
+      disposeWorkspaceState(old.workspace_id, true);
+    }
+  }
+  return nextOpen;
+}
+
 function publishActiveWorkspace(wsId: string | null): void {
   setActiveDockviewWorkspace(wsId);
 }
@@ -227,8 +253,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     persist(keep);
     setActiveWorkspaceId(keep);
     publishActiveWorkspace(keep);
+    const nextOpen = pruneRemovedWorkspaces(get().workspaces, workspaces, get().openByWorkspace);
     set({
       workspaces,
+      openByWorkspace: nextOpen,
       activeWorkspaceId: keep,
       loading: false,
       error: null,
@@ -257,7 +285,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     disposeWorkspaceState(workspaceId, removed);
     if (wasActive) {
       const next = defaultMounted(nextWorkspaces) ?? firstMounted(nextWorkspaces);
-      if (next) get().switchTo(next);
+      if (next) {
+        get().switchTo(next);
+      } else {
+        persist(null);
+        setActiveWorkspaceId(undefined);
+        publishActiveWorkspace(null);
+        set({ activeWorkspaceId: null });
+      }
     }
   },
 
@@ -293,6 +328,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   addWorkspace: async (root) => {
     const target = root.trim();
     if (!target) return;
+    const hadRootBefore = get().workspaces.some((w) => w.root === target);
     set({ loading: true });
     try {
       const mounted = await mountWorkspace(target);
@@ -312,13 +348,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
             active_turns: false,
           };
           set({ workspaces: [...get().workspaces, added] });
-          get().setWorkspaceOpen(wsId, true);
         } else if (!existing.mounted) {
           set({
             workspaces: get().workspaces.map((w) =>
               w.workspace_id === wsId ? { ...w, mounted: true } : w,
             ),
           });
+        }
+        if (!hadRootBefore || !(wsId in get().openByWorkspace)) {
+          get().setWorkspaceOpen(wsId, true);
         }
         get().switchTo(wsId);
       }

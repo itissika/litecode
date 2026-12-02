@@ -475,6 +475,7 @@ async fn handle_socket(
     // Daemon-wide control plane: workspaces, rosters, unmount, session lifecycle, bots.
     {
         let ev_tx = out_tx.clone();
+        let ev_daemon = daemon.clone();
         let unmount_tx = lane_unmount_tx.clone();
         let mut daemon_events = daemon.subscribe_workspace_events();
         daemon_tasks.push(tokio::spawn(async move {
@@ -566,7 +567,30 @@ async fn handle_socket(
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "ws daemon event stream lagged; resyncing daemon/roster");
+                        match ev_daemon.roster_snapshot().await {
+                            Ok(snapshot) => {
+                                for ws in &snapshot.workspaces {
+                                    if !ws.mounted {
+                                        let _ = unmount_tx.send(ws.workspace_id.clone());
+                                    }
+                                }
+                                if ev_tx
+                                    .send(OutboundFrame {
+                                        workspace_id: None,
+                                        payload: project::daemon_roster(&snapshot),
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "ws lagged daemon/roster resync failed");
+                            }
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -675,7 +699,7 @@ async fn handle_socket(
         let roster_daemon = daemon.clone();
         let roster_out = out_tx.clone();
         let settle_ws = initial_ws.clone();
-        tokio::spawn(async move {
+        daemon_tasks.push(tokio::spawn(async move {
             match roster_daemon.roster_snapshot().await {
                 Ok(snapshot) => {
                     emit_outbound(&roster_out, None, project::daemon_roster(&snapshot));
@@ -687,7 +711,7 @@ async fn handle_socket(
             if let Some(mounted) = roster_daemon.get_mounted(&settle_ws) {
                 mounted.state.service.mark_startup_settled();
             }
-        });
+        }));
     }
 
     let (mut ws_tx, mut ws_rx) = socket.split();

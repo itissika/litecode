@@ -643,7 +643,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
 
     if (outcome.deleted) set({ deletedSessionIds: outcome.deletedSessionIds });
     if (outcome.changed) writeScope(key, { sessions: outcome.sessions });
-    if (params.event === "turn_started" && params.turn?.turn_id) {
+    if (!scope.deletedSessionIds[params.session_id] && params.event === "turn_started" && params.turn?.turn_id) {
       useTurnStore.getState().onTurnStarted({
         session_id: params.session_id,
         turn_id: params.turn.turn_id,

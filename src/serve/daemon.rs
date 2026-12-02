@@ -693,12 +693,6 @@ impl DaemonState {
             tracing::warn!(workspace_id = %workspace_id, error = %error, "workspace registry upsert failed");
         }
         self.notify_workspaces_changed();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let daemon = self.clone();
-            handle.spawn(async move {
-                let _ = daemon.refresh_workspace_roster(&workspace_id).await;
-            });
-        }
         Ok(mounted)
     }
 

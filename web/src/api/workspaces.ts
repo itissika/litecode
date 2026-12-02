@@ -19,6 +19,7 @@ export interface WorkspaceListEntry {
 
 /** Per-workspace lightweight roster maintained and pushed by the daemon. */
 export interface WorkspaceRosterEntry {
+  revision?: number;
   workspace_id: string;
   mounted: boolean;
   sessions: SessionInfo[];
@@ -28,6 +29,7 @@ export interface WorkspaceRosterEntry {
 
 /** Complete daemon-wide roster snapshot pushed on WS connect/reconnect. */
 export interface DaemonRosterSnapshot {
+  revision?: number;
   workspaces: WorkspaceListEntry[];
   rosters: WorkspaceRosterEntry[];
 }

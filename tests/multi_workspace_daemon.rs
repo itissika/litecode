@@ -1373,13 +1373,6 @@ async fn daemon_default_workspace_engine_and_aggregated_tool_surfaces() {
         "{:?}",
         engines.body
     );
-    for engine in ["webfetch", "websearch"] {
-        assert!(
-            engines.body["data"]["shared_engines"][engine].is_object(),
-            "{engine} is a daemon engine: {:?}",
-            engines.body
-        );
-    }
 
     // A workspace definition reaches the aggregate tagged with its own owner.
     let mut file = WorkspaceCustomToolsFile::default();

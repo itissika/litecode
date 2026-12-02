@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,8 @@ use crate::session::manager::SessionStatus;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceRoster {
     pub workspace_id: String,
+    #[serde(default)]
+    pub revision: u64,
     pub mounted: bool,
     pub sessions: Vec<SessionInfo>,
     pub folders: Vec<SessionFolder>,
@@ -27,6 +30,8 @@ pub struct WorkspaceRoster {
 /// Complete daemon-wide lightweight roster pushed on WS connect/reconnect.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DaemonRosterSnapshot {
+    #[serde(default)]
+    pub revision: u64,
     pub workspaces: Vec<WorkspaceListEntry>,
     pub rosters: Vec<WorkspaceRoster>,
 }
@@ -36,6 +41,7 @@ pub struct DaemonRosterSnapshot {
 #[derive(Default)]
 pub struct DaemonRoster {
     by_workspace: RwLock<HashMap<String, WorkspaceRoster>>,
+    revision: AtomicU64,
 }
 
 impl DaemonRoster {
@@ -43,9 +49,18 @@ impl DaemonRoster {
         Self::default()
     }
 
+    fn next_revision(&self) -> u64 {
+        self.revision.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn current_revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
     /// Eagerly populate every registered workspace (mounted live or cold read-only).
     pub async fn hydrate_all(&self, daemon: &DaemonState) -> anyhow::Result<()> {
-        let entries = daemon.list_workspaces()?;
+        let d = daemon.clone();
+        let entries = tokio::task::spawn_blocking(move || d.list_workspaces()).await??;
         let catalog = crate::provider_catalog::shared_for_db(&daemon.db_path).ok();
         let mut tasks = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -69,13 +84,18 @@ impl DaemonRoster {
                 }
             }
         }
+        let rev = self.next_revision();
+        for roster in next.values_mut() {
+            roster.revision = rev;
+        }
         *self.by_workspace.write().unwrap_or_else(|e| e.into_inner()) = next;
         Ok(())
     }
 
     /// Return the full ordered daemon roster, lazily filling any workspace not yet cached.
     pub async fn snapshot(&self, daemon: &DaemonState) -> anyhow::Result<DaemonRosterSnapshot> {
-        let workspaces = daemon.list_workspaces()?;
+        let d = daemon.clone();
+        let workspaces = tokio::task::spawn_blocking(move || d.list_workspaces()).await??;
         let missing: Vec<(String, PathBuf)> = {
             let guard = self.by_workspace.read().unwrap_or_else(|e| e.into_inner());
             workspaces
@@ -111,9 +131,16 @@ impl DaemonRoster {
                     }
                 }
             }
+            let rev = self.next_revision();
             let mut guard = self.by_workspace.write().unwrap_or_else(|e| e.into_inner());
-            for roster in loaded {
-                guard.insert(roster.workspace_id.clone(), roster);
+            for mut roster in loaded {
+                let keep_existing = guard
+                    .get(&roster.workspace_id)
+                    .is_some_and(|cur| cur.mounted == roster.mounted && cur.revision > 0);
+                if !keep_existing {
+                    roster.revision = rev;
+                    guard.insert(roster.workspace_id.clone(), roster);
+                }
             }
         }
 
@@ -122,7 +149,9 @@ impl DaemonRoster {
             .map(|entry| entry.workspace_id.as_str())
             .collect();
         let mut guard = self.by_workspace.write().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|id, _| live_ids.contains(id.as_str()));
+        // Keep any workspace registered in this snapshot OR concurrently mounted during `.await`.
+        guard.retain(|id, _| live_ids.contains(id.as_str()) || daemon.get_mounted(id).is_some());
+        let revision = self.current_revision();
 
         let rosters = workspaces
             .iter()
@@ -132,6 +161,7 @@ impl DaemonRoster {
                     .cloned()
                     .unwrap_or_else(|| WorkspaceRoster {
                         workspace_id: entry.workspace_id.clone(),
+                        revision,
                         mounted: entry.mounted,
                         sessions: Vec::new(),
                         folders: Vec::new(),
@@ -141,6 +171,7 @@ impl DaemonRoster {
             .collect();
 
         Ok(DaemonRosterSnapshot {
+            revision,
             workspaces,
             rosters,
         })
@@ -170,8 +201,18 @@ impl DaemonRoster {
             .into_iter()
             .map(Into::into)
             .collect();
+        // Re-verify the exact mounted instance is still live after `.await` so an
+        // in-flight refresh can never resurrect an unmounted or removed workspace.
+        let Some(current) = daemon.get_mounted(workspace_id) else {
+            return Ok(None);
+        };
+        if !Arc::ptr_eq(&mounted, &current) {
+            return Ok(None);
+        }
+        let revision = self.next_revision();
         let roster = WorkspaceRoster {
             workspace_id: workspace_id.to_string(),
+            revision,
             mounted: true,
             sessions: list.sessions,
             folders: list.folders,
@@ -382,6 +423,7 @@ impl DaemonRoster {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(workspace_id);
+        self.next_revision();
     }
 }
 
@@ -409,6 +451,7 @@ async fn load_workspace_roster(
             .collect();
         return Ok(WorkspaceRoster {
             workspace_id: workspace_id.to_string(),
+            revision: 0,
             mounted: true,
             sessions: list.sessions,
             folders: list.folders,
@@ -427,6 +470,7 @@ async fn load_workspace_roster(
     .unwrap_or_default();
     Ok(WorkspaceRoster {
         workspace_id: workspace_id.to_string(),
+        revision: 0,
         mounted: false,
         sessions: list.sessions,
         folders: list.folders,
@@ -506,6 +550,7 @@ mod tests {
             .insert(
                 "ws-1".to_string(),
                 WorkspaceRoster {
+                    revision: 0,
                     workspace_id: "ws-1".to_string(),
                     mounted: true,
                     sessions: vec![sample_session("s-1", 10)],

@@ -411,9 +411,6 @@ pub async fn listen_daemon(
             instance.push_tasks(handles);
         }
     }
-    if let Err(error) = daemon.hydrate_roster().await {
-        tracing::warn!(%error, "initial daemon roster hydrate failed");
-    }
     let states: Vec<ServeState> = mounted.iter().map(|m| m.state.clone()).collect();
     let writer_sessions = states.first().map(|state| state.sessions.clone());
     let app = daemon_router(daemon.clone(), web_dist);
@@ -427,6 +424,14 @@ pub async fn listen_daemon(
     writeln!(std::io::stdout(), "{ready_line}")?;
     std::io::stdout().flush()?;
     tracing::info!("{ready_line}");
+    {
+        let hydrate_daemon = daemon.clone();
+        tokio::spawn(async move {
+            if let Err(error) = hydrate_daemon.hydrate_roster().await {
+                tracing::warn!(%error, "background daemon roster hydrate failed");
+            }
+        });
+    }
     let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown::wait_for_shutdown(shutdown_watch).await;

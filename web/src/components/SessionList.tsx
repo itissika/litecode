@@ -108,6 +108,10 @@ function DefaultGroupHeader({
  * 工作区折叠树内的会话/Bot 分支：`workspaceId` 决定读哪个桶，
  * `depth` 对齐统一的 ListRow / TreeIndentGuides 缩进层级。
  */
+const EMPTY_SESSIONS: SessionInfo[] = [];
+const EMPTY_FOLDERS: SessionFolder[] = [];
+const EMPTY_BOTS: BotInfo[] = [];
+
 export function SessionList({
   workspaceId,
   depth = 0,
@@ -123,10 +127,10 @@ export function SessionList({
   const bucket = useSessionStore((s) => s.byWorkspace[effectiveWsId]);
   const rosterHydrated = useSessionStore((s) => s.rosterHydrated);
   const rosterError = useSessionStore((s) => s.rosterError);
-  const sessions = bucket?.sessions ?? [];
-  const folders = bucket?.folders ?? [];
+  const sessions = bucket?.sessions ?? EMPTY_SESSIONS;
+  const folders = bucket?.folders ?? EMPTY_FOLDERS;
   const botsBucket = useBotStore((s) => s.byWorkspace[effectiveWsId]);
-  const bots = botsBucket?.bots ?? [];
+  const bots = botsBucket?.bots ?? EMPTY_BOTS;
   const trashSession = useSessionStore((s) => s.trashSession);
   const restoreSession = useSessionStore((s) => s.restoreSession);
   const emptyTrash = useSessionStore((s) => s.emptyTrash);
@@ -279,8 +283,6 @@ export function SessionList({
     return () => clearInterval(t);
   }, []);
 
-  const connecting = connState === "connecting" || connState === "reconnecting";
-
   /** Switch or mount target workspace before opening or mutating it. */
   const routePending = () =>
     Boolean(realWsId) && realWsId !== activeWorkspaceId;
@@ -374,7 +376,7 @@ export function SessionList({
     id: string,
     folderId: string,
   ) => {
-    if (routePending()) await routeToWorkspace(effectiveWsId);
+    if (routePending() && !(await routeToWorkspace(effectiveWsId))) return;
     if (scope === "bot") {
       await moveBot(id, folderId, effectiveWsId || undefined);
     } else {
@@ -384,7 +386,7 @@ export function SessionList({
 
   /** New group from a row's context menu: create it with that row inside. */
   const startGroup = async (scope: FolderScope, id: string) => {
-    if (routePending()) await routeToWorkspace(effectiveWsId);
+    if (routePending() && !(await routeToWorkspace(effectiveWsId))) return;
     const folderId = await createFolder(
       i18n.t("session.newGroup"),
       scope,
@@ -440,7 +442,7 @@ export function SessionList({
   };
   const openBotById = async (id: string) => {
     // `bot/open` runs on the routed socket: switch before asking.
-    if (routePending()) await routeToWorkspace(effectiveWsId);
+    if (routePending() && !(await routeToWorkspace(effectiveWsId))) return;
     const sessionId = await openBot(id);
     if (sessionId) await openScoped(sessionId);
   };
@@ -453,7 +455,7 @@ export function SessionList({
     setRenamingBotId(null);
     const trimmed = name.trim();
     if (!trimmed || trimmed === bot.name) return;
-    if (routePending()) await routeToWorkspace(effectiveWsId);
+    if (routePending() && !(await routeToWorkspace(effectiveWsId))) return;
     await updateBot(bot.id, { name: trimmed }, effectiveWsId || undefined);
   };
   const requestDeleteBot = (bot: BotInfo) => {
@@ -602,7 +604,7 @@ export function SessionList({
           id: "edit-bot",
           label: i18n.t("bot.edit"),
           restoreFocus: false,
-          onClick: () => setBotDialog({ kind: "edit", bot }),
+          onClick: () => runScoped(() => setBotDialog({ kind: "edit", bot })),
         },
         {
           id: "rename-bot",
@@ -683,14 +685,14 @@ export function SessionList({
           id: `move-${folder.id}`,
           label: i18n.t("session.moveToFolderName", { name: folder.name }),
           disabled: session?.folder_id === folder.id,
-          onClick: () => moveSession(menu.id, folder.id, effectiveWsId),
+          onClick: () => runScoped(() => moveSession(menu.id, folder.id, effectiveWsId)),
         });
       }
       if (session?.folder_id) {
         items.push({
           id: "move-ungrouped",
           label: i18n.t("session.removeFromFolder"),
-          onClick: () => moveSession(menu.id, null, effectiveWsId),
+          onClick: () => runScoped(() => moveSession(menu.id, null, effectiveWsId)),
         });
       }
     }
@@ -782,7 +784,7 @@ export function SessionList({
 
   const renderBody = () => {
     if (roots.length === 0 && orderedFolders.length === 0 && bots.length === 0) {
-      if (!rosterHydrated && connecting && !rosterError) {
+      if (!rosterHydrated && !rosterError && connState !== "disconnected") {
         return (
           <p className="p-4 text-center text-xs text-(--_dk-text-disabled)">
             {i18n.t("common.connecting")}

@@ -109,7 +109,22 @@ function flushPendingDesktopSwitch(workspaces: WorkspaceListEntry[]): void {
   useWorkspaceStore.getState().switchTo(hit.workspace_id);
 }
 
+let lastDaemonRosterRevision = 0;
+const lastWorkspaceRosterRevision = new Map<string, number>();
+
+function resetRosterRevisions(): void {
+  lastDaemonRosterRevision = 0;
+  lastWorkspaceRosterRevision.clear();
+}
+
 function applyDaemonRosterSnapshot(snapshot: DaemonRosterSnapshot): void {
+  const rev = typeof snapshot.revision === "number" ? snapshot.revision : 0;
+  if (rev > 0 && rev < lastDaemonRosterRevision) {
+    return;
+  }
+  if (rev > lastDaemonRosterRevision) {
+    lastDaemonRosterRevision = rev;
+  }
   const workspaces = snapshot.workspaces ?? [];
   const rosters = snapshot.rosters ?? [];
   if (workspaces.length > 0) {
@@ -292,6 +307,7 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
 
         switch (method) {
           case "server/hello": {
+            resetRosterRevisions();
             const hello = params as unknown as WireServerHello;
             if (!hello.workspace_id || !hello.project) {
               console.error(
@@ -361,6 +377,13 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             const roster = params as unknown as WorkspaceRosterEntry;
             const targetWs = roster.workspace_id || envelopeWorkspaceId(env) || "";
             if (!targetWs) return;
+            const rev = typeof roster.revision === "number" ? roster.revision : 0;
+            const prevWsRev = lastWorkspaceRosterRevision.get(targetWs) ?? 0;
+            if (rev > 0 && rev < prevWsRev) return;
+            if (rev > 0) {
+              lastWorkspaceRosterRevision.set(targetWs, rev);
+              if (rev > lastDaemonRosterRevision) lastDaemonRosterRevision = rev;
+            }
             useWorkspaceBadgesStore
               .getState()
               .applySessionList(targetWs, roster.sessions ?? []);
