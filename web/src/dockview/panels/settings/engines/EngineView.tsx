@@ -11,8 +11,6 @@ import {
   ArrowsClockwise,
   CheckCircle,
   Info,
-  Play,
-  Stop,
   WarningCircle,
   XCircle,
 } from "@phosphor-icons/react";
@@ -71,18 +69,6 @@ function engineTag(usable: EngineUsable): {
     default:
       return { label: i18n.t("settings.engines.unavailable"), tone: "danger" };
   }
-}
-
-/** Play/stop follows persisted desired, not runtime usable. Warming does not disable. */
-function intentControl(desired: boolean): {
-  icon: "play" | "stop";
-  action: "start" | "stop";
-  label: string;
-} {
-  if (desired) {
-    return { icon: "stop", action: "stop", label: i18n.t("settings.engines.stopEngine") };
-  }
-  return { icon: "play", action: "start", label: i18n.t("settings.engines.startEngine") };
 }
 
 function formatRelative(iso?: string | null): string | null {
@@ -631,42 +617,24 @@ function LspSection({
     }
   };
 
-  // Engine ops: a single transport-style control (start ⇄ stop) driven by the
-  // usable state, mirroring the retrieval section. The enabled set (card On/Off)
-  // is the single source of truth and is persisted silently on every toggle.
-  // Start requires ≥1 installed AND enabled language server.
+  // Same control as semantic retrieval: one Switch on the persisted desire, not
+  // on runtime usable (warming never disables). Turning it on needs ≥1 installed
+  // AND enabled language server; turning it off is always allowed.
   const hasRunnableServer = probes.some(
     (probe) => selected.has(probe.id) && probe.status === "available",
   );
   const desired = engines.lsp.desired;
-  const control = intentControl(desired);
-  const ControlIcon = control.icon === "play" ? Play : Stop;
-  const controlDisabled =
-    busy || saveBlocked || (control.action === "start" && !hasRunnableServer);
-  const onEngineClick = () => {
+  const toggleDisabled =
+    busy || saveBlocked || (!desired && !hasRunnableServer);
+  const onToggleDesired = () => {
     const current = snapshotEngines(workspaceId);
-    if (control.action === "start") {
-      if (current.lsp.servers.length === 0) return;
-      void run(() =>
-        saveEngines(
-          {
-            ...current,
-            lsp: { ...current.lsp, desired: true },
-          },
-          workspaceId,
-        ),
-      );
-    } else {
-      void run(() =>
-        saveEngines(
-          {
-            ...current,
-            lsp: { ...current.lsp, desired: false },
-          },
-          workspaceId,
-        ),
-      );
-    }
+    if (!desired && current.lsp.servers.length === 0) return;
+    void run(() =>
+      saveEngines(
+        { ...current, lsp: { ...current.lsp, desired: !desired } },
+        workspaceId,
+      ),
+    );
   };
 
   // Toggle a card. Gate: a not-installed (×) server cannot be enabled; it can
@@ -696,13 +664,13 @@ function LspSection({
           </h3>
           <span className={`tag tag-${tag.tone} tag-md`}>{tag.label}</span>
         </div>
-        <IconSquareButton
-          label={control.label}
-          disabled={controlDisabled}
-          onClick={onEngineClick}
-        >
-          <ControlIcon size={14} weight="fill" />
-        </IconSquareButton>
+        <Switch
+          checked={desired}
+          onChange={onToggleDesired}
+          aria-label={t("settings.engines.languageServers")}
+          data-testid="workspace-lsp-toggle"
+          disabled={toggleDisabled}
+        />
       </div>
 
       <div className="lsp-grid">

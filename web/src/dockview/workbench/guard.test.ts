@@ -85,6 +85,13 @@ describe("workbench guard", () => {
     );
     expect(retrievalSection).toMatch(/workspace-retrieval-toggle/);
     expect(retrievalSection).not.toMatch(/intentControl|onEngineClick/);
+    // Language servers use the same Switch: no separate play/stop transport.
+    const lspSection = engineView.slice(
+      engineView.indexOf("function LspSection"),
+      engineView.indexOf("/* Combined engine view"),
+    );
+    expect(lspSection).toMatch(/workspace-lsp-toggle/);
+    expect(lspSection).not.toMatch(/intentControl|onEngineClick|startEngine|stopEngine/);
     const globalEngines = readFileSync(
       path.join(SRC, "dockview/panels/settings/engines/GlobalEnginesSection.tsx"),
       "utf8",

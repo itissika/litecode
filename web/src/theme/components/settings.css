@@ -114,6 +114,11 @@
   gap: 3px;
 }
 
+/* Icons keep their rendered size; only the label gives way to the rail. */
+.settings-nav-item-content > svg {
+  flex-shrink: 0;
+}
+
 .settings-nav-item:hover .settings-nav-item-content {
   filter: brightness(1.3);
 }
@@ -130,8 +135,13 @@
   color: var(--_dk-text-primary);
 }
 
+/* Fixed rail: workspace labels truncate instead of widening the nav, so the
+   content column keeps one width no matter how long a workspace name is. */
 .settings-nav {
+  width: 8rem;
+  flex: 0 0 8rem;
   padding: 0.5rem 0 0.75rem;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 

@@ -349,8 +349,6 @@
       "warming": "预热中",
       "stopped": "已停止",
       "unavailable": "不可用",
-      "startEngine": "启动引擎",
-      "stopEngine": "停止引擎",
       "refreshIndex": "刷新索引",
       "justNow": "刚刚",
       "minsAgo": "{{mins}} 分钟前",

@@ -349,8 +349,6 @@
       "warming": "warming",
       "stopped": "stopped",
       "unavailable": "unavailable",
-      "startEngine": "Start engine",
-      "stopEngine": "Stop engine",
       "refreshIndex": "Refresh index",
       "justNow": "just now",
       "minsAgo": "{{mins}}m ago",

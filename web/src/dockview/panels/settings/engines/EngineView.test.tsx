@@ -258,7 +258,7 @@ describe("EngineView LSP persist vs stale detail", () => {
     ).toBeTruthy();
   });
 
-  it("shows stop while warming if desired is on, and play/stop writes engines not usable", async () => {
+  it("keeps the switch on while warming and writes desire, not usable", async () => {
     probeLspServers.mockResolvedValue([availableProbe]);
     useSettingsStore.setState({
       byWorkspace: {
@@ -285,13 +285,13 @@ describe("EngineView LSP persist vs stale detail", () => {
     );
     const lsp = screen.getByText("Language servers").closest("section");
     expect(lsp).toBeTruthy();
-    const stop = within(lsp as HTMLElement).getByRole("button", {
-      name: "Stop engine",
-    });
-    expect(stop).toBeTruthy();
-    expect((stop as HTMLButtonElement).disabled).toBe(false);
+    const control = within(lsp as HTMLElement).getByTestId(
+      "workspace-lsp-toggle",
+    ) as HTMLButtonElement;
+    expect(control.getAttribute("aria-checked")).toBe("true");
+    expect(control.disabled).toBe(false);
 
-    fireEvent.click(stop);
+    fireEvent.click(control);
     await waitFor(() => {
       expect(saveEngines).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -300,9 +300,10 @@ describe("EngineView LSP persist vs stale detail", () => {
         WS,
       );
     });
-    fireEvent.click(
-      within(lsp as HTMLElement).getByRole("button", { name: "Start engine" }),
-    );
+    await waitFor(() => {
+      expect(control.getAttribute("aria-checked")).toBe("false");
+    });
+    fireEvent.click(control);
     await waitFor(() => {
       expect(saveEngines).toHaveBeenCalledTimes(2);
       expect(saveEngines).toHaveBeenLastCalledWith(
@@ -312,6 +313,25 @@ describe("EngineView LSP persist vs stale detail", () => {
         WS,
       );
     });
+  });
+
+  it("disables the switch when no enabled server is installed, and never turns on empty", async () => {
+    probeLspServers.mockResolvedValue([availableProbe]);
+    render(
+      <EngineView
+        workspaceId={WS}
+        detail={detailFixture({ probes: [availableProbe] })}
+        onChanged={() => {}}
+      />,
+    );
+    const control = screen.getByTestId(
+      "workspace-lsp-toggle",
+    ) as HTMLButtonElement;
+    expect(control.disabled).toBe(true);
+    fireEvent.click(control);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    expect(saveEngines).not.toHaveBeenCalled();
   });
 });
 
