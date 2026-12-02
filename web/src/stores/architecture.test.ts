@@ -85,4 +85,19 @@ describe("multi-workspace architecture guards", () => {
     }
     expect(hits).toEqual([]);
   });
+
+  it("forbids reading stale WorkspaceListEntry.active_turns snapshots for live turn gating", () => {
+    const allowed = new Set([
+      path.join("api", "workspaces.ts"),
+      path.join("stores", "workspaceStore.ts"),
+    ]);
+    const hits: string[] = [];
+    for (const file of walkTs(SRC)) {
+      const rel = path.relative(SRC, file);
+      if (allowed.has(rel)) continue;
+      const text = readFileSync(file, "utf8");
+      if (/\bactive_turns\b/.test(text)) hits.push(rel);
+    }
+    expect(hits).toEqual([]);
+  });
 });

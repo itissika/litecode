@@ -11,8 +11,7 @@ import type {
   PersistDocKey,
   SettingsSection,
 } from "../../../stores/settingsDocuments";
-import { turnMapIsBusy, useTurnStore } from "../../../stores/turnStore";
-import { useWorkspaceStore } from "../../../stores/workspaceStore";
+import { useTurnBusy } from "../../../stores/turnActivity";
 
 export { FieldLabel, TextArea, TextInput } from "../../../components/ui/FormField";
 
@@ -25,13 +24,7 @@ export { FieldLabel, TextArea, TextInput } from "../../../components/ui/FormFiel
  * workspace gate the store applies (`workspaceTurnRunning`).
  */
 export function useSettingsSaveBlocked(workspaceId?: string): boolean {
-  const anyBusy = useTurnStore((s) => turnMapIsBusy(s.byId));
-  const roster = useWorkspaceStore((s) => s.workspaces);
-  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
-  if (workspaceId == null) return anyBusy;
-  const row = roster.find((entry) => entry.workspace_id === workspaceId);
-  if (row && Boolean(row.active_turns)) return true;
-  return activeWorkspaceId === workspaceId && anyBusy;
+  return useTurnBusy(workspaceId);
 }
 
 /** Banner copy for the block a page belongs to (per-workspace when scoped). */

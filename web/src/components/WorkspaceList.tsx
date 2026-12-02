@@ -14,6 +14,8 @@ import i18n from "../i18n";
 import { openSessionPanel } from "../lib/sessionPanelNav";
 import { useBotStore } from "../stores/botStore";
 import { useSessionStore } from "../stores/sessionStore";
+import { isTurnBusy, isTurnBusySnapshot } from "../stores/turnActivity";
+import { useTurnStore } from "../stores/turnStore";
 import { useToastStore } from "../stores/toastStore";
 import { useUnreadStore } from "../stores/unreadStore";
 import {
@@ -150,6 +152,8 @@ export const WorkspaceList = memo(function WorkspaceList({
   );
   const [remoteFolderOpen, setRemoteFolderOpen] = useState(false);
   const byWorkspace = useWorkspaceBadgesStore((s) => s.byWorkspace);
+  const sessionsByWorkspace = useSessionStore((s) => s.byWorkspace);
+  const turnById = useTurnStore((s) => s.byId);
   const unread = useUnreadStore((s) => s.unread);
   const unreadOwners = useUnreadStore((s) => s.wsBySession);
   const { confirm, dialog } = useConfirmDialog();
@@ -189,11 +193,7 @@ export const WorkspaceList = memo(function WorkspaceList({
   };
 
   const removeWorkspace = async (ws: WorkspaceListEntry) => {
-    const live = useWorkspaceStore
-      .getState()
-      .workspaces.find((w) => w.workspace_id === ws.workspace_id);
-    const liveBadge = useWorkspaceBadgesStore.getState().byWorkspace[ws.workspace_id];
-    if ((liveBadge?.running.length ?? 0) > 0 || Boolean(live?.active_turns ?? ws.active_turns)) {
+    if (isTurnBusy(ws.workspace_id)) {
       return;
     }
     const ok = await confirm({
@@ -228,7 +228,7 @@ export const WorkspaceList = memo(function WorkspaceList({
     // Expanded rows already paint per-session unread dots; the folded row needs its own.
     const hasUnreadMarker =
       !open && hasUnread(ws.workspace_id, unread, unreadOwners);
-    const busy = (badge?.running.length ?? 0) > 0 || Boolean(ws.active_turns);
+    const busy = isTurnBusySnapshot(sessionsByWorkspace, turnById, workspaces, activeId, ws.workspace_id);
 
     return (
       <div key={ws.workspace_id}>

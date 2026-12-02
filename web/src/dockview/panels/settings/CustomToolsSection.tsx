@@ -130,6 +130,7 @@ export function CustomToolsSection(props: ScopeProps & { embedded?: boolean }) {
   }, [editingToolId, tools, persistStatus]);
 
   useSettingsPersist(toolDraft, {
+    workspaceId,
     enabled: editingToolId !== null,
     debounceMs: 400,
     setStatus: setPersistStatus,
@@ -155,6 +156,7 @@ export function CustomToolsSection(props: ScopeProps & { embedded?: boolean }) {
   }, [editingSuiteId, suites, persistStatus]);
 
   useSettingsPersist<string, SuitePayload>(suiteDraft, {
+    workspaceId,
     enabled: editingSuiteId !== null,
     debounceMs: 400,
     setStatus: setPersistStatus,

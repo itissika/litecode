@@ -86,6 +86,7 @@ export function McpServersSection(
   }, [servers, selectedId, isNew, persistStatus]);
 
   useSettingsPersist(jsonText, {
+    workspaceId,
     enabled: !isNew && !!selectedId,
     debounceMs: 400,
     setStatus: setPersistStatus,

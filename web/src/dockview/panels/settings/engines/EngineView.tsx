@@ -30,13 +30,11 @@ import {
 } from "../../../../api/workspace";
 import type { WorkspaceEnginesDoc } from "../../../../api/settings";
 import { useSettingsStore } from "../../../../stores/settingsStore";
-import { useToastStore } from "../../../../stores/toastStore";
 import { Switch } from "../../../../components/ui/Switch";
 import { useSettingsSaveBlocked } from "../shared";
 import { readScopeEngines, useScopeData } from "../scope";
 import { retrievalBar, retrievalTip } from "./retrievalBar";
 import {
-  SETTINGS_PERSIST_ERROR_CHANNEL,
   shouldHydrateDraftFromStore,
   useDocPersist,
   useSettingsPersist,
@@ -559,37 +557,23 @@ function LspSection({
   }, [engines.lsp.servers, persistStatus]);
 
   useSettingsPersist(selectedIds, {
+    workspaceId,
     debounceMs: 0,
     setStatus: setPersistStatus,
     serialize: (ids) => ({ ok: ids }),
     commit: async (ids) => {
-      try {
-        const current = snapshotEngines(workspaceId);
-        await saveEngines(
-          {
-            ...current,
-            lsp: {
-              servers: ids,
-              desired: ids.length === 0 ? false : current.lsp.desired,
-            },
+      const current = snapshotEngines(workspaceId);
+      await saveEngines(
+        {
+          ...current,
+          lsp: {
+            servers: ids,
+            desired: ids.length === 0 ? false : current.lsp.desired,
           },
-          workspaceId,
-        );
-        refresh();
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        useToastStore
-          .getState()
-          .showToast(
-            message === "turn_in_progress"
-              ? t("settings.engines.cannotChangeWhileTurn")
-              : message,
-            "error",
-            5000,
-            SETTINGS_PERSIST_ERROR_CHANNEL,
-          );
-        throw e;
-      }
+        },
+        workspaceId,
+      );
+      refresh();
     },
     revert: () => setSelected(new Set(snapshotEngines(workspaceId).lsp.servers)),
   });

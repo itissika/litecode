@@ -75,6 +75,7 @@ export function FilesSection({
   }, [excludes, persistStatus]);
 
   useSettingsPersist<FilesDraft, WorkspaceExcludesLists>(draft, {
+    workspaceId,
     debounceMs: 400,
     setStatus: setPersistStatus,
     serialize: (d) => ({

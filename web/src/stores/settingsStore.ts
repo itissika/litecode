@@ -58,7 +58,7 @@ import {
 import type { SettingsChanged } from "../api/types";
 import type { WorkspaceChangeKind } from "../api/workspace";
 import { useWorkspaceStore } from "./workspaceStore";
-import { anyTurnRunning } from "./turnStore";
+import { isTurnBusy } from "./turnActivity";
 import { useToastStore } from "./toastStore";
 import { noteTransportReady } from "../lib/centreChat";
 import { whenCentreSettled } from "../lib/centreSettle";
@@ -242,7 +242,7 @@ function handleSaveError(err: unknown): void {
 }
 
 async function withTurnGuard<T>(fn: () => Promise<T>): Promise<T> {
-  if (anyTurnRunning()) {
+  if (isTurnBusy()) {
     const err = new SettingsApiError(409, "turn_in_progress");
     handleSaveError(err);
     throw err;
@@ -257,13 +257,7 @@ async function withTurnGuard<T>(fn: () => Promise<T>): Promise<T> {
 
 /** A workspace commit is blocked by its own turns, not by an unrelated one. */
 export function workspaceTurnRunning(workspaceId: string): boolean {
-  const roster = useWorkspaceStore.getState().workspaces;
-  const row = roster.find((entry) => entry.workspace_id === workspaceId);
-  if (row && Boolean(row.active_turns)) return true;
-  return (
-    useWorkspaceStore.getState().activeWorkspaceId === workspaceId &&
-    anyTurnRunning()
-  );
+  return isTurnBusy(workspaceId);
 }
 
 async function withWorkspaceTurnGuard<T>(
