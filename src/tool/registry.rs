@@ -1025,14 +1025,14 @@ mod tests {
                 .filter_map(|tool| tool.code_bindings())
                 .any(|bindings| bindings.iter().any(|name| name == target))
         };
-        assert!(!has_binding(&old_tools, "hover"));
+        assert!(has_binding(&old_tools, "websearch"));
 
         let mut body = crate::bot::BotBody::default();
         body.tools.insert(
-            "lsp".into(),
+            "websearch".into(),
             AgentToolBinding {
-                enabled: true,
-                preset: Some(ToolPreset::All),
+                enabled: false,
+                preset: None,
                 allowed_tools: None,
             },
         );
@@ -1052,7 +1052,7 @@ mod tests {
         )
         .expect("new resolution");
         assert!(
-            new.profile.tools.contains_key("lsp"),
+            !new.profile.tools["websearch"].enabled,
             "new profile tools: {:?}",
             new.profile.tools
         );
@@ -1068,7 +1068,7 @@ mod tests {
                 Some(test_host(&resolved, 0)),
             ))
             .expect("old rebuilt");
-        assert!(!has_binding(&old_again, "hover"));
+        assert!(has_binding(&old_again, "websearch"));
         let new_tools = rt
             .block_on(build_tool_list_with_resolution(
                 &runtime,
@@ -1082,7 +1082,7 @@ mod tests {
             ))
             .expect("new tool list");
         assert!(
-            has_binding(&new_tools, "hover"),
+            !has_binding(&new_tools, "websearch"),
             "new tools: {:?}",
             new_tools.iter().map(|tool| tool.name()).collect::<Vec<_>>()
         );
@@ -1145,16 +1145,14 @@ mod tests {
                 suite: None,
             });
         let mut bindings = default_bindings();
-        for id in ["lsp", "hover"] {
-            bindings.insert(
-                id.into(),
-                AgentToolBinding {
-                    enabled: true,
-                    preset: None,
-                    allowed_tools: None,
-                },
-            );
-        }
+        bindings.insert(
+            "webfetch".into(),
+            AgentToolBinding {
+                enabled: true,
+                preset: None,
+                allowed_tools: None,
+            },
+        );
         global.agents.insert(
             "default".into(),
             AgentProfile {
@@ -1169,11 +1167,11 @@ mod tests {
             .unwrap()
             .description;
         assert!(
-            sdk.contains("hover(args: RangeInput)"),
-            "builtin LSP hover must keep its name: {sdk}"
+            sdk.contains("webfetch(args:"),
+            "builtin webfetch must keep its name: {sdk}"
         );
         assert!(
-            !sdk.contains("External tool: hover"),
+            !sdk.contains("External tool: webfetch"),
             "the colliding custom tool must not reach the surface: {sdk}"
         );
     }
@@ -1613,6 +1611,7 @@ mod tests {
                 "knowledge.refs",
                 "read",
                 "session_search",
+                "stop_command",
                 "workspace.help",
                 "workspace.refresh",
                 "workspace.status",

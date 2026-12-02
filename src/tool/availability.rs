@@ -350,14 +350,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing card {id}"))
                 .locked
         };
-        for id in ["read", "exec", "plan", "subagent_tools"] {
+        for id in ["read", "exec", "plan", "subagent_tools", "code_search", "lsp"] {
             assert!(locked(id), "{id} is core and must be locked");
         }
         for id in [
             "webfetch",
             "websearch",
-            "code_search",
-            "lsp",
             "browser",
             "demo_probe",
             "mcp_demo",

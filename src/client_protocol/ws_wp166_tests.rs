@@ -955,10 +955,10 @@ async fn agents_commit_reprojects_the_picker_without_reconnect() {
         .await
         .expect("profile json");
     assert!(
-        profile["tools"].get("lsp").is_none(),
-        "`default` does not bind lsp out of the box: {profile}"
+        profile["tools"].get("browser").is_none(),
+        "`default` does not bind browser out of the box: {profile}"
     );
-    profile["tools"]["lsp"] = json!({ "enabled": true });
+    profile["tools"]["browser"] = json!({ "enabled": true });
 
     let written = client
         .put(&url)
@@ -1128,10 +1128,10 @@ async fn settings_agent_surface_is_read_only_for_locked_fields() {
             .unwrap_or_else(|| panic!("missing card {id}"))["locked"]
             .clone()
     };
-    for id in ["read", "exec", "plan", "subagent_tools"] {
+    for id in ["read", "exec", "plan", "subagent_tools", "code_search", "lsp"] {
         assert_eq!(card(id), json!(true), "{id} is a locked core card");
     }
-    for id in ["webfetch", "websearch", "code_search", "lsp", "browser"] {
+    for id in ["webfetch", "websearch", "browser"] {
         assert_eq!(card(id), json!(false), "{id} must stay user-toggleable");
     }
 }

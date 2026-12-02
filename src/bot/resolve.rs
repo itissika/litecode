@@ -310,6 +310,7 @@ mod tests {
                 ("plan".to_string(), binding(true, None)),
                 ("webfetch".to_string(), binding(false, None)),
                 ("lsp".to_string(), binding(true, Some(ToolPreset::All))),
+                ("websearch".to_string(), binding(true, Some(ToolPreset::All))),
                 ("mcp_probe".to_string(), binding(true, Some(ToolPreset::All))),
             ]),
             spec,
@@ -319,9 +320,10 @@ mod tests {
         assert!(!kept.contains_key("exec"), "core must never be overridable");
         assert!(!kept.contains_key("plan"), "core must never be overridable");
         assert!(!kept["webfetch"].enabled, "non-core intent survives");
-        assert!(kept["lsp"].enabled, "non-core intent survives");
+        assert!(!kept.contains_key("lsp"), "core must never be overridable");
+        assert!(kept["websearch"].enabled, "non-core intent survives");
         assert_eq!(
-            kept["lsp"].preset, None,
+            kept["websearch"].preset, None,
             "a dial-less optional builtin keeps no preset"
         );
         assert_eq!(
@@ -382,6 +384,7 @@ mod tests {
                 ("exec".to_string(), binding(true, Some(ToolPreset::Safe))),
                 ("webfetch".to_string(), binding(false, None)),
                 ("lsp".to_string(), binding(true, Some(ToolPreset::All))),
+                ("websearch".to_string(), binding(true, Some(ToolPreset::All))),
             ]),
             allowed_subagents: vec!["general".to_string()],
         };

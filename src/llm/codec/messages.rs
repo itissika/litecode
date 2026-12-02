@@ -330,13 +330,7 @@ impl MessagesCodec {
                 }
                 return Err(http_error(&prefix, status, &text));
             }
-            let resp = match check_event_stream_content_type(resp).await {
-                Ok(resp) => resp,
-                Err(error) => match on_broken_stream(&mut budget, cancel, false).await? {
-                    EmptyStreamAction::Retry => continue 'open,
-                    EmptyStreamAction::GiveUp => return Err(error),
-                },
-            };
+            let resp = check_event_stream_content_type(resp).await?;
 
             let mut terminal_items: Option<Vec<Item>> = None;
             let mut reader = SseLineReader::new();

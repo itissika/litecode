@@ -2239,7 +2239,6 @@ max_output = 1024
         assert_eq!(
             row_ids,
             vec![
-                "lsp".to_string(),
                 "mcp_probe".to_string(),
                 "webfetch".to_string()
             ],

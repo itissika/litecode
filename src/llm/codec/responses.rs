@@ -433,13 +433,7 @@ impl ResponsesCodec {
                     error_prefix(&self.model)
                 )));
             }
-            let resp = match check_event_stream_content_type(resp).await {
-                Ok(resp) => resp,
-                Err(error) => match on_broken_stream(&mut budget, cancel, false).await? {
-                    EmptyStreamAction::Retry => continue 'open,
-                    EmptyStreamAction::GiveUp => return Err(error),
-                },
-            };
+            let resp = check_event_stream_content_type(resp).await?;
 
             let mut terminal_items: Option<Vec<Item>> = None;
             let mut reader = SseLineReader::new();
@@ -1179,12 +1173,7 @@ endpoint_type = "responses"
     #[tokio::test]
     async fn non_event_stream_content_type_surfaces_the_proxy_body() {
         let body = r#"{"error":{"message":"upstream exploded"}}"#;
-        let endpoint = serve_times(
-            super::ReconnectBudget::max_attempts() as usize,
-            body.to_string(),
-            "application/json",
-        )
-        .await;
+        let endpoint = serve_once(body.to_string(), "application/json", None).await;
         let codec = codec_at(OPENAI_PROVIDER, &endpoint);
         let message = codec
             .complete_with_stream_events(

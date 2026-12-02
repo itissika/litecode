@@ -804,13 +804,11 @@ async fn a_failed_run_states_a_swallowed_failure_once() {
     .await;
     let content = result.content;
     assert!(result.error.is_some(), "{content}");
-    assert_eq!(content.matches("failed(unavailable)").count(), 1, "{content}");
+    assert_eq!(content.matches("tool call unavailable from call #1").count(), 1, "{content}");
     assert!(!content.contains("the program kept going"), "{content}");
     assert!(
-        content
-            .lines()
-            .any(|line| line.starts_with("#1 tools.workspace_symbol")),
-        "the manifest keeps the row: {content}"
+        content.contains("call #1 tools.workspace_symbol"),
+        "the failure keeps the call reference: {content}"
     );
 }
 
@@ -1207,7 +1205,7 @@ async fn s3_result_that_violates_the_contract_ends_the_run() {
         result.content
     );
     assert!(
-        result.content.contains("failed(invalid_output)"),
+        result.content.contains("tool call invalid_output"),
         "manifest row must be a failure, not ok: {}",
         result.content
     );

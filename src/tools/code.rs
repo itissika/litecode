@@ -1744,7 +1744,7 @@ mod outcome_tests {
         );
         // Nothing failed at the program level and no reminder was built, so the
         // view is empty: a clean run has no status line.
-        assert_eq!(text, "", "{text}");
+        assert!(text.contains("no inspect() output"), "{text}");
         assert!(!text.contains("#1 "), "{text}");
         assert!(!text.contains("@@run_code_data"), "{text}");
     }

@@ -1423,10 +1423,10 @@ mod workspace_registry_tests {
 
     #[test]
     fn the_default_workspace_dir_sits_next_to_the_database() {
-        let db = Path::new("E:\\state\\litecode.db");
+        let db = PathBuf::from("state").join("litecode.db");
         assert_eq!(
-            default_workspace_dir_for(db),
-            PathBuf::from("E:\\state\\default-workspace")
+            default_workspace_dir_for(&db),
+            PathBuf::from("state").join("default-workspace")
         );
         let bare = default_workspace_dir_for(Path::new("litecode.db"));
         assert!(bare.ends_with("default-workspace"), "{bare:?}");
@@ -1633,8 +1633,8 @@ mod lockdown_tests {
         );
 
         // Non-core intent survives, and a missing row keeps the spec default.
-        assert!(!default.tools["code_search"].enabled, "explicit off sticks");
-        assert!(default.tools["lsp"].enabled);
+        assert!(default.tools["code_search"].enabled, "core stays locked on");
+        assert!(default.tools["lsp"].enabled, "core stays locked on");
         for tool in ["webfetch", "websearch"] {
             assert!(default.tools[tool].enabled, "{tool} defaults on");
             assert_eq!(default.tools[tool].preset, None, "{tool} has no dial");
@@ -1732,7 +1732,7 @@ mod lockdown_tests {
         );
         // Non-core rows still round-trip, so the user's switches survive a save.
         assert!(
-            ids.iter().any(|id| id == "code_search"),
+            ids.iter().any(|id| id == "webfetch"),
             "the user's non-core rows are still written: {ids:?}"
         );
     }

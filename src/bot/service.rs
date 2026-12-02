@@ -1671,6 +1671,7 @@ mod tests {
                     "exec": { "enabled": true, "preset": "SAFE" },
                     "webfetch": { "enabled": false },
                     "lsp": { "enabled": true, "preset": "ALL" },
+                    "websearch": { "enabled": true, "preset": "ALL" },
                 }),
             );
             object.insert("allowed_subagents".into(), serde_json::json!(["general"]));
@@ -1713,9 +1714,10 @@ mod tests {
                 loaded.body.tools
             );
             assert!(!loaded.body.tools["webfetch"].enabled);
-            assert!(loaded.body.tools["lsp"].enabled);
+            assert!(!loaded.body.tools.contains_key("lsp"));
+            assert!(loaded.body.tools["websearch"].enabled);
             assert_eq!(
-                loaded.body.tools["lsp"].preset, None,
+                loaded.body.tools["websearch"].preset, None,
                 "a dial-less optional builtin keeps no preset"
             );
         }
@@ -2477,7 +2479,7 @@ mod tests {
         assert_eq!(before_role.as_deref(), Some("old role"));
         assert_eq!(before.profile.system_prompt, "builtin:default");
         assert!(before.profile.tools["webfetch"].enabled);
-        assert!(!before.profile.tools.contains_key("lsp"));
+        assert!(!before.profile.tools.contains_key("browser"));
 
         f.bots
             .update(
@@ -2495,7 +2497,7 @@ mod tests {
                                 },
                             ),
                             (
-                                "lsp".to_string(),
+                                "browser".to_string(),
                                 AgentToolBinding {
                                     enabled: true,
                                     preset: None,
@@ -2514,7 +2516,7 @@ mod tests {
         // The captured turn keeps its own body.
         assert_eq!(before_role.as_deref(), Some("old role"));
         assert!(before.profile.tools["webfetch"].enabled);
-        assert!(!before.profile.tools.contains_key("lsp"));
+        assert!(!before.profile.tools.contains_key("browser"));
         let after = crate::bot::resolve_agent_for_session(
             &resolved,
             Some(f.bots.as_ref()),

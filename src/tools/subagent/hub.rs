@@ -285,13 +285,19 @@ mod tests {
     #[tokio::test]
     async fn hub_lagged_rescan_dedups_per_child() {
         let (_dir, sessions, parent, child) = fixture().await;
-        let (mut router, wakes) =
-            counting_router(Arc::new(SessionService::new(Arc::clone(&sessions))));
+        let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
+        let (mut router, wakes) = counting_router(Arc::clone(&service));
         append_turn_end(&sessions, &child, "t1").await;
-        assert!(router.handle(Err(broadcast::error::RecvError::Lagged(1))));
-        // Simulate a restart that lost `delivered` while the result is unread.
-        router.delivered.clear();
-        assert!(router.handle(Err(broadcast::error::RecvError::Lagged(1))));
+        let router = tokio::task::spawn_blocking(move || {
+            assert!(router.handle(Err(broadcast::error::RecvError::Lagged(1))));
+            // Simulate a restart that lost `delivered` while the result is unread.
+            router.delivered.clear();
+            assert!(router.handle(Err(broadcast::error::RecvError::Lagged(1))));
+            router
+        })
+        .await
+        .unwrap();
+        drop(service);
         assert_eq!(
             router.completions.take_all(&parent).len(),
             1,

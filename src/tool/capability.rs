@@ -834,6 +834,6 @@ mod tests {
                 .iter()
                 .any(|capability| capability.id == "session_search")
         );
-        assert!(!selected.iter().any(|capability| capability.id == "lsp"));
+        assert!(!selected.iter().any(|capability| capability.id == "browser"));
     }
 }

@@ -308,6 +308,8 @@ fn ask_and_wait(
     loop {
         if cancel.is_cancelled() {
             local_cancel.cancel();
+            // Give the worker thread a brief window to observe cancellation and release the sink.
+            let _ = rx.recv_timeout(Duration::from_millis(50));
             return AskReply::from_outcome(AskOutcome::Aborted);
         }
         match rx.recv_timeout(Duration::from_millis(25)) {
