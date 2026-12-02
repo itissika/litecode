@@ -26,18 +26,19 @@ beforeEach(() => {
 });
 
 describe("botStore", () => {
-  it("lists bots in shared folder order and upserts lifecycle events", async () => {
-    const sendRpc = vi.fn(async () => ({
-      bots: [bot("b", { sort_order: 2 }), bot("a", { sort_order: 1 })],
-    }));
-    useConnectionStore.setState({ sendRpc } as never);
-
-    useBotStore.getState().listBots();
-    await vi.waitFor(() =>
-      expect(
-        getBotBucket(useBotStore.getState()).bots.map((item) => item.id),
-      ).toEqual(["a", "b"]),
-    );
+  it("applies daemon roster in shared folder order and upserts lifecycle events", () => {
+    useBotStore.getState().applyDaemonRoster([
+      {
+        workspace_id: FALLBACK_WORKSPACE_BUCKET,
+        mounted: true,
+        sessions: [],
+        folders: [],
+        bots: [bot("b", { sort_order: 2 }), bot("a", { sort_order: 1 })],
+      },
+    ]);
+    expect(
+      getBotBucket(useBotStore.getState()).bots.map((item) => item.id),
+    ).toEqual(["a", "b"]);
 
     const created = bot("c", { name: "Created", sort_order: 3 });
     useBotStore.getState().applyBotEvent({ event: "created", bot: created });

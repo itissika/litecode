@@ -39,8 +39,8 @@ describe("Phase 1 golden invariants", () => {
         workspace_id: "ws-a",
         project: "/repo/a",
         workspaces: [
-          { workspace_id: "ws-a", root: "/repo/a", display_name: "A", mounted: true, active_turns: 0, is_default: true },
-          { workspace_id: "ws-b", root: "/repo/b", display_name: "B", mounted: true, active_turns: 0, is_default: false },
+          { workspace_id: "ws-a", root: "/repo/a", display_name: "A", mounted: true, active_turns: false, is_default: true },
+          { workspace_id: "ws-b", root: "/repo/b", display_name: "B", mounted: true, active_turns: false, is_default: false },
         ],
       },
     } as unknown as WireEnvelope;

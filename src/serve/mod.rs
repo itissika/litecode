@@ -2,6 +2,7 @@ pub mod auth;
 pub mod daemon;
 pub mod engines_api;
 pub mod media;
+pub mod roster;
 pub mod router;
 pub mod run;
 pub mod settings;
@@ -13,6 +14,7 @@ mod writer_monitor;
 
 pub use crate::workspace::WorkspaceWatcher;
 pub use daemon::{DaemonState, DaemonWorkspaceEvent, MountedWorkspace, WorkspaceListEntry};
+pub use roster::{DaemonRoster, DaemonRosterSnapshot, WorkspaceRoster};
 pub use router::{listen, listen_daemon};
 pub use run::{ServeOptions, run, validate_serve_bind};
 pub use state::ServeState;

@@ -768,27 +768,6 @@ pub async fn handle_jsonrpc(
             session.service.mark_startup_settled();
         }
 
-        methods::BOT_LIST => {
-            let Some(bots) = session.runtime.bots().cloned() else {
-                emit(
-                    sink,
-                    serde_json::to_value(err_response(
-                        id,
-                        -32000,
-                        "bot service is unavailable".to_string(),
-                    ))
-                    .unwrap(),
-                );
-                return false;
-            };
-            let bots: Vec<crate::client_protocol::protocol::BotInfo> =
-                bots.list().into_iter().map(Into::into).collect();
-            emit(
-                sink,
-                serde_json::to_value(ok_response(id, serde_json::json!({ "bots": bots }))).unwrap(),
-            );
-        }
-
         methods::BOT_CREATE => {
             // Creating a bot creates an ordinary session; release the same
             // startup gate as session/new.
@@ -1307,48 +1286,6 @@ pub async fn handle_jsonrpc(
                     emit(sink, serde_json::to_value(resp).unwrap());
                 }
             }
-        }
-
-        methods::SESSION_LIST => {
-            match session.list_sessions().await {
-                Ok(sessions) => {
-                    for msg in session.take_all_outgoing() {
-                        emit(sink, msg);
-                    }
-                    emit(
-                        sink,
-                        serde_json::to_value(ok_response(
-                            id,
-                            serde_json::json!({
-                                "sessions": sessions.sessions,
-                                "folders": sessions.folders,
-                            }),
-                        ))
-                        .unwrap(),
-                    );
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let sid = session.first_session_id().unwrap_or_default();
-                    emit(
-                        sink,
-                        operation_error(
-                            session,
-                            &sid,
-                            false,
-                            &msg,
-                            OperationKind::ListSessions,
-                            ErrorCode::Internal,
-                        ),
-                    );
-                    emit(
-                        sink,
-                        serde_json::to_value(err_response(id, -32000, msg)).unwrap(),
-                    );
-                }
-            }
-            // WP-166: the first list/new reply releases P2 startup work.
-            session.service.mark_startup_settled();
         }
 
         methods::SESSION_RENAME => {
@@ -3975,8 +3912,11 @@ mod ask_loop_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wp091_list_sessions_includes_empty_child() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut c, _s, _parent, child) = wp091_parent_child(dir.path()).await;
-        let list = c.list_sessions().await.unwrap();
+        let (c, _s, _parent, child) = wp091_parent_child(dir.path()).await;
+        let list =
+            crate::client_protocol::controller::build_session_list(&c.service, &c.runtime.resolved)
+                .await
+                .unwrap();
         assert!(
             list.sessions.iter().any(|row| row.id == child),
             "empty child must be listed"
@@ -3987,6 +3927,15 @@ mod ask_loop_tests {
     async fn session_layout_rpcs_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let (mut c, _s, parent, _child) = wp091_parent_child(dir.path()).await;
+        let list_now = |c: &SessionController| {
+            let service = std::sync::Arc::clone(&c.service);
+            let resolved = c.runtime.resolved.clone();
+            async move {
+                crate::client_protocol::controller::build_session_list(&service, &resolved)
+                    .await
+                    .unwrap()
+            }
+        };
 
         let created = wp091_rpc(
             &mut c,
@@ -4000,8 +3949,8 @@ mod ask_loop_tests {
             .expect("folder id")
             .to_string();
 
-        let list = wp091_rpc(&mut c, "session/list", serde_json::json!({})).await;
-        assert_eq!(list["result"]["folders"][0]["name"], "Work");
+        let list = list_now(&c).await;
+        assert_eq!(list.folders[0].name, "Work");
 
         let renamed = wp091_rpc(
             &mut c,
@@ -4019,15 +3968,14 @@ mod ask_loop_tests {
         .await;
         assert!(moved.get("error").is_none(), "{moved}");
 
-        let list = wp091_rpc(&mut c, "session/list", serde_json::json!({})).await;
-        let row = list["result"]["sessions"]
-            .as_array()
-            .expect("sessions")
+        let list = list_now(&c).await;
+        let row = list
+            .sessions
             .iter()
-            .find(|row| row["id"].as_str() == Some(parent.as_str()))
+            .find(|row| row.id == parent)
             .expect("parent listed");
-        assert_eq!(row["title"], "Parent title");
-        assert_eq!(row["folder_id"].as_str(), Some(folder_id.as_str()));
+        assert_eq!(row.title.as_deref(), Some("Parent title"));
+        assert_eq!(row.folder_id.as_deref(), Some(folder_id.as_str()));
 
         let renamed_folder = wp091_rpc(
             &mut c,
@@ -4036,8 +3984,8 @@ mod ask_loop_tests {
         )
         .await;
         assert!(renamed_folder.get("error").is_none(), "{renamed_folder}");
-        let list = wp091_rpc(&mut c, "session/list", serde_json::json!({})).await;
-        assert_eq!(list["result"]["folders"][0]["name"], "Planning");
+        let list = list_now(&c).await;
+        assert_eq!(list.folders[0].name, "Planning");
 
         let deleted = wp091_rpc(
             &mut c,
@@ -4046,17 +3994,16 @@ mod ask_loop_tests {
         )
         .await;
         assert!(deleted.get("error").is_none(), "{deleted}");
-        let list = wp091_rpc(&mut c, "session/list", serde_json::json!({})).await;
-        assert!(list["result"]["folders"].as_array().unwrap().is_empty());
-        let row = list["result"]["sessions"]
-            .as_array()
-            .expect("sessions")
+        let list = list_now(&c).await;
+        assert!(list.folders.is_empty());
+        let row = list
+            .sessions
             .iter()
-            .find(|row| row["id"].as_str() == Some(parent.as_str()))
+            .find(|row| row.id == parent)
             .expect("parent still listed");
         assert!(
-            row.get("folder_id").is_none(),
-            "deleting the folder must ungroup the session: {row}"
+            row.folder_id.is_none(),
+            "deleting the folder must ungroup the session: {row:?}"
         );
 
         let bot_folder = wp091_rpc(
@@ -4122,13 +4069,11 @@ mod ask_loop_tests {
         .await;
         assert!(reordered.get("error").is_none(), "{reordered}");
 
-        let list = wp091_rpc(&mut c, "session/list", serde_json::json!({})).await;
-        let names: Vec<&str> = list["result"]["folders"]
-            .as_array()
-            .expect("folders")
-            .iter()
-            .map(|folder| folder["name"].as_str().unwrap_or_default())
-            .collect();
+        let list =
+            crate::client_protocol::controller::build_session_list(&c.service, &c.runtime.resolved)
+                .await
+                .unwrap();
+        let names: Vec<&str> = list.folders.iter().map(|folder| folder.name.as_str()).collect();
         assert_eq!(names, vec!["Third", "First", "Second"]);
     }
 
@@ -4196,12 +4141,21 @@ mod ask_loop_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wp099_session_info_last_turn_cancelled_by_user_parent_null() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut c, s, parent, child) = wp091_parent_child(dir.path()).await;
+        let (c, s, parent, child) = wp091_parent_child(dir.path()).await;
+        let list_now = || {
+            let service = std::sync::Arc::clone(&c.service);
+            let resolved = c.runtime.resolved.clone();
+            async move {
+                crate::client_protocol::controller::build_session_list(&service, &resolved)
+                    .await
+                    .unwrap()
+            }
+        };
         let row = |list: &[crate::client_protocol::protocol::SessionInfo], id: &str| {
             list.iter().find(|r| r.id == id).cloned().unwrap()
         };
         // No turn yet → null, and serialized explicitly.
-        let list = c.list_sessions().await.unwrap();
+        let list = list_now().await;
         let json = serde_json::to_value(row(&list.sessions, &child)).unwrap();
         assert!(
             json.as_object()
@@ -4211,16 +4165,16 @@ mod ask_loop_tests {
         assert!(json["last_turn_cancelled_by"].is_null());
 
         wp099_turn_end(&s, &child, "t1", "cancelled", Some("user")).await;
-        let r = row(&c.list_sessions().await.unwrap().sessions, &child);
+        let r = row(&list_now().await.sessions, &child);
         assert_eq!(r.last_turn_reason, "cancelled");
         assert_eq!(r.last_turn_cancelled_by.as_deref(), Some("user"));
 
         wp099_turn_end(&s, &child, "t2", "cancelled", Some("parent")).await;
-        let r = row(&c.list_sessions().await.unwrap().sessions, &child);
+        let r = row(&list_now().await.sessions, &child);
         assert_eq!(r.last_turn_cancelled_by.as_deref(), Some("parent"));
 
         wp099_turn_end(&s, &child, "t3", "completed", None).await;
-        let r = row(&c.list_sessions().await.unwrap().sessions, &child);
+        let r = row(&list_now().await.sessions, &child);
         assert_eq!(r.last_turn_cancelled_by, None);
 
         // Main session: same rule as last_turn_reason → always null (Q6).
@@ -4230,7 +4184,7 @@ mod ask_loop_tests {
             .await
             .unwrap();
         wp099_turn_end(&s, &parent, "p1", "cancelled", Some("user")).await;
-        let r = row(&c.list_sessions().await.unwrap().sessions, &parent);
+        let r = row(&list_now().await.sessions, &parent);
         assert_eq!(r.last_turn_cancelled_by, None);
     }
 

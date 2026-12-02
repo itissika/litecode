@@ -408,14 +408,21 @@ async fn perf_and_behavior_session_list_20_subagent_sessions_with_blobs() {
         child_ids.push(child_sid);
     }
 
-    let mut ctrl = build_controller(Arc::clone(&sessions), root);
+    let ctrl = build_controller(Arc::clone(&sessions), root);
 
     let (stop_hb, hb_handle) = spawn_heartbeat();
     let started = Instant::now();
     const CALLS: usize = 10;
     let mut last_list = None;
     for _ in 0..CALLS {
-        last_list = Some(ctrl.list_sessions().await.expect("list_sessions"));
+        last_list = Some(
+            litecode::client_protocol::controller::build_session_list(
+                &ctrl.service,
+                &ctrl.runtime.resolved,
+            )
+            .await
+            .expect("build_session_list"),
+        );
     }
     let wall = started.elapsed();
     stop_hb.store(true, Ordering::Relaxed);

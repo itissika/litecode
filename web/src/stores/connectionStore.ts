@@ -15,7 +15,6 @@ import type {
   BufferItemNotification,
   CompactLifecycle,
   SubagentBound,
-  SessionList,
   SessionLifecycle,
   SessionBotIdentity,
   BotChanged,
@@ -27,9 +26,14 @@ import type {
   BashJobsNotification,
   PendingMessage,
 } from "../api/types";
+import type {
+  DaemonRosterSnapshot,
+  WorkspaceListEntry,
+  WorkspaceRosterEntry,
+} from "../api/workspaces";
 import type { WorkspaceChangeKind } from "../api/workspace";
 import type { KnowledgeChanged } from "../api/knowledge";
-import { useWorkspaceStore, type WorkspacePartial } from "./workspaceStore";
+import { useWorkspaceStore } from "./workspaceStore";
 import { useWorkspaceBadgesStore } from "./workspaceBadges";
 import { markUnread } from "./unreadStore";
 import { useBashStore } from "./bashStore";
@@ -86,6 +90,7 @@ interface ConnectionStore {
     workspaceId?: string,
   ) => Promise<T>;
   dispatchEnvelope: (env: WireEnvelope) => void;
+  requestDaemonRoster: () => Promise<void>;
   ensureSubscribe: (sid: string, workspaceId?: string) => Promise<void>;
   unsubscribeSession: (sid: string, workspaceId?: string) => void;
 }
@@ -93,7 +98,29 @@ interface ConnectionStore {
 let wsClient: AgentWsClient | null = null;
 let unbindTransportNudge: (() => void) | null = null;
 let unbindDesktopMounts: (() => void) | null = null;
+let pendingDesktopRoot: string | null = null;
 const pendingSubscriptions = new Map<string, Promise<void>>();
+
+function flushPendingDesktopSwitch(workspaces: WorkspaceListEntry[]): void {
+  if (!pendingDesktopRoot) return;
+  const hit = workspaces.find((entry) => entry.root === pendingDesktopRoot);
+  if (!hit?.mounted) return;
+  pendingDesktopRoot = null;
+  useWorkspaceStore.getState().switchTo(hit.workspace_id);
+}
+
+function applyDaemonRosterSnapshot(snapshot: DaemonRosterSnapshot): void {
+  const workspaces = snapshot.workspaces ?? [];
+  const rosters = snapshot.rosters ?? [];
+  if (workspaces.length > 0) {
+    useWorkspaceStore.getState().applyWorkspaces(workspaces);
+    flushPendingDesktopSwitch(workspaces);
+  }
+  useSessionStore.getState().applyDaemonRoster(rosters);
+  useBotStore.getState().applyDaemonRoster(rosters);
+  useWorkspaceBadgesStore.getState().applyDaemonRoster(rosters);
+  noteSessionListSettled();
+}
 
 function subKey(sid: string, workspaceId?: string): string {
   return workspaceId ? `${workspaceId}::${sid}` : sid;
@@ -124,12 +151,12 @@ function bindDesktopWorkspaceMounts(): () => void {
   if (typeof subscribe !== "function") return () => {};
   return subscribe((root: string) => {
     const store = useWorkspaceStore.getState();
-    void store.refreshWorkspaces().then(() => {
-      const hit = useWorkspaceStore
-        .getState()
-        .workspaces.find((entry) => entry.root === root);
-      if (hit) useWorkspaceStore.getState().switchTo(hit.workspace_id);
-    });
+    const hit = store.workspaces.find((entry) => entry.root === root && entry.mounted);
+    if (hit) {
+      store.switchTo(hit.workspace_id);
+    } else {
+      pendingDesktopRoot = root;
+    }
   });
 }
 
@@ -177,7 +204,6 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             if (connection === "connected") {
               set({ state: connection });
               useKnowledgeStore.getState().onReconnect();
-              useSessionStore.getState().listSessions();
             } else {
               set({ state: connection, subscribedSessions: new Set() });
               useTurnStore.getState().resetCompactionRevisions();
@@ -200,10 +226,6 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
 
         set({ state: "connecting" });
         wsClient.connect();
-        void useWorkspaceStore
-          .getState()
-          .bootstrap()
-          .catch(() => {});
         unbindTransportNudge?.();
         unbindTransportNudge = bindTransportNudge();
         unbindDesktopMounts?.();
@@ -215,6 +237,7 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
         unbindTransportNudge = null;
         unbindDesktopMounts?.();
         unbindDesktopMounts = null;
+        pendingDesktopRoot = null;
         void closeAllTerminals();
         useTelemetryStore.getState().reset();
         wsClient?.disconnect();
@@ -316,20 +339,40 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             return;
           }
 
-          case "session/list": {
-            const payload = params as unknown as SessionList;
-            const ownerWs = envelopeWorkspaceId(env);
-            const activeWs = useWorkspaceStore.getState().activeWorkspaceId;
-            const targetWs = ownerWs ?? activeWs ?? "";
-            if (targetWs) {
-              useWorkspaceBadgesStore
+          case "daemon/roster": {
+            applyDaemonRosterSnapshot(
+              params as unknown as DaemonRosterSnapshot,
+            );
+            return;
+          }
+
+          case "daemon/workspaces": {
+            const workspaces = (
+              params as unknown as { workspaces?: WorkspaceListEntry[] }
+            )?.workspaces;
+            if (Array.isArray(workspaces) && workspaces.length > 0) {
+              useWorkspaceStore.getState().applyWorkspaces(workspaces);
+              flushPendingDesktopSwitch(workspaces);
+            }
+            return;
+          }
+
+          case "daemon/workspace_roster": {
+            const roster = params as unknown as WorkspaceRosterEntry;
+            const targetWs = roster.workspace_id || envelopeWorkspaceId(env) || "";
+            if (!targetWs) return;
+            useWorkspaceBadgesStore
+              .getState()
+              .applySessionList(targetWs, roster.sessions ?? []);
+            session.onWorkspaceSessionList(
+              targetWs,
+              roster.sessions ?? [],
+              roster.folders ?? [],
+            );
+            if (Array.isArray(roster.bots)) {
+              useBotStore
                 .getState()
-                .applySessionList(targetWs, payload.sessions);
-              session.onWorkspaceSessionList(
-                targetWs,
-                payload.sessions,
-                payload.folders ?? [],
-              );
+                .applyWorkspaceBots(targetWs, roster.bots);
             }
             noteSessionListSettled();
             return;
@@ -380,12 +423,6 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
           case "agent/subagent_bound": {
             const bound = params as unknown as SubagentBound;
             message.onSubagentBound(bound.session_id, bound);
-            const ownerWs = envelopeWorkspaceId(env);
-            if (ownerWs) {
-              void session.listSessionsFor(ownerWs);
-            } else {
-              session.listSessions();
-            }
             return;
           }
 
@@ -485,17 +522,12 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             return;
           }
 
-          case "workspace/mounted": {
-            const entry = params as unknown as WorkspacePartial | undefined;
-            if (entry?.workspace_id) {
-              useWorkspaceStore.getState().applyMounted(entry);
-            }
-            return;
-          }
-
           case "workspace/unmounted": {
-            const wsId = (params as { workspace_id?: string } | undefined)
-              ?.workspace_id;
+            const payload = params as
+              | { workspace_id?: string; removed?: boolean }
+              | undefined;
+            const wsId = envelopeWorkspaceId(env) ?? payload?.workspace_id;
+            const removed = Boolean(payload?.removed);
             if (wsId) {
               const prefix = `${wsId}::`;
               const nextSubs = new Set(get().subscribedSessions);
@@ -510,7 +542,7 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
                 if (k.startsWith(prefix)) pendingSubscriptions.delete(k);
               }
               if (changed) set({ subscribedSessions: nextSubs });
-              useWorkspaceStore.getState().applyUnmounted(wsId);
+              useWorkspaceStore.getState().applyUnmounted(wsId, removed);
               useWorkspaceBadgesStore.getState().forget(wsId);
             }
             return;
@@ -564,6 +596,23 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStore>> =
             telemetry.onServerStats(params as unknown as ServerStats);
             return;
           }
+        }
+      },
+
+      requestDaemonRoster: async () => {
+        try {
+          const snapshot = await get().sendRpc<DaemonRosterSnapshot>(
+            "daemon/roster",
+          );
+          if (snapshot && Array.isArray(snapshot.rosters)) {
+            applyDaemonRosterSnapshot(snapshot);
+          }
+        } catch (err: unknown) {
+          useSessionStore
+            .getState()
+            .setRosterError(
+              err instanceof Error ? err.message : "Failed to load daemon roster",
+            );
         }
       },
 

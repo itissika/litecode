@@ -30,7 +30,7 @@ export function useSettingsSaveBlocked(workspaceId?: string): boolean {
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   if (workspaceId == null) return anyBusy;
   const row = roster.find((entry) => entry.workspace_id === workspaceId);
-  if (row && row.active_turns > 0) return true;
+  if (row && Boolean(row.active_turns)) return true;
   return activeWorkspaceId === workspaceId && anyBusy;
 }
 

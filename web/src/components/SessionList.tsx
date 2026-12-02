@@ -1,6 +1,5 @@
 import {
   Fragment,
-  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -11,9 +10,10 @@ import { ArrowCounterClockwise, CaretDown, CaretRight, FolderSimple, Robot, Tras
 
 import type { BotInfo, SessionFolder, SessionInfo } from "../api/types";
 import { useConnectionStore } from "../stores/connectionStore";
-import { getBotBucket, useBotStore } from "../stores/botStore";
-import { getSessionBucket, useSessionStore } from "../stores/sessionStore";
+import { useBotStore } from "../stores/botStore";
+import { useSessionStore } from "../stores/sessionStore";
 import { useWorkspaceStore } from "../stores/workspaceStore";
+import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { useToastStore } from "../stores/toastStore";
 import { useUnreadStore } from "../stores/unreadStore";
 import { BotDialog, type BotDialogMode } from "./BotDialog";
@@ -112,34 +112,26 @@ export function SessionList({
   workspaceId,
   depth = 0,
 }: {
-  workspaceId?: string;
+  workspaceId: string;
   depth?: number;
-} = {}) {
+}) {
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
-  const effectiveWsId = workspaceId ?? activeWorkspaceId ?? "";
+  const effectiveWsId = workspaceId;
+  const realWsId =
+    effectiveWsId === FALLBACK_WORKSPACE_BUCKET ? undefined : effectiveWsId;
 
-  const bucket = useSessionStore((s) =>
-    workspaceId
-      ? s.byWorkspace[effectiveWsId]
-      : getSessionBucket(s, effectiveWsId || undefined),
-  );
+  const bucket = useSessionStore((s) => s.byWorkspace[effectiveWsId]);
+  const rosterHydrated = useSessionStore((s) => s.rosterHydrated);
+  const rosterError = useSessionStore((s) => s.rosterError);
   const sessions = bucket?.sessions ?? [];
   const folders = bucket?.folders ?? [];
-  const loading = bucket?.loading ?? false;
-  const error = bucket?.error ?? null;
-  const botsBucket = useBotStore((s) =>
-    workspaceId ? s.byWorkspace[effectiveWsId] : getBotBucket(s, effectiveWsId || undefined),
-  );
+  const botsBucket = useBotStore((s) => s.byWorkspace[effectiveWsId]);
   const bots = botsBucket?.bots ?? [];
-  const botsError = botsBucket?.error ?? null;
   const trashSession = useSessionStore((s) => s.trashSession);
   const restoreSession = useSessionStore((s) => s.restoreSession);
   const emptyTrash = useSessionStore((s) => s.emptyTrash);
-  const listSessions = useSessionStore((s) => s.listSessions);
-  const listSessionsFor = useSessionStore((s) => s.listSessionsFor);
   const renameSession = useSessionStore((s) => s.renameSession);
   const moveSession = useSessionStore((s) => s.moveSession);
-  const listBots = useBotStore((s) => s.listBots);
   const openBot = useBotStore((s) => s.openBot);
   const updateBot = useBotStore((s) => s.updateBot);
   const deleteBot = useBotStore((s) => s.deleteBot);
@@ -151,6 +143,7 @@ export function SessionList({
   const deleteFolder = useSessionStore((s) => s.deleteFolder);
   const reorderFolders = useSessionStore((s) => s.reorderFolders);
   const connState = useConnectionStore((s) => s.state);
+  const requestDaemonRoster = useConnectionStore((s) => s.requestDaemonRoster);
   const { confirm, dialog } = useConfirmDialog();
 
   // The server also lists subagent CHILD sessions (the roster needs them to
@@ -241,7 +234,7 @@ export function SessionList({
   }, [roots, orderedBots, botFolders, sessionFolders]);
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
-    loadCollapsed(workspaceId ? `${COLLAPSED_KEY}:${workspaceId}` : COLLAPSED_KEY),
+    loadCollapsed(`${COLLAPSED_KEY}:${workspaceId}`),
   );
   // Sessions shown by the agent-area groups; a split can show several.
   // Focused is the one active tab among them, and drives the stronger marker.
@@ -253,7 +246,7 @@ export function SessionList({
   const focusedSessionId = centerMarkers.focused;
   // A background workspace keeps its own dock active panel; only the mounted
   // workspace may paint the visibility / focus marker.
-  const paintsMarkers = !effectiveWsId || effectiveWsId === activeWorkspaceId;
+  const paintsMarkers = !realWsId || realWsId === activeWorkspaceId;
   const unread = useUnreadStore((s) => s.unread);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renamingBotId, setRenamingBotId] = useState<string | null>(null);
@@ -264,7 +257,7 @@ export function SessionList({
   useEffect(() => {
     try {
       localStorage.setItem(
-        workspaceId ? `${COLLAPSED_KEY}:${workspaceId}` : COLLAPSED_KEY,
+        `${COLLAPSED_KEY}:${workspaceId}`,
         JSON.stringify(collapsed),
       );
     } catch {
@@ -273,8 +266,8 @@ export function SessionList({
   }, [collapsed, workspaceId]);
 
   useEffect(
-    () => watchCenterSessionMarkers(setCenterMarkers, effectiveWsId || undefined),
-    [effectiveWsId],
+    () => watchCenterSessionMarkers(setCenterMarkers, realWsId),
+    [realWsId],
   );
 
   // Shared wall-clock tick (1min) so each row's relative "time since update"
@@ -286,39 +279,15 @@ export function SessionList({
     return () => clearInterval(t);
   }, []);
 
-  // One roster per workspace: a scoped list asks for its own bucket, an
-  // unscoped one keeps the routed-socket call (legacy callers).
-  const reload = useCallback(() => {
-    if (workspaceId !== undefined) {
-      listSessionsFor(workspaceId);
-      return;
-    }
-    listSessions();
-  }, [workspaceId, listSessionsFor, listSessions]);
-
-  // Wait for the WS to actually be usable before pulling the list. On startup
-  // the socket is still handshaking when this panel mounts, so an immediate
-  // `reload()` would race the connect and fail with "No connected WS".
-  // Gating on `connected` (and re-firing on every reconnect) makes the
-  // connecting → connected transition itself the trigger — no manual Retry
-  // needed for the normal path. A genuine failure *after* connect still sets
-  // `error` and surfaces the Retry affordance.
-  useEffect(() => {
-    if (connState === "connected") {
-      reload();
-      listBots(workspaceId);
-    }
-  }, [connState, reload, listBots, workspaceId]);
-
   const connecting = connState === "connecting" || connState === "reconnecting";
 
   /** Switch or mount target workspace before opening or mutating it. */
   const routePending = () =>
-    Boolean(effectiveWsId) && effectiveWsId !== activeWorkspaceId;
+    Boolean(realWsId) && realWsId !== activeWorkspaceId;
 
   const routeIfBackground = async (): Promise<boolean> => {
     if (!routePending()) return true;
-    return routeToWorkspace(effectiveWsId);
+    return routeToWorkspace(realWsId!);
   };
 
   const openScoped = async (sessionId: string) => {
@@ -329,7 +298,7 @@ export function SessionList({
     const row = sessionsById.get(sessionId);
     const bot = row?.bot === null ? undefined : (row?.bot ?? botForSession(bots, sessionId));
     const initialTitle = sessionDisplayTitle(row, bot) || undefined;
-    openSessionPanel(sessionId, undefined, effectiveWsId || undefined, initialTitle);
+    openSessionPanel(sessionId, undefined, realWsId, initialTitle);
   };
 
   const runScoped = (action: () => void) => {
@@ -813,22 +782,20 @@ export function SessionList({
 
   const renderBody = () => {
     if (roots.length === 0 && orderedFolders.length === 0 && bots.length === 0) {
-      // While the socket is establishing or recovering, show a connecting
-      // state rather than a misleading error/retry.
-      if (connecting && !error) {
+      if (!rosterHydrated && connecting && !rosterError) {
         return (
           <p className="p-4 text-center text-xs text-(--_dk-text-disabled)">
             {i18n.t("common.connecting")}
           </p>
         );
       }
-      if (error) {
+      if (rosterError) {
         return (
           <div className="flex flex-col items-center gap-2 p-4 text-center">
-            <p className="text-xs text-(--_dk-red-500)">{error}</p>
+            <p className="text-xs text-(--_dk-red-500)">{rosterError}</p>
             <button
               type="button"
-              onClick={() => reload()}
+              onClick={() => void requestDaemonRoster()}
               className="btn-ghost"
             >
               {i18n.t("common.retry")}
@@ -838,9 +805,7 @@ export function SessionList({
       }
       return (
         <p className="p-4 text-center text-xs text-(--_dk-text-disabled)">
-          {loading
-            ? i18n.t("session.loadingSessions")
-            : i18n.t("session.noSavedSessions")}
+          {i18n.t("session.noSavedSessions")}
         </p>
       );
     }
@@ -1009,47 +974,19 @@ export function SessionList({
     );
   };
 
-  const listStatus = (
-    <>
-      {error && connState === "connected" && (
-        <button
-          type="button"
-          onClick={() => reload()}
-          className={`btn-ghost text-(--_dk-ix-danger-fg)`}
-          title={error}
-        >
-          {i18n.t("common.retry")}
-        </button>
-      )}
-      {(loading || connecting) && (
-        <span
-          className="h-3 w-3 shrink-0 animate-spin rounded-full border border-(--_dk-text-muted) border-t-transparent"
-          title={
-            connecting
-              ? i18n.t("common.connecting")
-              : i18n.t("session.loadingSessions")
-          }
-        />
-      )}
-    </>
-  );
-
   return (
     <div>
-      {((error && connState === "connected") || loading || connecting) && (
+      {rosterError && connState === "connected" && (
         <div className="flex items-center justify-end gap-2 px-3 pt-1">
-          {listStatus}
+          <button
+            type="button"
+            onClick={() => void requestDaemonRoster()}
+            className={`btn-ghost text-(--_dk-ix-danger-fg)`}
+            title={rosterError}
+          >
+            {i18n.t("common.retry")}
+          </button>
         </div>
-      )}
-      {botsError && bots.length === 0 && (
-        <button
-          type="button"
-          onClick={() => listBots(workspaceId)}
-          title={botsError}
-          className="block w-full px-3 py-2 text-left text-[10px] text-(--_dk-ix-danger-fg)"
-        >
-          {i18n.t("bot.loadFailed")} · {i18n.t("bot.retry")}
-        </button>
       )}
       {renderBody()}
       {menu && menuItems.length > 0 && (

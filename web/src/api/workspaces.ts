@@ -1,7 +1,7 @@
 import { apiFetch } from "./auth";
-import type { SessionFolder, SessionInfo } from "./types";
+import type { BotInfo, SessionFolder, SessionInfo } from "./types";
 
-/** One row of the daemon workspace registry (`GET /api/workspaces`). */
+/** One row of the daemon workspace registry. */
 export interface WorkspaceListEntry {
   workspace_id: string;
   root: string;
@@ -14,7 +14,22 @@ export interface WorkspaceListEntry {
   /** Permanent default workspace: the daemon keeps it mounted and the UI
    *  refuses to unmount it. */
   is_default?: boolean;
-  active_turns: number;
+  active_turns: boolean;
+}
+
+/** Per-workspace lightweight roster maintained and pushed by the daemon. */
+export interface WorkspaceRosterEntry {
+  workspace_id: string;
+  mounted: boolean;
+  sessions: SessionInfo[];
+  folders: SessionFolder[];
+  bots?: BotInfo[];
+}
+
+/** Complete daemon-wide roster snapshot pushed on WS connect/reconnect. */
+export interface DaemonRosterSnapshot {
+  workspaces: WorkspaceListEntry[];
+  rosters: WorkspaceRosterEntry[];
 }
 
 /** Usage body shared by `/usage` (and the aggregate `per_workspace` rows). */
@@ -45,19 +60,6 @@ export interface AllWorkspacesUsageReport {
     session_count?: number;
     workspaces?: number;
   };
-  errors: Array<{ workspace_id: string; error: string }>;
-}
-
-/** Per-workspace session roster (mounted live or cold read-only). */
-export interface WorkspaceSessionsRoster {
-  workspace_id: string;
-  mounted: boolean;
-  sessions: SessionInfo[];
-  folders?: SessionFolder[];
-}
-
-export interface AllWorkspacesSessionsRoster {
-  per_workspace: WorkspaceSessionsRoster[];
   errors: Array<{ workspace_id: string; error: string }>;
 }
 
@@ -92,45 +94,6 @@ async function readJson<T>(res: Response): Promise<T> {
     throw new Error(shape.error || `HTTP ${res.status}`);
   }
   return shape as T & ApiOk;
-}
-
-export async function listWorkspaces(): Promise<WorkspaceListEntry[]> {
-  const res = await apiFetch("/api/workspaces", undefined, GLOBAL);
-  const body = await readJson<{ workspaces?: WorkspaceListEntry[] }>(res);
-  return body.workspaces ?? [];
-}
-
-/** Roster of any registered workspace (mounted live or cold read-only). */
-export async function listWorkspaceSessions(
-  workspaceId: string,
-): Promise<WorkspaceSessionsRoster> {
-  const res = await apiFetch(
-    `/api/workspaces/${encodeURIComponent(workspaceId)}/sessions`,
-    undefined,
-    GLOBAL,
-  );
-  const body = await readJson<Partial<WorkspaceSessionsRoster>>(res);
-  return {
-    workspace_id: body.workspace_id ?? workspaceId,
-    mounted: body.mounted ?? true,
-    sessions: body.sessions ?? [],
-    folders: body.folders ?? [],
-  };
-}
-
-/** Bulk session roster across all registered workspaces (mounted + cold). */
-export async function listAllWorkspaceSessions(): Promise<AllWorkspacesSessionsRoster> {
-  const res = await apiFetch("/api/workspaces/sessions", undefined, GLOBAL);
-  const body = await readJson<Partial<AllWorkspacesSessionsRoster>>(res);
-  return {
-    per_workspace: (body.per_workspace ?? []).map((row) => ({
-      workspace_id: row.workspace_id,
-      mounted: row.mounted ?? false,
-      sessions: row.sessions ?? [],
-      folders: row.folders ?? [],
-    })),
-    errors: body.errors ?? [],
-  };
 }
 
 export async function mountWorkspace(

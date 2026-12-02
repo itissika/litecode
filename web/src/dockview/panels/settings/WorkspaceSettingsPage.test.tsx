@@ -43,7 +43,7 @@ function wsRow(
     sort_index: 0,
     mounted: true,
     is_default: false,
-    active_turns: 0,
+    active_turns: false,
     ...patch,
   };
 }
@@ -129,7 +129,7 @@ describe("WorkspaceSettingsPage", () => {
 
   it("warns that writes are locked while a turn runs in this workspace", () => {
     useWorkspaceStore.setState({
-      workspaces: [wsRow("ws-a", { display_name: "Alpha", active_turns: 1 })],
+      workspaces: [wsRow("ws-a", { display_name: "Alpha", active_turns: true })],
     } as never);
     render(<WorkspaceSettingsPage workspaceId="ws-a" />);
     expect(screen.getByRole("note")).toBeTruthy();
@@ -198,7 +198,7 @@ describe("WorkspaceSettingsPage", () => {
     useWorkspaceStore.setState({
       workspaces: [
         wsRow("ws-a", { display_name: "Alpha" }),
-        wsRow("ws-b", { display_name: "Beta", active_turns: 1 }),
+        wsRow("ws-b", { display_name: "Beta", active_turns: true }),
       ],
       activeWorkspaceId: "ws-b",
     } as never);

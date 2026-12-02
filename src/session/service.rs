@@ -69,15 +69,24 @@ pub struct SessionService {
     sessions: Arc<SessionManager>,
     lifecycle_pending: Arc<std::sync::Mutex<Vec<LifecycleListener>>>,
     lifecycle_started: Arc<std::sync::atomic::AtomicBool>,
+    roster_tx: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl SessionService {
     pub fn new(sessions: Arc<SessionManager>) -> Self {
+        let (roster_tx, _) = tokio::sync::watch::channel(0u64);
         Self {
             sessions,
             lifecycle_pending: Arc::new(std::sync::Mutex::new(Vec::new())),
             lifecycle_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            roster_tx: Arc::new(roster_tx),
         }
+    }
+
+    pub(crate) fn notify_roster_changed(&self) {
+        self.roster_tx.send_modify(|rev| {
+            *rev = rev.wrapping_add(1);
+        });
     }
 
     /// Register a synchronous lifecycle listener multiplexed onto one shared OS

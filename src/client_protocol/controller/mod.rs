@@ -1,5 +1,5 @@
 mod session_lifecycle;
-pub(crate) use session_lifecycle::{build_session_list, build_session_list_cold};
+pub use session_lifecycle::{build_session_list, build_session_list_cold};
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;

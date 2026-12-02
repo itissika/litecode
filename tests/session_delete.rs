@@ -63,7 +63,12 @@ async fn delete_listed_idle_session_after_cold_start_without_subscribe() {
     let sessions = Arc::new(fixture.manager());
     let mut ctrl = controller(sessions.clone(), fixture.dir.path());
 
-    let listed = ctrl.list_sessions().await.expect("list");
+    let listed = litecode::client_protocol::controller::build_session_list(
+        &ctrl.service,
+        &ctrl.runtime.resolved,
+    )
+    .await
+    .expect("list");
     assert!(
         listed.sessions.iter().any(|s| s.id == sid),
         "session must be visible in the list before delete"
@@ -73,7 +78,12 @@ async fn delete_listed_idle_session_after_cold_start_without_subscribe() {
         .await
         .expect("idle listed session should delete without a prior subscribe");
 
-    let listed = ctrl.list_sessions().await.expect("list after delete");
+    let listed = litecode::client_protocol::controller::build_session_list(
+        &ctrl.service,
+        &ctrl.runtime.resolved,
+    )
+    .await
+    .expect("list after delete");
     assert!(
         listed.sessions.iter().all(|s| s.id != sid),
         "deleted session must leave the list"

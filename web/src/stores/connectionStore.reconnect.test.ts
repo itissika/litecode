@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Opts = { onConnectionChange: (s: string) => void };
 const captured: { opts: Opts | null } = { opts: null };
+const sendJsonRpc = vi.fn();
 
 vi.mock("../api/agentWs", () => ({
   AgentWsClient: class {
@@ -11,6 +12,12 @@ vi.mock("../api/agentWs", () => ({
     connect() {}
     disconnect() {}
     send() {}
+    isConnected() {
+      return true;
+    }
+    sendJsonRpc(...args: unknown[]) {
+      return sendJsonRpc(...args);
+    }
   },
 }));
 vi.mock("../api/auth", () => ({
@@ -19,55 +26,95 @@ vi.mock("../api/auth", () => ({
   setActiveWorkspaceId: () => {},
 }));
 
+import { useBotStore } from "./botStore";
 import { useConnectionStore } from "./connectionStore";
 import { useEngineStore } from "./engineStore";
 import { useSessionStore } from "./sessionStore";
+import { useWorkspaceStore } from "./workspaceStore";
 import {
   resetCentreSettleForTests,
   settleCentre,
   whenCentreSettled,
 } from "../lib/centreSettle";
 
-const listSessions = vi.fn();
-const originalListSessions = useSessionStore.getState().listSessions;
 const originalOnHello = useSessionStore.getState().onHello;
 
 beforeEach(() => {
   captured.opts = null;
-  listSessions.mockClear();
+  sendJsonRpc.mockReset();
   resetCentreSettleForTests();
-  useSessionStore.setState({ listSessions, onHello: vi.fn() });
+  useSessionStore.setState({
+    byWorkspace: {},
+    rosterHydrated: false,
+    rosterError: null,
+    onHello: vi.fn(),
+  });
+  useBotStore.setState({ byWorkspace: {} });
+  useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null, booted: false });
   useConnectionStore.getState().init();
 });
 
 afterEach(() => {
   useConnectionStore.getState().destroy();
-  useSessionStore.setState({
-    listSessions: originalListSessions,
-    onHello: originalOnHello,
-  });
+  useSessionStore.setState({ onHello: originalOnHello });
   resetCentreSettleForTests();
 });
 
 const change = (s: string) => captured.opts!.onConnectionChange(s);
 
-describe("WP-093 重连接线：connected 时统一 listSessions", () => {
-  it("R1 connected → listSessions 1 次", () => {
+describe("Daemon-pushed roster on connect/reconnect (zero client pull storm)", () => {
+  it("does not issue legacy session/list RPC on connected; hydrates from daemon/roster push", () => {
     expect(captured.opts).not.toBeNull();
     change("connected");
-    expect(listSessions).toHaveBeenCalledTimes(1);
-  });
-  it("R2 reconnecting / disconnected 不调", () => {
-    change("connecting");
-    change("reconnecting");
-    change("disconnected");
-    expect(listSessions).not.toHaveBeenCalled();
-  });
-  it("R3 断开后再 connected 再调 1 次", () => {
-    change("connected");
-    change("reconnecting");
-    change("connected");
-    expect(listSessions).toHaveBeenCalledTimes(2);
+    expect(sendJsonRpc).not.toHaveBeenCalled();
+
+    useConnectionStore.getState().dispatchEnvelope({
+      method: "daemon/roster",
+      params: {
+        workspaces: [
+          {
+            workspace_id: "ws-1",
+            root: "/repo/1",
+            display_name: "One",
+            last_opened_at: 1,
+            pinned: true,
+            sort_index: 0,
+            mounted: true,
+            is_default: true,
+            active_turns: false,
+          },
+        ],
+        rosters: [
+          {
+            workspace_id: "ws-1",
+            mounted: true,
+            sessions: [
+              {
+                id: "s-1",
+                project: "/repo/1",
+                updated_at: 10,
+                preview: "hello",
+                running: false,
+                turn: null,
+                agent_id: "default",
+                api_model_id: "m",
+              },
+            ],
+            folders: [{ id: "f-1", name: "Work", sort_order: 0 }],
+            bots: [],
+          },
+        ],
+      },
+    } as never);
+
+    expect(useSessionStore.getState().rosterHydrated).toBe(true);
+    expect(useSessionStore.getState().byWorkspace["ws-1"]?.sessions.map((s) => s.id)).toEqual([
+      "s-1",
+    ]);
+    expect(useSessionStore.getState().byWorkspace["ws-1"]?.folders.map((f) => f.id)).toEqual([
+      "f-1",
+    ]);
+    expect(useWorkspaceStore.getState().workspaces.map((w) => w.workspace_id)).toEqual(["ws-1"]);
   });
 });
 

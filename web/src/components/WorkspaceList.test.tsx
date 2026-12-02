@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WorkspaceListEntry } from "../api/workspaces";
@@ -34,12 +34,13 @@ function entry(
     sort_index: 0,
     mounted: true,
     is_default: false,
-    active_turns: 0,
+    active_turns: false,
     ...patch,
   };
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   SESSION_IDS.length = 0;
   useWorkspaceStore.setState({
     workspaces: [
@@ -47,6 +48,7 @@ beforeEach(() => {
       entry("ws-other"),
     ],
     activeWorkspaceId: "ws-def",
+    openByWorkspace: {},
     loading: false,
     error: null,
     booted: true,
@@ -76,6 +78,42 @@ describe("WorkspaceList unified roster", () => {
       "ws-other",
     ]);
     expect(lists.map((node) => node.getAttribute("data-depth"))).toEqual(["1", "1"]);
+  });
+
+  it("never flips workspace folder open/collapsed state when activation moves or rosters refresh", () => {
+    render(<WorkspaceList />);
+
+    // Default workspace starts expanded; non-default starts collapsed.
+    expect(
+      screen.getAllByTestId("session-list").map((node) => node.getAttribute("data-workspace-id")),
+    ).toEqual(["ws-def"]);
+
+    // Switching active workspace must NOT auto-open ws-other or collapse ws-def.
+    act(() => {
+      useWorkspaceStore.getState().switchTo("ws-other");
+    });
+    expect(
+      screen.getAllByTestId("session-list").map((node) => node.getAttribute("data-workspace-id")),
+    ).toEqual(["ws-def"]);
+
+    // User manually expands ws-other and collapses ws-def.
+    fireEvent.click(screen.getByTitle("/repo/ws-other"));
+    fireEvent.click(screen.getByTitle("/repo/ws-def"));
+    expect(
+      screen.getAllByTestId("session-list").map((node) => node.getAttribute("data-workspace-id")),
+    ).toEqual(["ws-other"]);
+
+    // Daemon workspace updates and switching back preserve exact user choices.
+    act(() => {
+      useWorkspaceStore.getState().applyWorkspaces([
+        entry("ws-def", { is_default: true }),
+        entry("ws-other"),
+      ]);
+      useWorkspaceStore.getState().switchTo("ws-def");
+    });
+    expect(
+      screen.getAllByTestId("session-list").map((node) => node.getAttribute("data-workspace-id")),
+    ).toEqual(["ws-other"]);
   });
 
   it("moves workspace unmount to right-click context menu with no inline button", () => {

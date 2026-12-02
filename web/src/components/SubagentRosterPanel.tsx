@@ -13,7 +13,6 @@ import { formatElapsed } from "../lib/terminalLive";
 import { sessionActivity } from "../lib/sessionDisplay";
 import { openSubagentPanel } from "../lib/sessionPanelNav";
 import { useDockWorkspaceId } from "../lib/panelVisibility";
-import { useConnectionStore } from "../stores/connectionStore";
 import { useMessageStore } from "../stores/messageStore";
 import { getSessionBucket, useSessionStore } from "../stores/sessionStore";
 import { sessionBusy } from "../lib/subagentUi";
@@ -135,23 +134,12 @@ export function SubagentRosterPanel({ sessionId }: { sessionId: string }) {
   const sessions = useSessionStore(
     (s) => getSessionBucket(s, dockWsId || undefined).sessions,
   );
-  const listSessions = useSessionStore((s) => s.listSessions);
-  const connState = useConnectionStore((s) => s.state);
   const deletedIds = useDeletedChildIds(sessionId);
   // `sessionStore.sessions` is globally sorted by updated_at, so live children
   // can trade places on every lifecycle refresh. Preserve first-seen order while
   // this panel is mounted; otherwise a row moves under a stationary pointer
   // during scrolling and the next click can hit a different row.
   const rosterOrderRef = useRef<Map<string, number>>(new Map());
-
-  // `session/list` is only PUSHED on session create/delete — never on turn
-  // start/finish or a preview update — so the list would go stale while the
-  // panel is closed. Re-pull it on open (same gating as SessionList, so the
-  // request never races the socket handshake).
-  useEffect(() => {
-    if (connState !== "connected") return;
-    listSessions();
-  }, [connState, listSessions]);
 
   const roster = useMemo(() => {
     const meta = subagentRowMeta(rows ?? EMPTY_ROWS);
@@ -242,6 +230,7 @@ export function SubagentRosterPanel({ sessionId }: { sessionId: string }) {
             <SubagentRosterItem
               key={entry.childId}
               entry={entry}
+              workspaceId={dockWsId || undefined}
               onOpen={() =>
                 openSubagentPanel(entry.childId, undefined, dockWsId || undefined)
               }
@@ -255,9 +244,11 @@ export function SubagentRosterPanel({ sessionId }: { sessionId: string }) {
 
 function SubagentRosterItem({
   entry,
+  workspaceId,
   onOpen,
 }: {
   entry: RosterEntry;
+  workspaceId?: string;
   onOpen: () => void;
 }) {
   const label = entry.agent ?? "subagent";
@@ -309,7 +300,7 @@ function SubagentRosterItem({
           aria-label={i18n.t("session.stopNamed", { label })}
           title={i18n.t("common.stop")}
           data-testid="subagent-roster-stop"
-          onClick={() => stopSubagent(entry.childId)}
+          onClick={() => stopSubagent(entry.childId, workspaceId)}
           className={sessionIconButtonClass}
         >
           <StopSquare />
@@ -328,7 +319,7 @@ function SubagentRosterItem({
               confirmLabel: i18n.t("common.delete"),
               cancelLabel: i18n.t("common.cancel"),
             }).then((ok) => {
-              if (ok) deleteSession(entry.childId);
+              if (ok) deleteSession(entry.childId, workspaceId);
             });
           }}
           className={sessionIconButtonClass}

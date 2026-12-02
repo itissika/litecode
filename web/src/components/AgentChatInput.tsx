@@ -21,7 +21,6 @@ import {
   mentionNodesSignature,
   parseMentionCandidates,
 } from "../lib/knowledge/flowProjection";
-import { getBotBucket, useBotStore } from "../stores/botStore";
 import { useBotForSession, useSessionBotIdentity } from "../lib/botIdentity";
 import { useConnectionStore } from "../stores/connectionStore";
 import {
@@ -105,33 +104,11 @@ export function AgentPicker({
   disabled: boolean;
   onChange: (id: string) => void;
 }) {
-  const botsLoading = useBotStore((s) => getBotBucket(s).loading);
-  const listBots = useBotStore((s) => s.listBots);
   const connected = useConnectionStore((s) => s.state === "connected");
   const directoryBot = useBotForSession(sessionId);
   const currentBot = useSessionBotIdentity(sessionId);
   const currentId = pendingId ?? activeId;
-  const knownPrimary = agents.some((agent) => agent.id === currentId);
-  const requestedBots = useRef(false);
   const [editingBot, setEditingBot] = useState(false);
-
-  useEffect(() => {
-    // A bot session's identity is fixed; the picker only needs the directory
-    // to resolve its display name. A normal session already has its primary in
-    // the list, so it never issues a bot-directory read.
-    if (
-      knownPrimary ||
-      agents.length === 0 ||
-      !connected ||
-      directoryBot ||
-      botsLoading ||
-      requestedBots.current
-    ) {
-      return;
-    }
-    requestedBots.current = true;
-    listBots();
-  }, [knownPrimary, agents.length, connected, directoryBot, botsLoading, listBots]);
 
   if (currentBot) {
     // Editing a bot identity is safe during a turn; only a missing bot record
@@ -141,10 +118,7 @@ export function AgentPicker({
         <button
           type="button"
           disabled={!connected}
-          onClick={() => {
-            if (!directoryBot) listBots();
-            setEditingBot(true);
-          }}
+          onClick={() => setEditingBot(true)}
           className={`${CTRL_BTN} min-w-[32px] max-w-[150px] shrink justify-start gap-1`}
           title={i18n.t("bot.edit")}
           aria-haspopup="dialog"

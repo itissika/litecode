@@ -15,6 +15,10 @@ impl SessionService {
         self.sessions.subscribe_lifecycle()
     }
 
+    pub(crate) fn subscribe_roster_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.roster_tx.subscribe()
+    }
+
     pub(crate) fn idle_child_session_ids(&self) -> Vec<(String, String)> {
         self.sessions.idle_child_session_ids()
     }

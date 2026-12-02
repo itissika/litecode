@@ -15,18 +15,13 @@ use crate::session::SessionDataReader;
 use crate::session::data::command::{ReadValue, SessionRead};
 use crate::session::store::{WorkspaceUsage, WorkspaceUsageDay, WorkspaceUsageHour};
 
-/// Registry CRUD, lifecycle (mount/unmount) and read-only usage/session fanout.
+/// Registry CRUD, lifecycle (mount/unmount) and read-only usage fanout.
 pub fn router() -> Router<DaemonState> {
     Router::new()
         .route("/api/workspaces", get(list_workspaces).post(mount_workspace))
         .route("/api/workspaces/order", patch(reorder_workspaces))
-        .route("/api/workspaces/sessions", get(workspace_sessions_all))
         .route("/api/workspaces/usage", get(workspace_usage_all))
         .route("/api/workspaces/{workspace_id}", delete(unmount_workspace))
-        .route(
-            "/api/workspaces/{workspace_id}/sessions",
-            get(workspace_sessions),
-        )
         .route("/api/workspaces/{workspace_id}/usage", get(workspace_usage_one))
 }
 
@@ -83,6 +78,9 @@ async fn mount_workspace(State(daemon): State<DaemonState>, Json(body): Json<Mou
                     }
                 }
             }
+            let _ = upkeep_daemon
+                .refresh_workspace_roster(&mounted.state.workspace_id)
+                .await;
             let root = mounted.state.workspace_root.to_string_lossy().to_string();
             let display_name = global_db::default_display_name(&root);
             Json(json!({
@@ -116,6 +114,7 @@ async fn reorder_workspaces(
     {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, "reorder_failed", error);
     }
+    daemon.notify_workspaces_changed();
     list_workspaces(State(daemon)).await
 }
 
@@ -153,122 +152,6 @@ async fn unmount_workspace(
         }
         Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, "unmount_failed", error),
     }
-}
-
-/// Roster of any registered workspace (mounted live or cold read-only).
-async fn workspace_sessions(
-    State(daemon): State<DaemonState>,
-    UrlPath(workspace_id): UrlPath<String>,
-) -> Response {
-    if let Some(mounted) = daemon.get_mounted(&workspace_id) {
-        let resolved = mounted.state.runtime.read().unwrap().resolved.clone();
-        return match crate::client_protocol::controller::build_session_list(
-            &mounted.state.service,
-            &resolved,
-        )
-        .await
-        {
-            Ok(list) => Json(json!({
-                "ok": true,
-                "workspace_id": workspace_id,
-                "mounted": true,
-                "sessions": list.sessions,
-                "folders": list.folders,
-            }))
-            .into_response(),
-            Err(error) => fail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_list_failed",
-                format!("{error:#}"),
-            ),
-        };
-    }
-    let Some(root) = registered_root(&daemon, &workspace_id) else {
-        return fail(
-            StatusCode::NOT_FOUND,
-            "unknown_workspace",
-            format!("workspace {workspace_id} is neither mounted nor registered"),
-        );
-    };
-    let catalog = crate::provider_catalog::shared_for_db(&daemon.db_path).ok();
-    match crate::client_protocol::controller::build_session_list_cold(&root, catalog.as_deref())
-        .await
-    {
-        Ok(list) => Json(json!({
-            "ok": true,
-            "workspace_id": workspace_id,
-            "mounted": false,
-            "sessions": list.sessions,
-            "folders": list.folders,
-        }))
-        .into_response(),
-        Err(error) => fail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "session_list_failed",
-            format!("{error:#}"),
-        ),
-    }
-}
-
-/// Bulk session roster across all registered workspaces (mounted + cold).
-async fn workspace_sessions_all(State(daemon): State<DaemonState>) -> Response {
-    let targets = match workspace_targets(&daemon) {
-        Ok(targets) => targets,
-        Err(error) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "registry_failed", error),
-    };
-    let catalog = crate::provider_catalog::shared_for_db(&daemon.db_path).ok();
-    let mut pending = Vec::with_capacity(targets.len());
-    for (workspace_id, root, mounted_hint) in targets {
-        let daemon = daemon.clone();
-        let catalog = catalog.clone();
-        pending.push(tokio::spawn(async move {
-            if mounted_hint
-                && let Some(mounted) = daemon.get_mounted(&workspace_id)
-            {
-                let resolved = mounted.state.runtime.read().unwrap().resolved.clone();
-                let res = crate::client_protocol::controller::build_session_list(
-                    &mounted.state.service,
-                    &resolved,
-                )
-                .await
-                .map_err(|e| format!("{e:#}"));
-                return (workspace_id, true, res);
-            }
-            let res = crate::client_protocol::controller::build_session_list_cold(
-                &root,
-                catalog.as_deref(),
-            )
-            .await
-            .map_err(|e| format!("{e:#}"));
-            (workspace_id, false, res)
-        }));
-    }
-    let mut per_workspace = Vec::new();
-    let mut errors = Vec::new();
-    for handle in pending {
-        match handle.await {
-            Ok((workspace_id, mounted, Ok(list))) => {
-                per_workspace.push(json!({
-                    "workspace_id": workspace_id,
-                    "mounted": mounted,
-                    "sessions": list.sessions,
-                    "folders": list.folders,
-                }));
-            }
-            Ok((workspace_id, _, Err(error))) => {
-                errors.push(json!({ "workspace_id": workspace_id, "error": error }));
-            }
-            Err(error) => {
-                errors.push(json!({ "workspace_id": "", "error": error.to_string() }));
-            }
-        }
-    }
-    Json(json!({
-        "ok": true,
-        "per_workspace": per_workspace,
-        "errors": errors,
-    }))
-    .into_response()
 }
 
 async fn workspace_usage_one(

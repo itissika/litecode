@@ -15,7 +15,6 @@ import {
   EMPTY_SESSION_BUCKET,
   getSessionBucket,
   resetDeleteSessionInFlight,
-  resetListSessionsInFlight,
   useSessionStore,
 } from "../stores/sessionStore";
 import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
@@ -77,7 +76,6 @@ const toasts = () => useToastStore.getState().toasts;
 
 beforeEach(() => {
   resetDeleteSessionInFlight();
-  resetListSessionsInFlight();
   vi.mocked(closePanel).mockClear();
   useTurnStore.setState({ byId: new Map() });
   useMessageStore.setState({ bySession: new Map() });
@@ -217,21 +215,22 @@ describe("WP-089 T4 deleted 事件", () => {
   });
 });
 
-describe("WP-089 T5 重连统一拉一次 session/list", () => {
-  it("并发多次 listSessions 只发一个请求；返回后才可再发", async () => {
-    let resolve!: (v: unknown) => void;
-    mockRpc(() => new Promise((r) => (resolve = r)));
-    useSessionStore.getState().listSessions();
-    useSessionStore.getState().listSessions();
-    expect(sendRpc).toHaveBeenCalledTimes(1);
-    resolve({
-      sessions: [session(PARENT, { status: "running_with_subagent", running: true })],
-    });
-    await waitFor(() =>
-      expect(getSessionBucket(useSessionStore.getState()).sessions[0]?.status).toBe("running_with_subagent"),
+describe("daemon/roster 整份覆盖更新子会话聚合状态", () => {
+  it("重连收到 daemon/roster 原子覆盖父会话 status", () => {
+    useSessionStore.getState().applyDaemonRoster([
+      {
+        workspace_id: FALLBACK_WORKSPACE_BUCKET,
+        mounted: true,
+        sessions: [
+          session(PARENT, { status: "running_with_subagent", running: true }),
+        ],
+        folders: [],
+        bots: [],
+      },
+    ]);
+    expect(getSessionBucket(useSessionStore.getState()).sessions[0]?.status).toBe(
+      "running_with_subagent",
     );
-    useSessionStore.getState().listSessions();
-    expect(sendRpc).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -386,12 +385,23 @@ describe("WP-089 T9 删除被拒提示", () => {
       if (method === "session/delete") {
         throw rpcError("descendant_running", { running_session_ids: ["g"] });
       }
-      return { sessions: [session(CHILD, { parent_session_id: PARENT })] };
+      return {
+        workspaces: [],
+        rosters: [
+          {
+            workspace_id: FALLBACK_WORKSPACE_BUCKET,
+            mounted: true,
+            sessions: [session(CHILD, { parent_session_id: PARENT })],
+            folders: [],
+            bots: [],
+          },
+        ],
+      };
     });
     useSessionStore.getState().deleteSession(CHILD);
     await waitFor(() => expect(toasts()).toHaveLength(1));
     expect(toasts()[0]!.message).toBe("1 child sessions are running — stop them before deleting");
-    await waitFor(() => expect(sendRpc).toHaveBeenCalledWith("session/list"));
+    await waitFor(() => expect(sendRpc).toHaveBeenCalledWith("daemon/roster"));
   });
 });
 

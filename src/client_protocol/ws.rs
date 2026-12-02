@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -128,14 +127,6 @@ fn workspace_not_mounted_error(id: serde_json::Value, workspace_id: &str) -> ser
         }),
     })
     .unwrap()
-}
-
-fn registered_root(daemon: &DaemonState, workspace_id: &str) -> Option<PathBuf> {
-    crate::config::global_db::load_workspace_registry(&daemon.db_path)
-        .ok()?
-        .into_iter()
-        .find(|row| row.workspace_id == workspace_id)
-        .map(|row| PathBuf::from(row.root))
 }
 
 fn spawn_terminal_forwarder(
@@ -383,24 +374,6 @@ async fn spawn_lane(
         }));
     }
 
-    {
-        let bot_tx = lane_tx.clone();
-        let mut bot_rx = instance.bots.subscribe();
-        bg_tasks.push(tokio::spawn(async move {
-            loop {
-                match bot_rx.recv().await {
-                    Ok(event) => {
-                        if bot_tx.send(project::bot_changed(&event)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        }));
-    }
-
     let loop_tx = lane_tx.clone();
     let loop_perm_tx = perm_tx.clone();
     let loop_hub = terminal_hub.clone();
@@ -499,7 +472,7 @@ async fn handle_socket(
     let mut stats_rx = daemon.subscribe_stats();
     let mut daemon_tasks: Vec<JoinHandle<()>> = Vec::with_capacity(2);
 
-    // Daemon-wide control plane: mount/unmount and all mounted workspaces' session lifecycle.
+    // Daemon-wide control plane: workspaces, rosters, unmount, session lifecycle, bots.
     {
         let ev_tx = out_tx.clone();
         let unmount_tx = lane_unmount_tx.clone();
@@ -507,27 +480,36 @@ async fn handle_socket(
         daemon_tasks.push(tokio::spawn(async move {
             loop {
                 match daemon_events.recv().await {
-                    Ok(DaemonWorkspaceEvent::Mounted { workspace_id, root }) => {
-                        let frame = project::notification_ws(
-                            "workspace/mounted",
-                            &workspace_id,
-                            serde_json::json!({ "root": root }),
-                        );
+                    Ok(DaemonWorkspaceEvent::WorkspacesChanged { workspaces }) => {
                         if ev_tx
                             .send(OutboundFrame {
                                 workspace_id: None,
-                                payload: frame,
+                                payload: project::daemon_workspaces(&workspaces),
                             })
                             .is_err()
                         {
                             break;
                         }
                     }
-                    Ok(DaemonWorkspaceEvent::Unmounted { workspace_id }) => {
+                    Ok(DaemonWorkspaceEvent::WorkspaceRoster { roster }) => {
+                        if ev_tx
+                            .send(OutboundFrame {
+                                workspace_id: None,
+                                payload: project::daemon_workspace_roster(&roster),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(DaemonWorkspaceEvent::Unmounted {
+                        workspace_id,
+                        removed,
+                    }) => {
                         let frame = project::notification_ws(
                             "workspace/unmounted",
                             &workspace_id,
-                            serde_json::json!({}),
+                            serde_json::json!({ "removed": removed }),
                         );
                         if ev_tx
                             .send(OutboundFrame {
@@ -548,6 +530,28 @@ async fn handle_socket(
                             .get("method")
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or("session/lifecycle");
+                        let params = payload
+                            .get("params")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
+                        if ev_tx
+                            .send(OutboundFrame {
+                                workspace_id: None,
+                                payload: project::notification_ws(method, &workspace_id, params),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(DaemonWorkspaceEvent::BotChanged {
+                        workspace_id,
+                        payload,
+                    }) => {
+                        let method = payload
+                            .get("method")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(methods::BOT_CHANGED);
                         let params = payload
                             .get("params")
                             .cloned()
@@ -663,6 +667,27 @@ async fn handle_socket(
 
     for msg in handshake_frames {
         emit_outbound(&out_tx, Some(initial_ws.clone()), msg);
+    }
+    // Emit the full daemon lightweight roster right after `server/hello` on
+    // connect/reconnect, and release P2 startup work without waiting for a
+    // client pull.
+    {
+        let roster_daemon = daemon.clone();
+        let roster_out = out_tx.clone();
+        let settle_ws = initial_ws.clone();
+        tokio::spawn(async move {
+            match roster_daemon.roster_snapshot().await {
+                Ok(snapshot) => {
+                    emit_outbound(&roster_out, None, project::daemon_roster(&snapshot));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "handshake daemon/roster snapshot failed");
+                }
+            }
+            if let Some(mounted) = roster_daemon.get_mounted(&settle_ws) {
+                mounted.state.service.mark_startup_settled();
+            }
+        });
     }
 
     let (mut ws_tx, mut ws_rx) = socket.split();
@@ -794,6 +819,39 @@ async fn handle_socket(
                 continue;
             }
 
+            if rpc.method == methods::DAEMON_ROSTER {
+                let roster_daemon = daemon.clone();
+                let roster_out = out_tx.clone();
+                let rpc_id = rpc.id.clone();
+                tokio::spawn(async move {
+                    match roster_daemon.roster_snapshot().await {
+                        Ok(snapshot) => emit_outbound(
+                            &roster_out,
+                            None,
+                            serde_json::to_value(ok_response(
+                                rpc_id,
+                                serde_json::json!({
+                                    "workspaces": snapshot.workspaces,
+                                    "rosters": snapshot.rosters,
+                                }),
+                            ))
+                            .unwrap(),
+                        ),
+                        Err(error) => emit_outbound(
+                            &roster_out,
+                            None,
+                            serde_json::to_value(connection::err_response(
+                                rpc_id,
+                                -32000,
+                                format!("{error:#}"),
+                            ))
+                            .unwrap(),
+                        ),
+                    }
+                });
+                continue;
+            }
+
             let target_ws = rpc
                 .target_workspace_id()
                 .map(str::to_string)
@@ -808,104 +866,6 @@ async fn handle_socket(
                 );
                 continue;
             };
-
-            if rpc.method == methods::SESSION_LIST {
-                if let Some(mounted) = daemon.get_mounted(&target_ws) {
-                    let service = mounted.state.service.clone();
-                    let resolved = mounted
-                        .state
-                        .runtime
-                        .read()
-                        .expect("runtime lock")
-                        .resolved
-                        .clone();
-                    let list_out = out_tx.clone();
-                    let list_ws = target_ws.clone();
-                    let fallback_tx = lanes.get(&target_ws).map(|lane| lane.request_tx.clone());
-                    tokio::spawn(async move {
-                        match crate::client_protocol::controller::build_session_list(
-                            &service, &resolved,
-                        )
-                        .await
-                        {
-                            Ok(list) => {
-                                emit_outbound(
-                                    &list_out,
-                                    Some(list_ws),
-                                    serde_json::to_value(ok_response(
-                                        rpc.id.clone(),
-                                        serde_json::json!({
-                                            "sessions": list.sessions,
-                                            "folders": list.folders,
-                                        }),
-                                    ))
-                                    .unwrap(),
-                                );
-                                service.mark_startup_settled();
-                            }
-                            Err(error) => {
-                                tracing::debug!(%error, "session/list fast path failed");
-                                if let Some(tx) = fallback_tx {
-                                    let _ = tx.send(SessionRequest::JsonRpc(rpc));
-                                } else {
-                                    emit_outbound(
-                                        &list_out,
-                                        Some(list_ws),
-                                        serde_json::to_value(connection::err_response(
-                                            rpc.id.clone(),
-                                            -32000,
-                                            format!("{error:#}"),
-                                        ))
-                                        .unwrap(),
-                                    );
-                                }
-                            }
-                        }
-                    });
-                } else if let Some(root) = registered_root(&daemon, &target_ws) {
-                    let catalog = crate::provider_catalog::shared_for_db(&daemon.db_path).ok();
-                    let list_out = out_tx.clone();
-                    let list_ws = target_ws.clone();
-                    tokio::spawn(async move {
-                        match crate::client_protocol::controller::build_session_list_cold(
-                            &root,
-                            catalog.as_deref(),
-                        )
-                        .await
-                        {
-                            Ok(list) => emit_outbound(
-                                &list_out,
-                                Some(list_ws),
-                                serde_json::to_value(ok_response(
-                                    rpc.id.clone(),
-                                    serde_json::json!({
-                                        "sessions": list.sessions,
-                                        "folders": list.folders,
-                                    }),
-                                ))
-                                .unwrap(),
-                            ),
-                            Err(error) => emit_outbound(
-                                &list_out,
-                                Some(list_ws),
-                                serde_json::to_value(connection::err_response(
-                                    rpc.id.clone(),
-                                    -32000,
-                                    format!("{error:#}"),
-                                ))
-                                .unwrap(),
-                            ),
-                        }
-                    });
-                } else {
-                    emit_outbound(
-                        &out_tx,
-                        Some(target_ws.clone()),
-                        workspace_not_mounted_error(rpc.id.clone(), &target_ws),
-                    );
-                }
-                continue;
-            }
 
             let Some(lane) = ensure_lane(&mut lanes, &daemon, &target_ws, &out_tx).await else {
                 emit_outbound(

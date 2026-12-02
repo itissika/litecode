@@ -220,11 +220,47 @@ fn snapshot_for<'a>(frames: &'a [Value], sid: &str) -> Vec<&'a Value> {
         .collect()
 }
 
-fn listed_ids(reply: &Value) -> Vec<String> {
-    reply
-        .pointer("/result/sessions")
+fn roster_sessions<'a>(frame: &'a Value, workspace_id: &str) -> &'a [Value] {
+    frame
+        .pointer("/result/rosters")
+        .or_else(|| frame.pointer("/params/rosters"))
         .and_then(Value::as_array)
-        .expect("sessions array")
+        .expect("rosters array")
+        .iter()
+        .find(|r| r.get("workspace_id").and_then(Value::as_str) == Some(workspace_id))
+        .and_then(|r| r.get("sessions"))
+        .and_then(Value::as_array)
+        .expect("workspace sessions array")
+}
+
+fn roster_folders<'a>(frame: &'a Value, workspace_id: &str) -> &'a [Value] {
+    frame
+        .pointer("/result/rosters")
+        .or_else(|| frame.pointer("/params/rosters"))
+        .and_then(Value::as_array)
+        .expect("rosters array")
+        .iter()
+        .find(|r| r.get("workspace_id").and_then(Value::as_str) == Some(workspace_id))
+        .and_then(|r| r.get("folders"))
+        .and_then(Value::as_array)
+        .expect("workspace folders array")
+}
+
+fn roster_bots<'a>(frame: &'a Value, workspace_id: &str) -> &'a [Value] {
+    frame
+        .pointer("/result/rosters")
+        .or_else(|| frame.pointer("/params/rosters"))
+        .and_then(Value::as_array)
+        .expect("rosters array")
+        .iter()
+        .find(|r| r.get("workspace_id").and_then(Value::as_str) == Some(workspace_id))
+        .and_then(|r| r.get("bots"))
+        .and_then(Value::as_array)
+        .expect("workspace bots array")
+}
+
+fn listed_ids(frame: &Value, workspace_id: &str) -> Vec<String> {
+    roster_sessions(frame, workspace_id)
         .iter()
         .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
         .collect()
@@ -236,8 +272,8 @@ async fn gate_entered(gate: &resume_gate_for_test::Gate) {
         .expect("subscribe never reached resume_session");
 }
 
-/// T1-1: while a subscribe is parked inside resume_session, session/list on the
-/// same connection is answered, with the full list; the subscribe reply only
+/// T1-1: while a subscribe is parked inside resume_session, daemon/roster on the
+/// same connection is answered with the full roster; the subscribe reply only
 /// arrives once the replay is released, and its Snapshot precedes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_list_not_blocked_by_inflight_subscribe() {
@@ -248,20 +284,20 @@ async fn session_list_not_blocked_by_inflight_subscribe() {
 
     send(&mut ws, 1, "session/subscribe", json!({"session_id": sid})).await;
     gate_entered(&gate).await;
-    send(&mut ws, 2, "session/list", json!({})).await;
+    send(&mut ws, 2, "daemon/roster", json!({})).await;
 
     let (list, before_list) = until_reply(&mut ws, 2).await;
     assert!(
         before_list.iter().all(|f| reply_id(f) != Some(1)),
-        "subscribe reply must not precede the list reply while replay is parked"
+        "subscribe reply must not precede the roster reply while replay is parked"
     );
     assert!(
-        listed_ids(&list).contains(&sid),
-        "list must include the session"
+        listed_ids(&list, &env.state.workspace_id).contains(&sid),
+        "roster must include the session"
     );
     assert!(
         env.state.sessions.is_startup_settled(),
-        "list reply marks startup settled"
+        "handshake/roster marks startup settled"
     );
 
     gate.release.add_permits(1);
@@ -274,7 +310,7 @@ async fn session_list_not_blocked_by_inflight_subscribe() {
     );
 }
 
-/// T1-2: the fast-path list equals the controller's list row for row, including
+/// T1-2: daemon/roster equals build_session_list row for row, including
 /// the WP-091 rules (empty primary hidden, empty child kept).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_list_fastlane_matches_controller_list() {
@@ -282,7 +318,8 @@ async fn session_list_fastlane_matches_controller_list() {
     let full = seeded_session(&env.state, "has rows").await;
     let empty_primary = create_session(&env.state).await;
     let mut ws = connect(&env.url).await;
-    send(&mut ws, 1, "session/list", json!({})).await;
+    let pushed = until_method(&mut ws, "daemon/roster").await;
+    send(&mut ws, 1, "daemon/roster", json!({})).await;
     let (reply, _) = until_reply(&mut ws, 1).await;
 
     let resolved = env.state.runtime.read().unwrap().resolved.clone();
@@ -291,40 +328,43 @@ async fn session_list_fastlane_matches_controller_list() {
             .await
             .expect("direct list");
     assert_eq!(
-        reply.pointer("/result/sessions").cloned().unwrap(),
+        serde_json::Value::Array(roster_sessions(&pushed, &env.state.workspace_id).to_vec()),
         serde_json::to_value(&direct.sessions).unwrap(),
-        "ws fast path and controller list must return identical rows"
+        "handshake daemon/roster push must return identical rows"
     );
     assert_eq!(
-        reply.pointer("/result/folders").cloned().unwrap(),
-        serde_json::to_value(&direct.folders).unwrap(),
-        "ws fast path and controller list must return identical folders"
+        serde_json::Value::Array(roster_sessions(&reply, &env.state.workspace_id).to_vec()),
+        serde_json::to_value(&direct.sessions).unwrap(),
+        "daemon/roster RPC and build_session_list must return identical rows"
     );
-    let ids = listed_ids(&reply);
+    assert_eq!(
+        serde_json::Value::Array(roster_folders(&reply, &env.state.workspace_id).to_vec()),
+        serde_json::to_value(&direct.folders).unwrap(),
+        "daemon/roster RPC and build_session_list must return identical folders"
+    );
+    let ids = listed_ids(&reply, &env.state.workspace_id);
     assert!(ids.contains(&full));
     assert!(!ids.contains(&empty_primary), "empty primary stays hidden");
 }
 
 /// T1-3 / T1-4: the Snapshot a subscribe produces, and the frames around it,
-/// are identical whether or not a list was answered during the replay. The
-/// Snapshot carries the seq cursor deltas continue from, so identical content
-/// means identical seq continuity.
+/// are identical whether or not a roster RPC was answered during the replay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscribe_replay_frames_unchanged_with_concurrent_list() {
     let env = env().await;
     let sid = seeded_session(&env.state, "replay me").await;
 
-    // B: replay parked, list answered in the middle.
+    // B: replay parked, roster answered in the middle.
     let gate = resume_gate_for_test::install(&sid);
     let mut b = connect(&env.url).await;
     send(&mut b, 1, "session/subscribe", json!({"session_id": sid})).await;
     gate_entered(&gate).await;
-    send(&mut b, 2, "session/list", json!({})).await;
+    send(&mut b, 2, "daemon/roster", json!({})).await;
     let _ = until_reply(&mut b, 2).await;
     gate.release.add_permits(1);
     let (_, b_frames) = until_reply(&mut b, 1).await;
 
-    // A: plain subscribe on a fresh connection, no list.
+    // A: plain subscribe on a fresh connection, no roster RPC.
     let mut a = connect(&env.url).await;
     send(&mut a, 1, "session/subscribe", json!({"session_id": sid})).await;
     let (_, a_frames) = until_reply(&mut a, 1).await;
@@ -345,7 +385,7 @@ async fn subscribe_replay_frames_unchanged_with_concurrent_list() {
     );
 }
 
-/// T1-5: nothing a subscribe produced is held back by the fast list: after the
+/// T1-5: nothing a subscribe produced is held back by daemon/roster: after the
 /// subscribe reply, no further Snapshot for the session turns up later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_projection_frames_stranded_after_fastlane_list() {
@@ -353,7 +393,7 @@ async fn no_projection_frames_stranded_after_fastlane_list() {
     let sid = seeded_session(&env.state, "x").await;
     let mut ws = connect(&env.url).await;
     send(&mut ws, 1, "session/subscribe", json!({"session_id": sid})).await;
-    send(&mut ws, 2, "session/list", json!({})).await;
+    send(&mut ws, 2, "daemon/roster", json!({})).await;
     let mut frames = Vec::new();
     let mut got = (false, false);
     while !(got.0 && got.1) {
@@ -377,8 +417,8 @@ async fn no_projection_frames_stranded_after_fastlane_list() {
 }
 
 /// T1-6: loop-owned requests keep arrival order on one connection:
-/// subscribe → unsubscribe → subscribe replies in order, each Snapshot before
-/// its own reply; the list reply may land anywhere.
+/// subscribe -> unsubscribe -> subscribe replies in order, each Snapshot before
+/// its own reply; the daemon/roster reply may land anywhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscribe_unsubscribe_order_preserved_with_list() {
     let env = env().await;
@@ -392,7 +432,7 @@ async fn subscribe_unsubscribe_order_preserved_with_list() {
         json!({"session_id": sid}),
     )
     .await;
-    send(&mut ws, 3, "session/list", json!({})).await;
+    send(&mut ws, 3, "daemon/roster", json!({})).await;
     send(&mut ws, 4, "session/subscribe", json!({"session_id": sid})).await;
     let mut frames = Vec::new();
     while !(1..=4).all(|id| frames.iter().any(|f| reply_id(f) == Some(id))) {
@@ -413,37 +453,29 @@ async fn subscribe_unsubscribe_order_preserved_with_list() {
     assert!(snaps[0] < pos(1) && pos(2) < snaps[1] && snaps[1] < pos(4));
 }
 
-/// T1-7: when the list read fails, the request falls back to the loop branch,
-/// which still emits the operation error frame and then the -32000 reply.
+/// Legacy pull RPCs (`session/list`, `bot/list`) are retired and return -32601.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn session_list_error_emits_operation_error_and_rpc_error() {
+async fn legacy_session_list_and_bot_list_are_retired() {
     let env = env().await;
-    let db = env
-        .state
-        .runtime
-        .read()
-        .unwrap()
-        .workspace
-        .paths
-        .sessions_db
-        .clone();
-    crate::session::data::sqlite::test_support::rename_sessions_table(&db, "sessions_wp166_gone");
     let mut ws = connect(&env.url).await;
     send(&mut ws, 1, "session/list", json!({})).await;
-    let (reply, before) = until_reply(&mut ws, 1).await;
+    let (reply_sessions, _) = until_reply(&mut ws, 1).await;
     assert_eq!(
-        reply.pointer("/error/code").and_then(Value::as_i64),
-        Some(-32000)
+        reply_sessions.pointer("/error/code").and_then(Value::as_i64),
+        Some(-32601),
+        "session/list must be retired: {reply_sessions}"
     );
-    assert!(
-        before.iter().any(|f| f.pointer("/params/op").is_some()
-            && f.pointer("/params/ok") == Some(&Value::Bool(false))),
-        "operation error frame precedes the rpc error: {before:?}"
+    send(&mut ws, 2, "bot/list", json!({})).await;
+    let (reply_bots, _) = until_reply(&mut ws, 2).await;
+    assert_eq!(
+        reply_bots.pointer("/error/code").and_then(Value::as_i64),
+        Some(-32601),
+        "bot/list must be retired: {reply_bots}"
     );
 }
 
-/// WP-166 T3-1: the startup-settled signal fires on the first session/new
-/// reply (or list reply, see T1-1) and only then; there is no timeout.
+/// WP-166 T3-1: startup stays unsettled before a client connects, then settles
+/// when the WS handshake pushes `daemon/roster`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_settled_fires_on_first_new_reply_only() {
     let env = env().await;
@@ -453,26 +485,20 @@ async fn startup_settled_fires_on_first_new_reply_only() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         !waiter.is_finished(),
-        "nothing settles startup before a list/new reply"
+        "nothing settles startup before a client connects"
     );
 
     let mut ws = connect(&env.url).await;
-    send(&mut ws, 1, "session/new", json!({})).await;
-    let (reply, _) = until_reply(&mut ws, 1).await;
-    assert!(
-        reply.pointer("/result/session_id").is_some(),
-        "new ok: {reply}"
-    );
+    let _ = until_method(&mut ws, "daemon/roster").await;
     tokio::time::timeout(Duration::from_secs(5), waiter)
         .await
-        .expect("settled after new reply")
+        .expect("settled after handshake daemon/roster")
         .unwrap();
     assert!(env.state.sessions.is_startup_settled());
 }
 
-/// WP-166 T3-3: the first empty-session GC pass is deferred until the first
-/// list/new reply, then removes exactly what it removed before (stale, empty,
-/// unsubscribed primary sessions).
+/// WP-166 T3-3: the first empty-session GC pass is deferred until startup settles
+/// on WS handshake `daemon/roster`, then removes stale empty primary sessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gc_stale_empty_sessions_deferred_until_settled() {
     let env = env().await;
@@ -502,8 +528,7 @@ async fn gc_stale_empty_sessions_deferred_until_settled() {
     );
 
     let mut ws = connect(&env.url).await;
-    send(&mut ws, 1, "session/list", json!({})).await;
-    let _ = until_reply(&mut ws, 1).await;
+    let _ = until_method(&mut ws, "daemon/roster").await;
     let gone = tokio::time::timeout(Duration::from_secs(5), async {
         while data.meta_blocking(&stale_empty).is_ok() {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -515,28 +540,19 @@ async fn gc_stale_empty_sessions_deferred_until_settled() {
     gc.abort();
 }
 
-/// WP-166 §9: clients that never send session/list or session/new still
-/// release P2 work — via the first agent/run (WS) or the first HTTP
-/// retrieval search.
+/// WP-166 §9: clients without a WS session/new still release P2 work —
+/// via handshake daemon/roster or the first HTTP retrieval search.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_settled_fires_without_list_or_new() {
-    // agent/run on a `?session=` connection (no list/new ever sent).
+    // `?session=` WS connection settles on handshake without sending any RPC.
     let env1 = env().await;
     let sid = seeded_session(&env1.state, "hinted").await;
     let url = format!("{}&session={sid}", env1.url);
     let mut ws = connect(&url).await;
-    assert!(!env1.state.sessions.is_startup_settled());
-    send(
-        &mut ws,
-        1,
-        "agent/run",
-        json!({"session_id": sid, "input": ""}),
-    )
-    .await;
-    let _ = until_reply(&mut ws, 1).await;
+    let _ = until_method(&mut ws, "daemon/roster").await;
     assert!(
         env1.state.sessions.is_startup_settled(),
-        "first agent/run settles startup"
+        "WS handshake settles startup"
     );
 
     // HTTP-only retrieval search, no WS at all.
@@ -623,12 +639,10 @@ async fn bot_create_list_and_open_round_trip() {
         "bot session is a real session"
     );
 
-    send(&mut ws, 2, "bot/list", json!({})).await;
+    let ws_id = env.state.workspace_id.clone();
+    send(&mut ws, 2, "daemon/roster", json!({})).await;
     let (listed, _) = until_reply(&mut ws, 2).await;
-    let bots = listed
-        .pointer("/result/bots")
-        .and_then(Value::as_array)
-        .expect("bots");
+    let bots = roster_bots(&listed, &ws_id);
     assert_eq!(bots.len(), 1);
     assert_eq!(
         bots[0].get("id").and_then(Value::as_str),
@@ -808,24 +822,23 @@ async fn bot_create_list_and_open_round_trip() {
         "bot/update must not create a settings agent"
     );
 
-    send(&mut ws, 5, "bot/list", json!({})).await;
+    // Wait for daemon/workspace_roster push carrying the renamed bot.
+    loop {
+        let frame = until_method(&mut events, "daemon/workspace_roster").await;
+        if frame.pointer("/params/bots/0/name").and_then(Value::as_str) == Some("Renamed") {
+            break;
+        }
+    }
+    send(&mut ws, 5, "daemon/roster", json!({})).await;
     let (listed, _) = until_reply(&mut ws, 5).await;
     assert_eq!(
-        listed
-            .pointer("/result/bots/0/name")
-            .and_then(Value::as_str),
+        roster_bots(&listed, &ws_id)[0].get("name").and_then(Value::as_str),
         Some("Renamed")
     );
-
-    send(&mut ws, 103, "session/list", json!({})).await;
-    let (session_list, _) = until_reply(&mut ws, 103).await;
-    let row = session_list
-        .pointer("/result/sessions")
-        .and_then(Value::as_array)
-        .expect("sessions")
+    let row = roster_sessions(&listed, &ws_id)
         .iter()
         .find(|row| row.get("id").and_then(Value::as_str) == Some(session_id.as_str()))
-        .expect("bot session in list");
+        .expect("bot session in daemon/roster");
     assert_eq!(
         row.pointer("/bot/id").and_then(Value::as_str),
         Some(bot_id.as_str())
@@ -833,7 +846,7 @@ async fn bot_create_list_and_open_round_trip() {
     assert_eq!(
         row.pointer("/bot/name").and_then(Value::as_str),
         Some("Renamed"),
-        "session/list derives the current bot name"
+        "daemon/roster derives the current bot name"
     );
 
     send(&mut ws, 6, "bot/delete", json!({ "id": bot_id })).await;
@@ -848,15 +861,9 @@ async fn bot_create_list_and_open_round_trip() {
         Some("deleted")
     );
 
-    send(&mut ws, 7, "bot/list", json!({})).await;
+    send(&mut ws, 7, "daemon/roster", json!({})).await;
     let (listed, _) = until_reply(&mut ws, 7).await;
-    assert_eq!(
-        listed
-            .pointer("/result/bots")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(0)
-    );
+    assert_eq!(roster_bots(&listed, &ws_id).len(), 0);
     assert!(env.state.service.status(&session_id).is_none());
     assert!(
         !env.state
@@ -879,12 +886,22 @@ async fn bot_create_list_and_open_round_trip() {
         .set_session_title(&normal_id, Some("Normal chat"))
         .await
         .expect("make normal session list-visible");
-    send(&mut ws, 105, "session/list", json!({})).await;
+    loop {
+        let frame = until_method(&mut events, "daemon/workspace_roster").await;
+        if frame
+            .pointer("/params/sessions")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.get("id").and_then(Value::as_str) == Some(normal_id.as_str()))
+            })
+        {
+            break;
+        }
+    }
+    send(&mut ws, 105, "daemon/roster", json!({})).await;
     let (normal_list, _) = until_reply(&mut ws, 105).await;
-    let normal_row = normal_list
-        .pointer("/result/sessions")
-        .and_then(Value::as_array)
-        .expect("sessions")
+    let normal_row = roster_sessions(&normal_list, &ws_id)
         .iter()
         .find(|row| row.get("id").and_then(Value::as_str) == Some(normal_id.as_str()))
         .expect("normal session row");
@@ -905,18 +922,35 @@ async fn bot_create_list_and_open_round_trip() {
         .delete_bot_session_tree(&|_: &str| {}, &missing.session_id)
         .await
         .expect("remove its session without touching the record");
-    send(&mut ws, 106, "session/list", json!({})).await;
+    loop {
+        let frame = until_method(&mut events, "daemon/workspace_roster").await;
+        let has_missing_bot = frame
+            .pointer("/params/bots")
+            .and_then(Value::as_array)
+            .is_some_and(|bots| {
+                bots.iter()
+                    .any(|bot| bot.get("id").and_then(Value::as_str) == Some(missing.id.as_str()))
+            });
+        let has_missing_session = frame
+            .pointer("/params/sessions")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    let id = row.get("id").and_then(Value::as_str);
+                    id == Some(missing.session_id.as_str()) || id == Some(session_id.as_str())
+                })
+            });
+        if has_missing_bot && !has_missing_session {
+            break;
+        }
+    }
+    send(&mut ws, 106, "daemon/roster", json!({})).await;
     let (missing_list, _) = until_reply(&mut ws, 106).await;
     assert!(
-        missing_list
-            .pointer("/result/sessions")
-            .and_then(Value::as_array)
-            .expect("sessions")
-            .iter()
-            .all(|row| {
-                let id = row.get("id").and_then(Value::as_str);
-                id != Some(missing.session_id.as_str()) && id != Some(session_id.as_str())
-            }),
+        roster_sessions(&missing_list, &ws_id).iter().all(|row| {
+            let id = row.get("id").and_then(Value::as_str);
+            id != Some(missing.session_id.as_str()) && id != Some(session_id.as_str())
+        }),
         "missing/deleted bot sessions must not be synthesized into the list"
     );
     send(&mut ws, 107, "bot/open", json!({ "id": missing.id })).await;
@@ -1182,8 +1216,8 @@ async fn server_ping_answers_immediately_while_subscribe_is_parked() {
 }
 
 /// Phase 5 §5: every workspace-scoped frame on a socket carries a top-level
-/// `workspace_id` — including the `session/list` fast-path reply — while the
-/// daemon-level `server/stats` aggregate stays unscoped.
+/// `workspace_id`, while daemon-level frames (`daemon/roster`, `server/stats`)
+/// stay unscoped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_workspace_scoped_frame_carries_workspace_id() {
     let env = env().await;
@@ -1197,15 +1231,24 @@ async fn every_workspace_scoped_frame_carries_workspace_id() {
         "handshake frame is workspace-scoped: {hello}"
     );
 
-    send(&mut ws, 1, "session/list", json!({})).await;
-    let (list, before) = until_reply(&mut ws, 1).await;
+    let roster = until_method(&mut ws, "daemon/roster").await;
+    assert!(
+        roster.get("workspace_id").is_none(),
+        "daemon/roster is daemon-scoped: {roster}"
+    );
+
+    send(&mut ws, 1, "session/new", json!({})).await;
+    let (created, before) = until_reply(&mut ws, 1).await;
     assert_eq!(
-        list.get("workspace_id").and_then(Value::as_str),
+        created.get("workspace_id").and_then(Value::as_str),
         Some(expected.as_str()),
-        "fast-path session/list reply is workspace-scoped: {list}"
+        "workspace RPC reply is workspace-scoped: {created}"
     );
     for frame in before.iter().filter(|frame| {
-        frame.get("method").and_then(Value::as_str) != Some("server/stats")
+        !matches!(
+            frame.get("method").and_then(Value::as_str),
+            Some("server/stats" | "daemon/roster" | "daemon/workspaces")
+        )
     }) {
         assert!(
             frame.get("workspace_id").is_some(),

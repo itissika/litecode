@@ -19,7 +19,10 @@ import { useUnreadStore } from "../stores/unreadStore";
 import {
   useWorkspaceBadgesStore,
 } from "../stores/workspaceBadges";
-import { useWorkspaceStore } from "../stores/workspaceStore";
+import {
+  isWorkspaceFolderOpen,
+  useWorkspaceStore,
+} from "../stores/workspaceStore";
 import { BotDialog, type BotDialogMode } from "./BotDialog";
 import { SessionList } from "./SessionList";
 import { RemoteFolderDialog } from "./RemoteFolderDialog";
@@ -138,6 +141,8 @@ export const WorkspaceList = memo(function WorkspaceList({
 } = {}) {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const openByWorkspace = useWorkspaceStore((s) => s.openByWorkspace);
+  const toggleWorkspaceOpen = useWorkspaceStore((s) => s.toggleWorkspaceOpen);
   const loading = useWorkspaceStore((s) => s.loading);
   const error = useWorkspaceStore((s) => s.error);
   const [sessionMode] = useState<"local" | "remote">(() =>
@@ -148,7 +153,6 @@ export const WorkspaceList = memo(function WorkspaceList({
   const unread = useUnreadStore((s) => s.unread);
   const unreadOwners = useUnreadStore((s) => s.wsBySession);
   const { confirm, dialog } = useConfirmDialog();
-  const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
   const [botDialog, setBotDialog] = useState<BotDialogMode | null>(null);
   const [botWorkspaceId, setBotWorkspaceId] = useState<string | null>(null);
   const [menu, setMenu] = useState<{
@@ -188,7 +192,10 @@ export const WorkspaceList = memo(function WorkspaceList({
     const live = useWorkspaceStore
       .getState()
       .workspaces.find((w) => w.workspace_id === ws.workspace_id);
-    if ((live?.active_turns ?? ws.active_turns) > 0) return;
+    const liveBadge = useWorkspaceBadgesStore.getState().byWorkspace[ws.workspace_id];
+    if ((liveBadge?.running.length ?? 0) > 0 || Boolean(live?.active_turns ?? ws.active_turns)) {
+      return;
+    }
     const ok = await confirm({
       title: "Remove workspace",
       body: `${titleOf(ws)} is unmounted and dropped from the registry.`,
@@ -213,7 +220,7 @@ export const WorkspaceList = memo(function WorkspaceList({
   const renderWorkspace = (ws: WorkspaceListEntry) => {
     const isActive = ws.workspace_id === activeId;
     const isRemote = sessionMode === "remote";
-    const open = openIds[ws.workspace_id] ?? isActive;
+    const open = isWorkspaceFolderOpen(ws, openByWorkspace);
     // The permanent default workspace cannot be unmounted (daemon rejects it).
     const removable = ws.is_default !== true;
     const badge = byWorkspace[ws.workspace_id];
@@ -221,7 +228,7 @@ export const WorkspaceList = memo(function WorkspaceList({
     // Expanded rows already paint per-session unread dots; the folded row needs its own.
     const hasUnreadMarker =
       !open && hasUnread(ws.workspace_id, unread, unreadOwners);
-    const busy = ws.active_turns > 0;
+    const busy = (badge?.running.length ?? 0) > 0 || Boolean(ws.active_turns);
 
     return (
       <div key={ws.workspace_id}>
@@ -264,7 +271,7 @@ export const WorkspaceList = memo(function WorkspaceList({
             title={ws.root}
             aria-expanded={open}
             onClick={() =>
-              setOpenIds((current) => ({ ...current, [ws.workspace_id]: !open }))
+              toggleWorkspaceOpen(ws.workspace_id, ws.is_default === true)
             }
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           >

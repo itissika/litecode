@@ -87,7 +87,7 @@ describe("retrieval restart fan-out (P2-3)", () => {
       sort_index: 0,
       mounted,
       is_default: false,
-      active_turns: 0,
+      active_turns: false,
     };
   }
 

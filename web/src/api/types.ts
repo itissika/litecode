@@ -201,8 +201,8 @@ export interface WireServerHello {
   workspaces?: WorkspaceListEntry[];
 }
 
-/** Sibling pushes (`session/list`, `session/lifecycle`) name their origin ws
- *  at the envelope top level, beside `params`. */
+/** Sibling pushes (`daemon/workspace_roster`, `session/lifecycle`, `bot/changed`)
+ *  name their origin workspace at the envelope top level, beside `params`. */
 export interface WorkspaceEnvelopeTag {
   workspace_id?: string;
 }
@@ -503,12 +503,6 @@ export interface SessionFolder {
   id: string;
   name: string;
   sort_order: number;
-}
-
-export interface SessionList {
-  sessions: SessionInfo[];
-  /** Absent on older backends; treat as no folders. */
-  folders?: SessionFolder[];
 }
 
 type SessionLifecycleEvent =
@@ -851,7 +845,6 @@ export type OperationKind =
   | "reload_session"
   | "new_session"
   | "delete_session"
-  | "list_sessions"
   | "compact_session"
   | "revert_to_user_anchor"
   | "set_active_primary"

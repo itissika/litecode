@@ -48,6 +48,21 @@ pub fn read_bot_owners_readonly(path: &Path) -> HashMap<String, SessionBotOwner>
         .collect()
 }
 
+/// Read-only bot directory for unmounted workspaces (never writes).
+pub fn read_bots_readonly(path: &Path) -> Vec<BotRecord> {
+    let Ok(loaded) = load_registry(path) else {
+        return Vec::new();
+    };
+    let mut bots = loaded.bots;
+    bots.sort_by(|left, right| {
+        left.sort_order
+            .cmp(&right.sort_order)
+            .then_with(|| left.created_at.cmp(&right.created_at))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    bots
+}
+
 /// D5/D2: the one normalization applied to every bot body that reaches disk —
 /// boot load, create, and update.
 ///

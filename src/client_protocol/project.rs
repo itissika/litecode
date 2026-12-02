@@ -712,12 +712,35 @@ fn turn_error(
     }
 }
 
-pub fn session_list(list: super::protocol::SessionList) -> serde_json::Value {
+pub fn daemon_roster(snapshot: &crate::serve::DaemonRosterSnapshot) -> serde_json::Value {
     notification(
-        "session/list",
+        super::protocol::methods::DAEMON_ROSTER,
         serde_json::json!({
-            "sessions": list.sessions,
-            "folders": list.folders,
+            "workspaces": snapshot.workspaces,
+            "rosters": snapshot.rosters,
+        }),
+    )
+}
+
+pub fn daemon_workspaces(workspaces: &[crate::serve::WorkspaceListEntry]) -> serde_json::Value {
+    notification(
+        super::protocol::methods::DAEMON_WORKSPACES,
+        serde_json::json!({
+            "workspaces": workspaces,
+        }),
+    )
+}
+
+pub fn daemon_workspace_roster(roster: &crate::serve::WorkspaceRoster) -> serde_json::Value {
+    notification_ws(
+        super::protocol::methods::DAEMON_WORKSPACE_ROSTER,
+        &roster.workspace_id,
+        serde_json::json!({
+            "workspace_id": roster.workspace_id,
+            "mounted": roster.mounted,
+            "sessions": roster.sessions,
+            "folders": roster.folders,
+            "bots": roster.bots,
         }),
     )
 }

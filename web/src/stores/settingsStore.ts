@@ -259,7 +259,7 @@ async function withTurnGuard<T>(fn: () => Promise<T>): Promise<T> {
 export function workspaceTurnRunning(workspaceId: string): boolean {
   const roster = useWorkspaceStore.getState().workspaces;
   const row = roster.find((entry) => entry.workspace_id === workspaceId);
-  if (row && row.active_turns > 0) return true;
+  if (row && Boolean(row.active_turns)) return true;
   return (
     useWorkspaceStore.getState().activeWorkspaceId === workspaceId &&
     anyTurnRunning()

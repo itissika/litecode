@@ -3,14 +3,12 @@ import { create } from "zustand";
 
 import { setActiveWorkspaceId } from "../api/auth";
 import type { WorkspaceListEntry } from "../api/workspaces";
-import { setActiveDockviewWorkspace } from "../dockview/workbench/host";
 import {
-  listAllWorkspaceSessions,
-  listWorkspaces,
   mountWorkspace,
   reorderWorkspaces,
   unmountWorkspace,
 } from "../api/workspaces";
+import { setActiveDockviewWorkspace } from "../dockview/workbench/host";
 import { discardTerminal, terminalClose } from "../lib/litecodeTerminal";
 import { useAppsStore } from "./appsStore";
 import { useBotStore } from "./botStore";
@@ -20,35 +18,32 @@ import { useExplorerStore } from "./explorerStore";
 import { useGitStore } from "./gitStore";
 import { useKnowledgeStore } from "./knowledgeStore";
 import { useSessionStore } from "./sessionStore";
-import { useUnreadStore } from "./unreadStore";
-import { useWorkspaceBadgesStore } from "./workspaceBadges";
 import { useTerminalSessionStore } from "./terminalSessionStore";
 import { useTreeStore } from "./treeStore";
+import { useUnreadStore } from "./unreadStore";
 import { useWorkbenchTierStore } from "./workbenchTierStore";
+import { useWorkspaceBadgesStore } from "./workspaceBadges";
 import { useWorkspaceChangeStore } from "./workspaceChangeStore";
 
 const ACTIVE_KEY = "litecode-active-workspace-v1";
-
-export type WorkspacePartial = Partial<WorkspaceListEntry> & {
-  workspace_id: string;
-};
+export const WORKSPACE_FOLDERS_OPEN_KEY = "litecode.workspaceFolders.open:v1";
 
 interface WorkspaceStore {
   workspaces: WorkspaceListEntry[];
   activeWorkspaceId: string | null;
+  openByWorkspace: Record<string, boolean>;
   loading: boolean;
   error: string | null;
   booted: boolean;
-  bootstrap: () => Promise<string>;
-  hydrateBackgroundSessions: () => Promise<void>;
   applyHello: (
     workspaces?: WorkspaceListEntry[],
     activeId?: string | null,
   ) => void;
-  applyMounted: (entry: WorkspacePartial) => void;
-  applyUnmounted: (workspaceId: string) => void;
-  refreshWorkspaces: () => Promise<void>;
+  applyWorkspaces: (workspaces: WorkspaceListEntry[]) => void;
+  applyUnmounted: (workspaceId: string, removed?: boolean) => void;
   switchTo: (id: string) => void;
+  toggleWorkspaceOpen: (wsId: string, defaultOpen?: boolean) => void;
+  setWorkspaceOpen: (wsId: string, open: boolean) => void;
   addWorkspace: (root: string) => Promise<void>;
   mountOnly: (root: string) => Promise<string | null>;
   removeWorkspace: (id: string, remove?: boolean) => Promise<void>;
@@ -73,26 +68,47 @@ function persist(wsId: string | null): void {
   }
 }
 
+function readOpenMap(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_FOLDERS_OPEN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "boolean") clean[key] = value;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function persistOpenMap(map: Record<string, boolean>): void {
+  try {
+    window.localStorage.setItem(WORKSPACE_FOLDERS_OPEN_KEY, JSON.stringify(map));
+  } catch {
+    // private mode / quota
+  }
+}
+
+export function isWorkspaceFolderOpen(
+  ws: Pick<WorkspaceListEntry, "workspace_id" | "is_default">,
+  openByWorkspace: Record<string, boolean>,
+): boolean {
+  const stored = openByWorkspace[ws.workspace_id];
+  if (stored !== undefined) return stored;
+  return ws.is_default === true;
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 function publishActiveWorkspace(wsId: string | null): void {
   setActiveDockviewWorkspace(wsId);
-}
-
-function normalize(entry: WorkspacePartial): WorkspaceListEntry {
-  return {
-    workspace_id: entry.workspace_id,
-    root: entry.root ?? "",
-    display_name: entry.display_name ?? entry.root ?? entry.workspace_id,
-    last_opened_at: entry.last_opened_at ?? Date.now(),
-    pinned: entry.pinned ?? false,
-    sort_index: entry.sort_index ?? 0,
-    mounted: entry.mounted ?? true,
-    is_default: entry.is_default ?? false,
-    active_turns: entry.active_turns ?? 0,
-  };
 }
 
 function firstMounted(list: WorkspaceListEntry[]): string | null {
@@ -140,7 +156,7 @@ function closeWorkspacePtys(wsId: string): void {
 }
 
 /** Tear down all per-workspace buckets when a workspace is unmounted/removed. */
-export function disposeWorkspaceState(wsId: string, dropSessions = false): void {
+export function disposeWorkspaceState(wsId: string, dropRoster = false): void {
   if (!wsId) return;
   closeWorkspacePtys(wsId);
   useTerminalSessionStore.getState().clearWorkspace(wsId);
@@ -149,7 +165,6 @@ export function disposeWorkspaceState(wsId: string, dropSessions = false): void 
   useTreeStore.getState().clearWorkspace(wsId);
   useGitStore.getState().clearWorkspace(wsId);
   useEngineStore.getState().clearWorkspace(wsId);
-  useBotStore.getState().clearWorkspace(wsId);
   useEditorStore.getState().clearWorkspace(wsId);
   useExplorerStore.getState().clearWorkspace(wsId);
   useAppsStore.getState().clearWorkspace(wsId);
@@ -157,7 +172,8 @@ export function disposeWorkspaceState(wsId: string, dropSessions = false): void 
   useKnowledgeStore.getState().clearWorkspace(wsId);
   useUnreadStore.getState().forgetWorkspace(wsId);
   useWorkspaceBadgesStore.getState().forget(wsId);
-  if (dropSessions) {
+  if (dropRoster) {
+    useBotStore.getState().clearWorkspace(wsId);
     useSessionStore.getState().clearWorkspace(wsId);
   }
 }
@@ -165,6 +181,7 @@ export function disposeWorkspaceState(wsId: string, dropSessions = false): void 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   workspaces: [],
   activeWorkspaceId: readPersisted(),
+  openByWorkspace: readOpenMap(),
   loading: false,
   error: null,
   booted: false,
@@ -197,117 +214,50 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       booted: true,
     });
     useWorkbenchTierStore.getState().touch(next);
-    void get().hydrateBackgroundSessions();
   },
 
-  applyMounted: (entry) => {
-    if (!entry?.workspace_id) return;
-    const normalized = normalize(entry);
-    const rest = get().workspaces.filter(
-      (item) => item.workspace_id !== normalized.workspace_id,
-    );
-    set({ workspaces: [...rest, normalized] });
-    if (!get().activeWorkspaceId) get().switchTo(normalized.workspace_id);
-    void get().refreshWorkspaces();
-    void get().hydrateBackgroundSessions();
-  },
-
-  applyUnmounted: (workspaceId) => {
-    if (!workspaceId) return;
-    const wasActive = get().activeWorkspaceId === workspaceId;
-    set({
-      workspaces: get().workspaces.filter(
-        (item) => item.workspace_id !== workspaceId,
-      ),
-    });
-    disposeWorkspaceState(workspaceId, false);
-    if (wasActive) {
-      const next = defaultMounted(get().workspaces) ?? firstMounted(get().workspaces);
-      if (next) get().switchTo(next);
+  applyWorkspaces: (workspaces) => {
+    if (!Array.isArray(workspaces) || workspaces.length === 0) return;
+    const previous = get().activeWorkspaceId;
+    const keep = pickActive(workspaces, previous);
+    if (!keep) {
+      set({ workspaces, loading: false });
+      return;
     }
-    void get().refreshWorkspaces();
-  },
-
-  bootstrap: async () => {
-    const list = await listWorkspaces();
-    const persisted = get().activeWorkspaceId ?? readPersisted();
-    const next = pickActive(list, persisted);
-    if (!next) {
-      throw new Error("daemon reported no mounted workspace");
-    }
-    persist(next);
-    setActiveWorkspaceId(next);
-    publishActiveWorkspace(next);
-    useWorkbenchTierStore.getState().touch(next);
+    persist(keep);
+    setActiveWorkspaceId(keep);
+    publishActiveWorkspace(keep);
     set({
-      workspaces: list,
-      activeWorkspaceId: next,
+      workspaces,
+      activeWorkspaceId: keep,
       loading: false,
       error: null,
       booted: true,
     });
-    void get().hydrateBackgroundSessions();
-    return next;
+    useWorkbenchTierStore.getState().touch(keep);
   },
 
-  hydrateBackgroundSessions: async () => {
-    const { workspaces } = get();
-    if (workspaces.length === 0) return;
-    const session = useSessionStore.getState();
-    try {
-      const bulk = await listAllWorkspaceSessions();
-      if (bulk.per_workspace.length > 0) {
-        for (const row of bulk.per_workspace) {
-          session.onWorkspaceSessionList(
-            row.workspace_id,
-            row.sessions,
-            row.folders ?? [],
-          );
-        }
-        return;
-      }
-    } catch {
-      // Fallback to per-workspace reads when bulk endpoint is unmocked.
+  applyUnmounted: (workspaceId, removed = false) => {
+    if (!workspaceId) return;
+    const wasActive = get().activeWorkspaceId === workspaceId;
+    const nextWorkspaces = removed
+      ? get().workspaces.filter((item) => item.workspace_id !== workspaceId)
+      : get().workspaces.map((item) =>
+          item.workspace_id === workspaceId
+            ? { ...item, mounted: false, active_turns: false }
+            : item,
+        );
+    let nextOpen = get().openByWorkspace;
+    if (removed && workspaceId in nextOpen) {
+      nextOpen = { ...nextOpen };
+      delete nextOpen[workspaceId];
+      persistOpenMap(nextOpen);
     }
-    await Promise.all(
-      workspaces.map(async (entry) => {
-        try {
-          await session.listSessionsFor(entry.workspace_id);
-        } catch {
-          // Best-effort roster read.
-        }
-      }),
-    );
-  },
-
-  refreshWorkspaces: async () => {
-    set({ loading: true });
-    try {
-      const list = await listWorkspaces();
-      if (list.length === 0) {
-        console.error("[workspace] registry returned an empty roster");
-        set({ loading: false });
-        return;
-      }
-      const previous = get().activeWorkspaceId;
-      const keep = pickActive(list, previous);
-      if (!keep) {
-        set({ workspaces: list, loading: false });
-        return;
-      }
-      persist(keep);
-      setActiveWorkspaceId(keep);
-      publishActiveWorkspace(keep);
-      set({
-        workspaces: list,
-        activeWorkspaceId: keep,
-        loading: false,
-        error: null,
-        booted: true,
-      });
-      useWorkbenchTierStore.getState().touch(keep);
-    } catch (error) {
-      set({ loading: false, error: messageOf(error) });
+    set({ workspaces: nextWorkspaces, openByWorkspace: nextOpen });
+    disposeWorkspaceState(workspaceId, removed);
+    if (wasActive) {
+      const next = defaultMounted(nextWorkspaces) ?? firstMounted(nextWorkspaces);
+      if (next) get().switchTo(next);
     }
   },
 
@@ -322,14 +272,56 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ activeWorkspaceId: id });
   },
 
+  toggleWorkspaceOpen: (wsId, defaultOpen = false) => {
+    if (!wsId) return;
+    const current = get().openByWorkspace;
+    const wasOpen = current[wsId] ?? defaultOpen;
+    const next = { ...current, [wsId]: !wasOpen };
+    persistOpenMap(next);
+    set({ openByWorkspace: next });
+  },
+
+  setWorkspaceOpen: (wsId, open) => {
+    if (!wsId) return;
+    const current = get().openByWorkspace;
+    if (current[wsId] === open) return;
+    const next = { ...current, [wsId]: open };
+    persistOpenMap(next);
+    set({ openByWorkspace: next });
+  },
+
   addWorkspace: async (root) => {
     const target = root.trim();
     if (!target) return;
     set({ loading: true });
     try {
       const mounted = await mountWorkspace(target);
-      await get().refreshWorkspaces();
-      if (mounted.workspace_id) get().switchTo(mounted.workspace_id);
+      const wsId = mounted.workspace_id;
+      if (wsId) {
+        const existing = get().workspaces.find((w) => w.workspace_id === wsId);
+        if (!existing) {
+          const added: WorkspaceListEntry = {
+            workspace_id: wsId,
+            root: mounted.root ?? target,
+            display_name: mounted.display_name ?? mounted.root ?? target,
+            last_opened_at: Date.now(),
+            pinned: false,
+            sort_index: get().workspaces.length,
+            mounted: true,
+            is_default: false,
+            active_turns: false,
+          };
+          set({ workspaces: [...get().workspaces, added] });
+          get().setWorkspaceOpen(wsId, true);
+        } else if (!existing.mounted) {
+          set({
+            workspaces: get().workspaces.map((w) =>
+              w.workspace_id === wsId ? { ...w, mounted: true } : w,
+            ),
+          });
+        }
+        get().switchTo(wsId);
+      }
       set({ loading: false, error: null });
     } catch (error) {
       set({ loading: false, error: messageOf(error) });
@@ -342,7 +334,6 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ loading: true });
     try {
       const mounted = await mountWorkspace(target);
-      await get().refreshWorkspaces();
       set({ loading: false, error: null });
       return mounted.workspace_id ?? null;
     } catch (error) {
@@ -356,10 +347,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ loading: true });
     try {
       await unmountWorkspace(id, remove);
-      disposeWorkspaceState(id, Boolean(remove));
-      const wasActive = get().activeWorkspaceId === id;
-      await get().refreshWorkspaces();
-      if (wasActive && get().activeWorkspaceId === id) get().applyUnmounted(id);
+      get().applyUnmounted(id, Boolean(remove));
       set({ loading: false, error: null });
     } catch (error) {
       set({ loading: false, error: messageOf(error) });
@@ -379,7 +367,6 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       await reorderWorkspaces(ids);
     } catch (error) {
       set({ error: messageOf(error) });
-      void get().refreshWorkspaces();
     }
   },
 }));

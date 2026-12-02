@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../api/types";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useMessageStore } from "../stores/messageStore";
-import { EMPTY_SESSION_BUCKET, resetListSessionsInFlight, useSessionStore } from "../stores/sessionStore";
+import { EMPTY_SESSION_BUCKET, useSessionStore } from "../stores/sessionStore";
 import { FALLBACK_WORKSPACE_BUCKET } from "../stores/workspaceScope";
 import { useTurnStore } from "../stores/turnStore";
 import { SessionStatusLine } from "./SessionStatusLine";
@@ -50,7 +50,6 @@ const lc = (p: Record<string, unknown>) =>
 
 let sendRpc: ReturnType<typeof vi.fn>;
 beforeEach(() => {
-  resetListSessionsInFlight();
   useTurnStore.setState({ byId: new Map() });
   useMessageStore.setState({ bySession: new Map() });
   sendRpc = vi.fn(async () => ({}));
@@ -95,26 +94,36 @@ describe("WP-097 Workers 名单 cancelled · by you", () => {
     }
   });
 
-  it("5 重连：session/list 带 by:user → 标记在（字段不进快照）", async () => {
-    sendRpc = vi.fn(async () => ({
-      sessions: [parent, child({ last_turn_reason: "cancelled", last_turn_cancelled_by: "user" })],
-    }));
-    useConnectionStore.setState({ sendRpc } as never);
-    useSessionStore.setState({ byWorkspace: { [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [parent] } }, deletedSessionIds: {} });
-    render(<SubagentRosterPanel sessionId={PARENT} />);
-    await act(async () => {
-      useSessionStore.getState().listSessions();
-      await new Promise((r) => setTimeout(r, 0));
+  it("5 重连：daemon/roster 带 by:user → 标记在（字段不进快照）", () => {
+    useSessionStore.setState({
+      byWorkspace: {
+        [FALLBACK_WORKSPACE_BUCKET]: { ...EMPTY_SESSION_BUCKET, sessions: [parent] },
+      },
+      deletedSessionIds: {},
     });
+    render(<SubagentRosterPanel sessionId={PARENT} />);
+    const pushRoster = () =>
+      act(() => {
+        useSessionStore.getState().applyDaemonRoster([
+          {
+            workspace_id: FALLBACK_WORKSPACE_BUCKET,
+            mounted: true,
+            sessions: [
+              parent,
+              child({ last_turn_reason: "cancelled", last_turn_cancelled_by: "user" }),
+            ],
+            folders: [],
+            bots: [],
+          },
+        ]);
+      });
+    pushRoster();
     expect(mark()).toBeTruthy();
 
-    // 重连：再拉一次 list（行内字段被清掉的旧值被 list 结果覆盖回来）
+    // 重连：daemon/roster 整份覆盖回来
     act(() => seed({ last_turn_reason: "cancelled" }));
     expect(mark()).toBeNull();
-    await act(async () => {
-      useSessionStore.getState().listSessions();
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    pushRoster();
     expect(mark()).toBeTruthy();
   });
 

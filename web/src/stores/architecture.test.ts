@@ -61,4 +61,28 @@ describe("multi-workspace architecture guards", () => {
     }
     expect(hits).toEqual([]);
   });
+
+  it("forbids retired session/bot pull bypasses and render-latched workspace folders", () => {
+    const hits: string[] = [];
+    const forbidden = [
+      /\blistSessionsFor\b/,
+      /\blistAllWorkspaceSessions\b/,
+      /\blistWorkspaceSessions\b/,
+      /\bhydrateBackgroundSessions\b/,
+      /\brefreshWorkspaces\b/,
+      /\blistBots\b/,
+      /\/api\/workspaces\/sessions\b/,
+      /\/api\/workspaces\/[^/\s"']+\/sessions\b/,
+      /["']session\/list["']/,
+      /["']bot\/list["']/,
+      /\blatchedActiveId\b/,
+    ];
+    for (const file of walkTs(SRC)) {
+      const text = readFileSync(file, "utf8");
+      for (const re of forbidden) {
+        if (re.test(text)) hits.push(`${path.relative(SRC, file)} ${re.source}`);
+      }
+    }
+    expect(hits).toEqual([]);
+  });
 });

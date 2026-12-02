@@ -115,7 +115,7 @@ function wsRow(
     sort_index: 0,
     mounted: true,
     is_default: false,
-    active_turns: 0,
+    active_turns: false,
     ...patch,
   };
 }
@@ -210,7 +210,7 @@ describe("SettingsDialog", () => {
           wsRow("ws-a", {
             is_default: true,
             display_name: "Default",
-            active_turns: 1,
+            active_turns: true,
           }),
           wsRow("ws-b"),
         ],

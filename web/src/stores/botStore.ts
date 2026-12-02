@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import type { BotBody, BotChanged, BotInfo } from "../api/types";
+import type { WorkspaceRosterEntry } from "../api/workspaces";
 import { useConnectionStore } from "./connectionStore";
 import { useToastStore } from "./toastStore";
 import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
@@ -18,33 +19,16 @@ export interface BotUpdateInput {
 
 export interface BotBucket {
   bots: BotInfo[];
-  loading: boolean;
-  error: string | null;
 }
 
 export const EMPTY_BOT_BUCKET: BotBucket = Object.freeze({
   bots: [],
-  loading: false,
-  error: null,
 }) as BotBucket;
-
-const generations = new Map<string, number>();
-
-function generationOf(key: string): number {
-  return generations.get(key) ?? 0;
-}
-
-function bumpGeneration(key: string): void {
-  generations.set(key, generationOf(key) + 1);
-}
-
-export function resetBotStoreForTests(): void {
-  generations.clear();
-}
 
 interface BotState {
   byWorkspace: Record<string, BotBucket>;
-  listBots: (wsId?: string) => void;
+  applyDaemonRoster: (rosters: WorkspaceRosterEntry[]) => void;
+  applyWorkspaceBots: (wsId: string, bots: BotInfo[]) => void;
   createBot: (
     name: string,
     description: string,
@@ -117,25 +101,20 @@ export const useBotStore = create<BotState>((set, get) => {
   return {
     byWorkspace: {},
 
-    listBots: (wsId) => {
-      const key = bucketId(wsId);
-      if (readScope(key).loading) return;
-      const generation = generationOf(key) + 1;
-      generations.set(key, generation);
-      writeScope(key, { loading: true });
-      sendBotRpc<{ bots?: BotInfo[] }>("bot/list", {}, wsId)
-        .then((result) => {
-          if (generation !== generationOf(key)) return;
-          writeScope(key, {
-            bots: sortBots(result.bots ?? []),
-            loading: false,
-            error: null,
-          });
-        })
-        .catch((error: unknown) => {
-          if (generation !== generationOf(key)) return;
-          writeScope(key, { loading: false, error: errorMessage(error) });
-        });
+    applyDaemonRoster: (rosters) => {
+      const next: Record<string, BotBucket> = {};
+      for (const entry of rosters) {
+        if (!entry.workspace_id) continue;
+        next[entry.workspace_id] = {
+          bots: sortBots(entry.bots ?? []),
+        };
+      }
+      set({ byWorkspace: next });
+    },
+
+    applyWorkspaceBots: (wsId, bots) => {
+      if (!wsId) return;
+      writeScope(wsId, { bots: sortBots(bots ?? []) });
     },
 
     createBot: async (name, description, body, wsId) => {
@@ -146,11 +125,8 @@ export const useBotStore = create<BotState>((set, get) => {
           { name, description, body },
           wsId,
         );
-        bumpGeneration(key);
         writeScope(key, {
           bots: upsert(readScope(key).bots, result.bot),
-          loading: false,
-          error: null,
         });
         return result.bot;
       } catch (error) {
@@ -167,11 +143,8 @@ export const useBotStore = create<BotState>((set, get) => {
           { id, ...update },
           wsId,
         );
-        bumpGeneration(key);
         writeScope(key, {
           bots: upsert(readScope(key).bots, result.bot),
-          loading: false,
-          error: null,
         });
         return result.bot;
       } catch (error) {
@@ -184,11 +157,8 @@ export const useBotStore = create<BotState>((set, get) => {
       const key = bucketId(wsId);
       try {
         await sendBotRpc<{ bot: BotInfo }>("bot/delete", { id }, wsId);
-        bumpGeneration(key);
         writeScope(key, {
           bots: readScope(key).bots.filter((bot) => bot.id !== id),
-          loading: false,
-          error: null,
         });
         return true;
       } catch (error) {
@@ -232,10 +202,8 @@ export const useBotStore = create<BotState>((set, get) => {
           { id },
           wsId,
         );
-        bumpGeneration(key);
         writeScope(key, {
           bots: upsert(readScope(key).bots, result.bot),
-          loading: false,
         });
         return result.session_id;
       } catch (error) {
@@ -259,7 +227,6 @@ export const useBotStore = create<BotState>((set, get) => {
 
     clearWorkspace: (wsId) => {
       if (!wsId) return;
-      generations.delete(wsId);
       set((state) => {
         if (!(wsId in state.byWorkspace)) return state;
         const next = { ...state.byWorkspace };

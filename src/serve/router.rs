@@ -411,6 +411,9 @@ pub async fn listen_daemon(
             instance.push_tasks(handles);
         }
     }
+    if let Err(error) = daemon.hydrate_roster().await {
+        tracing::warn!(%error, "initial daemon roster hydrate failed");
+    }
     let states: Vec<ServeState> = mounted.iter().map(|m| m.state.clone()).collect();
     let writer_sessions = states.first().map(|state| state.sessions.clone());
     let app = daemon_router(daemon.clone(), web_dist);
