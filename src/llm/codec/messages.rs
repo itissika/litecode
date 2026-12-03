@@ -992,18 +992,7 @@ fn split_data_url(url: &str) -> Option<(String, String)> {
 }
 
 fn looks_like_pdf(file: &InputFileContent) -> bool {
-    let filename = file.filename.as_deref().unwrap_or("").to_ascii_lowercase();
-    if filename.ends_with(".pdf") {
-        return true;
-    }
-    let url = file.file_url.as_deref().unwrap_or("").to_ascii_lowercase();
-    if url.contains(".pdf") || url.contains("application/pdf") {
-        return true;
-    }
-    let data = file.file_data.as_deref().unwrap_or("");
-    let head = &data[..data.len().min(128)];
-    let head = head.to_ascii_lowercase();
-    head.contains("application/pdf") || head.contains(".pdf")
+    classify_input_file(file) == Some(MediaKind::Pdf)
 }
 
 /// Image and file parts have no text preview. The label keeps the turn from

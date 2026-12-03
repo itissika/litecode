@@ -10,11 +10,9 @@ import {
   parseMediaRef,
   uploadMedia,
   validateFileAgainstPolicy,
-} from "../api/media";
-import {
   clipboardMediaFiles,
-  normalizeImage,
-} from "../lib/imageNormalize";
+} from "../api/media";
+
 
 import {
   DRAFT_TOO_LONG,
@@ -79,6 +77,26 @@ function revokeImages(images: ComposerImage[]) {
   for (const image of images) {
     if (image.previewUrl) URL.revokeObjectURL(image.previewUrl);
   }
+}
+
+function modalityDisplayLabel(kind: MediaKind): string {
+  switch (kind) {
+    case "image":
+      return "images";
+    case "pdf":
+      return "PDF";
+    case "video":
+      return "video";
+    case "audio":
+      return "audio";
+  }
+}
+
+function unsupportedModalityMessage(kinds: readonly MediaKind[]): string {
+  const unique = Array.from(new Set(kinds));
+  if (unique.length === 0) return "Switch to a model that supports this attachment";
+  const labels = unique.map(modalityDisplayLabel).join(" / ");
+  return `Switch to a model that supports ${labels}`;
 }
 
 /** Empty-composer hint. Blocked states win; a live turn (including auto
@@ -315,7 +333,15 @@ export function AgentChatInput({
   const enqueueAction = useTurnStore((s) => s.enqueuePending);
   const [draft, setDraft] = useState("");
   const [images, setImages] = useState<ComposerImage[]>([]);
+  const imagesRef = useRef<ComposerImage[]>(images);
+  imagesRef.current = images;
   const imageEpoch = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      revokeImages(imagesRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     void fetchMediaPolicy();
@@ -413,7 +439,11 @@ export function AgentChatInput({
     image.phase === "ready" && image.ref ? [image.ref] : [],
   );
   const imagesBusy = images.some((image) => image.phase === "uploading");
-  const imagesMasked = images.some((image) => !supportsModality(image.kind));
+  const unsupportedKinds = images
+    .filter((image) => !supportsModality(image.kind))
+    .map((image) => image.kind);
+  const imagesMasked = unsupportedKinds.length > 0;
+  const unsupportedNotice = unsupportedModalityMessage(unsupportedKinds);
   const imagesBlockSend = imagesBusy || imagesMasked;
   const hasBody = draft.trim().length > 0 || readyRefs.length > 0;
   const tooLong = messageTooLong(draft);
@@ -566,9 +596,7 @@ export function AgentChatInput({
     if (!hasBody) return;
     if (imagesBusy) return;
     if (imagesMasked) {
-      useToastStore
-        .getState()
-        .showToast("Switch to a model that supports images", "error");
+      useToastStore.getState().showToast(unsupportedNotice, "error");
       return;
     }
     const sentIds = new Set(images.map((image) => image.id));
@@ -608,50 +636,72 @@ export function AgentChatInput({
     if (files.length === 0) return false;
     event.preventDefault();
     const maxParts = policy.max_parts_per_request;
-    const room = maxParts - images.length;
-    if (room <= 0) {
+    let remaining = maxParts - imagesRef.current.length;
+    if (remaining <= 0) {
       useToastStore
         .getState()
         .showToast(`Up to ${maxParts} attachments`, "error");
       return true;
     }
-    const accepted = files.slice(0, room);
-    if (accepted.length < files.length) {
-      useToastStore
-        .getState()
-        .showToast(`Up to ${maxParts} attachments`, "error");
-    }
-    const epoch = imageEpoch.current;
-    for (const file of accepted) {
+    const validFiles: Array<{ file: File; kind: MediaKind }> = [];
+    let overflowed = false;
+    for (const file of files) {
       const check = validateFileAgainstPolicy(file, policy);
       if (!check.ok) {
         useToastStore.getState().showToast(check.error, "error");
         continue;
       }
-      const kind = check.kind;
+      // Can't send => block before uploading (single budget & capability gate).
+      if (!supportsModality(check.kind)) {
+        useToastStore
+          .getState()
+          .showToast(unsupportedModalityMessage([check.kind]), "error");
+        continue;
+      }
+      if (remaining <= 0) {
+        overflowed = true;
+        continue;
+      }
+      remaining -= 1;
+      validFiles.push({ file, kind: check.kind });
+    }
+    if (overflowed) {
+      useToastStore
+        .getState()
+        .showToast(`Up to ${maxParts} attachments`, "error");
+    }
+    const epoch = imageEpoch.current;
+    for (const { file, kind } of validFiles) {
       const id = `media-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       void (async () => {
         let previewUrl = "";
         try {
-          let payload: Blob = file;
           if (kind === "image") {
-            payload = await normalizeImage(file, policy.image_max_long_edge);
-            if (imageEpoch.current !== epoch) return;
-            previewUrl = URL.createObjectURL(payload);
+            previewUrl = URL.createObjectURL(file);
           }
           setImages((current) => [
             ...current,
             { id, phase: "uploading", kind, previewUrl, filename: file.name },
           ]);
-          const uploaded = await uploadMedia(payload, file.name || undefined);
+          const uploaded = await uploadMedia(file, file.name || undefined);
           if (imageEpoch.current !== epoch) {
             if (previewUrl) URL.revokeObjectURL(previewUrl);
             return;
           }
+          if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = "";
+          }
           setImages((current) =>
             current.map((image) =>
               image.id === id
-                ? { ...image, phase: "ready", kind: uploaded.kind, ref: uploaded.ref }
+                ? {
+                    ...image,
+                    phase: "ready",
+                    kind: uploaded.kind,
+                    ref: uploaded.ref,
+                    previewUrl: "",
+                  }
                 : image,
             ),
           );
@@ -939,9 +989,9 @@ export function AgentChatInput({
               sendAction !== "cancel" && tooLong
                 ? MESSAGE_TOO_LONG
                 : sendAction !== "cancel" && imagesMasked
-                  ? "Switch to a model that supports images"
+                  ? unsupportedNotice
                   : sendAction !== "cancel" && imagesBusy
-                  ? "Waiting for the image to upload"
+                  ? "Waiting for attachments to upload"
                   : sendAction === "send"
                     ? "Send"
                     : sendAction === "queue"

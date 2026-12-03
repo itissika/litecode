@@ -250,13 +250,20 @@ fn input_content_from_artifact(artifact: &MediaArtifact) -> Result<InputContent>
 /// Map `ToolCallResult` → `FunctionCallOutput`, ingesting any unnormalized media through `ctx`.
 fn function_call_output_from_result(
     result: &ToolCallResult,
+    session_id: &str,
+    workspace_root: Option<&Path>,
     _data_root: Option<&Path>,
 ) -> Result<FunctionCallOutput> {
     if result.parts.is_empty() {
         return Ok(FunctionCallOutput::Text(result.content.clone()));
     }
 
-    let parts = ingest_tool_media_parts(result.parts.clone(), "direct", &MediaPolicy::default())?;
+    let parts = ingest_tool_media_parts(
+        result.parts.clone(),
+        session_id,
+        workspace_root,
+        &MediaPolicy::default(),
+    )?;
     let mut contents: Vec<InputContent> = Vec::new();
     if !result.content.is_empty() {
         contents.push(InputContent::InputText(InputTextContent {
@@ -287,9 +294,11 @@ fn function_call_output_from_result(
 fn function_call_output_item(
     call_id: String,
     result: &ToolCallResult,
+    session_id: &str,
+    workspace_root: Option<&Path>,
     data_root: Option<&Path>,
 ) -> Item {
-    match function_call_output_from_result(result, data_root) {
+    match function_call_output_from_result(result, session_id, workspace_root, data_root) {
         Ok(output) => Item::FunctionCallOutput(FunctionCallOutputItemParam {
             call_id,
             output,
@@ -1126,6 +1135,8 @@ fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
 pub fn outputs_and_data_from_tool_results(
     tool_uses: &[FunctionToolCall],
     results_by_id: HashMap<String, ToolCallResult>,
+    session_id: &str,
+    workspace_root: Option<&Path>,
     data_root: &Path,
 ) -> (Vec<Item>, Vec<ToolResultData>) {
     let mut items = Vec::new();
@@ -1134,7 +1145,7 @@ pub fn outputs_and_data_from_tool_results(
         let cid = call_id(fc);
         let result = results_by_id.get(&cid);
         let item = match result {
-            Some(r) => function_call_output_item(cid.clone(), r, Some(data_root)),
+            Some(r) => function_call_output_item(cid.clone(), r, session_id, workspace_root, Some(data_root)),
             // Reached on cancelled turns (user stopped the loop) and as a
             // fail-closed fallback: the model must never see a dangling tool call.
             None => Item::FunctionCallOutput(FunctionCallOutputItemParam {
@@ -1190,7 +1201,7 @@ pub fn outputs_from_tool_results(
     results_by_id: HashMap<String, ToolCallResult>,
     data_root: &Path,
 ) -> Vec<Item> {
-    outputs_and_data_from_tool_results(tool_uses, results_by_id, data_root).0
+    outputs_and_data_from_tool_results(tool_uses, results_by_id, "test", None, data_root).0
 }
 
 /// Alias kept for call sites that still say "items from results" — output-only.

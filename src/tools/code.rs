@@ -974,6 +974,7 @@ async fn invoke_binding(
         match crate::tool::output::ingest_tool_media_parts(
             media_parts,
             &session_id,
+            Some(host.ctx.cwd.as_path()),
             &crate::context_pipeline::media::MediaPolicy::default(),
         ) {
             Ok(materialized) => {

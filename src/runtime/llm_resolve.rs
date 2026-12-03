@@ -471,14 +471,15 @@ fn omit_note(model_ref: &str, _capability: &str, kind: &str, location: &str) -> 
 
 fn truncate_loc(text: &str) -> String {
     const MAX: usize = 120;
-    // Prefer showing a short tail for data: URLs / long paths.
+    // Prefer showing a short tail for data: URLs / long paths (always UTF-8 char-boundary safe).
     if text.len() <= MAX {
         return text.to_string();
     }
     if text.starts_with("data:") {
-        return format!("{}…", &text[..MAX.min(text.len())]);
+        let end = text.floor_char_boundary(MAX.min(text.len()));
+        return format!("{}…", &text[..end]);
     }
-    let start = text.len().saturating_sub(MAX);
+    let start = text.ceil_char_boundary(text.len().saturating_sub(MAX));
     format!("…{}", &text[start..])
 }
 
@@ -581,5 +582,16 @@ max_output = 128000
             omit_note("p/m", "video", "video", "clip.mp4"),
             "[omitted video: unsupported by 'p/m' (clip.mp4)]"
         );
+    }
+
+    #[test]
+    fn truncate_loc_handles_multibyte_utf8_without_panicking() {
+        let long_cjk = format!("/home/用户/项目/{}.pdf", "中文测试路径".repeat(30));
+        let out = truncate_loc(&long_cjk);
+        assert!(out.starts_with('…'));
+        assert!(out.ends_with(".pdf"));
+        let long_data = format!("data:image/png;base64,{}", "中".repeat(80));
+        let out2 = truncate_loc(&long_data);
+        assert!(out2.ends_with('…'));
     }
 }

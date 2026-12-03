@@ -32,14 +32,6 @@ import { composerEditor, composerText, pressComposerKey, setComposerText } from 
 
 const COMPOSER = "Message the agent";
 
-vi.mock("../lib/imageNormalize", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/imageNormalize")>();
-  return {
-    ...actual,
-    normalizeImage: vi.fn(async (file: Blob) => file),
-  };
-});
-
 vi.mock("../api/media", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/media")>();
   return {
@@ -624,9 +616,30 @@ describe("AgentChatInput images", () => {
     } as never);
   }
 
-  it("blocks send and masks the image when the model has no image modality", async () => {
+  it("blocks upload upfront when the model has no image modality", async () => {
+    vi.mocked(uploadMedia).mockClear();
     render(<AgentChatInput sessionId="session-1" />);
-    await pasteShot();
+    const field = document.querySelector(`[aria-label="${COMPOSER}"]`);
+    if (!field) throw new Error("composer missing");
+    const file = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+    fireEvent.paste(field, {
+      clipboardData: {
+        getData: () => "",
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+        files: [file],
+      },
+    });
+    expect(uploadMedia).not.toHaveBeenCalled();
+    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toContain(
+      "Switch to a model that supports images",
+    );
+  });
+
+  it("blocks send and masks recalled attachments when the model lacks that modality", () => {
+    render(<AgentChatInput sessionId="session-1" />);
+    act(() => {
+      appendComposerText("session-1", "", [MEDIA_REF]);
+    });
     expect(screen.getByText("Unsupported")).toBeTruthy();
     const send = screen.getByTitle(
       "Switch to a model that supports images",

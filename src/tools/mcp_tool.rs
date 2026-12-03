@@ -163,7 +163,7 @@ fn convert_mcp_result(value: Value) -> ToolCallResult {
                         texts.push(text.to_string());
                     }
                 }
-                "image" | "audio" => {
+                "image" | "audio" | "video" | "document" | "pdf" => {
                     if let Some(part) = parse_mcp_media_item(kind, item) {
                         parts.push(part);
                     } else {

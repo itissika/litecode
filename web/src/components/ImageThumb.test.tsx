@@ -15,15 +15,15 @@ beforeEach(() => {
 });
 
 describe("ImageThumb", () => {
-  it("shows a cross when the stored file is missing", async () => {
+  it("shows explicit expired label (not a bare cross) when the stored file is missing", async () => {
     vi.mocked(apiFetch).mockResolvedValue(new Response(null, { status: 404 }));
     render(<ImageThumb mediaRef={`litecode-media:${NAME}.jpg`} />);
-    expect(await screen.findByLabelText("Image unavailable")).toBeTruthy();
+    expect(await screen.findByLabelText("Image expired")).toBeTruthy();
   });
 
-  it("shows a cross for a ref that is not a stored image", async () => {
+  it("shows explicit expired label for a ref that is not a stored image", async () => {
     render(<ImageThumb mediaRef="https://example.com/huge.png" />);
-    expect(await screen.findByLabelText("Image unavailable")).toBeTruthy();
+    expect(await screen.findByLabelText("Image expired")).toBeTruthy();
   });
 
   it("paints an unsupported mask over the thumbnail", () => {

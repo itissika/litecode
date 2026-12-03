@@ -453,6 +453,6 @@ mod tests {
             .check_input_size(MediaKind::Video, 500 * 1024 * 1024, "huge.mp4")
             .unwrap_err();
         assert!(err.contains("ctx media policy"));
-        assert!(err.contains("35 MB"));
+        assert!(err.contains("18 MB"), "expected unified 18 MB limit, got: {err}");
     }
 }

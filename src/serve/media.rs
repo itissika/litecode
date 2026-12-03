@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Serialize;
 
-use crate::context_pipeline::media::ref_uri::{mime_for_name, valid_user_media_name};
+use crate::context_pipeline::media::ref_uri::{mime_for_name, percent_decode, valid_user_media_name};
 use crate::context_pipeline::media::{MediaPolicy, NormalizeHint, normalize_media};
 use crate::serve::state::ServeState;
 use crate::session::media::{read_user_media, store_user_media};
@@ -64,11 +64,13 @@ async fn post_media(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or("").trim());
-    let filename = headers
+    let decoded_filename = headers
         .get("x-litecode-filename")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .and_then(|raw| percent_decode(raw).or_else(|| Some(raw.to_string())));
+    let filename = decoded_filename.as_deref();
 
     let normalized = match normalize_media(
         &body,
@@ -127,6 +129,7 @@ async fn get_media(State(state): State<ServeState>, Path(name): Path<String>) ->
                 [
                     (header::CONTENT_TYPE, mime),
                     (header::CACHE_CONTROL, "private, no-store"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 ],
                 bytes,
             )

@@ -132,7 +132,7 @@ pub fn sniff_media(bytes: &[u8], mime_hint: Option<&str>) -> Option<SniffedMedia
             return Some(SniffedMedia {
                 kind: MediaKind::Audio,
                 mime: "audio/webm",
-                ext: "webm",
+                ext: "weba",
             });
         }
         if is_webm || hint == "video/webm" {
@@ -465,7 +465,7 @@ fn read_ebml_vint(bytes: &[u8]) -> Option<(u64, usize)> {
     if len > 8 || bytes.len() < len {
         return None;
     }
-    let mask = 0xffu8 >> len;
+    let mask = 0xffu8.checked_shr(len as u32).unwrap_or(0);
     let mut val = (first & mask) as u64;
     for &b in &bytes[1..len] {
         val = (val << 8) | b as u64;
@@ -596,5 +596,26 @@ pub fn probe_duration_secs(bytes: &[u8], mime: &str) -> Option<f64> {
         "audio/ogg" => probe_ogg_duration(bytes),
         "audio/mpeg" => probe_mp3_duration(bytes),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ebml_8byte_unknown_size_vint_does_not_panic() {
+        // 0x01 followed by 7x 0xFF is the standard 8-byte unknown-size EBML VINT (ffmpeg/MediaRecorder).
+        let bytes = [0x01u8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(read_ebml_vint(&bytes), Some((u64::MAX, 8)));
+    }
+
+    #[test]
+    fn audio_webm_sniffs_as_weba_extension() {
+        let header = [0x1au8, 0x45, 0xdf, 0xa3, b'w', b'e', b'b', b'm'];
+        let sniffed = sniff_media(&header, Some("audio/webm")).expect("sniff audio/webm");
+        assert_eq!(sniffed.kind, MediaKind::Audio);
+        assert_eq!(sniffed.mime, "audio/webm");
+        assert_eq!(sniffed.ext, "weba");
     }
 }

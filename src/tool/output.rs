@@ -205,6 +205,7 @@ pub fn cut_and_spill_lines(
 pub fn ingest_tool_media_parts(
     parts: Vec<ToolOutputPart>,
     session_id: &str,
+    workspace_root: Option<&Path>,
     policy: &MediaPolicy,
 ) -> Result<Vec<ToolOutputPart>> {
     let media_count = parts
@@ -225,15 +226,27 @@ pub fn ingest_tool_media_parts(
                 return Ok(part);
             };
             match &artifact.source {
-                MediaSource::MediaRef { .. } => Ok(ToolOutputPart::Media { artifact }),
+                MediaSource::MediaRef { media_ref } => {
+                    if crate::context_pipeline::media::parse_media_ref(media_ref).is_none() {
+                        return Err(LitecodeError::ToolExecution(
+                            "ctx media policy: invalid tool media ref".into(),
+                        ));
+                    }
+                    Ok(ToolOutputPart::Media { artifact })
+                }
                 MediaSource::Url { url } => {
-                    if let Some(rest) = url.strip_prefix("data:")
-                        && let Some((meta, b64)) = rest.split_once(";base64,")
-                    {
-                        let mime = meta.split(';').next().unwrap_or("").trim();
+                    if let Some((mime, b64)) = split_base64_data_url(url) {
+                        let estimated_raw = (b64.len() as u64 * 3) / 4;
+                        if estimated_raw > policy.max_upload_bytes() {
+                            return Err(LitecodeError::ToolExecution(format!(
+                                "ctx media policy: base64 media payload (~{} bytes) exceeds max upload limit ({} bytes)",
+                                estimated_raw,
+                                policy.max_upload_bytes()
+                            )));
+                        }
                         let decoded = base64::Engine::decode(
                             &base64::engine::general_purpose::STANDARD,
-                            b64.trim(),
+                            b64,
                         )
                         .map_err(|e| {
                             LitecodeError::ToolExecution(format!(
@@ -258,21 +271,44 @@ pub fn ingest_tool_media_parts(
                         let media_ref = pool.stage(session_id, normalized, policy)?;
                         artifact.source = MediaSource::MediaRef { media_ref };
                         Ok(ToolOutputPart::Media { artifact })
-                    } else {
+                    } else if url.starts_with("https://") || url.starts_with("http://") {
                         Ok(ToolOutputPart::Media { artifact })
+                    } else {
+                        Err(LitecodeError::ToolExecution(
+                            "ctx media policy: unsupported tool media URL scheme".into(),
+                        ))
                     }
                 }
                 MediaSource::LocalFile { path } => {
-                    let meta = fs::metadata(path).map_err(|e| {
+                    let candidate = Path::new(path);
+                    let canonical = fs::canonicalize(candidate).map_err(|e| {
+                        LitecodeError::ToolExecution(format!(
+                            "failed to resolve tool media '{path}': {e}"
+                        ))
+                    })?;
+                    if let Some(root) = workspace_root {
+                        let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                        if !canonical.starts_with(&canon_root) {
+                            return Err(LitecodeError::ToolExecution(format!(
+                                "ctx media policy: tool media path '{path}' escapes workspace boundary"
+                            )));
+                        }
+                    }
+                    let meta = fs::metadata(&canonical).map_err(|e| {
                         LitecodeError::ToolExecution(format!(
                             "failed to stat tool media '{path}': {e}"
                         ))
                     })?;
+                    if !meta.is_file() {
+                        return Err(LitecodeError::ToolExecution(format!(
+                            "ctx media policy: tool media '{path}' is not a regular file"
+                        )));
+                    }
                     // Reject oversized files (e.g. 500MB video) before reading bytes into RAM.
                     policy
                         .check_input_size(artifact.kind, meta.len(), path)
                         .map_err(LitecodeError::ToolExecution)?;
-                    let bytes = fs::read(path).map_err(|e| {
+                    let bytes = fs::read(&canonical).map_err(|e| {
                         LitecodeError::ToolExecution(format!(
                             "failed to read tool media '{path}': {e}"
                         ))
@@ -328,9 +364,34 @@ pub fn resolve_body_refs(items: &mut [Item], data_root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn split_base64_data_url(url: &str) -> Option<(&str, &str)> {
+    let prefix = url.get(..5)?;
+    if !prefix.eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    let rest = &url[5..];
+    let (meta, b64) = rest.split_once(',')?;
+    let has_base64 = meta
+        .split(';')
+        .skip(1)
+        .any(|param| param.trim().eq_ignore_ascii_case("base64"));
+    if !has_base64 {
+        return None;
+    }
+    let mime = meta.split(';').next().unwrap_or("").trim();
+    Some((mime, b64.trim()))
+}
+
 pub fn resolve_single_blob(body: &str, blob_dir: &Path) -> Option<String> {
     let rest = body.strip_prefix(BLOB_PREFIX)?;
     let (id, _) = rest.split_once(']')?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
     let blob_path = blob_dir.join(format!("{id}.txt"));
     fs::read_to_string(blob_path).ok()
 }

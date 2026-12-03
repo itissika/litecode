@@ -229,11 +229,14 @@ pub(crate) fn project_model_view(
         .iter()
         .map(|source_index| source_index.and_then(|index| source_seqs[index]))
         .collect();
-    let projected_parts = crate::runtime::project_llm_input_for_model(&mut llm_items, model);
+    // Strip stale / compaction-forbidden media BEFORE model capability projection so
+    // `dropped_media_seqs` accurately invalidates prior provider bills on model switches
+    // and historical media never inflates `projected_parts`.
     let drop_outcome = match mode {
         MediaProjectionMode::MainView => media_budget::drop_stale_media(&mut llm_items),
         MediaProjectionMode::CompactionNoMedia => media_budget::strip_all_media(&mut llm_items),
     };
+    let projected_parts = crate::runtime::project_llm_input_for_model(&mut llm_items, model);
     let mut rebased = drop_outcome.rebased;
     let dropped_media_seqs = drop_outcome
         .dropped_indices

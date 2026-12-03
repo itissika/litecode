@@ -131,71 +131,73 @@ pub fn media_meta_tokens(meta: &MediaMeta, detail: ImageDetail, endpoint: Option
     }
 }
 
+fn kind_from_mime(mime: &str) -> Option<MediaKind> {
+    let m = mime.trim().to_ascii_lowercase();
+    if m.starts_with("image/") {
+        return Some(MediaKind::Image);
+    }
+    if m == "application/pdf" {
+        return Some(MediaKind::Pdf);
+    }
+    if m.starts_with("video/") {
+        return Some(MediaKind::Video);
+    }
+    if m.starts_with("audio/") {
+        return Some(MediaKind::Audio);
+    }
+    None
+}
+
+fn kind_from_data_url(raw: &str) -> Option<MediaKind> {
+    let rest = raw.strip_prefix("data:")?;
+    let meta = rest.split(',').next()?;
+    let mime = meta.split(';').next()?;
+    kind_from_mime(mime)
+}
+
+fn kind_from_path_ext(raw: &str) -> Option<MediaKind> {
+    let without_query = raw.split(['?', '#']).next().unwrap_or(raw);
+    let (_, ext) = without_query.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" => Some(MediaKind::Image),
+        "pdf" => Some(MediaKind::Pdf),
+        "mp4" | "webm" | "mov" | "mkv" => Some(MediaKind::Video),
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "weba" => Some(MediaKind::Audio),
+        _ => None,
+    }
+}
+
 /// Classify an `InputFileContent` into one of the four supported modalities.
+///
+/// Precedence: parsed `litecode-media:` ref > explicit `data:<mime>` header >
+/// trailing filename/URL extension (never substring `.contains(".png")`).
 pub fn classify_input_file(file: &InputFileContent) -> Option<MediaKind> {
     if let Some(url) = file.file_url.as_deref()
         && let Some(parsed) = parse_media_ref(url)
     {
         return Some(parsed.kind);
     }
-    let data_head = file
-        .file_data
-        .as_deref()
-        .map(|d| &d[..d.len().min(128)])
-        .unwrap_or("");
-    let joined = format!(
-        "{} {} {}",
-        file.filename.as_deref().unwrap_or(""),
-        file.file_url.as_deref().unwrap_or(""),
-        data_head
-    )
-    .to_ascii_lowercase();
-
-    if looks_like_image(&joined) {
-        return Some(MediaKind::Image);
+    if let Some(data) = file.file_data.as_deref()
+        && let Some(kind) = kind_from_data_url(data)
+    {
+        return Some(kind);
     }
-    if looks_like_pdf(&joined) {
-        return Some(MediaKind::Pdf);
+    if let Some(url) = file.file_url.as_deref()
+        && let Some(kind) = kind_from_data_url(url)
+    {
+        return Some(kind);
     }
-    if looks_like_video(&joined) {
-        return Some(MediaKind::Video);
+    if let Some(name) = file.filename.as_deref()
+        && let Some(kind) = kind_from_path_ext(name)
+    {
+        return Some(kind);
     }
-    if looks_like_audio(&joined) {
-        return Some(MediaKind::Audio);
+    if let Some(url) = file.file_url.as_deref()
+        && let Some(kind) = kind_from_path_ext(url)
+    {
+        return Some(kind);
     }
     None
-}
-
-fn looks_like_image(s: &str) -> bool {
-    s.contains("image/")
-        || s.contains(".png")
-        || s.contains(".jpg")
-        || s.contains(".jpeg")
-        || s.contains(".gif")
-        || s.contains(".webp")
-        || s.contains(".bmp")
-        || s.contains(".tiff")
-}
-
-fn looks_like_pdf(s: &str) -> bool {
-    s.contains("application/pdf") || s.contains(".pdf")
-}
-
-fn looks_like_video(s: &str) -> bool {
-    s.contains("video/")
-        || s.contains(".mp4")
-        || s.contains(".webm")
-        || s.contains(".mov")
-        || s.contains(".mkv")
-}
-
-fn looks_like_audio(s: &str) -> bool {
-    s.contains("audio/")
-        || s.contains(".mp3")
-        || s.contains(".wav")
-        || s.contains(".ogg")
-        || s.contains(".flac")
-        || s.contains(".m4a")
 }
 
 fn data_url_raw_bytes(url: &str) -> Option<u64> {
@@ -284,5 +286,29 @@ pub fn input_content_wire_base64_bytes(content: &InputContent) -> u64 {
             }
             0
         }
+    }
+}
+#[cfg(test)]
+mod classify_regression_tests {
+    use super::*;
+
+    #[test]
+    fn classify_input_file_uses_mime_and_real_extension_not_substring() {
+        let pdf_named_png = InputFileContent {
+            filename: Some("diagram.png.pdf".into()),
+            file_data: Some("data:application/pdf;base64,JVBERi0=".into()),
+            file_id: None,
+            file_url: None,
+            detail: None,
+        };
+        assert_eq!(classify_input_file(&pdf_named_png), Some(MediaKind::Pdf));
+        let png_named_pdf = InputFileContent {
+            filename: Some("my.pdf.png".into()),
+            file_data: None,
+            file_id: None,
+            file_url: None,
+            detail: None,
+        };
+        assert_eq!(classify_input_file(&png_named_pdf), Some(MediaKind::Image));
     }
 }

@@ -45,17 +45,17 @@ export const DEFAULT_MEDIA_POLICY: MediaPolicy = {
     extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"],
   },
   pdf: {
-    max_input_bytes: 25 * MB,
+    max_input_bytes: 18 * MB,
     mime_types: ["application/pdf"],
     extensions: ["pdf"],
   },
   video: {
-    max_input_bytes: 35 * MB,
+    max_input_bytes: 18 * MB,
     mime_types: ["video/mp4", "video/webm", "video/quicktime", "video/x-matroska"],
     extensions: ["mp4", "webm", "mov", "mkv"],
   },
   audio: {
-    max_input_bytes: 25 * MB,
+    max_input_bytes: 18 * MB,
     mime_types: [
       "audio/mpeg",
       "audio/wav",
@@ -124,12 +124,12 @@ export interface ParsedMediaRef {
 }
 
 const USER_MEDIA_NAME =
-  /^[0-9a-f]{64}\.(?:jpg|png|webp|gif|pdf|mp4|webm|mov|mkv|mp3|wav|ogg|flac|m4a)$/;
+  /^[0-9a-f]{64}\.(?:jpg|png|webp|gif|pdf|mp4|webm|mov|mkv|mp3|wav|ogg|flac|m4a|weba)$/;
 
 function kindFromExt(ext: string): MediaKind {
   if (ext === "pdf") return "pdf";
   if (ext === "mp4" || ext === "webm" || ext === "mov" || ext === "mkv") return "video";
-  if (ext === "mp3" || ext === "wav" || ext === "ogg" || ext === "flac" || ext === "m4a") {
+  if (ext === "mp3" || ext === "wav" || ext === "ogg" || ext === "flac" || ext === "m4a" || ext === "weba") {
     return "audio";
   }
   return "image";
@@ -241,7 +241,7 @@ export async function uploadMedia(blob: Blob, filename?: string): Promise<Upload
     "Content-Type": blob.type || "application/octet-stream",
   };
   if (filename) {
-    headers["X-LiteCode-Filename"] = filename;
+    headers["X-LiteCode-Filename"] = encodeURIComponent(filename);
   }
   const response = await apiFetch("/api/media", {
     method: "POST",
@@ -266,4 +266,29 @@ export async function uploadMedia(blob: Blob, filename?: string): Promise<Upload
     estimated_tokens: body.estimated_tokens ?? 0,
     filename: body.filename ?? filename,
   };
+}
+
+/** Supported media files (image/pdf/video/audio) from a clipboard paste. */
+export function clipboardMediaFiles(
+  data: DataTransfer | null,
+  policy: MediaPolicy = currentMediaPolicy(),
+): File[] {
+  if (!data) return [];
+  const files: File[] = [];
+  for (const item of data.items) {
+    if (item.kind === "file") {
+      const file = item.getAsFile();
+      if (file && classifyFileModality(file, policy) !== null) {
+        files.push(file);
+      }
+    }
+  }
+  if (files.length === 0) {
+    for (const file of data.files) {
+      if (classifyFileModality(file, policy) !== null) {
+        files.push(file);
+      }
+    }
+  }
+  return files;
 }

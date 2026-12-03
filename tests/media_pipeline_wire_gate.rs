@@ -238,6 +238,7 @@ async fn wire_capture_proves_strict_single_request_tool_drop_after_send_and_zero
             "image/png",
         )],
         &session_id,
+        Some(tmp.path()),
         &policy,
     )
     .unwrap();

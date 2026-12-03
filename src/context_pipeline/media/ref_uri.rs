@@ -47,6 +47,7 @@ pub fn valid_storage_ext(ext: &str) -> bool {
             | "ogg"
             | "flac"
             | "m4a"
+            | "weba"
     )
 }
 
@@ -66,6 +67,7 @@ pub fn mime_for_ext(ext: &str) -> Option<&'static str> {
         "ogg" => Some("audio/ogg"),
         "flac" => Some("audio/flac"),
         "m4a" => Some("audio/mp4"),
+        "weba" => Some("audio/webm"),
         _ => None,
     }
 }
@@ -75,7 +77,7 @@ pub fn kind_for_ext(ext: &str) -> Option<MediaKind> {
         "jpg" | "png" | "webp" | "gif" => Some(MediaKind::Image),
         "pdf" => Some(MediaKind::Pdf),
         "mp4" | "webm" | "mov" | "mkv" => Some(MediaKind::Video),
-        "mp3" | "wav" | "ogg" | "flac" | "m4a" => Some(MediaKind::Audio),
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "weba" => Some(MediaKind::Audio),
         _ => None,
     }
 }
@@ -162,7 +164,7 @@ pub fn parse_media_ref(raw: &str) -> Option<ParsedMediaRef> {
         (MediaScope::User, path)
     };
     let (_, ext) = name.rsplit_once('.')?;
-    let mut kind = kind_for_ext(ext)?;
+    let kind = kind_for_ext(ext)?;
     let mut byte_len = None;
     let mut width = None;
     let mut height = None;
@@ -178,9 +180,7 @@ pub fn parse_media_ref(raw: &str) -> Option<ParsedMediaRef> {
             };
             match k {
                 "k" => {
-                    if let Some(parsed) = MediaKind::parse(v) {
-                        kind = parsed;
-                    }
+                    // Server trusts the validated storage extension, never a client-supplied `k=` override.
                 }
                 "b" => byte_len = v.parse::<u64>().ok(),
                 "w" => width = v.parse::<u32>().ok(),
@@ -246,7 +246,7 @@ fn percent_encode(input: &str) -> String {
     out
 }
 
-fn percent_decode(input: &str) -> Option<String> {
+pub fn percent_decode(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -262,4 +262,22 @@ fn percent_decode(input: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_media_ref_ignores_spoofed_kind_query_and_supports_weba() {
+        let hex = "a".repeat(64);
+        let spoofed = format!("litecode-media:u/{hex}.mp4?k=image&b=1&t=1");
+        let parsed = parse_media_ref(&spoofed).expect("parse");
+        assert_eq!(parsed.kind, MediaKind::Video, "extension must be authoritative over ?k=");
+
+        let weba = format!("litecode-media:u/{hex}.weba?k=audio&b=2048");
+        let parsed_weba = parse_media_ref(&weba).expect("parse weba");
+        assert_eq!(parsed_weba.kind, MediaKind::Audio);
+        assert_eq!(mime_for_name(&parsed_weba.name), Some("audio/webm"));
+    }
 }

@@ -72,12 +72,12 @@ impl Default for MediaPolicy {
                     .collect(),
             },
             pdf: ModalityLimits {
-                max_input_bytes: 25 * MB,
+                max_input_bytes: 18 * MB,
                 mime_types: vec!["application/pdf".to_string()],
                 extensions: vec!["pdf".to_string()],
             },
             video: ModalityLimits {
-                max_input_bytes: 35 * MB,
+                max_input_bytes: 18 * MB,
                 mime_types: [
                     "video/mp4",
                     "video/webm",
@@ -93,7 +93,7 @@ impl Default for MediaPolicy {
                     .collect(),
             },
             audio: ModalityLimits {
-                max_input_bytes: 25 * MB,
+                max_input_bytes: 18 * MB,
                 mime_types: [
                     "audio/mpeg",
                     "audio/wav",

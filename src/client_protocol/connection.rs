@@ -23,13 +23,15 @@ struct MediaRefParam {
 fn validated_media_refs(
     images: Vec<MediaRefParam>,
     media: Vec<MediaRefParam>,
+    data_root: &std::path::Path,
 ) -> Result<Vec<String>, String> {
     let policy = crate::context_pipeline::media::MediaPolicy::default();
-    crate::context_pipeline::media::validate_user_media_refs(
+    crate::session::media::canonicalize_user_media_refs(
         images
             .into_iter()
             .chain(media)
             .map(|entry| entry.media_ref),
+        data_root,
         &policy,
     )
 }
@@ -294,7 +296,7 @@ pub async fn handle_jsonrpc(
                 );
                 return false;
             }
-            let images = match validated_media_refs(params.images, params.media) {
+            let images = match validated_media_refs(params.images, params.media, &session.service.data_root_path()) {
                 Ok(images) => images,
                 Err(error) => {
                     emit(
@@ -573,7 +575,7 @@ pub async fn handle_jsonrpc(
                 return false;
             }
             let text = params.text.trim().to_string();
-            let images = match validated_media_refs(params.images, params.media) {
+            let images = match validated_media_refs(params.images, params.media, &session.service.data_root_path()) {
                 Ok(images) => images,
                 Err(error) => {
                     emit(

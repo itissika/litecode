@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "../api/auth";
 import { parseMediaRef } from "../api/media";
 
+const MAX_OBJECT_URLS = 64;
 const objectUrls = new Map<string, string>();
 const inflight = new Map<string, Promise<string>>();
 
@@ -12,8 +13,39 @@ function mediaNameFromRef(mediaRef: string): string | null {
   return parsed.name;
 }
 
-function loadMedia(mediaRef: string): Promise<string> {
+function getCachedObjectUrl(mediaRef: string): string | undefined {
   const cached = objectUrls.get(mediaRef);
+  if (!cached) return undefined;
+  // Refresh LRU recency.
+  objectUrls.delete(mediaRef);
+  objectUrls.set(mediaRef, cached);
+  return cached;
+}
+
+function putCachedObjectUrl(mediaRef: string, url: string): void {
+  const prev = objectUrls.get(mediaRef);
+  if (prev && prev !== url) {
+    URL.revokeObjectURL(prev);
+  }
+  objectUrls.delete(mediaRef);
+  objectUrls.set(mediaRef, url);
+  while (objectUrls.size > MAX_OBJECT_URLS) {
+    const oldest = objectUrls.entries().next().value as [string, string] | undefined;
+    if (!oldest) break;
+    objectUrls.delete(oldest[0]);
+    URL.revokeObjectURL(oldest[1]);
+  }
+}
+
+function evictCachedObjectUrl(mediaRef: string): void {
+  const prev = objectUrls.get(mediaRef);
+  if (!prev) return;
+  objectUrls.delete(mediaRef);
+  URL.revokeObjectURL(prev);
+}
+
+function loadMedia(mediaRef: string): Promise<string> {
+  const cached = getCachedObjectUrl(mediaRef);
   if (cached) return Promise.resolve(cached);
   const pending = inflight.get(mediaRef);
   if (pending) return pending;
@@ -23,7 +55,7 @@ function loadMedia(mediaRef: string): Promise<string> {
     if (!response.ok) throw new Error(String(response.status));
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
-    objectUrls.set(mediaRef, url);
+    putCachedObjectUrl(mediaRef, url);
     inflight.delete(mediaRef);
     return url;
   });
@@ -57,13 +89,13 @@ export function ImageThumb({
   const isImage = !parsed || parsed.kind === "image";
 
   const [url, setUrl] = useState<string | null>(
-    () => (isImage ? objectUrls.get(mediaRef) ?? null : null),
+    () => (isImage ? getCachedObjectUrl(mediaRef) ?? null : null),
   );
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!isImage) return;
-    const cached = objectUrls.get(mediaRef);
+    const cached = getCachedObjectUrl(mediaRef);
     if (cached) {
       setUrl(cached);
       setFailed(false);
@@ -126,20 +158,37 @@ export function ImageThumb({
     );
   }
 
+  const expiredLabel = parsed?.filename
+    ? `${parsed.filename} (expired)`
+    : parsed?.width && parsed?.height
+      ? `Image expired (${parsed.width}×${parsed.height})`
+      : "Image expired";
+
   return (
     <span className="relative inline-flex max-h-[120px] max-w-[160px] items-center justify-center overflow-hidden rounded-md border border-(--_dk-line) bg-(--_dk-root)">
-      {failed || !url ? (
+      {failed ? (
         <span
-          aria-label={failed ? "Image unavailable" : "Loading image"}
-          className="flex h-[72px] w-[96px] items-center justify-center text-lg text-(--_dk-text-disabled)"
+          aria-label="Image expired"
+          title={`${expiredLabel} — evicted from local media cache`}
+          className="inline-flex max-w-[160px] items-center px-2 py-1 text-[11px] text-(--_dk-text-muted)"
         >
-          {failed ? "×" : ""}
+          <span className="truncate">{expiredLabel}</span>
+        </span>
+      ) : !url ? (
+        <span
+          aria-label="Loading image"
+          className="flex h-[72px] w-[96px] items-center justify-center text-[11px] text-(--_dk-text-disabled)"
+        >
+          Loading…
         </span>
       ) : (
         <img
           src={url}
           alt=""
-          onError={() => setFailed(true)}
+          onError={() => {
+            evictCachedObjectUrl(mediaRef);
+            setFailed(true);
+          }}
           className="max-h-[120px] max-w-[160px] object-contain"
         />
       )}

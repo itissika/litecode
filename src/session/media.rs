@@ -31,19 +31,34 @@ pub fn media_dir(data_root: &Path) -> PathBuf {
     data_root.join("media")
 }
 
+fn user_media_disk_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+const ORPHAN_TMP_GRACE_SECS: u64 = 60;
+
 /// Store normalized user media under `.litecode/media/{sha256}.{ext}` and enforce the bounded disk cap.
 pub fn store_user_media(
     data_root: &Path,
     normalized: &NormalizedMedia,
     policy: &MediaPolicy,
 ) -> Result<(String, String)> {
+    let _guard = user_media_disk_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let hex = hex_encode(&Sha256::digest(&normalized.bytes));
     let name = format!("{hex}.{}", normalized.ext);
     let dir = media_dir(data_root);
     fs::create_dir_all(&dir)?;
     let dest = dir.join(&name);
 
-    if dest.exists() {
+    if let Ok(meta) = fs::symlink_metadata(&dest) {
+        if !meta.file_type().is_file() {
+            return Err(LitecodeError::ToolExecution(format!(
+                "refusing non-regular user media target '{name}'"
+            )));
+        }
         touch_mtime(&dest);
     } else {
         let tmp = dir.join(format!(".{name}.{}.tmp", ulid::Ulid::new()));
@@ -62,30 +77,49 @@ pub fn store_user_media(
         }
     }
 
-    enforce_user_media_disk_cap(&dir, policy.user_media_disk_cap_bytes, &name);
+    enforce_user_media_disk_cap_unlocked(&dir, policy.user_media_disk_cap_bytes, &name);
     let uri = build_media_ref(MediaScope::User, &name, &normalized.meta);
     Ok((name, uri))
 }
 
 /// Evict oldest files under `.litecode/media/` until total bytes <= `cap_bytes`.
 pub fn enforce_user_media_disk_cap(dir: &Path, cap_bytes: u64, protect_name: &str) -> usize {
+    let _guard = user_media_disk_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    enforce_user_media_disk_cap_unlocked(dir, cap_bytes, protect_name)
+}
+
+fn enforce_user_media_disk_cap_unlocked(dir: &Path, cap_bytes: u64, protect_name: &str) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
+    let now = SystemTime::now();
     let mut files: Vec<(PathBuf, String, u64, u128)> = Vec::new();
     let mut total: u64 = 0;
 
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if !meta.is_file() {
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        if !meta.file_type().is_file() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(".tmp") {
-            let _ = fs::remove_file(&path);
+            let is_orphan = meta
+                .modified()
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age.as_secs() >= ORPHAN_TMP_GRACE_SECS);
+            if is_orphan {
+                let _ = fs::remove_file(&path);
+            }
             continue;
         }
         let size = meta.len();
@@ -128,7 +162,7 @@ fn touch_mtime(path: &Path) {
     }
 }
 
-/// Read stored user media by validated file name (`{sha256}.{ext}`).
+/// Read stored user media by validated file name (`{sha256}.{ext}`), rejecting symlinks.
 pub fn read_user_media(data_root: &Path, name: &str) -> Result<Vec<u8>> {
     if !valid_user_media_name(name) {
         return Err(LitecodeError::ToolExecution(format!(
@@ -136,6 +170,18 @@ pub fn read_user_media(data_root: &Path, name: &str) -> Result<Vec<u8>> {
         )));
     }
     let path = media_dir(data_root).join(name);
+    let meta = fs::symlink_metadata(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            LitecodeError::MediaBlobMissing(name.to_string())
+        } else {
+            LitecodeError::ToolExecution(format!("failed to stat user media '{name}': {error}"))
+        }
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(LitecodeError::ToolExecution(format!(
+            "refusing non-regular user media '{name}'"
+        )));
+    }
     fs::read(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             LitecodeError::MediaBlobMissing(name.to_string())
@@ -407,6 +453,58 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Validate and server-canonicalize client-submitted user media refs so client
+/// query parameters (`?k=`, `?b=`, `?t=`) can never spoof wire-byte or token budgets.
+pub fn canonicalize_user_media_refs(
+    refs: impl IntoIterator<Item = String>,
+    data_root: &Path,
+    policy: &MediaPolicy,
+) -> std::result::Result<Vec<String>, String> {
+    let validated =
+        crate::context_pipeline::media::validate_user_media_refs(refs, policy)?;
+    let mut out = Vec::with_capacity(validated.len());
+    for raw in validated {
+        let Some(parsed) = parse_media_ref(&raw) else {
+            return Err("invalid media ref".into());
+        };
+        let path = media_dir(data_root).join(&parsed.name);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            // Keep existing behavior for tests/offline refs where bytes aren't on disk yet,
+            // while still stripping spoofed `k=` (already ignored by `parse_media_ref`).
+            out.push(raw);
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            return Err(format!("invalid user media '{}'", parsed.name));
+        }
+        let actual_bytes = meta.len();
+        let mime = mime_for_name(&parsed.name)
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let mut canonical_meta = crate::context_pipeline::media::MediaMeta {
+            kind: parsed.kind,
+            mime,
+            byte_len: actual_bytes,
+            width: parsed.width,
+            height: parsed.height,
+            page_count: parsed.page_count,
+            duration_secs: parsed.duration_secs,
+            fps: None,
+            estimated_tokens: 0,
+            origin_path: parsed.filename,
+        };
+        let floor_tokens = crate::context_pipeline::media::tokens::media_meta_tokens(
+            &canonical_meta,
+            crate::authority::responses::ImageDetail::Auto,
+            None,
+        );
+        canonical_meta.estimated_tokens = parsed.estimated_tokens.unwrap_or(0).max(floor_tokens);
+        let canonical = build_media_ref(MediaScope::User, &parsed.name, &canonical_meta);
+        out.push(canonical);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,5 +589,35 @@ mod tests {
 
         pool.evict_names(&names);
         assert_eq!(pool.total_bytes(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_user_media_rejects_symlink_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("secret.txt");
+        fs::write(&outside, b"top-secret").unwrap();
+        let mdir = media_dir(dir.path());
+        fs::create_dir_all(&mdir).unwrap();
+        let name = format!("{}.jpg", "b".repeat(64));
+        std::os::unix::fs::symlink(&outside, mdir.join(&name)).unwrap();
+
+        let err = read_user_media(dir.path(), &name).unwrap_err();
+        assert!(err.to_string().contains("non-regular"), "unexpected err: {err}");
+        // Disk cap sweep must also unlink the stray symlink.
+        enforce_user_media_disk_cap(&mdir, 1024 * 1024, "");
+        assert!(fs::symlink_metadata(mdir.join(&name)).is_err());
+    }
+
+    #[test]
+    fn enforce_disk_cap_preserves_fresh_inflight_tmp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mdir = media_dir(dir.path());
+        fs::create_dir_all(&mdir).unwrap();
+        let fresh_tmp = mdir.join(".inflight.1234.tmp");
+        fs::write(&fresh_tmp, b"partial-upload").unwrap();
+
+        enforce_user_media_disk_cap(&mdir, 1024 * 1024, "");
+        assert!(fresh_tmp.exists(), "fresh in-flight .tmp file must not be deleted");
     }
 }

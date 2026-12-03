@@ -253,7 +253,7 @@ impl ToolPipeline {
 
         // Output-only: FunctionCall Items already live in transcript from model output.
         let (items, data) =
-            outputs_and_data_from_tool_results(invocations, results_by_id, &self.runtime.data_root);
+            outputs_and_data_from_tool_results(invocations, results_by_id, &self.session_id, Some(self.runtime.ctx.cwd.as_path()), &self.runtime.data_root);
         transcript.extend(items);
         result_data.extend(data);
 
@@ -310,7 +310,7 @@ impl ToolPipeline {
         result_data: &mut Vec<ToolResultData>,
     ) {
         let (items, data) =
-            outputs_and_data_from_tool_results(invocations, results_by_id, &self.runtime.data_root);
+            outputs_and_data_from_tool_results(invocations, results_by_id, &self.session_id, Some(self.runtime.ctx.cwd.as_path()), &self.runtime.data_root);
         transcript.extend(items);
         result_data.extend(data);
     }
