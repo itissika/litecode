@@ -3,10 +3,16 @@ import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { Robot } from "@phosphor-icons/react";
 
 import type { ContextMode, ThinkingTier } from "../api/types";
-import { uploadMedia } from "../api/media";
 import {
-  MAX_COMPOSER_IMAGES,
-  clipboardImageFiles,
+  type MediaKind,
+  currentMediaPolicy,
+  fetchMediaPolicy,
+  parseMediaRef,
+  uploadMedia,
+  validateFileAgainstPolicy,
+} from "../api/media";
+import {
+  clipboardMediaFiles,
   normalizeImage,
 } from "../lib/imageNormalize";
 
@@ -63,8 +69,10 @@ const CTRL_BTN = `${CTRL_BASE} hover:bg-(--_dk-ix-bg-hover)`;
 interface ComposerImage {
   id: string;
   phase: "uploading" | "ready";
+  kind: MediaKind;
   ref?: string;
   previewUrl: string;
+  filename?: string;
 }
 
 function revokeImages(images: ComposerImage[]) {
@@ -309,6 +317,10 @@ export function AgentChatInput({
   const [images, setImages] = useState<ComposerImage[]>([]);
   const imageEpoch = useRef(0);
 
+  useEffect(() => {
+    void fetchMediaPolicy();
+  }, []);
+
   // A single message larger than this is an accidental paste, not a useful
   // turn: the backend may otherwise try to compact an empty session and fail.
   const applyDraft = (next: string) => {
@@ -343,6 +355,7 @@ export function AgentChatInput({
           ...recalled.map((ref, index) => ({
             id: `recall-${ref}-${current.length + index}`,
             phase: "ready" as const,
+            kind: parseMediaRef(ref)?.kind ?? "image",
             ref,
             previewUrl: "",
           })),
@@ -392,15 +405,15 @@ export function AgentChatInput({
     (s) => s.byId.get(sessionId)?.modelId ?? null,
   );
   const availableModels = useSessionStore((s) => s.availableModels);
-  const supportsImage =
-    availableModels
-      .find((model) => model.id === sessionModelId)
-      ?.modalities?.includes("image") === true;
+  const activeModelModalities =
+    availableModels.find((model) => model.id === sessionModelId)?.modalities ?? [];
+  const supportsModality = (kind: MediaKind) =>
+    activeModelModalities.includes(kind);
   const readyRefs = images.flatMap((image) =>
     image.phase === "ready" && image.ref ? [image.ref] : [],
   );
   const imagesBusy = images.some((image) => image.phase === "uploading");
-  const imagesMasked = images.length > 0 && !supportsImage;
+  const imagesMasked = images.some((image) => !supportsModality(image.kind));
   const imagesBlockSend = imagesBusy || imagesMasked;
   const hasBody = draft.trim().length > 0 || readyRefs.length > 0;
   const tooLong = messageTooLong(draft);
@@ -590,44 +603,55 @@ export function AgentChatInput({
       useToastStore.getState().showToast(DRAFT_TOO_LONG, "error", 5000, "composer-size");
       return true;
     }
-    const files = clipboardImageFiles(event.clipboardData);
+    const policy = currentMediaPolicy();
+    const files = clipboardMediaFiles(event.clipboardData, policy);
     if (files.length === 0) return false;
     event.preventDefault();
-    const room = MAX_COMPOSER_IMAGES - images.length;
+    const maxParts = policy.max_parts_per_request;
+    const room = maxParts - images.length;
     if (room <= 0) {
       useToastStore
         .getState()
-        .showToast(`Up to ${MAX_COMPOSER_IMAGES} images`, "error");
+        .showToast(`Up to ${maxParts} attachments`, "error");
       return true;
     }
     const accepted = files.slice(0, room);
     if (accepted.length < files.length) {
       useToastStore
         .getState()
-        .showToast(`Up to ${MAX_COMPOSER_IMAGES} images`, "error");
+        .showToast(`Up to ${maxParts} attachments`, "error");
     }
     const epoch = imageEpoch.current;
     for (const file of accepted) {
-      const id = `img-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const check = validateFileAgainstPolicy(file, policy);
+      if (!check.ok) {
+        useToastStore.getState().showToast(check.error, "error");
+        continue;
+      }
+      const kind = check.kind;
+      const id = `media-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       void (async () => {
         let previewUrl = "";
         try {
-          const normalized = await normalizeImage(file);
-          if (imageEpoch.current !== epoch) return;
-          previewUrl = URL.createObjectURL(normalized);
+          let payload: Blob = file;
+          if (kind === "image") {
+            payload = await normalizeImage(file, policy.image_max_long_edge);
+            if (imageEpoch.current !== epoch) return;
+            previewUrl = URL.createObjectURL(payload);
+          }
           setImages((current) => [
             ...current,
-            { id, phase: "uploading", previewUrl },
+            { id, phase: "uploading", kind, previewUrl, filename: file.name },
           ]);
-          const uploaded = await uploadMedia(normalized);
+          const uploaded = await uploadMedia(payload, file.name || undefined);
           if (imageEpoch.current !== epoch) {
-            URL.revokeObjectURL(previewUrl);
+            if (previewUrl) URL.revokeObjectURL(previewUrl);
             return;
           }
           setImages((current) =>
             current.map((image) =>
               image.id === id
-                ? { ...image, phase: "ready", ref: uploaded.ref }
+                ? { ...image, phase: "ready", kind: uploaded.kind, ref: uploaded.ref }
                 : image,
             ),
           );
@@ -638,7 +662,7 @@ export function AgentChatInput({
           useToastStore
             .getState()
             .showToast(
-              error instanceof Error ? error.message : "Could not add the image",
+              error instanceof Error ? error.message : "Could not add the attachment",
               "error",
             );
         }
@@ -772,18 +796,19 @@ export function AgentChatInput({
           data-testid="composer-images"
           className="flex flex-wrap gap-1.5 px-3 pt-2"
         >
-          {images.map((image) =>
-            image.phase === "ready" && image.ref ? (
+          {images.map((image) => {
+            const unsupported = !supportsModality(image.kind);
+            return image.phase === "ready" && image.ref ? (
               <ImageThumb
                 key={image.id}
                 mediaRef={image.ref}
-                masked={!supportsImage}
+                masked={unsupported}
                 onRemove={() => removeImage(image.id)}
               />
             ) : (
               <span
                 key={image.id}
-                className="relative inline-flex max-h-[120px] max-w-[160px] overflow-hidden rounded-md border border-(--_dk-line) bg-(--_dk-editor)"
+                className="relative inline-flex max-h-[120px] max-w-[180px] items-center gap-1.5 overflow-hidden rounded-md border border-(--_dk-line) bg-(--_dk-editor) px-2 py-1 text-xs"
               >
                 {image.previewUrl ? (
                   <img
@@ -791,8 +816,12 @@ export function AgentChatInput({
                     alt=""
                     className="max-h-[120px] max-w-[160px] object-contain"
                   />
-                ) : null}
-                {!supportsImage ? (
+                ) : (
+                  <span className="truncate text-(--_dk-text-muted)">
+                    {image.filename || image.kind.toUpperCase()}
+                  </span>
+                )}
+                {unsupported ? (
                   <span className="absolute inset-0 flex items-center justify-center bg-black/55 text-xs text-white">
                     Unsupported
                   </span>
@@ -806,8 +835,8 @@ export function AgentChatInput({
                   ×
                 </button>
               </span>
-            ),
-          )}
+            );
+          })}
         </div>
       ) : null}
       <div

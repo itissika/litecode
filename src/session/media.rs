@@ -1,14 +1,15 @@
-//! Session-scoped media.
+//! Bounded user media store (100 MB LRU on disk) and drop-after-send ephemeral tool media pool.
 //!
-//! Tool bytes still go through the content-addressed blob store (`blobs/`),
-//! which is garbage-collected. User-pasted images are different: they live in
-//! `data_root/media/{sha256}.{ext}`, are never collected, and the transcript
-//! stores only a `litecode-media:` reference. The bytes are expanded to a
-//! data URL on the ephemeral model view, not in the database.
+//! Session DB stores ONLY lightweight `litecode-media:` URI references (never raw base64,
+//! never permanent tool blobs). Bytes expand into wire `data:` URLs exclusively on the
+//! ephemeral model view for the single consuming request.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use sha2::{Digest, Sha256};
@@ -16,229 +17,383 @@ use sha2::{Digest, Sha256};
 use crate::authority::responses::{
     FunctionCallOutput, InputContent, InputTextContent, MessageItem,
 };
-use crate::types::{Item, LitecodeError, MediaArtifact, MediaSource, Result};
+use crate::context_pipeline::media::normalize::NormalizedMedia;
+use crate::context_pipeline::media::policy::MediaPolicy;
+use crate::context_pipeline::media::ref_uri::{
+    MediaScope, ParsedMediaRef, build_media_ref, mime_for_name, parse_media_ref,
+    valid_user_media_name,
+};
+use crate::types::{Item, LitecodeError, Result};
 
-/// Prefix of an `input_image.image_url` that names a file under `media/`.
-pub const MEDIA_REF_PREFIX: &str = "litecode-media:";
-
-/// How many images one user message may carry.
-pub const MAX_USER_IMAGES: usize = 16;
-
-pub const MAX_MEDIA_BLOB_SIZE: u64 = 10 * 1024 * 1024;
-
-/// Whether an Item carries any image/file content. Used by the mechanical
-/// pruner and by replay projection to rebuild media-rebase provenance from the
-/// persisted replacement source seq.
-pub fn item_has_media(item: &Item) -> bool {
-    match item {
-        Item::Message(MessageItem::Input(message)) => message.content.iter().any(|part| {
-            matches!(
-                part,
-                InputContent::InputImage(_) | InputContent::InputFile(_)
-            )
-        }),
-        Item::FunctionCallOutput(output) => match &output.output {
-            FunctionCallOutput::Text(_) => false,
-            FunctionCallOutput::Content(parts) => parts.iter().any(|part| {
-                matches!(
-                    part,
-                    InputContent::InputImage(_) | InputContent::InputFile(_)
-                )
-            }),
-        },
-        _ => false,
-    }
-}
+pub use crate::context_pipeline::media::ref_uri::MEDIA_REF_PREFIX;
 
 pub fn media_dir(data_root: &Path) -> PathBuf {
     data_root.join("media")
 }
 
-pub fn media_blob_path(data_root: &Path, blob_id: &str) -> PathBuf {
-    media_dir(data_root).join(blob_id)
-}
-
-/// Write raw bytes via the content-addressed blob store; returns the blob id.
-pub fn write_media_blob(data_root: &Path, bytes: &[u8]) -> Result<String> {
-    crate::session::data::put_bytes(data_root, bytes)
-}
-
-/// `litecode-media:{sha256}.{ext}` for a file this module wrote.
-pub fn media_ref(name: &str) -> String {
-    format!("{MEDIA_REF_PREFIX}{name}")
-}
-
-/// File name inside a `litecode-media:` URL, when the name is a safe hash.
-pub fn parse_media_ref(url: &str) -> Option<&str> {
-    let name = url.strip_prefix(MEDIA_REF_PREFIX)?;
-    valid_media_name(name).then_some(name)
-}
-
-/// `^[0-9a-f]{64}\.(jpg|png|webp|gif)$` — nothing else may be joined onto `media/`.
-pub fn valid_media_name(name: &str) -> bool {
-    let Some((hex, ext)) = name.split_once('.') else {
-        return false;
-    };
-    hex.len() == 64
-        && hex
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        && matches!(ext, "jpg" | "png" | "webp" | "gif")
-        && !name.contains(['/', '\\'])
-}
-
-pub fn mime_for_name(name: &str) -> Option<&'static str> {
-    match name.rsplit('.').next() {
-        Some("jpg") => Some("image/jpeg"),
-        Some("png") => Some("image/png"),
-        Some("webp") => Some("image/webp"),
-        Some("gif") => Some("image/gif"),
-        _ => None,
-    }
-}
-
-/// Magic-byte type of a user upload. The extension is what we store on disk.
-pub fn sniff_image(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some(("image/png", "png"));
-    }
-    if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
-        return Some(("image/jpeg", "jpg"));
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some(("image/gif", "gif"));
-    }
-    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return Some(("image/webp", "webp"));
-    }
-    None
-}
-
-/// Accept a client list of `litecode-media:` refs, or say why it is rejected.
-pub fn normalize_image_refs(
-    refs: impl IntoIterator<Item = String>,
-) -> std::result::Result<Vec<String>, String> {
-    let refs: Vec<String> = refs.into_iter().collect();
-    if refs.len() > MAX_USER_IMAGES {
-        return Err(format!("at most {MAX_USER_IMAGES} images"));
-    }
-    for media_ref in &refs {
-        if parse_media_ref(media_ref).is_none() {
-            return Err("invalid image ref".into());
-        }
-    }
-    Ok(refs)
-}
-
-/// Write user-image bytes under `media/{sha256}.{ext}`. Existing content is kept.
-///
-/// These files are not registered with the blob store, so startup GC never
-/// deletes them. A missing file is a user deletion and stays missing.
-pub fn write_user_media(data_root: &Path, bytes: &[u8], ext: &str) -> Result<String> {
-    if bytes.is_empty() || bytes.len() as u64 > MAX_MEDIA_BLOB_SIZE {
-        return Err(LitecodeError::ToolExecution(format!(
-            "user image must be 1..={MAX_MEDIA_BLOB_SIZE} bytes"
-        )));
-    }
-    if !matches!(ext, "jpg" | "png" | "webp" | "gif") {
-        return Err(LitecodeError::ToolExecution(
-            "user image extension is not supported".into(),
-        ));
-    }
-    let name = format!("{}.{ext}", hex_encode(&Sha256::digest(bytes)));
+/// Store normalized user media under `.litecode/media/{sha256}.{ext}` and enforce the bounded disk cap.
+pub fn store_user_media(
+    data_root: &Path,
+    normalized: &NormalizedMedia,
+    policy: &MediaPolicy,
+) -> Result<(String, String)> {
+    let hex = hex_encode(&Sha256::digest(&normalized.bytes));
+    let name = format!("{hex}.{}", normalized.ext);
     let dir = media_dir(data_root);
     fs::create_dir_all(&dir)?;
     let dest = dir.join(&name);
+
     if dest.exists() {
-        return Ok(name);
-    }
-    let tmp = dir.join(format!(".{name}.tmp"));
-    {
-        let mut file = File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    match fs::rename(&tmp, &dest) {
-        Ok(()) => Ok(name),
-        Err(error) => {
+        touch_mtime(&dest);
+    } else {
+        let tmp = dir.join(format!(".{name}.{}.tmp", ulid::Ulid::new()));
+        {
+            let mut file = File::create(&tmp)?;
+            file.write_all(&normalized.bytes)?;
+            file.sync_all()?;
+        }
+        if let Err(error) = fs::rename(&tmp, &dest) {
             let _ = fs::remove_file(&tmp);
-            if dest.exists() {
-                Ok(name)
-            } else {
-                Err(LitecodeError::ToolExecution(format!(
-                    "failed to store user image: {error}"
-                )))
+            if !dest.exists() {
+                return Err(LitecodeError::ToolExecution(format!(
+                    "failed to store user media: {error}"
+                )));
             }
         }
     }
+
+    enforce_user_media_disk_cap(&dir, policy.user_media_disk_cap_bytes, &name);
+    let uri = build_media_ref(MediaScope::User, &name, &normalized.meta);
+    Ok((name, uri))
 }
 
-/// Read a user image by its validated file name.
+/// Evict oldest files under `.litecode/media/` until total bytes <= `cap_bytes`.
+pub fn enforce_user_media_disk_cap(dir: &Path, cap_bytes: u64, protect_name: &str) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut files: Vec<(PathBuf, String, u64, u128)> = Vec::new();
+    let mut total: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".tmp") {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        let size = meta.len();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        total = total.saturating_add(size);
+        files.push((path, name, size, mtime));
+    }
+
+    if total <= cap_bytes {
+        return 0;
+    }
+
+    // Oldest mtime first (tie-break by name for determinism).
+    files.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.1.cmp(&b.1)));
+
+    let mut evicted = 0usize;
+    for (path, name, size, _) in files {
+        if total <= cap_bytes {
+            break;
+        }
+        if name == protect_name {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+            evicted += 1;
+        }
+    }
+    evicted
+}
+
+fn touch_mtime(path: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// Read stored user media by validated file name (`{sha256}.{ext}`).
 pub fn read_user_media(data_root: &Path, name: &str) -> Result<Vec<u8>> {
-    if !valid_media_name(name) {
+    if !valid_user_media_name(name) {
         return Err(LitecodeError::ToolExecution(format!(
-            "invalid user image name '{name}'"
+            "invalid user media name '{name}'"
         )));
     }
-    fs::read(media_dir(data_root).join(name)).map_err(|error| {
+    let path = media_dir(data_root).join(name);
+    fs::read(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             LitecodeError::MediaBlobMissing(name.to_string())
         } else {
-            LitecodeError::ToolExecution(format!("failed to read user image '{name}': {error}"))
+            LitecodeError::ToolExecution(format!("failed to read user media '{name}': {error}"))
         }
     })
 }
 
-/// Expand `litecode-media:` parts on an ephemeral model view.
+/// Process-wide in-memory ephemeral staging pool for normalized tool media (drop-after-send).
+struct EphemeralEntry {
+    session_id: String,
+    mime: &'static str,
+    bytes: Vec<u8>,
+    seq: u64,
+}
+
+#[derive(Default)]
+struct EphemeralState {
+    next_seq: u64,
+    total_bytes: u64,
+    entries: HashMap<String, EphemeralEntry>,
+}
+
+pub struct EphemeralMediaPool {
+    state: Mutex<EphemeralState>,
+}
+
+impl Default for EphemeralMediaPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EphemeralMediaPool {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(EphemeralState::default()),
+        }
+    }
+
+    /// Stage normalized tool media bytes in memory and return its lightweight `litecode-media:t/...` ref.
+    pub fn stage(
+        &self,
+        session_id: &str,
+        normalized: NormalizedMedia,
+        policy: &MediaPolicy,
+    ) -> Result<String> {
+        let len = normalized.bytes.len() as u64;
+        if len > policy.tool_ephemeral_mem_cap_bytes {
+            return Err(LitecodeError::ToolExecution(format!(
+                "ctx media policy: tool media ({len} bytes) exceeds ephemeral memory cap"
+            )));
+        }
+        let name = format!("{}.{}", ulid::Ulid::new(), normalized.ext);
+        let uri = build_media_ref(MediaScope::ToolEphemeral, &name, &normalized.meta);
+
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.total_bytes.saturating_add(len) > policy.tool_ephemeral_mem_cap_bytes {
+            let Some(oldest_key) = guard
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = guard.entries.remove(&oldest_key) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len() as u64);
+            }
+        }
+        guard.next_seq = guard.next_seq.wrapping_add(1);
+        let seq = guard.next_seq;
+        guard.total_bytes = guard.total_bytes.saturating_add(len);
+        guard.entries.insert(
+            name,
+            EphemeralEntry {
+                session_id: session_id.to_string(),
+                mime: normalized.mime,
+                bytes: normalized.bytes,
+                seq,
+            },
+        );
+        Ok(uri)
+    }
+
+    pub fn read(&self, name: &str) -> Option<(&'static str, Vec<u8>)> {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .entries
+            .get(name)
+            .map(|entry| (entry.mime, entry.bytes.clone()))
+    }
+
+    /// Drop staged tool media entries immediately after the consuming LLM request finishes.
+    pub fn evict_names(&self, names: &[String]) {
+        if names.is_empty() {
+            return;
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for name in names {
+            if let Some(removed) = guard.entries.remove(name) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len() as u64);
+            }
+        }
+    }
+
+    /// Drop all staged tool media belonging to a session (called on turn end / cancel).
+    pub fn evict_session(&self, session_id: &str) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = guard
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.session_id == session_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            if let Some(removed) = guard.entries.remove(&key) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len() as u64);
+            }
+        }
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .total_bytes
+    }
+
+    pub fn session_bytes(&self, session_id: &str) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .values()
+            .filter(|entry| entry.session_id == session_id)
+            .map(|entry| entry.bytes.len() as u64)
+            .sum()
+    }
+}
+
+pub fn ephemeral_media_pool() -> &'static EphemeralMediaPool {
+    static POOL: OnceLock<EphemeralMediaPool> = OnceLock::new();
+    POOL.get_or_init(EphemeralMediaPool::new)
+}
+
+/// Expand `litecode-media:` refs on the ephemeral LLM view (both user messages and tool outputs).
 ///
-/// A missing file becomes a text note so the turn still runs. Other image URLs
-/// (tool data URLs, remote URLs) are left untouched.
-pub fn resolve_user_media(items: &mut [Item], data_root: &Path) {
+/// Returns the ephemeral tool media names expanded for this request so the runtime can evict them
+/// immediately after the model call completes.
+pub fn resolve_view_media(
+    items: &mut [Item],
+    data_root: &Path,
+    pool: &EphemeralMediaPool,
+) -> Vec<String> {
+    let mut expanded_tool_names = Vec::new();
     for item in items.iter_mut() {
-        let Item::Message(MessageItem::Input(message)) = item else {
-            continue;
-        };
-        for part in message.content.iter_mut() {
-            let action = user_media_action(part, data_root);
-            match action {
-                MediaAction::Leave => {}
-                MediaAction::DataUrl(url) => {
-                    if let InputContent::InputImage(image) = part {
-                        image.image_url = Some(url);
+        match item {
+            Item::Message(MessageItem::Input(message)) => {
+                resolve_parts(&mut message.content, data_root, pool, &mut expanded_tool_names);
+            }
+            Item::FunctionCallOutput(output) => {
+                if let FunctionCallOutput::Content(parts) = &mut output.output {
+                    resolve_parts(parts, data_root, pool, &mut expanded_tool_names);
+                }
+            }
+            _ => {}
+        }
+    }
+    expanded_tool_names
+}
+
+fn resolve_parts(
+    parts: &mut [InputContent],
+    data_root: &Path,
+    pool: &EphemeralMediaPool,
+    expanded_tool_names: &mut Vec<String>,
+) {
+    for part in parts.iter_mut() {
+        match resolve_one_part(part, data_root, pool) {
+            PartAction::Leave => {}
+            PartAction::DataUrl { data_url, tool_name } => {
+                if let Some(name) = tool_name {
+                    expanded_tool_names.push(name);
+                }
+                match part {
+                    InputContent::InputImage(image) => {
+                        image.image_url = Some(data_url);
                     }
+                    InputContent::InputFile(file) => {
+                        file.file_url = None;
+                        file.file_data = Some(data_url);
+                    }
+                    InputContent::InputText(_) => {}
                 }
-                MediaAction::Missing(name) => {
-                    *part = InputContent::InputText(InputTextContent {
-                        text: format!("[image missing: {name}]"),
-                    });
-                }
+            }
+            PartAction::Missing(label) => {
+                *part = InputContent::InputText(InputTextContent {
+                    text: format!("[media unavailable: {label}]"),
+                });
             }
         }
     }
 }
 
-enum MediaAction {
+enum PartAction {
     Leave,
-    DataUrl(String),
+    DataUrl {
+        data_url: String,
+        tool_name: Option<String>,
+    },
     Missing(String),
 }
 
-fn user_media_action(part: &InputContent, data_root: &Path) -> MediaAction {
-    let InputContent::InputImage(image) = part else {
-        return MediaAction::Leave;
+fn resolve_one_part(
+    part: &InputContent,
+    data_root: &Path,
+    pool: &EphemeralMediaPool,
+) -> PartAction {
+    let raw_ref = match part {
+        InputContent::InputImage(image) => image.image_url.as_deref(),
+        InputContent::InputFile(file) => file.file_url.as_deref(),
+        InputContent::InputText(_) => None,
     };
-    let Some(url) = image.image_url.as_deref() else {
-        return MediaAction::Leave;
+    let Some(parsed) = raw_ref.and_then(parse_media_ref) else {
+        return PartAction::Leave;
     };
-    let Some(name) = parse_media_ref(url) else {
-        return MediaAction::Leave;
-    };
-    match read_user_media(data_root, name) {
-        Ok(bytes) => {
-            let mime = mime_for_name(name).unwrap_or("application/octet-stream");
-            MediaAction::DataUrl(format!("data:{mime};base64,{}", BASE64.encode(bytes)))
-        }
-        Err(_) => MediaAction::Missing(name.to_string()),
+    load_parsed_ref(&parsed, data_root, pool)
+}
+
+fn load_parsed_ref(
+    parsed: &ParsedMediaRef,
+    data_root: &Path,
+    pool: &EphemeralMediaPool,
+) -> PartAction {
+    let label = parsed
+        .filename
+        .clone()
+        .unwrap_or_else(|| parsed.name.clone());
+    match parsed.scope {
+        MediaScope::User => match read_user_media(data_root, &parsed.name) {
+            Ok(bytes) => {
+                let mime = mime_for_name(&parsed.name).unwrap_or("application/octet-stream");
+                PartAction::DataUrl {
+                    data_url: format!("data:{mime};base64,{}", BASE64.encode(bytes)),
+                    tool_name: None,
+                }
+            }
+            Err(_) => PartAction::Missing(label),
+        },
+        MediaScope::ToolEphemeral => match pool.read(&parsed.name) {
+            Some((mime, bytes)) => PartAction::DataUrl {
+                data_url: format!("data:{mime};base64,{}", BASE64.encode(bytes)),
+                tool_name: Some(parsed.name.clone()),
+            },
+            None => PartAction::Missing(label),
+        },
     }
 }
 
@@ -252,54 +407,89 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-pub fn read_media_blob(data_root: &Path, blob_id: &str) -> Result<Vec<u8>> {
-    match crate::session::data::read_bytes(data_root, blob_id) {
-        Ok(bytes) => Ok(bytes),
-        Err(_) => {
-            let path = media_blob_path(data_root, blob_id);
-            fs::read(path).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    LitecodeError::MediaBlobMissing(blob_id.to_string())
-                } else {
-                    LitecodeError::ToolExecution(format!(
-                        "failed to read media blob '{blob_id}': {e}"
-                    ))
-                }
-            })
-        }
-    }
-}
-
-/// Resolve a typed media artifact to a URL suitable for OpenAI wire encoding.
-///
-/// Uses the MIME type recorded by the producing tool.
-pub fn resolve_media_artifact_url(
-    data_root: Option<&Path>,
-    artifact: &MediaArtifact,
-) -> Result<String> {
-    if artifact.mime_type.trim().is_empty() {
-        return Err(LitecodeError::ToolExecution(
-            "media artifact is missing mime_type".into(),
-        ));
-    }
-    match &artifact.source {
-        MediaSource::Url { url } => Ok(url.clone()),
-        MediaSource::BlobRef { blob_id } => {
-            let data_root = data_root.ok_or_else(|| {
-                LitecodeError::ToolExecution("BlobRef media requires session data_root".into())
-            })?;
-            let bytes = read_media_blob(data_root, blob_id)?;
-            Ok(format!(
-                "data:{};base64,{}",
-                artifact.mime_type,
-                BASE64.encode(bytes)
-            ))
-        }
-        MediaSource::LocalFile { path } => Err(LitecodeError::ToolExecution(format!(
-            "unmaterialized local media path: {path}"
-        ))),
-    }
-}
-
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+    use crate::context_pipeline::media::normalize::{MediaMeta, NormalizedMedia};
+    use crate::types::MediaKind;
+
+    fn fake_normalized(byte: u8, size: usize) -> NormalizedMedia {
+        let bytes = vec![byte; size];
+        NormalizedMedia {
+            bytes,
+            kind: MediaKind::Image,
+            mime: "image/jpeg",
+            ext: "jpg",
+            meta: MediaMeta {
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                byte_len: size as u64,
+                width: Some(100),
+                height: Some(100),
+                page_count: None,
+                duration_secs: None,
+                fps: None,
+                origin_path: Some(format!("img_{byte}.jpg")),
+                estimated_tokens: 16,
+            },
+        }
+    }
+
+    #[test]
+    fn user_media_disk_cap_evicts_oldest_files_strictly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut policy = MediaPolicy::default();
+        policy.user_media_disk_cap_bytes = 2500;
+
+        let (n1, _) = store_user_media(dir.path(), &fake_normalized(1, 1000), &policy).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (n2, _) = store_user_media(dir.path(), &fake_normalized(2, 1000), &policy).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (n3, _) = store_user_media(dir.path(), &fake_normalized(3, 1000), &policy).unwrap();
+
+        assert!(read_user_media(dir.path(), &n1).is_err(), "oldest file must be evicted");
+        assert!(read_user_media(dir.path(), &n2).is_ok());
+        assert!(read_user_media(dir.path(), &n3).is_ok());
+    }
+
+    #[test]
+    fn ephemeral_tool_pool_resolves_then_evicts_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = EphemeralMediaPool::new();
+        let policy = MediaPolicy::default();
+        let uri = pool.stage("s1", fake_normalized(7, 512), &policy).unwrap();
+        assert_eq!(pool.session_bytes("s1"), 512);
+
+        let mut items = vec![Item::FunctionCallOutput(
+            crate::authority::responses::FunctionCallOutputItemParam {
+                call_id: "c1".into(),
+                output: FunctionCallOutput::Content(vec![InputContent::InputImage(
+                    crate::authority::responses::InputImageContent {
+                        detail: Default::default(),
+                        file_id: None,
+                        image_url: Some(uri),
+                    },
+                )]),
+                id: None,
+                status: None,
+            },
+        )];
+        let names = resolve_view_media(&mut items, dir.path(), &pool);
+        assert_eq!(names.len(), 1);
+        match &items[0] {
+            Item::FunctionCallOutput(out) => match &out.output {
+                FunctionCallOutput::Content(parts) => match &parts[0] {
+                    InputContent::InputImage(img) => {
+                        assert!(img.image_url.as_deref().unwrap().starts_with("data:image/jpeg;base64,"));
+                    }
+                    other => panic!("expected input_image, got {other:?}"),
+                },
+                other => panic!("expected content, got {other:?}"),
+            },
+            _ => panic!("expected tool output"),
+        }
+
+        pool.evict_names(&names);
+        assert_eq!(pool.total_bytes(), 0);
+    }
+}

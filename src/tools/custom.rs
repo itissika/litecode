@@ -609,6 +609,8 @@ fn parse_media_parts(value: &Value) -> std::result::Result<Vec<ToolOutputPart>, 
         };
         let kind = if mime.starts_with("image/") {
             MediaKind::Image
+        } else if mime == "application/pdf" {
+            MediaKind::Pdf
         } else if mime.starts_with("video/") {
             MediaKind::Video
         } else if mime.starts_with("audio/") {
@@ -618,6 +620,7 @@ fn parse_media_parts(value: &Value) -> std::result::Result<Vec<ToolOutputPart>, 
         };
         parts.push(match kind {
             MediaKind::Image => ToolOutputPart::image(source, mime),
+            MediaKind::Pdf => ToolOutputPart::pdf(source, mime),
             MediaKind::Video => ToolOutputPart::video(source, mime),
             MediaKind::Audio => ToolOutputPart::audio(source, mime),
         });

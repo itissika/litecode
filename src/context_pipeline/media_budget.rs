@@ -1,66 +1,169 @@
-//! Show-once media for the ephemeral model view, and a full strip for compact.
-//!
-//! A model request carries only fresh media:
-//! - tool media from the latest tool batch (after the last model-produced item);
-//! - user media from the current turn (after the last final assistant answer).
-//!
-//! Everything older becomes a short text note, so a screenshot or video is
-//! billed once and stale frames cannot steer later reasoning. The note sits at
-//! the tail of the previous request, so the cached prefix stays intact. The
-//! persisted transcript is never mutated.
-//!
-//! Compaction reuses the same model projection; it never serializes a separate
-//! text prompt or strips media outside this one projection.
+//! Strict show-once media for the ephemeral model view, full strip for compaction,
+//! and pre-send per-request media token / wire-byte budget enforcement.
 
 use crate::authority::responses::{
-    FunctionCallOutput, FunctionCallOutputItemParam, InputContent, InputRole, InputTextContent,
-    MessageItem,
+    FunctionCallOutput, FunctionCallOutputItemParam, InputContent, InputTextContent, MessageItem,
 };
-use crate::types::Item;
+use crate::context_pipeline::media::policy::{MediaPolicy, format_mb};
+use crate::context_pipeline::media::ref_uri::parse_media_ref;
+use crate::context_pipeline::media::tokens::{
+    input_content_media_tokens, input_content_wire_base64_bytes,
+};
+use crate::provider_catalog::EndpointKind;
+use crate::types::{Item, LitecodeError, Result};
 
-/// Drop media the model has already seen (ephemeral LLM view and budget only).
+/// Result of stripping stale media from an ephemeral view.
+#[derive(Debug, Clone, Default)]
+pub struct DropMediaOutcome {
+    /// Parallel to `items`: true if the item was produced while a stripped media part was visible.
+    pub rebased: Vec<bool>,
+    /// Indices of items whose media parts were stripped here.
+    pub dropped_indices: Vec<usize>,
+}
+
+/// Summary of fresh media carried by a single request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestMediaStats {
+    pub part_count: usize,
+    pub estimated_tokens: usize,
+    pub wire_base64_bytes: u64,
+}
+
+/// Strict single-request media rule: only items after the last model-produced item may carry media.
 ///
-/// Returns, per item, whether it was produced while a part removed here was
-/// still in its prefix: the model output that answered a stripped tool batch,
-/// and the model output in the turn a stripped user message opened, through
-/// that turn's final answer.
-pub fn drop_stale_media(items: &mut [Item]) -> Vec<bool> {
-    let tool_fresh_from = items
+/// Both user media and tool media obey this exact same rule so historical media is never resent
+/// across tool loops or later turns. Persisted transcripts are never mutated.
+pub fn drop_stale_media(items: &mut [Item]) -> DropMediaOutcome {
+    let fresh_from = items
         .iter()
         .rposition(is_model_produced)
         .map_or(0, |index| index + 1);
-    let user_fresh_from = current_turn_start(items);
     let mut rebased = vec![false; items.len()];
+    let mut dropped_indices = Vec::new();
     for index in 0..items.len() {
-        let keep = match &items[index] {
-            Item::FunctionCallOutput(_) => index >= tool_fresh_from,
-            Item::Message(MessageItem::Input(_)) => index >= user_fresh_from,
-            _ => true,
-        };
-        if keep || !strip_item_media(&mut items[index]) {
+        if index >= fresh_from {
             continue;
         }
+        if !strip_item_media(&mut items[index]) {
+            continue;
+        }
+        dropped_indices.push(index);
         let mut next = index + 1;
-        if matches!(items[index], Item::FunctionCallOutput(_)) {
-            while next < items.len() && !is_model_produced(&items[next]) {
-                next += 1;
-            }
-            while next < items.len() && is_model_produced(&items[next]) {
-                rebased[next] = true;
-                next += 1;
-            }
-        } else {
-            // The image's own turn, through its final answer. A later turn was
-            // signed against the note, so it is not part of this rewrite.
-            let turn_end = end_of_turn_opened_at(items, index);
-            for later in next..turn_end {
-                if is_model_produced(&items[later]) {
-                    rebased[later] = true;
-                }
+        while next < items.len() && !is_model_produced(&items[next]) {
+            next += 1;
+        }
+        while next < items.len() && is_model_produced(&items[next]) {
+            rebased[next] = true;
+            next += 1;
+        }
+    }
+    DropMediaOutcome {
+        rebased,
+        dropped_indices,
+    }
+}
+
+/// Strip EVERY media part unconditionally (hard invariant for compaction requests).
+pub fn strip_all_media(items: &mut [Item]) -> DropMediaOutcome {
+    let mut rebased = vec![false; items.len()];
+    let mut dropped_indices = Vec::new();
+    for index in 0..items.len() {
+        if !strip_item_media(&mut items[index]) {
+            continue;
+        }
+        dropped_indices.push(index);
+        let mut next = index + 1;
+        while next < items.len() && !is_model_produced(&items[next]) {
+            next += 1;
+        }
+        while next < items.len() && is_model_produced(&items[next]) {
+            rebased[next] = true;
+            next += 1;
+        }
+    }
+    DropMediaOutcome {
+        rebased,
+        dropped_indices,
+    }
+}
+
+/// Measure fresh media still present in `items` and enforce per-request ctx media budgets.
+pub fn measure_request_media(items: &[Item]) -> RequestMediaStats {
+    let mut stats = RequestMediaStats::default();
+    for item in items {
+        let parts: &[InputContent] = match item {
+            Item::Message(MessageItem::Input(message)) => &message.content,
+            Item::FunctionCallOutput(output) => match &output.output {
+                FunctionCallOutput::Content(parts) => parts,
+                FunctionCallOutput::Text(_) => continue,
+            },
+            _ => continue,
+        };
+        for part in parts {
+            if is_media(part) {
+                stats.part_count += 1;
+                stats.estimated_tokens = stats
+                    .estimated_tokens
+                    .saturating_add(input_content_media_tokens(part));
+                stats.wire_base64_bytes = stats
+                    .wire_base64_bytes
+                    .saturating_add(input_content_wire_base64_bytes(part));
             }
         }
     }
-    rebased
+    stats
+}
+
+/// Hard pre-send media budget gate (part count, wire base64 size, and media token ceiling).
+pub fn check_request_media_budget(
+    items: &[Item],
+    endpoint: EndpointKind,
+    hard_limit: usize,
+    policy: &MediaPolicy,
+) -> Result<RequestMediaStats> {
+    let stats = measure_request_media(items);
+    if stats.part_count == 0 {
+        return Ok(stats);
+    }
+    if stats.part_count > policy.max_parts_per_request {
+        return Err(LitecodeError::Llm(format!(
+            "request media exceeds ctx limit: {} parts (max {})",
+            stats.part_count, policy.max_parts_per_request
+        )));
+    }
+    let wire_cap = policy.max_wire_base64_bytes(endpoint);
+    if stats.wire_base64_bytes > wire_cap {
+        return Err(LitecodeError::Llm(format!(
+            "request media wire payload {} exceeds ctx limit {} for {}",
+            format_mb(stats.wire_base64_bytes),
+            format_mb(wire_cap),
+            endpoint.as_str()
+        )));
+    }
+    let token_cap = policy.max_media_tokens(hard_limit);
+    if hard_limit > 1 && stats.estimated_tokens > token_cap {
+        return Err(LitecodeError::Llm(format!(
+            "request media estimate {} tokens exceeds ctx single-request media budget {} tokens (window hard limit {})",
+            stats.estimated_tokens, token_cap, hard_limit
+        )));
+    }
+    Ok(stats)
+}
+
+/// Returns whether any item still carries an image or file part.
+pub fn any_item_has_media(items: &[Item]) -> bool {
+    items.iter().any(item_has_media)
+}
+
+pub fn item_has_media(item: &Item) -> bool {
+    match item {
+        Item::Message(MessageItem::Input(message)) => message.content.iter().any(is_media),
+        Item::FunctionCallOutput(output) => match &output.output {
+            FunctionCallOutput::Text(_) => false,
+            FunctionCallOutput::Content(parts) => parts.iter().any(is_media),
+        },
+        _ => false,
+    }
 }
 
 fn is_model_produced(item: &Item) -> bool {
@@ -70,84 +173,6 @@ fn is_model_produced(item: &Item) -> bool {
     )
 }
 
-/// Exclusive end of the turn opened by the user message at `opener`: the
-/// index after its final answer. A final answer is an assistant message with
-/// no tool call before the next user message, the same boundary
-/// [`current_turn_start`] uses.
-fn end_of_turn_opened_at(items: &[Item], opener: usize) -> usize {
-    let mut pending_answer: Option<usize> = None;
-    for index in opener + 1..items.len() {
-        match &items[index] {
-            Item::Message(MessageItem::Output(_)) => pending_answer = Some(index),
-            Item::FunctionCall(_) => pending_answer = None,
-            Item::Message(MessageItem::Input(message)) if message.role == InputRole::User => {
-                if let Some(answer) = pending_answer {
-                    return answer + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    items.len()
-}
-
-/// Reconstruct the media-rebase boundary for durable media replacements.
-///
-/// The original media is gone from the surface, so [`drop_stale_media`] can no
-/// longer see it. A replacement row still knows its position and source through
-/// `WorkingRow::replacement_media`; this marks the same dependent model outputs
-/// that dropping that media would have marked.
-pub fn rebased_after_media_replacements(items: &[Item], media_replacement: &[bool]) -> Vec<bool> {
-    let mut rebased = vec![false; items.len()];
-    for (index, is_replacement) in media_replacement.iter().enumerate() {
-        if !is_replacement {
-            continue;
-        }
-        match &items[index] {
-            Item::FunctionCallOutput(_) => {
-                let mut next = index + 1;
-                while next < items.len() && !is_model_produced(&items[next]) {
-                    next += 1;
-                }
-                while next < items.len() && is_model_produced(&items[next]) {
-                    rebased[next] = true;
-                    next += 1;
-                }
-            }
-            Item::Message(MessageItem::Input(message)) if message.role == InputRole::User => {
-                let turn_end = end_of_turn_opened_at(items, index);
-                for later in index + 1..turn_end {
-                    if is_model_produced(&items[later]) {
-                        rebased[later] = true;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    rebased
-}
-
-/// First index after the last final assistant answer: an output message with
-/// no tool call before the next user message.
-fn current_turn_start(items: &[Item]) -> usize {
-    let mut pending_answer: Option<usize> = None;
-    let mut start = 0;
-    for (index, item) in items.iter().enumerate() {
-        match item {
-            Item::Message(MessageItem::Output(_)) => pending_answer = Some(index),
-            Item::FunctionCall(_) => pending_answer = None,
-            Item::Message(MessageItem::Input(message)) if message.role == InputRole::User => {
-                if let Some(answer) = pending_answer.take() {
-                    start = answer + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    start
-}
-
 fn is_media(part: &InputContent) -> bool {
     matches!(
         part,
@@ -155,7 +180,6 @@ fn is_media(part: &InputContent) -> bool {
     )
 }
 
-/// Returns whether any part was removed.
 fn strip_item_media(item: &mut Item) -> bool {
     match item {
         Item::FunctionCallOutput(output) => strip_tool_output(output),
@@ -164,18 +188,43 @@ fn strip_item_media(item: &mut Item) -> bool {
     }
 }
 
+fn label_for_part(part: &InputContent) -> (&'static str, Option<String>) {
+    match part {
+        InputContent::InputImage(img) => {
+            let name = img
+                .image_url
+                .as_deref()
+                .and_then(parse_media_ref)
+                .and_then(|p| p.filename);
+            ("image", name)
+        }
+        InputContent::InputFile(file) => {
+            let parsed = file.file_url.as_deref().and_then(parse_media_ref);
+            let kind = parsed.as_ref().map(|p| p.kind.as_str()).unwrap_or("file");
+            let name = file
+                .filename
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| parsed.and_then(|p| p.filename));
+            (kind, name)
+        }
+        InputContent::InputText(_) => ("text", None),
+    }
+}
+
 fn strip_input_media(parts: &mut [InputContent]) -> bool {
     let mut idx = 0usize;
     for part in parts.iter_mut() {
-        let kind = match part {
-            InputContent::InputImage(_) => "image",
-            InputContent::InputFile(_) => "file",
-            InputContent::InputText(_) => continue,
-        };
+        if !is_media(part) {
+            continue;
+        }
         idx += 1;
-        *part = InputContent::InputText(InputTextContent {
-            text: format!("[{kind} #{idx} omitted]"),
-        });
+        let (kind, name) = label_for_part(part);
+        let text = match name {
+            Some(n) => format!("[{kind} #{idx} omitted: {n}]"),
+            None => format!("[{kind} #{idx} omitted]"),
+        };
+        *part = InputContent::InputText(InputTextContent { text });
     }
     idx > 0
 }
@@ -210,7 +259,7 @@ fn strip_tool_output(output: &mut FunctionCallOutputItemParam) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authority::responses::{FunctionToolCall, InputImageContent};
+    use crate::authority::responses::{FunctionToolCall, InputImageContent, ReasoningItem};
     use crate::types::{assistant_text, user_text};
 
     fn call(call_id: &str) -> Item {
@@ -246,26 +295,14 @@ mod tests {
         crate::types::user_message("look", &[url.into()])
     }
 
-    fn media_count(items: &[Item]) -> usize {
-        items
-            .iter()
-            .map(|item| match item {
-                Item::FunctionCallOutput(output) => match &output.output {
-                    FunctionCallOutput::Content(parts) => {
-                        parts.iter().filter(|part| is_media(part)).count()
-                    }
-                    FunctionCallOutput::Text(_) => 0,
-                },
-                Item::Message(MessageItem::Input(message)) => {
-                    message.content.iter().filter(|part| is_media(part)).count()
-                }
-                _ => 0,
-            })
-            .sum()
-    }
-
-    fn has_media(item: &Item) -> bool {
-        media_count(std::slice::from_ref(item)) > 0
+    fn reasoning() -> Item {
+        Item::Reasoning(ReasoningItem {
+            id: None,
+            summary: vec![],
+            content: None,
+            encrypted_content: Some("sig".into()),
+            status: None,
+        })
     }
 
     #[test]
@@ -278,7 +315,7 @@ mod tests {
             tool_image("c2", "https://example.com/b.png"),
         ];
         drop_stale_media(&mut items);
-        assert_eq!(media_count(&items), 2);
+        assert_eq!(measure_request_media(&items).part_count, 2);
     }
 
     #[test]
@@ -290,9 +327,10 @@ mod tests {
             call("c2"),
             tool_image("c2", "https://example.com/new.png"),
         ];
-        drop_stale_media(&mut items);
-        assert!(!has_media(&items[2]));
-        assert!(has_media(&items[4]));
+        let out = drop_stale_media(&mut items);
+        assert!(!item_has_media(&items[2]));
+        assert!(item_has_media(&items[4]));
+        assert_eq!(out.dropped_indices, vec![2]);
         match &items[2] {
             Item::FunctionCallOutput(output) => match &output.output {
                 FunctionCallOutput::Text(text) => {
@@ -304,89 +342,64 @@ mod tests {
         }
     }
 
-    fn reasoning() -> Item {
-        Item::Reasoning(crate::authority::responses::ReasoningItem {
-            id: None,
-            summary: vec![],
-            content: None,
-            encrypted_content: Some("sig".into()),
-            status: None,
-        })
-    }
-
     #[test]
-    fn only_the_answer_to_a_stripped_batch_is_rebased() {
+    fn user_media_is_strictly_single_request_and_not_resent_across_tool_steps() {
         let mut items = vec![
-            user_text("go"),
+            user_image("litecode-media:u/0000000000000000000000000000000000000000000000000000000000000001.jpg?k=image&b=1000&t=1200"),
             reasoning(),
             call("c1"),
-            tool_image("c1", "https://example.com/old.png"),
-            user_text("<system-reminder>\nnote\n</system-reminder>"),
-            reasoning(),
-            call("c2"),
-            tool_image("c2", "https://example.com/new.png"),
-        ];
-        let rebased = drop_stale_media(&mut items);
-        assert!(!has_media(&items[3]));
-        assert_eq!(
-            rebased,
-            vec![false, false, false, false, false, true, true, false]
-        );
-    }
-
-    #[test]
-    fn user_media_from_an_earlier_turn_is_dropped() {
-        let mut items = vec![
-            user_image("litecode-media:old.png"),
-            call("c1"),
-            tool_image("c1", "https://example.com/shot.png"),
-            assistant_text("done"),
-            user_image("litecode-media:new.png"),
-        ];
-        drop_stale_media(&mut items);
-        assert!(!has_media(&items[0]));
-        assert!(!has_media(&items[2]));
-        assert!(has_media(&items[4]));
-        match &items[0] {
-            Item::Message(MessageItem::Input(message)) => {
-                assert!(message.content.iter().any(|part| matches!(
-                    part,
-                    InputContent::InputText(text) if text.text == "[image #1 omitted]"
-                )));
-            }
-            other => panic!("expected user message, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn durable_media_replacement_rebuilds_messages_signed_reasoning_rebase() {
-        use crate::authority::responses::ReasoningItem;
-
-        let items = vec![
-            user_text("[image #1 omitted]"),
-            Item::Reasoning(ReasoningItem {
-                id: Some("rs_media".into()),
-                summary: vec![],
-                content: None,
-                encrypted_content: Some("signature-bound-to-old-media".into()),
+            Item::FunctionCallOutput(FunctionCallOutputItemParam {
+                call_id: "c1".into(),
+                output: FunctionCallOutput::Text("ok".into()),
+                id: None,
                 status: None,
             }),
-            assistant_text("done"),
-            user_text("next turn"),
         ];
-        let rebased = rebased_after_media_replacements(&items, &[true, false, false, false]);
-        assert_eq!(rebased, vec![false, true, true, false]);
+        let out = drop_stale_media(&mut items);
+        assert!(!item_has_media(&items[0]), "user media must not resend after model called a tool");
+        assert_eq!(out.dropped_indices, vec![0]);
+        assert_eq!(out.rebased, vec![false, true, true, false]);
+    }
 
-        let mut request_items = items.clone();
-        let stripped =
-            crate::llm::strip_rebased_signatures(&mut request_items, &rebased, "messages");
-        assert_eq!(stripped, 1, "Messages must strip the rebased signature");
-        let Item::Reasoning(reasoning) = &request_items[1] else {
-            panic!("expected reasoning");
-        };
-        assert!(
-            reasoning.encrypted_content.is_none(),
-            "signed reasoning after a durable media replacement must be rebased"
-        );
+    #[test]
+    fn strip_all_media_removes_even_fresh_user_and_tool_media() {
+        let mut items = vec![
+            user_image("litecode-media:u/0000000000000000000000000000000000000000000000000000000000000001.jpg?k=image&b=1000&t=1200"),
+            tool_image("c1", "https://example.com/fresh.png"),
+        ];
+        strip_all_media(&mut items);
+        assert!(!any_item_has_media(&items));
+    }
+
+    #[test]
+    fn media_budget_rejects_oversized_token_or_wire_payload() {
+        let policy = MediaPolicy::default();
+        let huge_ref = "litecode-media:t/01VIDEO.mp4?k=video&b=30000000&t=180000&d=600000";
+        let items = vec![crate::types::user_message("watch", &[huge_ref.into()])];
+        let err = check_request_media_budget(&items, EndpointKind::Responses, 256_000, &policy)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("single-request media budget"), "got: {err}");
+
+        let ok = check_request_media_budget(&items, EndpointKind::Responses, 1_000_000, &policy);
+        assert!(ok.is_ok());
+
+        // Messages endpoint 24MB wire cap blocks 30MB raw (~40MB base64) even on 1M window.
+        let err_wire = check_request_media_budget(&items, EndpointKind::Messages, 1_000_000, &policy)
+            .unwrap_err()
+            .to_string();
+        assert!(err_wire.contains("wire payload"), "got: {err_wire}");
+    }
+
+    #[test]
+    fn user_media_from_earlier_turn_is_dropped() {
+        let mut items = vec![
+            user_image("litecode-media:0000000000000000000000000000000000000000000000000000000000000001.png"),
+            assistant_text("done"),
+            user_image("litecode-media:0000000000000000000000000000000000000000000000000000000000000002.png"),
+        ];
+        drop_stale_media(&mut items);
+        assert!(!item_has_media(&items[0]));
+        assert!(item_has_media(&items[2]));
     }
 }

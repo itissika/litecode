@@ -930,6 +930,7 @@ impl AgentRuntime {
         crate::runtime::validate_llm_input_capabilities(&view.items, &self.turn_llm.model)?;
         let token_count = view.token_count;
         let context_meter = view.context_meter;
+        let ephemeral_tool_refs = view.ephemeral_tool_refs;
         let (request, origin_seq) = self
             .build_model_request(
                 &instructions,
@@ -942,21 +943,23 @@ impl AgentRuntime {
             )
             .await?;
         build_lap.done();
-        // Turn entry -> first request leaves this process (once per turn).
         latency::report_since(
             "turn_to_first_request",
             self.latency_turn_start.take(),
             None,
         );
-        // Whole provider round trip incl. streaming; not part of our overhead.
         let _llm_lap = latency::lap_step("call_model.llm", step);
 
-        // Default path: Responses SSE via complete_with_stream_events 鈫?authority
-        // ResponseStreamEvent; observer forwards InternalEvent::StreamEvent.
-        // The Chat Completions codec emits projected ResponseStreamEvents with
-        // turn-stable ids; preferred path remains Responses SSE (R2).
-        self.call_model_complete(&request, token_count, origin_seq)
-            .await
+        let outcome = self
+            .call_model_complete(&request, token_count, origin_seq)
+            .await;
+        // Drop-after-send: evict ephemeral tool media bytes immediately once the request completes.
+        if !ephemeral_tool_refs.is_empty()
+            && !matches!(&outcome, Err(err) if crate::types::is_context_overflow_error(err))
+        {
+            crate::session::media::ephemeral_media_pool().evict_names(&ephemeral_tool_refs);
+        }
+        outcome
     }
 
     /// Sense the seam and append one row per reminder. Subagent delivery is

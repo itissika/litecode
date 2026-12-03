@@ -13,7 +13,6 @@ pub mod event;
 pub mod live;
 pub mod manager;
 pub mod media;
-pub mod media_tokens;
 pub mod memory;
 pub mod model;
 pub mod owner;
@@ -40,10 +39,6 @@ pub use estimate::{
 pub use event::{EventDraft, EventLog, EventType, Seq, SessionEvent};
 pub use live::{LifecycleEvent, LiveTurn, TurnProgress};
 pub use manager::{CancelOutcome, FollowUpOutcome, SessionManager, SessionRecord};
-pub use media_tokens::{
-    AUDIO_FALLBACK_TOKENS, FILE_FALLBACK_TOKENS, IMAGE_BASE_TOKENS, IMAGE_FALLBACK_TOKENS,
-    IMAGE_TILE_TOKENS, VIDEO_FALLBACK_TOKENS, input_content_media_tokens,
-};
 pub use memory::{MemoryEntry, SessionMemory};
 pub use model::{
     CompactedBody, LogState, SESSION_LOG_SCHEMA_VERSION, SessionKind, SessionLogRow, SessionMeta,

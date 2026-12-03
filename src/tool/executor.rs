@@ -14,7 +14,8 @@ use crate::authority::responses::{
 use crate::context_pipeline::Context;
 use crate::permission::{PermissionEngine, PermissionSink};
 use crate::runtime::diagnostics::{AuditEvent, emit_tool_audit};
-use crate::session::media::resolve_media_artifact_url;
+use crate::context_pipeline::media::MediaPolicy;
+use crate::tool::output::ingest_tool_media_parts;
 use crate::tool::authorize::{AuthResult, authorize};
 use crate::tool::resource_gate::{ToolEffects, process_resource_gate};
 use crate::tool::schema_validate::{
@@ -189,74 +190,73 @@ fn call_id(fc: &FunctionToolCall) -> String {
 }
 
 fn filename_for_artifact(artifact: &MediaArtifact) -> String {
+    if let Some(origin) = artifact.origin_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        return origin.to_string();
+    }
     let ext = match artifact.mime_type.as_str() {
         "image/png" => "png",
         "image/jpeg" | "image/jpg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "application/pdf" => "pdf",
         "video/mp4" => "mp4",
         "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "video/x-matroska" => "mkv",
         "audio/mpeg" | "audio/mp3" => "mp3",
         "audio/wav" => "wav",
         "audio/ogg" => "ogg",
+        "audio/flac" => "flac",
+        "audio/mp4" => "m4a",
         other if other.contains('/') => other.split('/').nth(1).unwrap_or("bin"),
         _ => "bin",
     };
-    match artifact.kind {
-        MediaKind::Image => format!("image.{ext}"),
-        MediaKind::Video => format!("video.{ext}"),
-        MediaKind::Audio => format!("audio.{ext}"),
-    }
+    format!("{}.{ext}", artifact.kind.as_str())
 }
 
-/// Materialize one media artifact into authority [`InputContent`].
+/// Convert one normalized media artifact into a lightweight authority `InputContent` ref.
 ///
-/// Images → [`InputContent::InputImage`]; video/audio → [`InputContent::InputFile`].
-/// Unmaterialized `LocalFile`, missing mime / data_root, or missing blob → [`Err`].
-fn input_content_from_artifact(
-    artifact: &MediaArtifact,
-    data_root: Option<&Path>,
-) -> Result<InputContent> {
-    let resolved = resolve_media_artifact_url(data_root, artifact)?;
+/// Never embeds base64 into the persisted `FunctionCallOutput`; bytes live only in the
+/// ephemeral staging pool and expand solely on the single consuming model view.
+fn input_content_from_artifact(artifact: &MediaArtifact) -> Result<InputContent> {
+    let url = match &artifact.source {
+        crate::types::MediaSource::MediaRef { media_ref } => media_ref.clone(),
+        crate::types::MediaSource::Url { url } => url.clone(),
+        crate::types::MediaSource::LocalFile { path } => {
+            return Err(crate::types::LitecodeError::ToolExecution(format!(
+                "unnormalized local media path: {path}"
+            )));
+        }
+    };
     match artifact.kind {
         MediaKind::Image => Ok(InputContent::InputImage(InputImageContent {
             detail: Default::default(),
             file_id: None,
-            image_url: Some(resolved),
+            image_url: Some(url),
         })),
-        MediaKind::Video | MediaKind::Audio => {
+        MediaKind::Pdf | MediaKind::Video | MediaKind::Audio => {
             let filename = Some(filename_for_artifact(artifact));
-            if resolved.starts_with("data:") {
-                Ok(InputContent::InputFile(InputFileContent {
-                    file_data: Some(resolved),
-                    file_id: None,
-                    file_url: None,
-                    filename,
-                    detail: None,
-                }))
-            } else {
-                Ok(InputContent::InputFile(InputFileContent {
-                    file_data: None,
-                    file_id: None,
-                    file_url: Some(resolved),
-                    filename,
-                    detail: None,
-                }))
-            }
+            Ok(InputContent::InputFile(InputFileContent {
+                file_data: None,
+                file_id: None,
+                file_url: Some(url),
+                filename,
+                detail: None,
+            }))
         }
     }
 }
 
-/// Map [`ToolCallResult`] → [`FunctionCallOutput`], materializing media into
-/// authority [`InputContent`] (no text-stub dialects for resolvable media).
+/// Map `ToolCallResult` → `FunctionCallOutput`, ingesting any unnormalized media through `ctx`.
 fn function_call_output_from_result(
     result: &ToolCallResult,
-    data_root: Option<&Path>,
+    _data_root: Option<&Path>,
 ) -> Result<FunctionCallOutput> {
     if result.parts.is_empty() {
         return Ok(FunctionCallOutput::Text(result.content.clone()));
     }
 
+    let parts = ingest_tool_media_parts(result.parts.clone(), "direct", &MediaPolicy::default())?;
     let mut contents: Vec<InputContent> = Vec::new();
     if !result.content.is_empty() {
         contents.push(InputContent::InputText(InputTextContent {
@@ -264,7 +264,7 @@ fn function_call_output_from_result(
         }));
     }
 
-    for part in &result.parts {
+    for part in &parts {
         match part {
             ToolOutputPart::Text { text } => {
                 contents.push(InputContent::InputText(InputTextContent {
@@ -272,7 +272,7 @@ fn function_call_output_from_result(
                 }));
             }
             ToolOutputPart::Media { artifact } => {
-                contents.push(input_content_from_artifact(artifact, data_root)?);
+                contents.push(input_content_from_artifact(artifact)?);
             }
         }
     }

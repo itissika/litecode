@@ -2,8 +2,9 @@ use std::fs;
 use std::path::Path;
 
 use crate::authority::responses::FunctionCallOutput;
-use crate::session::media::{MAX_MEDIA_BLOB_SIZE, write_media_blob};
-use crate::types::{Item, MediaSource, Result, ToolOutputPart};
+use crate::context_pipeline::media::{MediaPolicy, NormalizeHint, normalize_media};
+use crate::session::media::ephemeral_media_pool;
+use crate::types::{Item, LitecodeError, MediaSource, Result, ToolOutputPart};
 use crate::types::utf8::{prefix_utf8, suffix_utf8};
 
 pub const RUN_SPILL_DIR: &str = ".litecode/run";
@@ -197,146 +198,120 @@ pub fn cut_and_spill_lines(
     }
 }
 
-pub fn materialize_media_parts(
+/// Unified tool-pipeline media ingestion governed by `ctx` `MediaPolicy`.
+///
+/// Validates input size before reading from disk, normalizes via `context_pipeline::media`,
+/// and stages bytes ONLY in the in-memory ephemeral pool (never `.litecode/blobs/`).
+pub fn ingest_tool_media_parts(
     parts: Vec<ToolOutputPart>,
-    data_root: &Path,
+    session_id: &str,
+    policy: &MediaPolicy,
 ) -> Result<Vec<ToolOutputPart>> {
+    let media_count = parts
+        .iter()
+        .filter(|part| matches!(part, ToolOutputPart::Media { .. }))
+        .count();
+    if media_count > policy.max_parts_per_request {
+        return Err(LitecodeError::ToolExecution(format!(
+            "ctx media policy: tool returned {media_count} media parts (max {})",
+            policy.max_parts_per_request
+        )));
+    }
+    let pool = ephemeral_media_pool();
     parts
         .into_iter()
         .map(|part| {
             let ToolOutputPart::Media { mut artifact } = part else {
                 return Ok(part);
             };
-            if let MediaSource::Url { url } = &artifact.source
-                && let Some(rest) = url.strip_prefix("data:")
-                && let Some((meta, b64)) = rest.split_once(";base64,")
-            {
-                let mime = meta.split(';').next().unwrap_or("").trim();
-                if !mime.is_empty() {
-                    artifact.mime_type = mime.to_string();
+            match &artifact.source {
+                MediaSource::MediaRef { .. } => Ok(ToolOutputPart::Media { artifact }),
+                MediaSource::Url { url } => {
+                    if let Some(rest) = url.strip_prefix("data:")
+                        && let Some((meta, b64)) = rest.split_once(";base64,")
+                    {
+                        let mime = meta.split(';').next().unwrap_or("").trim();
+                        let decoded = base64::Engine::decode(
+                            &base64::engine::general_purpose::STANDARD,
+                            b64.trim(),
+                        )
+                        .map_err(|e| {
+                            LitecodeError::ToolExecution(format!(
+                                "ctx media policy: invalid base64 media data URL: {e}"
+                            ))
+                        })?;
+                        let normalized = normalize_media(
+                            &decoded,
+                            NormalizeHint {
+                                filename: artifact.origin_path.as_deref(),
+                                mime_hint: if mime.is_empty() {
+                                    Some(&artifact.mime_type)
+                                } else {
+                                    Some(mime)
+                                },
+                                origin_path: artifact.origin_path.as_deref(),
+                                fps: artifact.fps,
+                            },
+                            policy,
+                        )?;
+                        apply_normalized(&mut artifact, &normalized);
+                        let media_ref = pool.stage(session_id, normalized, policy)?;
+                        artifact.source = MediaSource::MediaRef { media_ref };
+                        Ok(ToolOutputPart::Media { artifact })
+                    } else {
+                        Ok(ToolOutputPart::Media { artifact })
+                    }
                 }
-                let decoded = base64::Engine::decode(
-                    &base64::engine::general_purpose::STANDARD,
-                    b64.trim(),
-                )
-                .map_err(|e| crate::types::LitecodeError::ToolExecution(format!("invalid base64 media data URL: {e}")))?;
-                if decoded.len() as u64 > MAX_MEDIA_BLOB_SIZE {
-                    return Err(crate::types::LitecodeError::ToolExecution(format!(
-                        "media payload exceeds max size of {MAX_MEDIA_BLOB_SIZE} bytes"
-                    )));
+                MediaSource::LocalFile { path } => {
+                    let meta = fs::metadata(path).map_err(|e| {
+                        LitecodeError::ToolExecution(format!(
+                            "failed to stat tool media '{path}': {e}"
+                        ))
+                    })?;
+                    // Reject oversized files (e.g. 500MB video) before reading bytes into RAM.
+                    policy
+                        .check_input_size(artifact.kind, meta.len(), path)
+                        .map_err(LitecodeError::ToolExecution)?;
+                    let bytes = fs::read(path).map_err(|e| {
+                        LitecodeError::ToolExecution(format!(
+                            "failed to read tool media '{path}': {e}"
+                        ))
+                    })?;
+                    let normalized = normalize_media(
+                        &bytes,
+                        NormalizeHint {
+                            filename: Path::new(path).file_name().and_then(|n| n.to_str()),
+                            mime_hint: Some(&artifact.mime_type),
+                            origin_path: Some(path.as_str()),
+                            fps: artifact.fps,
+                        },
+                        policy,
+                    )?;
+                    apply_normalized(&mut artifact, &normalized);
+                    let media_ref = pool.stage(session_id, normalized, policy)?;
+                    artifact.source = MediaSource::MediaRef { media_ref };
+                    Ok(ToolOutputPart::Media { artifact })
                 }
-                let blob_id = write_media_blob(data_root, &decoded)?;
-                artifact.source = MediaSource::BlobRef { blob_id };
-            } else if let MediaSource::LocalFile { path } = &artifact.source {
-                let meta = fs::metadata(path).map_err(|e| {
-                    crate::types::LitecodeError::ToolExecution(format!(
-                        "failed to stat tool media '{path}': {e}"
-                    ))
-                })?;
-                if meta.len() > MAX_MEDIA_BLOB_SIZE {
-                    return Err(crate::types::LitecodeError::ToolExecution(format!(
-                        "tool media '{path}' exceeds the {MAX_MEDIA_BLOB_SIZE} byte limit"
-                    )));
-                }
-                let bytes = fs::read(path).map_err(|e| {
-                    crate::types::LitecodeError::ToolExecution(format!(
-                        "failed to read tool media '{path}': {e}"
-                    ))
-                })?;
-                if (artifact.width.is_none() || artifact.height.is_none())
-                    && let Some((width, height)) = image_dimensions(&bytes, &artifact.mime_type)
-                {
-                    artifact.width = Some(width);
-                    artifact.height = Some(height);
-                }
-                let blob_id = write_media_blob(data_root, &bytes)?;
-                artifact.source = MediaSource::BlobRef { blob_id };
             }
-            Ok(ToolOutputPart::Media { artifact })
         })
         .collect()
 }
 
-pub(crate) fn image_dimensions(bytes: &[u8], mime_type: &str) -> Option<(u32, u32)> {
-    match mime_type {
-        "image/png" => (bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")).then(|| {
-            (
-                u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
-                u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
-            )
-        }),
-        "image/gif" => (bytes.len() >= 10
-            && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")))
-        .then(|| {
-            (
-                u16::from_le_bytes(bytes[6..8].try_into().unwrap()) as u32,
-                u16::from_le_bytes(bytes[8..10].try_into().unwrap()) as u32,
-            )
-        }),
-        "image/webp" => webp_dimensions(bytes),
-        "image/jpeg" | "image/jpg" => jpeg_dimensions(bytes),
-        _ => None,
+fn apply_normalized(
+    artifact: &mut crate::types::MediaArtifact,
+    normalized: &crate::context_pipeline::media::NormalizedMedia,
+) {
+    artifact.kind = normalized.kind;
+    artifact.mime_type = normalized.mime.to_string();
+    artifact.byte_len = Some(normalized.meta.byte_len);
+    artifact.width = normalized.meta.width;
+    artifact.height = normalized.meta.height;
+    artifact.page_count = normalized.meta.page_count;
+    artifact.duration_secs = normalized.meta.duration_secs;
+    artifact.estimated_tokens = Some(normalized.meta.estimated_tokens);
+    if artifact.origin_path.is_none() {
+        artifact.origin_path = normalized.meta.origin_path.clone();
     }
-}
-
-fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 30 || !bytes.starts_with(b"RIFF") || &bytes[8..12] != b"WEBP" {
-        return None;
-    }
-    match &bytes[12..16] {
-        b"VP8X" if bytes.len() >= 30 => Some((
-            1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]),
-            1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]),
-        )),
-        b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2f => {
-            let bits = u32::from_le_bytes(bytes[21..25].try_into().unwrap());
-            Some(((bits & 0x3fff) + 1, (((bits >> 14) & 0x3fff) + 1)))
-        }
-        _ => None,
-    }
-}
-
-fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 4 || bytes[..2] != [0xff, 0xd8] {
-        return None;
-    }
-    let mut pos = 2;
-    while pos + 9 < bytes.len() {
-        if bytes[pos] != 0xff {
-            pos += 1;
-            continue;
-        }
-        while pos < bytes.len() && bytes[pos] == 0xff {
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            break;
-        }
-        let marker = bytes[pos];
-        pos += 1;
-        if marker == 0xd8 || marker == 0xd9 || (0xd0..=0xd7).contains(&marker) {
-            continue;
-        }
-        if pos + 2 > bytes.len() {
-            break;
-        }
-        let segment_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
-        if segment_len < 2 || pos + segment_len > bytes.len() {
-            break;
-        }
-        if (0xc0..=0xc3).contains(&marker)
-            || (0xc5..=0xc7).contains(&marker)
-            || (0xc9..=0xcb).contains(&marker)
-            || (0xcd..=0xcf).contains(&marker)
-        {
-            return Some((
-                u16::from_be_bytes([bytes[pos + 5], bytes[pos + 6]]) as u32,
-                u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]) as u32,
-            ));
-        }
-        pos += segment_len;
-    }
-    None
 }
 
 /// Resolve `[blob:{id}]` references back to full content for historical client hydration.

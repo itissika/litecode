@@ -167,20 +167,24 @@ impl MediaRegistry {
     fn register(&mut self, artifact: crate::types::MediaArtifact) -> Value {
         self.next_id += 1;
         let id = format!("media_{}", self.next_id);
-        let kind = match artifact.kind {
-            crate::types::MediaKind::Image => "image",
-            crate::types::MediaKind::Video => "video",
-            crate::types::MediaKind::Audio => "audio",
-        };
         let mut obj = serde_json::Map::new();
         obj.insert("__litecode_media".into(), Value::String(id.clone()));
-        obj.insert("kind".into(), Value::String(kind.to_string()));
+        obj.insert("kind".into(), Value::String(artifact.kind.as_str().to_string()));
         obj.insert("mime_type".into(), Value::String(artifact.mime_type.clone()));
         if let Some(w) = artifact.width {
             obj.insert("width".into(), Value::from(w));
         }
         if let Some(h) = artifact.height {
             obj.insert("height".into(), Value::from(h));
+        }
+        if let Some(pages) = artifact.page_count {
+            obj.insert("page_count".into(), Value::from(pages));
+        }
+        if let Some(secs) = artifact.duration_secs {
+            obj.insert("duration_secs".into(), Value::from(secs));
+        }
+        if let Some(tok) = artifact.estimated_tokens {
+            obj.insert("estimated_tokens".into(), Value::from(tok));
         }
         self.items.insert(id, artifact);
         Value::Object(obj)
@@ -190,6 +194,17 @@ impl MediaRegistry {
         &self,
         entries: &[crate::ptc::Entry],
     ) -> (Vec<crate::types::ToolOutputPart>, Vec<String>) {
+        let (parts, invalid, uninspected) = self.collect_inspected_parts_with_uninspected(entries);
+        if !uninspected.is_empty() {
+            crate::session::media::ephemeral_media_pool().evict_names(&uninspected);
+        }
+        (parts, invalid)
+    }
+
+    fn collect_inspected_parts_with_uninspected(
+        &self,
+        entries: &[crate::ptc::Entry],
+    ) -> (Vec<crate::types::ToolOutputPart>, Vec<String>, Vec<String>) {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         let mut invalid = Vec::new();
@@ -204,7 +219,17 @@ impl MediaRegistry {
                 );
             }
         }
-        (out, invalid)
+        let mut uninspected = Vec::new();
+        for (id, artifact) in &self.items {
+            if !seen.contains(id)
+                && let crate::types::MediaSource::MediaRef { media_ref } = &artifact.source
+                && let Some(parsed) = crate::context_pipeline::media::parse_media_ref(media_ref)
+                && parsed.scope == crate::context_pipeline::media::MediaScope::ToolEphemeral
+            {
+                uninspected.push(parsed.name);
+            }
+        }
+        (out, invalid, uninspected)
     }
 }
 
@@ -946,7 +971,11 @@ async fn invoke_binding(
     let media_handles: Vec<Value> = if media_parts.is_empty() {
         Vec::new()
     } else {
-        match crate::tool::output::materialize_media_parts(media_parts, &host.data_root) {
+        match crate::tool::output::ingest_tool_media_parts(
+            media_parts,
+            &session_id,
+            &crate::context_pipeline::media::MediaPolicy::default(),
+        ) {
             Ok(materialized) => {
                 let mut reg = media.lock().unwrap_or_else(|poison| poison.into_inner());
                 materialized
@@ -962,13 +991,13 @@ async fn invoke_binding(
             Err(error) => {
                 let failed = ToolCallResult::error_with_kind(
                     ToolErrorKind::InvalidOutput,
-                    format!("failed to materialize media output: {error}"),
+                    format!("failed to ingest media output: {error}"),
                     false,
                 );
                 ledger.record(index, &failed);
                 return Err(crate::ptc::HostError::tool(
                     "invalid_output",
-                    format!("failed to materialize media output: {error}"),
+                    format!("failed to ingest media output: {error}"),
                     None,
                     false,
                 ));

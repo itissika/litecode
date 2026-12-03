@@ -20,7 +20,6 @@ use crate::session::event::{
     EventDraft, EventType, Seq, SessionEvent, finalize_draft, item_from_event,
     skip_empty_assistant_item, spine_working_payload, working_payload_with_item,
 };
-use crate::session::media::item_has_media;
 use crate::session::memory::SessionMemory;
 use crate::session::model::{CompactedBody, LogState, SESSION_LOG_SCHEMA_VERSION};
 use crate::session::surface::{
@@ -383,11 +382,6 @@ struct LogProjection {
     payloads_by_seq: HashMap<Seq, WorkingPayload>,
     reminders_by_seq: HashMap<Seq, crate::reminder::Reminder>,
     compacted_seqs: HashSet<Seq>,
-    /// Surface replacement seqs that shadowed a row carrying media. Rebuilt
-    /// from `source_seqs` on load and used to preserve media-rebase semantics.
-    replacement_media: HashSet<Seq>,
-    /// Seqs whose row is still in flight. Tracked from the log's own lifecycle
-    /// state, never from the payload's `status` field.
     in_progress: HashSet<Seq>,
 }
 
@@ -400,7 +394,6 @@ impl Default for LogProjection {
             payloads_by_seq: HashMap::new(),
             reminders_by_seq: HashMap::new(),
             compacted_seqs: HashSet::new(),
-            replacement_media: HashSet::new(),
             in_progress: HashSet::new(),
         }
     }
@@ -413,28 +406,16 @@ impl LogProjection {
     }
 
     fn apply_event(&mut self, event: &SessionEvent, item: Option<&Item>) -> Result<()> {
-        let mut media_rewritten = false;
         if let Some(plan) = plan_surface(&self.surface, event)? {
             if let crate::session::surface::SurfacePlan::Replace { start_idx, len, .. } = &plan {
                 let shadowed: Vec<Seq> = self.surface.nodes[*start_idx..*start_idx + *len].to_vec();
-                media_rewritten = matches!(event.surface_op, Some(SurfaceOp::Replace { .. }))
-                    && shadowed.iter().any(|seq| {
-                        self.payloads_by_seq
-                            .get(seq)
-                            .and_then(WorkingPayload::as_item)
-                            .is_some_and(item_has_media)
-                    });
                 for seq in shadowed {
                     self.payloads_by_seq.remove(&seq);
                     self.reminders_by_seq.remove(&seq);
                     self.compacted_seqs.remove(&seq);
-                    self.replacement_media.remove(&seq);
                 }
             }
             apply_plan(&mut self.surface, plan);
-        }
-        if media_rewritten {
-            self.replacement_media.insert(event.seq);
         }
         self.next_seq = self.next_seq.max(event.seq.saturating_add(1));
         self.active_max_seq = self.active_max_seq.max(event.seq as i64);
@@ -2421,7 +2402,6 @@ impl Session {
             .map(|(seq, payload)| WorkingRow {
                 log_seq: Some(seq),
                 payload,
-                replacement_media: projection.replacement_media.contains(&seq),
             })
             .collect())
     }
@@ -2439,24 +2419,6 @@ impl Session {
         let events = self.load_events()?;
         let surface = fold_surface(&events)?;
         let node_set: HashSet<Seq> = surface.nodes.iter().copied().collect();
-        let events_by_seq: HashMap<Seq, &SessionEvent> =
-            events.iter().map(|event| (event.seq, event)).collect();
-        let replacement_media: HashSet<Seq> = events
-            .iter()
-            .filter(|event| node_set.contains(&event.seq))
-            .filter(|event| matches!(event.surface_op, Some(SurfaceOp::Replace { .. })))
-            .filter(|event| {
-                event.source_seqs.as_ref().is_some_and(|sources| {
-                    sources.iter().any(|seq| {
-                        events_by_seq
-                            .get(seq)
-                            .and_then(|source| item_from_event(source).ok())
-                            .is_some_and(|item| item_has_media(&item))
-                    })
-                })
-            })
-            .map(|event| event.seq)
-            .collect();
         let mut payloads_by_seq = HashMap::new();
         let mut reminders_by_seq = HashMap::new();
         let mut compacted_seqs = HashSet::new();
@@ -2483,9 +2445,6 @@ impl Session {
             }
         }
         let active_max_seq = events.last().map(|e| e.seq as i64).unwrap_or(-1);
-        // The persisted high-water survives truncate; heal it forward if the
-        // table ever holds a seq at or past it (e.g. a row written by an older
-        // writer, or a `next_seq` update that raced a crash).
         let persisted_next = self.load_persisted_next_seq()?;
         let next_seq = persisted_next.max(active_max_seq.saturating_add(1)).max(0) as Seq;
         let projection = LogProjection {
@@ -2495,7 +2454,6 @@ impl Session {
             payloads_by_seq,
             reminders_by_seq,
             compacted_seqs,
-            replacement_media,
             in_progress,
         };
         self.persisted_max_seq.set(projection.active_max_seq());

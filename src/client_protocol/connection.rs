@@ -15,13 +15,23 @@ use crate::permission::{self, AskAnswer, AskOutcome, AskReply, PermissionAction}
 const MAX_AGENT_RUN_INPUT_BYTES: usize = 256 * 1024;
 
 #[derive(serde::Deserialize)]
-struct ImageParam {
+struct MediaRefParam {
     #[serde(rename = "ref")]
     media_ref: String,
 }
 
-fn image_refs(images: Vec<ImageParam>) -> Result<Vec<String>, String> {
-    crate::session::media::normalize_image_refs(images.into_iter().map(|image| image.media_ref))
+fn validated_media_refs(
+    images: Vec<MediaRefParam>,
+    media: Vec<MediaRefParam>,
+) -> Result<Vec<String>, String> {
+    let policy = crate::context_pipeline::media::MediaPolicy::default();
+    crate::context_pipeline::media::validate_user_media_refs(
+        images
+            .into_iter()
+            .chain(media)
+            .map(|entry| entry.media_ref),
+        &policy,
+    )
 }
 
 pub fn emit(sink: &UnboundedSender<serde_json::Value>, msg: serde_json::Value) {
@@ -246,7 +256,9 @@ pub async fn handle_jsonrpc(
                 #[serde(default)]
                 input: String,
                 #[serde(default)]
-                images: Vec<ImageParam>,
+                images: Vec<MediaRefParam>,
+                #[serde(default)]
+                media: Vec<MediaRefParam>,
                 #[serde(default)]
                 session_id: String,
                 #[serde(default)]
@@ -282,7 +294,7 @@ pub async fn handle_jsonrpc(
                 );
                 return false;
             }
-            let images = match image_refs(params.images) {
+            let images = match validated_media_refs(params.images, params.media) {
                 Ok(images) => images,
                 Err(error) => {
                     emit(
@@ -524,7 +536,9 @@ pub async fn handle_jsonrpc(
                 #[serde(default)]
                 text: String,
                 #[serde(default)]
-                images: Vec<ImageParam>,
+                images: Vec<MediaRefParam>,
+                #[serde(default)]
+                media: Vec<MediaRefParam>,
                 #[serde(default)]
                 session_id: String,
             }
@@ -559,7 +573,7 @@ pub async fn handle_jsonrpc(
                 return false;
             }
             let text = params.text.trim().to_string();
-            let images = match image_refs(params.images) {
+            let images = match validated_media_refs(params.images, params.media) {
                 Ok(images) => images,
                 Err(error) => {
                     emit(

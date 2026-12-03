@@ -22,10 +22,10 @@ use crate::authority::responses::{
 use crate::llm::http_runtime::{self, RouteKey};
 use crate::llm::provider::LlmProvider;
 use crate::llm::request::ModelRequest;
+use crate::context_pipeline::media::tokens::classify_input_file;
 use crate::platform_knobs::ThinkingSpec;
 use crate::provider_catalog::{Modality, ResolvedModel};
-use crate::session::media_tokens::classify_input_file;
-use crate::types::{LitecodeError, Result, StreamEvents};
+use crate::types::{LitecodeError, MediaKind, Result, StreamEvents};
 
 use super::http::{
     EmptyStreamAction, ReconnectBudget, on_broken_stream, preserve_partial, send_cancellable,
@@ -83,6 +83,13 @@ impl MessagesCodec {
     }
 
     fn encode_body(&self, params: &ModelRequest, stream: bool) -> Result<Value> {
+        if params.purpose == crate::llm::RequestPurpose::Compaction
+            && crate::context_pipeline::media_budget::any_item_has_media(&params.input)
+        {
+            return Err(LitecodeError::Llm(
+                "hard gate: compaction request must never carry media".into(),
+            ));
+        }
         let (mut messages, calls, results) = fold_items(&self.model, &params.input);
         place_results(&mut messages, calls, results);
         let mut messages = prune_and_merge(messages);
@@ -943,7 +950,7 @@ fn file_block(model: &ResolvedModel, file: &InputFileContent) -> Block {
         }
         return degrade(&part);
     }
-    if classify_input_file(file) == Some("image")
+    if classify_input_file(file) == Some(MediaKind::Image)
         && model.supports(Modality::Image)
         && let Some(block) = source_block("image", url)
     {

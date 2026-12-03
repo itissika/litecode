@@ -223,9 +223,8 @@ fn anchored_compact_plan(
 /// * a `Replace` whose whole inclusive range is below `anchor.start` was already
 ///   shadowed before the fold began, so it is a no-op;
 /// * a `Replace` that straddles `anchor.start` cannot be placed without the rows
-///   the fold dropped, so it is refused rather than guessed. No current writer
-///   emits one: a compact ends exactly at the anchor, and a mechanical prune
-///   shadows a single node.
+///   the fold dropped, so it is refused rather than guessed. Compaction ends at
+///   the anchor.
 pub fn plan_surface_anchored(
     surface: &Surface,
     event: &SessionEvent,

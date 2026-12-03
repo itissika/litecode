@@ -15,7 +15,7 @@ h : 434
 
 **必须做到：**
 - **每步派生一次性副本**：每步经 `ContextPipeline.build_view` 从权威工作集派生 `PreparedView`，补齐、协议适配与媒体剥离只改请求副本。
-- **单次媒体视图与签名重基准**：模型只看到最新工具批次的工具媒体与当前回合的用户媒体，历史图片与文件由 `drop_stale_media` 在请求副本中降级为文字占位（避免重复计费与旧画面干扰推理），并经 `rebased_after_media_replacements` 重标受影响的带签名推理；库中原始媒体完整保留可追溯。
+- **单次媒体视图与签名重基准**：模型仅在当次请求可见最新新增的用户或工具媒体（`fresh_from = last_model_produced + 1`），历史媒体由 `drop_stale_media` 在请求副本中降级为文字占位（绝不重发、避免重复计费与旧画面干扰推理），并重标受影响的带签名推理；压缩请求强制走 `strip_all_media` 硬门禁，任何情况下绝不携带媒体。库中只留轻量 `litecode-media:` 原址引子（零 Base64 落库）；工具归一化媒体在内存瞬态池发完即丢，用户上传媒体在 `.litecode/media/` 受 100 MB 有界 LRU 管控。
 - **唯一有损出口为压缩**：不静默截短对话历史；唯一有损收缩路径是压缩摘要替换已持久前缀，未提交尾部不被吞。
 - **提交边界与读回硬停**：提交前失败不落检查点、日志不变；提交后重载失败不回滚已落库检查点；读回失败记为“未验证”不算成功，每步取 surface 失败必须报错停，不拿旧视图续跑。
 - **回退作废旧尾部**：回退立即令旧的未提交尾部失效，后续提交绝不能把已丢弃内容重新接回。
@@ -27,7 +27,7 @@ h : 434
 - 在回退之后把已丢弃的尾部内容重新接回工作集。
 
 **靠什么：**
-- 依据：[PreparedView](src/context_pipeline/view.rs#PreparedView)、[ContextPipeline.build_view](src/context_pipeline/mod.rs#ContextPipeline.build_view)、[ContextPipeline.commit_step](src/context_pipeline/mod.rs#ContextPipeline.commit_step)、[ContextPipeline.commit_step_with_turn](src/context_pipeline/mod.rs#ContextPipeline.commit_step_with_turn)、[ContextPipeline.sync_turn_working](src/context_pipeline/mod.rs#ContextPipeline.sync_turn_working)、[drop_stale_media](src/context_pipeline/media_budget.rs#drop_stale_media)、[rebased_after_media_replacements](src/context_pipeline/media_budget.rs#rebased_after_media_replacements)、[rebuild_committed_surface](src/context_pipeline/compact.rs#rebuild_committed_surface)、[readback_failure_action](src/context_pipeline/compact.rs#readback_failure_action)、[AgentRuntime.compact_if_needed](src/runtime/exec.rs#AgentRuntime.compact_if_needed)、[session_seq_g2_pipeline_reloads_fold_not_summary_plus_kept](src/types/death_list_gate.rs#session_seq_g2_pipeline_reloads_fold_not_summary_plus_kept)
+- 依据：[PreparedView](src/context_pipeline/view.rs#PreparedView)、[ContextPipeline.build_view](src/context_pipeline/mod.rs#ContextPipeline.build_view)、[ContextPipeline.commit_step](src/context_pipeline/mod.rs#ContextPipeline.commit_step)、[ContextPipeline.commit_step_with_turn](src/context_pipeline/mod.rs#ContextPipeline.commit_step_with_turn)、[ContextPipeline.sync_turn_working](src/context_pipeline/mod.rs#ContextPipeline.sync_turn_working)、[drop_stale_media](src/context_pipeline/media_budget.rs#drop_stale_media)、[strip_all_media](src/context_pipeline/media_budget.rs#strip_all_media)、[check_request_media_budget](src/context_pipeline/media_budget.rs#check_request_media_budget)、[normalize_media](src/context_pipeline/media/normalize.rs#normalize_media)、[resolve_view_media](src/session/media.rs#resolve_view_media)、[rebuild_committed_surface](src/context_pipeline/compact.rs#rebuild_committed_surface)、[readback_failure_action](src/context_pipeline/compact.rs#readback_failure_action)、[AgentRuntime.compact_if_needed](src/runtime/exec.rs#AgentRuntime.compact_if_needed)、[session_seq_g2_pipeline_reloads_fold_not_summary_plus_kept](src/types/death_list_gate.rs#session_seq_g2_pipeline_reloads_fold_not_summary_plus_kept)
 - 上层：[session-context](knowledge/domains/session-context.md)
 - 下层：[context-budget](knowledge/contracts/session-context/context-budget.md)、[context-compact](knowledge/contracts/session-context/context-compact.md)
 - 相关：[session-model](knowledge/contracts/session-context/session-model.md)

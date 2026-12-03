@@ -5,6 +5,7 @@ pub mod env;
 pub mod estimate;
 pub mod keep_recent;
 pub mod limits;
+pub mod media;
 pub mod media_budget;
 pub mod summary;
 pub mod system;
@@ -135,15 +136,34 @@ fn align_padded_item_seqs(
 /// a synthetic unanswered-call pad inherits the call's source index.
 pub(crate) struct ModelProjection {
     pub items: Vec<Item>,
-    /// Durable provenance for compaction/prefix identity. Synthetic pads stay
-    /// `None` here.
     pub item_seqs: Vec<Option<crate::session::event::Seq>>,
-    /// Provider-bill coverage provenance. Synthetic pads inherit the source
-    /// call's seq; ordinary items keep their durable seq.
     pub coverage_seqs: Vec<Option<crate::session::event::Seq>>,
     pub source_indices: Vec<Option<usize>>,
     pub rebased: Vec<bool>,
+    pub dropped_media_seqs: Vec<Option<crate::session::event::Seq>>,
     pub projected_parts: u32,
+}
+
+impl ModelProjection {
+    /// True if stale-media stripping removed media from a row that the provider bill covered.
+    pub fn dropped_media_in_bill(&self, bill: Option<OccupancyBill>) -> bool {
+        let Some(bill) = bill.filter(|b| b.prompt_tokens > 0) else {
+            return false;
+        };
+        self.dropped_media_seqs.iter().any(|seq| match (bill.covered_seq, seq) {
+            (Some(covered), Some(row_seq)) => *row_seq <= covered,
+            (None, Some(_)) => true,
+            _ => false,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaProjectionMode {
+    /// Main model view: keep fresh single-request media only; strip stale history.
+    MainView,
+    /// Compaction request: unconditionally strip every media part (zero media on wire).
+    CompactionNoMedia,
 }
 
 /// Resolve a synthetic pad to the unanswered call it repairs.
@@ -186,19 +206,16 @@ fn align_padded_item_sources(source_items: &[Item], view_items: &[Item]) -> Vec<
     aligned
 }
 
-/// One model projection shared by the main view builder and compaction.
+/// One model projection shared by the main view builder, metering, and compaction.
 ///
-/// Order is deliberate: pad, capability projection, stale-media projection,
-/// then media-ref expansion. Compaction takes a source-index slice of this
-/// result, so its prefix is byte-for-byte the same prefix the main request
-/// would carry (before the port applies the requested thinking mode).
+/// Does not expand `litecode-media:` refs to base64; only `build_view` expands
+/// fresh media after passing the per-request media budget gate.
 pub(crate) fn project_model_view(
     turn_view: &[Item],
     source_seqs: &[Option<crate::session::event::Seq>],
     inherited_before_checkpoint: Option<&[bool]>,
-    replacement_media: Option<&[bool]>,
     model: &crate::provider_catalog::ResolvedModel,
-    data_root: &std::path::Path,
+    mode: MediaProjectionMode,
 ) -> ModelProjection {
     debug_assert_eq!(turn_view.len(), source_seqs.len());
     if let Some(inherited) = inherited_before_checkpoint {
@@ -208,31 +225,21 @@ pub(crate) fn project_model_view(
     Session::pad_unanswered_calls(&mut llm_items);
     let item_seqs = align_padded_item_seqs(turn_view, source_seqs, &llm_items);
     let source_indices = align_padded_item_sources(turn_view, &llm_items);
-    let coverage_seqs = source_indices
+    let coverage_seqs: Vec<Option<crate::session::event::Seq>> = source_indices
         .iter()
         .map(|source_index| source_index.and_then(|index| source_seqs[index]))
         .collect();
     let projected_parts = crate::runtime::project_llm_input_for_model(&mut llm_items, model);
-    // Runs before refs expand, so a dropped part never becomes a data URL.
-    let mut rebased = media_budget::drop_stale_media(&mut llm_items);
-    if let Some(replacement_media) = replacement_media {
-        debug_assert_eq!(replacement_media.len(), turn_view.len());
-        let mut replacement_flags = vec![false; llm_items.len()];
-        for (index, source_index) in source_indices.iter().enumerate() {
-            if source_index
-                .and_then(|source| replacement_media.get(source))
-                .copied()
-                .unwrap_or(false)
-            {
-                replacement_flags[index] = true;
-            }
-        }
-        let replacement_rebased =
-            media_budget::rebased_after_media_replacements(&llm_items, &replacement_flags);
-        for (current, replacement) in rebased.iter_mut().zip(replacement_rebased) {
-            *current |= replacement;
-        }
-    }
+    let drop_outcome = match mode {
+        MediaProjectionMode::MainView => media_budget::drop_stale_media(&mut llm_items),
+        MediaProjectionMode::CompactionNoMedia => media_budget::strip_all_media(&mut llm_items),
+    };
+    let mut rebased = drop_outcome.rebased;
+    let dropped_media_seqs = drop_outcome
+        .dropped_indices
+        .into_iter()
+        .map(|idx| coverage_seqs.get(idx).copied().flatten())
+        .collect();
     if let Some(inherited) = inherited_before_checkpoint {
         for (index, source_index) in source_indices.iter().enumerate() {
             if source_index
@@ -244,13 +251,19 @@ pub(crate) fn project_model_view(
             }
         }
     }
-    crate::session::media::resolve_user_media(&mut llm_items, data_root);
+    if mode == MediaProjectionMode::CompactionNoMedia {
+        debug_assert!(
+            !media_budget::any_item_has_media(&llm_items),
+            "compaction projection must never retain media"
+        );
+    }
     ModelProjection {
         items: llm_items,
         item_seqs,
         coverage_seqs,
         source_indices,
         rebased,
+        dropped_media_seqs,
         projected_parts,
     }
 }
@@ -262,44 +275,35 @@ fn working_turn_view(
     Vec<Item>,
     Vec<Option<crate::session::event::Seq>>,
     Option<Vec<bool>>,
-    Vec<bool>,
 ) {
     if let Some(view) = CompactedView::from_working_rows(rows) {
         (
             view.items,
             view.item_seqs,
             Some(view.inherited_before_checkpoint),
-            view.replacement_media,
         )
     } else {
         (
             project_items(rows),
             rows.iter().map(|row| row.log_seq).collect(),
             None,
-            rows.iter().map(|row| row.replacement_media).collect(),
         )
     }
 }
 
 /// Build the exact model-visible request projection from persisted/staged rows.
-///
-/// Auto, manual, UI, and `build_view` all call this helper, so pads, capability
-/// projection, stale-media rewriting, and media-ref expansion are measured as
-/// the request would send them.
 pub(crate) fn project_working_rows(
     rows: &[WorkingRow],
     model: &crate::provider_catalog::ResolvedModel,
-    data_root: &std::path::Path,
+    _data_root: &std::path::Path,
 ) -> (Vec<Item>, ModelProjection) {
-    let (turn_view, source_seqs, inherited_before_checkpoint, replacement_media) =
-        working_turn_view(rows);
+    let (turn_view, source_seqs, inherited_before_checkpoint) = working_turn_view(rows);
     let projection = project_model_view(
         &turn_view,
         &source_seqs,
         inherited_before_checkpoint.as_deref(),
-        Some(&replacement_media),
         model,
-        data_root,
+        MediaProjectionMode::MainView,
     );
     (turn_view, projection)
 }
@@ -594,8 +598,14 @@ impl ContextPipeline {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (state.working.clone(), state.envelope.clone())
         };
-        let (turn_view, projection) = project_working_rows(&rows, model, &self.data_root);
-        let bill = resolve_occupancy_bill(sessions, session_id, prompt_baseline);
+        let (turn_view, mut projection) = project_working_rows(&rows, model, &self.data_root);
+        let raw_bill = resolve_occupancy_bill(sessions, session_id, prompt_baseline);
+        let bill = if projection.dropped_media_in_bill(raw_bill) {
+            // The prior provider bill priced media that drop_stale_media just removed.
+            None
+        } else {
+            raw_bill
+        };
         let meter = ContextMeter::measure(
             self.budget.context_window,
             model.context_window_max,
@@ -604,6 +614,17 @@ impl ContextPipeline {
             &projection.items,
             &projection.coverage_seqs,
             bill,
+        );
+        media_budget::check_request_media_budget(
+            &projection.items,
+            model.endpoint_type,
+            meter.hard_limit(),
+            &media::MediaPolicy::default(),
+        )?;
+        let ephemeral_tool_refs = crate::session::media::resolve_view_media(
+            &mut projection.items,
+            &self.data_root,
+            crate::session::media::ephemeral_media_pool(),
         );
         let token_count = meter.used_tokens;
         if let Some(compacted) = CompactedView::from_working_rows(&rows) {
@@ -639,6 +660,7 @@ impl ContextPipeline {
             token_count,
             context_meter: meter,
             projected_parts: projection.projected_parts,
+            ephemeral_tool_refs,
             instructions: None,
         });
         Ok(())
@@ -886,7 +908,6 @@ mod turn_window_tests {
         pipeline.stage_working(vec![WorkingRow {
             log_seq: None,
             payload: crate::session::working::WorkingPayload::item(user_text("old")),
-            replacement_media: false,
         }]);
         // Force the sync to take the full-read branch instead of believing the
         // staged rows are already current.

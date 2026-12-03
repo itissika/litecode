@@ -1,10 +1,12 @@
-/** Longest side of a composer image after normalize, in pixels. */
+import { classifyFileModality, currentMediaPolicy, type MediaPolicy } from "../api/media";
+
+/** Default longest side of a composer image after normalize, in pixels (mirrors ctx policy). */
 export const IMAGE_LONG_SIDE = 1568;
 
-/** JPEG quality for the stored asset. */
+/** JPEG quality for the browser pre-normalized asset. */
 const JPEG_QUALITY = 0.85;
 
-/** How many images one composer message may hold. Matches the server cap. */
+/** Default cap synced with ctx MediaPolicy.max_parts_per_request. */
 export const MAX_COMPOSER_IMAGES = 16;
 
 export function fittedSize(
@@ -26,11 +28,14 @@ export function fittedSize(
   };
 }
 
-/** Decode, shrink the long side, and re-encode as JPEG on a white background. */
-export async function normalizeImage(file: Blob): Promise<Blob> {
+/** Decode, shrink the long side to ctx policy bound, and re-encode as JPEG on a white background. */
+export async function normalizeImage(
+  file: Blob,
+  longSide = currentMediaPolicy().image_max_long_edge || IMAGE_LONG_SIDE,
+): Promise<Blob> {
   const bitmap = await createImageBitmap(file);
   try {
-    const { width, height } = fittedSize(bitmap.width, bitmap.height);
+    const { width, height } = fittedSize(bitmap.width, bitmap.height, longSide);
     const canvas =
       typeof OffscreenCanvas !== "undefined"
         ? new OffscreenCanvas(width, height)
@@ -56,20 +61,32 @@ export async function normalizeImage(file: Blob): Promise<Blob> {
   }
 }
 
-/** Image files on a paste or drop. Text on the same clipboard is left alone when this is empty. */
-export function clipboardImageFiles(data: DataTransfer | null): File[] {
+/** Supported media files (image/pdf/video/audio) on a paste or drop. */
+export function clipboardMediaFiles(
+  data: DataTransfer | null,
+  policy: MediaPolicy = currentMediaPolicy(),
+): File[] {
   if (!data) return [];
   const files: File[] = [];
   for (const item of data.items) {
-    if (item.kind === "file" && item.type.startsWith("image/")) {
+    if (item.kind === "file") {
       const file = item.getAsFile();
-      if (file) files.push(file);
+      if (file && classifyFileModality(file, policy) !== null) {
+        files.push(file);
+      }
     }
   }
   if (files.length === 0) {
     for (const file of data.files) {
-      if (file.type.startsWith("image/")) files.push(file);
+      if (classifyFileModality(file, policy) !== null) {
+        files.push(file);
+      }
     }
   }
   return files;
+}
+
+/** Backwards-compatible alias for image-only callers/tests. */
+export function clipboardImageFiles(data: DataTransfer | null): File[] {
+  return clipboardMediaFiles(data);
 }

@@ -25,9 +25,9 @@ use crate::llm::http_runtime::{self, RouteKey};
 use crate::llm::provider::LlmProvider;
 use crate::llm::request::ModelRequest;
 use crate::platform_knobs::ThinkingSpec;
+use crate::context_pipeline::media::tokens::classify_input_file;
 use crate::provider_catalog::{ProviderQuirk, ReasoningReplay, ResolvedModel};
-use crate::session::media_tokens::classify_input_file;
-use crate::types::{LitecodeError, Result, StreamEvents};
+use crate::types::{LitecodeError, MediaKind, Result, StreamEvents};
 
 use super::http::{
     EmptyStreamAction, ReconnectBudget, on_broken_stream, preserve_partial, send_cancellable,
@@ -67,6 +67,13 @@ impl ResponsesCodec {
     }
 
     fn build_body(&self, params: &ModelRequest, stream: bool) -> Result<Value> {
+        if params.purpose == crate::llm::RequestPurpose::Compaction
+            && crate::context_pipeline::media_budget::any_item_has_media(&params.input)
+        {
+            return Err(LitecodeError::Llm(
+                "hard gate: compaction request must never carry media".into(),
+            ));
+        }
         let model = &self.model;
         let effort = self.effort(params.thinking);
         let thinking_active = self.thinking_active(params.thinking);
@@ -309,9 +316,9 @@ fn map_input_content(content: &InputContent) -> serde_json::Result<Value> {
         return serde_json::to_value(content);
     };
     let (part_type, url_key) = match classify_input_file(file) {
-        Some("image") => ("input_image", "image_url"),
-        Some("video") => ("input_video", "video_url"),
-        Some("audio") => ("input_audio", "audio_url"),
+        Some(MediaKind::Image) => ("input_image", "image_url"),
+        Some(MediaKind::Video) => ("input_video", "video_url"),
+        Some(MediaKind::Audio) => ("input_audio", "audio_url"),
         _ => return serde_json::to_value(content),
     };
     let mut mapped = serde_json::Map::new();

@@ -11,37 +11,17 @@ use std::collections::HashSet;
 
 use common::session_data_fixture::SessionDataFixture;
 use litecode::session::SurfaceOp;
-use litecode::session::event::{EventType, SessionEvent, item_from_event, spine_working_payload};
-use litecode::session::media::item_has_media;
+use litecode::session::event::{EventType, SessionEvent, spine_working_payload};
 use litecode::session::model::LogState;
 use litecode::session::surface::{fold_surface, project_working_payloads};
 use litecode::session::view::WorkingView;
 use litecode::session::working::WorkingRow;
-use litecode::types::{Item, LitecodeError, Result, assistant_text, user_message, user_text};
+use litecode::types::{Item, LitecodeError, Result, assistant_text, user_text};
 
-/// Frozen copy of the pre-refactor read-side derivation. Do not "fix" this to
-/// match the new code: it is the reference the new code is measured against.
 fn frozen_rows(events: &[SessionEvent]) -> Result<Vec<WorkingRow>> {
     let surface = fold_surface(events)?;
     let events_by_seq: std::collections::HashMap<_, _> =
         events.iter().map(|event| (event.seq, event)).collect();
-    let replacement_media: std::collections::HashSet<_> = surface
-        .nodes
-        .iter()
-        .filter_map(|seq| events_by_seq.get(seq).copied())
-        .filter(|event| matches!(event.surface_op, Some(SurfaceOp::Replace { .. })))
-        .filter(|event| {
-            event.source_seqs.as_ref().is_some_and(|sources| {
-                sources.iter().any(|seq| {
-                    events_by_seq
-                        .get(seq)
-                        .and_then(|source| item_from_event(source).ok())
-                        .is_some_and(|item| item_has_media(&item))
-                })
-            })
-        })
-        .map(|event| event.seq)
-        .collect();
     let pairs = project_working_payloads(&surface, |seq| {
         events_by_seq
             .get(&seq)
@@ -53,7 +33,6 @@ fn frozen_rows(events: &[SessionEvent]) -> Result<Vec<WorkingRow>> {
         .map(|(seq, payload)| WorkingRow {
             log_seq: Some(seq),
             payload,
-            replacement_media: replacement_media.contains(&seq),
         })
         .collect())
 }
@@ -181,39 +160,8 @@ fn a_seal_rewrites_a_row_without_appending_one() {
 }
 
 #[test]
-fn a_replacement_reports_media_from_the_row_it_shadows() {
+fn a_replacement_collapses_shadowed_rows() {
     let events = vec![
-        event(
-            0,
-            EventType::ItemUser,
-            user_message("image", &["litecode-media:abc.png".to_string()]),
-            SurfaceOp::Append,
-            LogState::Final,
-            None,
-        ),
-        user(1, "follow up"),
-        event(
-            2,
-            EventType::ItemAssistant,
-            assistant_text("summary of two rows"),
-            SurfaceOp::Replace { start: 0, end: 1 },
-            LogState::Final,
-            Some(vec![0, 1]),
-        ),
-    ];
-
-    let view = WorkingView::from_events(&events).expect("fold");
-    let rows = view.rows().expect("rows");
-    assert_eq!(rows, frozen_rows(&events).unwrap());
-    assert_eq!(
-        rows.len(),
-        1,
-        "both shadowed rows collapse into the replacement"
-    );
-    assert!(rows[0].replacement_media, "source row 0 carried an image");
-
-    // Without a media source the flag stays off in both implementations.
-    let plain = vec![
         user(0, "a"),
         user(1, "b"),
         event(
@@ -225,9 +173,9 @@ fn a_replacement_reports_media_from_the_row_it_shadows() {
             Some(vec![0, 1]),
         ),
     ];
-    let plain_rows = WorkingView::from_events(&plain).unwrap().rows().unwrap();
-    assert_eq!(plain_rows, frozen_rows(&plain).unwrap());
-    assert!(!plain_rows[0].replacement_media);
+    let rows = WorkingView::from_events(&events).unwrap().rows().unwrap();
+    assert_eq!(rows, frozen_rows(&events).unwrap());
+    assert_eq!(rows.len(), 1);
 }
 
 #[test]

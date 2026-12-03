@@ -49,6 +49,13 @@ impl ChatCompletionsCodec {
     }
 
     fn encode_body(&self, params: &ModelRequest, stream: bool) -> Result<Value> {
+        if params.purpose == crate::llm::RequestPurpose::Compaction
+            && crate::context_pipeline::media_budget::any_item_has_media(&params.input)
+        {
+            return Err(LitecodeError::Llm(
+                "hard gate: compaction request must never carry media".into(),
+            ));
+        }
         let model = &self.model;
         let mut messages: Vec<Value> = Vec::new();
         if !params.instructions.trim().is_empty() {

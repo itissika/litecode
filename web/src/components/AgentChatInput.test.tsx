@@ -40,9 +40,14 @@ vi.mock("../lib/imageNormalize", async (importOriginal) => {
   };
 });
 
-vi.mock("../api/media", () => ({
-  uploadMedia: vi.fn(),
-}));
+vi.mock("../api/media", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/media")>();
+  return {
+    ...actual,
+    fetchMediaPolicy: vi.fn(async () => actual.DEFAULT_MEDIA_POLICY),
+    uploadMedia: vi.fn(),
+  };
+});
 
 vi.mock("../api/settings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/settings")>();
@@ -570,9 +575,12 @@ describe("AgentChatInput images", () => {
   beforeEach(() => {
     vi.mocked(uploadMedia).mockResolvedValue({
       ref: MEDIA_REF,
+      kind: "image",
       mime: "image/jpeg",
+      byte_len: 3,
       width: 4,
       height: 4,
+      estimated_tokens: 16,
     });
     URL.createObjectURL = vi.fn(() => "blob:preview");
     URL.revokeObjectURL = vi.fn();
@@ -649,6 +657,28 @@ describe("AgentChatInput images", () => {
         }),
       ]);
     });
+  });
+
+  it("rejects an oversized 500MB video upfront via ctx policy without uploading", async () => {
+    vi.mocked(uploadMedia).mockClear();
+    render(<AgentChatInput sessionId="session-1" />);
+    const hugeVideo = new File([new Uint8Array([0])], "huge.mp4", {
+      type: "video/mp4",
+    });
+    Object.defineProperty(hugeVideo, "size", { value: 500 * 1024 * 1024 });
+    const field = document.querySelector(`[aria-label="${COMPOSER}"]`);
+    if (!field) throw new Error("composer missing");
+    fireEvent.paste(field, {
+      clipboardData: {
+        getData: () => "",
+        items: [{ kind: "file", type: "video/mp4", getAsFile: () => hugeVideo }],
+        files: [hugeVideo],
+      },
+    });
+    expect(uploadMedia).not.toHaveBeenCalled();
+    expect(
+      useToastStore.getState().toasts.some((t) => t.message.includes("ctx limit")),
+    ).toBe(true);
   });
 
   it("puts recalled images back on the draft", () => {

@@ -10,9 +10,9 @@ use crate::llm::LlmProvider;
 use crate::platform_knobs::{ContextMode, ThinkingTier, effective_context_window};
 use crate::provider_catalog::{Modality, ResolvedModel};
 use crate::runtime::provider_registry::{ProviderRegistry, provider_api_key};
+use crate::context_pipeline::media::tokens::classify_input_file;
 use crate::session::manager::SessionManager;
-use crate::session::media_tokens::classify_input_file;
-use crate::types::{Item, LitecodeError, Result};
+use crate::types::{Item, LitecodeError, MediaKind, Result};
 
 #[derive(Clone)]
 pub struct TurnLlmBinding {
@@ -325,18 +325,13 @@ fn validate_input_content(
     match content {
         InputContent::InputText(_) => Ok(()),
         InputContent::InputImage(_) => require_capability(model, Modality::Image, context),
-        InputContent::InputFile(file) => {
-            // Classify by filename / mime / URL suffix when possible.
-            // Fail-closed for clear video/audio/image; unclassifiable document-like
-            // files are allowed under `text` (Responses InputFile as generic document).
-            match classify_input_file(file) {
-                Some("image") => require_capability(model, Modality::Image, context),
-                Some("video") => require_capability(model, Modality::Video, context),
-                Some("audio") => require_capability(model, Modality::Audio, context),
-                None => require_capability(model, Modality::Text, context),
-                Some(_) => unreachable!(),
-            }
-        }
+        InputContent::InputFile(file) => match classify_input_file(file) {
+            Some(MediaKind::Image) => require_capability(model, Modality::Image, context),
+            Some(MediaKind::Pdf) => require_capability(model, Modality::Pdf, context),
+            Some(MediaKind::Video) => require_capability(model, Modality::Video, context),
+            Some(MediaKind::Audio) => require_capability(model, Modality::Audio, context),
+            None => require_capability(model, Modality::Text, context),
+        },
     }
 }
 
@@ -438,17 +433,17 @@ fn omit_unsupported_part(part: &InputContent, model: &ResolvedModel) -> Option<S
             ))
         }
         InputContent::InputFile(file) => {
-            let capability = match classify_input_file(file) {
-                Some("image") => "image",
-                Some("video") => "video",
-                Some("audio") => "audio",
-                None => return None, // document-like: keep under text
-                Some(_) => return None,
+            let modality = match classify_input_file(file) {
+                Some(MediaKind::Image) => Modality::Image,
+                Some(MediaKind::Pdf) => Modality::Pdf,
+                Some(MediaKind::Video) => Modality::Video,
+                Some(MediaKind::Audio) => Modality::Audio,
+                None => return None,
             };
-            let modality = Modality::parse(capability).expect("classified modality");
             if model.supports(modality) {
                 return None;
             }
+            let capability = modality.as_str();
             let location = file
                 .filename
                 .as_deref()

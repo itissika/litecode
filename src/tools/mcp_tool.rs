@@ -232,7 +232,12 @@ fn convert_mcp_result(value: Value) -> ToolCallResult {
 }
 
 fn parse_mcp_media_item(kind: &str, item: &Value) -> Option<ToolOutputPart> {
-    let default_mime = if kind == "audio" { "audio/wav" } else { "image/png" };
+    let default_mime = match kind {
+        "audio" => "audio/wav",
+        "video" => "video/mp4",
+        "document" | "pdf" => "application/pdf",
+        _ => "image/png",
+    };
     let mime = item
         .get("mimeType")
         .or_else(|| item.get("mime_type"))
@@ -265,7 +270,9 @@ fn parse_mcp_media_item(kind: &str, item: &Value) -> Option<ToolOutputPart> {
     };
     match kind {
         "image" => Some(ToolOutputPart::image(source, mime)),
+        "video" => Some(ToolOutputPart::video(source, mime)),
         "audio" => Some(ToolOutputPart::audio(source, mime)),
+        "document" | "pdf" => Some(ToolOutputPart::pdf(source, mime)),
         _ => None,
     }
 }

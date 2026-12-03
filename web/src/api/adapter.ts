@@ -140,12 +140,23 @@ export function newPendingUserId(): string {
   return `pending-${nextPendingId}-${Date.now()}`;
 }
 
-/** Optimistic user Item (OpenAI Responses shape), text plus image refs. */
-export function userItem(text: string, images: string[] = []): MessageItem {
+import { parseMediaRef } from "./media";
+
+/** Optimistic user Item (OpenAI Responses shape), text plus media refs (image/pdf/video/audio). */
+export function userItem(text: string, mediaRefs: string[] = []): MessageItem {
   const content: InputContent[] = [];
   if (text) content.push({ type: "input_text", text });
-  for (const ref of images) {
-    content.push({ type: "input_image", image_url: ref });
+  for (const ref of mediaRefs) {
+    const parsed = parseMediaRef(ref);
+    if (parsed && parsed.kind !== "image") {
+      content.push({
+        type: "input_file",
+        file_url: ref,
+        filename: parsed.filename ?? parsed.name,
+      });
+    } else {
+      content.push({ type: "input_image", image_url: ref });
+    }
   }
   if (content.length === 0) content.push({ type: "input_text", text: "" });
   return {
@@ -160,12 +171,20 @@ export function userTextItem(text: string): MessageItem {
   return userItem(text);
 }
 
-/** `litecode-media:` refs on a user message, in part order. */
+/** `litecode-media:` refs on a user message (images and files), in part order. */
 export function userImageRefs(item: Item): string[] {
   if (!isUserMessage(item)) return [];
-  return item.content.flatMap((part) =>
-    part.type === "input_image" && part.image_url ? [part.image_url] : [],
-  );
+  return item.content.flatMap((part) => {
+    if (part.type === "input_image" && part.image_url) return [part.image_url];
+    if (
+      part.type === "input_file" &&
+      typeof part.file_url === "string" &&
+      part.file_url.startsWith("litecode-media:")
+    ) {
+      return [part.file_url];
+    }
+    return [];
+  });
 }
 
 export function isMessageItem(item: Item): item is MessageItem {

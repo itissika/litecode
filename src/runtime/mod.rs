@@ -1284,6 +1284,7 @@ impl AgentRuntime {
         // A turn ending or being cancelled does not cancel the session-owned
         // episode: only revert/delete do.
         self.context_pipeline.end_turn();
+        crate::session::media::ephemeral_media_pool().evict_session(&self.session_id);
         finalize_result
     }
 }
