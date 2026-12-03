@@ -1465,14 +1465,21 @@ pub(crate) fn validate_mcp_definition(id: &str, def: &mut McpServerDefinition) -
             }
         }
         McpTransport::Remote { url, .. } => {
-            if cfg!(not(feature = "remote-mcp")) {
-                return Err(LitecodeError::Config(
-                    "remote MCP transport requires a build with the remote-mcp feature".into(),
-                ));
-            }
             if url.trim().is_empty() {
                 return Err(LitecodeError::Config(
                     "MCP remote server url must not be empty".into(),
+                ));
+            }
+        }
+        McpTransport::App { app_id, path, .. } => {
+            if app_id.trim().is_empty() {
+                return Err(LitecodeError::Config(
+                    "MCP app server app_id must not be empty".into(),
+                ));
+            }
+            if !path.starts_with('/') {
+                return Err(LitecodeError::Config(
+                    "MCP app server path must start with '/'".into(),
                 ));
             }
         }

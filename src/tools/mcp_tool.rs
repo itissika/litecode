@@ -5,20 +5,17 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::config::schema::McpServerDefinition;
 use crate::mcp::McpConnectionPool;
 use crate::tool::Tool;
 use crate::types::{MediaSource, ToolCallResult, ToolOutputPart};
 
-/// Configuration for connecting to an MCP server.
 pub struct McpServerConnection {
     pub tool_name: String,
     pub server_name: String,
-    pub command: String,
-    pub args: Vec<String>,
-    pub env: std::collections::HashMap<String, String>,
+    pub def: McpServerDefinition,
     pub cwd: Option<std::path::PathBuf>,
     pub pool: Arc<McpConnectionPool>,
-    pub timeout_secs: u64,
 }
 
 pub struct McpTool {
@@ -86,7 +83,10 @@ impl Tool for McpTool {
 
     fn timeout(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_secs(
-            self.server_connection.timeout_secs.saturating_add(15),
+            self.server_connection
+                .def
+                .call_timeout_secs()
+                .saturating_add(15),
         ))
     }
 
@@ -101,25 +101,17 @@ fn hub_call(
 ) -> impl Future<Output = ToolCallResult> + Send + 'static {
     let pool = Arc::clone(&conn.pool);
     let mcp_tool_name = conn.tool_name.clone();
-    let server_command = conn.command.clone();
-    let server_args = conn.args.clone();
-    let server_env = conn.env.clone();
+    let def = conn.def.clone();
     let server_cwd = conn.cwd.clone();
     let server_key = conn.server_name.clone();
-    let timeout_secs = if conn.timeout_secs == 0 {
-        crate::config::schema::DEFAULT_MCP_TOOL_TIMEOUT_SECS
-    } else {
-        conn.timeout_secs
-    };
+    let timeout_secs = def.call_timeout_secs();
     async move {
         let timeout_key = server_key.clone();
         match tokio::time::timeout(
             Duration::from_secs(timeout_secs),
             pool.call_on_hub(
                 &server_key,
-                &server_command,
-                &server_args,
-                &server_env,
+                &def,
                 server_cwd,
                 &mcp_tool_name,
                 input,

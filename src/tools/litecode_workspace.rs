@@ -13,7 +13,7 @@ use std::pin::Pin;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::apps::registry::AppRegistry;
+use crate::apps::AppService;
 use crate::config::global_db::tools::mcp_catalog_id;
 use crate::config::guides::{self, GUIDE_INDEX, GuideTopic};
 use crate::config::schema::{McpServerDefinition, McpTransport, ToolOrigin};
@@ -241,7 +241,7 @@ impl WorkspaceRefreshTool {
         }
 
         // 4. .litecode/apps.json
-        let app_errors = AppRegistry::validate_workspace_file(workspace_root);
+        let app_errors = AppService::validate_workspace_file(workspace_root);
         let apps_ok = !app_errors.iter().any(|err| err.severity == "error");
         for err in app_errors {
             let app_part = err
@@ -500,13 +500,8 @@ fn reason(error: &crate::types::LitecodeError) -> String {
 fn mcp_command_label(def: &McpServerDefinition) -> String {
     match &def.transport {
         McpTransport::Stdio => command_line_parts(&def.command, &def.args),
-        McpTransport::Remote { url, .. } => {
-            if def.command.trim().is_empty() {
-                url.clone()
-            } else {
-                command_line_parts(&def.command, &def.args)
-            }
-        }
+        McpTransport::Remote { url, .. } => url.clone(),
+        McpTransport::App { app_id, path, .. } => format!("app://{app_id}{path}"),
     }
 }
 

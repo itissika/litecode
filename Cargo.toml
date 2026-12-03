@@ -19,8 +19,6 @@ panic = "abort"
 
 [features]
 default = []
-# 远程 MCP Server 支持 (~+200KB, 引入 HTTP auth/transport)
-remote-mcp = []
 # 后台异步 Subagent (~+50KB, 独立 tokio task 调度)
 background-task = []
 # Personal CUDA drop-in worker. Not for installers — build with

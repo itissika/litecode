@@ -136,8 +136,11 @@ impl RuntimeHandle {
         self
     }
 
-    /// Attach the workbench app service once serve state has built it.
     pub fn set_apps(&self, apps: Arc<AppService>) {
+        let weak = Arc::downgrade(&apps);
+        self.mcp_pool.set_app_resolver(Arc::new(move |app_id| {
+            weak.upgrade().and_then(|svc| svc.live_instance(app_id))
+        }));
         let _ = self.apps.set(apps);
     }
 

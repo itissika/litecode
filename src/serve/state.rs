@@ -106,13 +106,7 @@ impl ServeState {
                 )
             })?;
         let workspace = WorkspaceService::new(project.clone())?;
-        let app_global_data = settings_writer
-            .db_path()
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| project.join(".litecode").join("apps-global"));
-        let apps = AppService::new(project.clone(), app_global_data);
+        let apps = AppService::new(project.clone(), settings_writer.db_path().to_path_buf());
         let terminal_hub = Arc::new(TerminalHub::new());
         let ide = IdeBaseHandle::new(
             Arc::clone(&workspace),

@@ -15,8 +15,8 @@ use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 
-use super::{McpClient, McpStdioClient, McpToolSchema};
-use crate::config::schema::McpServerDefinition;
+use super::{AppInstanceResolver, McpClient, McpHttpClient, McpStdioClient, McpToolSchema};
+use crate::config::schema::{McpServerDefinition, McpTransport};
 use crate::types::{LitecodeError, Result};
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -91,9 +91,12 @@ static SHARED_MCP_RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
             .expect("shared mcp runtime")
     });
 
+type ResolverSlot = Arc<std::sync::RwLock<Option<AppInstanceResolver>>>;
+
 pub struct McpConnectionPool {
     inner: Inner,
     handle: Handle,
+    app_resolver: ResolverSlot,
 }
 
 impl McpConnectionPool {
@@ -101,7 +104,12 @@ impl McpConnectionPool {
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
             handle: SHARED_MCP_RUNTIME.handle().clone(),
+            app_resolver: Arc::new(std::sync::RwLock::new(None)),
         }
+    }
+
+    pub fn set_app_resolver(&self, resolver: AppInstanceResolver) {
+        *self.app_resolver.write().expect("app resolver lock") = Some(resolver);
     }
 
     /// Hop `fut` onto the MCP hub and await it. Does not block the caller thread.
@@ -182,8 +190,6 @@ impl McpConnectionPool {
         .unwrap_or_default()
     }
 
-    /// Spawn (or reuse a live process) and handshake. Idempotent while Running
-    /// with the same definition and cwd; definition changes restart.
     pub async fn start(
         &self,
         id: &str,
@@ -191,9 +197,10 @@ impl McpConnectionPool {
         cwd: Option<PathBuf>,
     ) -> Result<Vec<McpToolSchema>> {
         let inner = Arc::clone(&self.inner);
+        let resolver = Arc::clone(&self.app_resolver);
         let id = id.to_string();
         let def = def.clone();
-        self.on_hub(async move { start_inner(&inner, &id, &def, cwd).await })
+        self.on_hub(async move { start_inner(&inner, &resolver, &id, &def, cwd).await })
             .await?
     }
 
@@ -214,11 +221,12 @@ impl McpConnectionPool {
         cwd: Option<PathBuf>,
     ) -> Result<Vec<McpToolSchema>> {
         let inner = Arc::clone(&self.inner);
+        let resolver = Arc::clone(&self.app_resolver);
         let id = id.to_string();
         let def = def.clone();
         self.on_hub(async move {
             stop_inner(&inner, &id).await;
-            start_inner(&inner, &id, &def, cwd).await
+            start_inner(&inner, &resolver, &id, &def, cwd).await
         })
         .await?
     }
@@ -232,10 +240,9 @@ impl McpConnectionPool {
             .await;
     }
 
-    /// Clear stale Error states for MCP servers bridged to `app_id` via `app-mcp`.
-    pub async fn clear_errors_for_app(&self, app_id: &str) {
+    pub async fn clear_errors_for_app(&self, target_app_id: &str) {
         let inner = Arc::clone(&self.inner);
-        let app_id = app_id.to_string();
+        let target_app_id = target_app_id.to_string();
         let _ = self
             .on_hub(async move {
                 let mut map = inner.lock().await;
@@ -243,12 +250,10 @@ impl McpConnectionPool {
                     if entry.status != McpRunState::Error {
                         continue;
                     }
-                    let matches_app = entry.def.as_ref().is_some_and(|def| {
-                        def.args
-                            .windows(2)
-                            .any(|pair| pair[0] == "app-mcp" && pair[1] == app_id)
+                    let matches = entry.def.as_ref().is_some_and(|def| {
+                        matches!(&def.transport, McpTransport::App { app_id, .. } if app_id == &target_app_id)
                     });
-                    if matches_app {
+                    if matches {
                         entry.status = McpRunState::Stopped;
                         entry.error = None;
                     }
@@ -257,7 +262,6 @@ impl McpConnectionPool {
             .await;
     }
 
-    /// Start if needed, then return the live client. Used by tests.
     pub async fn get_or_create(
         &self,
         server_key: &str,
@@ -266,29 +270,23 @@ impl McpConnectionPool {
         env: &HashMap<String, String>,
     ) -> Result<Arc<Mutex<McpClient>>> {
         let inner = Arc::clone(&self.inner);
+        let resolver = Arc::clone(&self.app_resolver);
         let server_key = server_key.to_string();
         let def = McpServerDefinition {
             command: command.to_string(),
             args: args.to_vec(),
             env: env.clone(),
-            transport: crate::config::schema::McpTransport::Stdio,
+            transport: McpTransport::Stdio,
             ..Default::default()
         };
-        self.on_hub(async move { get_or_create_inner(&inner, &server_key, &def, None).await })
+        self.on_hub(async move { get_or_create_inner(&inner, &resolver, &server_key, &def, None).await })
             .await?
     }
 
-    /// Must run on the MCP hub (via [`Self::block_on_hub`] / [`Self::on_hub`]).
-    ///
-    /// `timeout_secs` bounds each JSON-RPC read (ISSUE-034); on timeout/cancel
-    /// the client is marked dirty and this method kills + drops the entry so
-    /// the next call rebuilds a clean connection.
     pub(crate) async fn call_on_hub(
         &self,
         server_key: &str,
-        command: &str,
-        args: &[String],
-        env: &HashMap<String, String>,
+        def: &McpServerDefinition,
         cwd: Option<PathBuf>,
         tool_name: &str,
         input: serde_json::Value,
@@ -299,15 +297,7 @@ impl McpConnectionPool {
         } else {
             timeout_secs
         };
-        let def = McpServerDefinition {
-            command: command.to_string(),
-            args: args.to_vec(),
-            env: env.clone(),
-            transport: crate::config::schema::McpTransport::Stdio,
-            timeout: timeout_secs,
-        };
-        // start_inner rebuilds when the cached client is dirty/dead.
-        let client = get_or_create_inner(&self.inner, server_key, &def, cwd).await?;
+        let client = get_or_create_inner(&self.inner, &self.app_resolver, server_key, def, cwd).await?;
         let (result, dirty) = {
             let mut guard = client.lock().await;
             guard.set_request_timeout(Duration::from_secs(timeout_secs));
@@ -318,8 +308,6 @@ impl McpConnectionPool {
         match result {
             Ok(value) => Ok(value),
             Err(e) => {
-                // Timeout/cancel/protocol failure may leave a stale BufReader.
-                // Prefer kill+drop rebuild over blind drain (ISSUE-034).
                 if dirty {
                     stop_inner(&self.inner, server_key).await;
                 }
@@ -390,19 +378,12 @@ impl Drop for McpConnectionPool {
 
 async fn start_inner(
     inner: &Inner,
+    resolver: &ResolverSlot,
     id: &str,
     def: &McpServerDefinition,
     cwd: Option<PathBuf>,
 ) -> Result<Vec<McpToolSchema>> {
-    if matches!(
-        def.transport,
-        crate::config::schema::McpTransport::Remote { .. }
-    ) {
-        return Err(LitecodeError::ToolExecution(
-            "stdio MCP lifecycle currently supports stdio servers".into(),
-        ));
-    }
-    if def.command.trim().is_empty() {
+    if matches!(def.transport, McpTransport::Stdio) && def.command.trim().is_empty() {
         return Err(LitecodeError::ToolExecution(
             "MCP stdio server command must not be empty".into(),
         ));
@@ -422,7 +403,6 @@ async fn start_inner(
                         if alive && !dirty {
                             return Ok(entry.schemas.clone());
                         }
-                        // Dead or dirty (ISSUE-034): tear down and respawn.
                     }
                     drop(map);
                     stop_inner(inner, id).await;
@@ -448,9 +428,10 @@ async fn start_inner(
         break;
     }
 
+    let app_resolver = resolver.read().expect("app resolver lock").clone();
     let handshake = tokio::time::timeout(
         START_TIMEOUT,
-        spawn_and_list(&def.command, &def.args, &def.env, cwd.as_deref()),
+        connect_and_list(def, cwd.as_deref(), app_resolver),
     )
     .await;
 
@@ -481,11 +462,12 @@ async fn start_inner(
             Err(LitecodeError::ToolExecution(msg))
         }
         Err(_) => {
-            let msg = format!(
-                "MCP start timed out after {}s ({})",
-                START_TIMEOUT.as_secs(),
-                def.command
-            );
+            let label = match &def.transport {
+                McpTransport::Stdio => def.command.clone(),
+                McpTransport::Remote { url, .. } => url.clone(),
+                McpTransport::App { app_id, path, .. } => format!("app:{app_id}{path}"),
+            };
+            let msg = format!("MCP start timed out after {}s ({label})", START_TIMEOUT.as_secs());
             *entry = Entry {
                 status: McpRunState::Error,
                 error: Some(msg.clone()),
@@ -523,11 +505,12 @@ async fn stop_all_inner(inner: &Inner) {
 
 async fn get_or_create_inner(
     inner: &Inner,
+    resolver: &ResolverSlot,
     server_key: &str,
     def: &McpServerDefinition,
     cwd: Option<PathBuf>,
 ) -> Result<Arc<Mutex<McpClient>>> {
-    start_inner(inner, server_key, def, cwd).await?;
+    start_inner(inner, resolver, server_key, def, cwd).await?;
     let map = inner.lock().await;
     let entry = map.get(server_key).ok_or_else(|| {
         LitecodeError::ToolExecution(format!("MCP server '{server_key}' is not available"))
@@ -537,13 +520,38 @@ async fn get_or_create_inner(
     })
 }
 
-async fn spawn_and_list(
-    command: &str,
-    args: &[String],
-    env: &HashMap<String, String>,
+async fn connect_and_list(
+    def: &McpServerDefinition,
     cwd: Option<&std::path::Path>,
+    app_resolver: Option<AppInstanceResolver>,
 ) -> Result<(McpClient, Vec<McpToolSchema>)> {
-    let mut client = McpClient::Stdio(McpStdioClient::new(command, args, env, cwd)?);
+    let timeout = Duration::from_secs(def.call_timeout_secs());
+    let mut client = match &def.transport {
+        McpTransport::Stdio => {
+            McpClient::Stdio(McpStdioClient::new(&def.command, &def.args, &def.env, cwd)?)
+        }
+        McpTransport::Remote { url, headers } => {
+            McpClient::Http(McpHttpClient::remote(url.clone(), headers.clone(), timeout)?)
+        }
+        McpTransport::App {
+            app_id,
+            path,
+            headers,
+        } => {
+            let resolver = app_resolver.ok_or_else(|| {
+                LitecodeError::ToolExecution(
+                    "local app MCP transport requires a running workspace app service".into(),
+                )
+            })?;
+            McpClient::Http(McpHttpClient::app(
+                app_id.clone(),
+                path.clone(),
+                headers.clone(),
+                resolver,
+                timeout,
+            )?)
+        }
+    };
     let schemas = client.tool_schemas().await?;
     Ok((client, schemas))
 }
@@ -564,7 +572,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn clear_errors_for_app_only_resets_matching_app_mcp_errors() {
+    async fn clear_errors_for_app_resets_only_matching_app_transport() {
         let pool = McpConnectionPool::new();
         {
             let mut map = pool.inner.lock().await;
@@ -576,8 +584,11 @@ mod tests {
                     client: None,
                     schemas: vec![],
                     def: Some(McpServerDefinition {
-                        command: "litecode".into(),
-                        args: vec!["app-mcp".into(), "nocodb".into(), "--path".into(), "/mcp/a".into()],
+                        transport: McpTransport::App {
+                            app_id: "nocodb".into(),
+                            path: "/mcp/a".into(),
+                            headers: HashMap::new(),
+                        },
                         ..Default::default()
                     }),
                     cwd: None,

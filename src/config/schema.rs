@@ -309,23 +309,24 @@ mod custom_tool_definition_tests {
     }
 }
 
-/// MCP transport type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[derive(Default)]
 pub enum McpTransport {
-    #[serde(rename = "stdio")]
     #[default]
     Stdio,
-    #[serde(rename = "remote")]
     Remote {
         url: String,
         #[serde(default)]
         headers: HashMap<String, String>,
     },
+    App {
+        app_id: String,
+        path: String,
+        #[serde(default)]
+        headers: HashMap<String, String>,
+    },
 }
 
-/// Default MCP tool-call timeout when the definition omits `timeout`.
 pub const DEFAULT_MCP_TOOL_TIMEOUT_SECS: u64 = 60;
 
 fn default_mcp_tool_timeout() -> u64 {
@@ -336,9 +337,9 @@ fn is_default_mcp_tool_timeout(value: &u64) -> bool {
     *value == DEFAULT_MCP_TOOL_TIMEOUT_SECS
 }
 
-/// MCP server definition (global layer).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerDefinition {
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -346,7 +347,6 @@ pub struct McpServerDefinition {
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub transport: McpTransport,
-    /// Tool-call timeout in seconds. Omitted or `0` means [`DEFAULT_MCP_TOOL_TIMEOUT_SECS`].
     #[serde(default = "default_mcp_tool_timeout")]
     #[serde(skip_serializing_if = "is_default_mcp_tool_timeout")]
     pub timeout: u64,

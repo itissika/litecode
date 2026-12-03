@@ -202,3 +202,20 @@ export async function fetchAppLogs(id: string, workspaceId?: string): Promise<st
   );
   return data.logs;
 }
+
+export async function saveAppMcp(
+  id: string,
+  payload: { path: string; token?: string },
+  workspaceId?: string,
+): Promise<{ id: string; server_id: string }> {
+  const res = await apiFetch(
+    `/api/workspace/apps/${encodeURIComponent(id)}/mcp`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
+  return parse<{ id: string; server_id: string }>(res);
+}

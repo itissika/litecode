@@ -106,35 +106,6 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<std::path::PathBuf>,
     },
-    /// Bridge a running app's own MCP endpoint to stdio.
-    ///
-    /// The app picks a new port on every start, so a client definition that
-    /// names `127.0.0.1:<port>` goes stale. This command resolves the live
-    /// port per request, which keeps one client definition valid across
-    /// restarts. Nothing runs it unless a client definition asks for it.
-    #[command(name = "app-mcp")]
-    AppMcp {
-        /// App id from the Apps catalog, e.g. `nocodb`.
-        app_id: String,
-        /// Path appended to the app base URL, e.g. `/mcp/<endpoint>`.
-        #[arg(long)]
-        path: String,
-        /// Extra HTTP header as 'name: value'. Repeatable.
-        #[arg(long = "header")]
-        headers: Vec<String>,
-        /// Extra HTTP header read from an env var as 'name=ENV_VAR'. Repeatable.
-        #[arg(long = "header-env")]
-        header_envs: Vec<String>,
-        /// Directory holding the global DB (overrides default app-runtime root).
-        #[arg(long)]
-        state_dir: Option<std::path::PathBuf>,
-        /// Allow falling back to any workspace's running instance of this app.
-        #[arg(long)]
-        any_workspace: bool,
-        /// Per-request timeout in seconds.
-        #[arg(long, default_value_t = 60)]
-        timeout: u64,
-    },
     /// Configuration management
     Config {
         #[command(subcommand)]
@@ -968,29 +939,6 @@ pub fn run() -> anyhow::Result<()> {
         return crate::cli::embed_worker::run();
     }
 
-    if let Some(Commands::AppMcp {
-        app_id,
-        path,
-        headers,
-        header_envs,
-        state_dir,
-        any_workspace,
-        timeout,
-    }) = &cli.command
-    {
-        let workspace = cli.workspace.as_deref().map(Path::new);
-        return crate::apps::mcp_bridge::run(crate::apps::mcp_bridge::BridgeOptions {
-            app_id,
-            path,
-            headers,
-            header_envs,
-            timeout_secs: *timeout,
-            workspace,
-            state_dir: state_dir.as_deref(),
-            any_workspace: *any_workspace,
-        });
-    }
-
     if let Some(Commands::Config { command }) = &cli.command {
         match command {
             ConfigCommands::Set { key, value } => {
@@ -1380,44 +1328,6 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("huge"), "{message}");
-    }
-
-    #[test]
-    fn app_mcp_takes_the_shape_a_client_definition_writes() {
-        let cli = Cli::try_parse_from([
-            "litecode",
-            "app-mcp",
-            "nocodb",
-            "--path",
-            "/mcp/abc",
-            "--header",
-            "xc-mcp-token: secret",
-            "--header-env",
-            "xc-mcp-token=NOCODB_MCP_TOKEN",
-            "--timeout",
-            "30",
-        ])
-        .expect("parse");
-        match cli.command {
-            Some(Commands::AppMcp {
-                app_id,
-                path,
-                headers,
-                header_envs,
-                state_dir,
-                any_workspace,
-                timeout,
-            }) => {
-                assert_eq!(app_id, "nocodb");
-                assert_eq!(path, "/mcp/abc");
-                assert_eq!(headers, vec!["xc-mcp-token: secret".to_string()]);
-                assert_eq!(header_envs, vec!["xc-mcp-token=NOCODB_MCP_TOKEN".to_string()]);
-                assert!(state_dir.is_none());
-                assert!(!any_workspace);
-                assert_eq!(timeout, 30);
-            }
-            _ => panic!("expected app-mcp"),
-        }
     }
 
     use crate::permission::AskKind;

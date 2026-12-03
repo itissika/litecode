@@ -249,10 +249,11 @@ export interface CustomToolsDoc {
 
 export type McpTransport =
   | { type: "stdio" }
-  | { type: "remote"; url: string; headers?: Record<string, string> };
+  | { type: "remote"; url: string; headers?: Record<string, string> }
+  | { type: "app"; app_id: string; path: string; headers?: Record<string, string> };
 
 export interface McpServerDefinition {
-  command: string;
+  command?: string;
   args?: string[];
   env?: Record<string, string>;
   transport?: McpTransport;

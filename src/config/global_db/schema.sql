@@ -79,5 +79,17 @@ CREATE TABLE IF NOT EXISTS websearch (
     id               INTEGER PRIMARY KEY CHECK (id = 1),
     search_endpoint  TEXT
 );
--- `search_endpoint` is leftover; live config is `meta.websearch.api_key`.
--- Keep this table so existing DBs stay loadable without a bump.
+
+CREATE TABLE IF NOT EXISTS app_trust (
+    workspace_hash TEXT NOT NULL,
+    app_id         TEXT NOT NULL,
+    def_hash       TEXT NOT NULL,
+    PRIMARY KEY (workspace_hash, app_id)
+);
+
+CREATE TABLE IF NOT EXISTS app_ports (
+    workspace_hash TEXT NOT NULL,
+    app_id         TEXT NOT NULL,
+    port           INTEGER NOT NULL,
+    PRIMARY KEY (workspace_hash, app_id)
+);

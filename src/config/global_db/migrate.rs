@@ -18,6 +18,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     }
 
     if version == CURRENT_USER_VERSION {
+        conn.execute_batch(SCHEMA)?;
         return Ok(());
     }
 

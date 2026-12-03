@@ -9,6 +9,7 @@ import { APP_VIEW_STATE_CHANNEL, BROWSER_STATE_CHANNEL } from "./bridge-contract
 import {
   appPermissionAllowed,
   defaultAppDownloadPath,
+  resolvePermissionOrigin,
 } from "./app-session-policy";
 import {
   BROWSER_PARTITION,
@@ -36,13 +37,11 @@ function prepareSession(
       (details.mediaType === "audio" || details.mediaType === "video")
         ? [details.mediaType]
         : undefined;
-    const origin =
-      requestingOrigin ||
-      ("requestingUrl" in details && typeof details.requestingUrl === "string"
-        ? details.requestingUrl
-        : wc && !wc.isDestroyed()
-          ? wc.getURL()
-          : "");
+    const origin = resolvePermissionOrigin(
+      requestingOrigin,
+      details,
+      wc && !wc.isDestroyed() ? wc.getURL() : "",
+    );
     return appPermissionAllowed(permission, permissions, { mediaTypes, origin });
   });
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
@@ -52,12 +51,11 @@ function prepareSession(
       Array.isArray(details.mediaTypes)
         ? details.mediaTypes
         : undefined;
-    const origin =
-      "requestingUrl" in details && typeof details.requestingUrl === "string"
-        ? details.requestingUrl
-        : !wc.isDestroyed()
-          ? wc.getURL()
-          : "";
+    const origin = resolvePermissionOrigin(
+      undefined,
+      details,
+      !wc.isDestroyed() ? wc.getURL() : "",
+    );
     callback(appPermissionAllowed(permission, permissions, { mediaTypes, origin }));
   });
   if (!downloadPolicyPartitions.has(partition)) {

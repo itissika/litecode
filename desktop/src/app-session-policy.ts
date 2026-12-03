@@ -17,6 +17,21 @@ export function mediaAllowed(
   );
 }
 
+export function resolvePermissionOrigin(
+  requestingOrigin: string | undefined,
+  details: { requestingUrl?: unknown; securityOrigin?: unknown } | undefined,
+  fallbackUrl: string,
+): string {
+  if (requestingOrigin) return requestingOrigin;
+  if (typeof details?.requestingUrl === "string" && details.requestingUrl) {
+    return details.requestingUrl;
+  }
+  if (typeof details?.securityOrigin === "string" && details.securityOrigin) {
+    return details.securityOrigin;
+  }
+  return fallbackUrl;
+}
+
 export function appPermissionAllowed(
   permission: string,
   permissions: readonly string[],

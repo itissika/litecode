@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import {
   appPermissionAllowed,
   defaultAppDownloadPath,
+  resolvePermissionOrigin,
   sanitizeAppDownloadDir,
 } from "./app-session-policy";
 
@@ -45,6 +46,21 @@ describe("appPermissionAllowed", () => {
       true,
     );
     assert.equal(appPermissionAllowed("clipboard-sanitized-write", []), false);
+  });
+
+  it("falls back to webContents URL when requestingOrigin/requestingUrl are empty", () => {
+    assert.equal(
+      resolvePermissionOrigin("", { requestingUrl: "" }, "http://127.0.0.1:5178/"),
+      "http://127.0.0.1:5178/",
+    );
+    assert.equal(
+      resolvePermissionOrigin(undefined, { requestingUrl: "", securityOrigin: "http://localhost:5178" }, ""),
+      "http://localhost:5178",
+    );
+    assert.equal(
+      resolvePermissionOrigin("http://127.0.0.1:5178", { requestingUrl: "https://evil.test" }, "https://evil.test"),
+      "http://127.0.0.1:5178",
+    );
   });
 });
 

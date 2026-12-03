@@ -316,12 +316,9 @@ fn mcp_members(
             crate::tools::mcp_tool::McpServerConnection {
                 tool_name: tool.name.clone(),
                 server_name: resolved.mcp_pool_key(server_id),
-                command: mcp.command.clone(),
-                args: mcp.args.clone(),
-                env: mcp.env.clone(),
+                def: mcp.clone(),
                 cwd: Some(resolved.workspace_root().to_path_buf()),
                 pool: Arc::clone(&mcp_pool),
-                timeout_secs: mcp.call_timeout_secs(),
             },
         )) as Arc<dyn Tool>);
     }

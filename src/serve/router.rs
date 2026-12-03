@@ -39,7 +39,6 @@ fn instance_api_router() -> Router<ServeState> {
     Router::new()
         .nest("/api/workspace", workspace_router())
         .nest("/api/workspace/apps", crate::apps::routes::router())
-        .nest("/api/apps", crate::apps::routes::router())
         .nest("/api/settings", settings::workspace_router())
         .nest("/api/media", crate::serve::media::router())
 }

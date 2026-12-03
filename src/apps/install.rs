@@ -1,6 +1,5 @@
-//! Install engine: download, verify, extract, run, and swap atomically.
+//! Atomic managed installer for built-in apps.
 
-use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -10,8 +9,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::builtin::{ArchiveFormat, InstallStep};
-use super::registry::{AppRegistry, RegisteredApp};
+use super::catalog::{ArchiveFormat, InstallSpec, InstallStep};
+use super::runtime::resolve_executable;
+
+const STEP_TIMEOUT_MS: u64 = 600_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InstallMarker {
@@ -24,659 +25,291 @@ pub struct InstallMarker {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InstallManifest {
-    pub app_id: String,
-    pub source: String,
-    pub installed_at: i64,
-    pub definition_hash: Option<String>,
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
 }
 
-pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
-}
-
-pub fn marker_path(install_dir: &Path) -> PathBuf {
-    sibling(install_dir, "install.json")
-}
-
-pub fn lock_path(install_dir: &Path) -> PathBuf {
-    sibling(install_dir, "lock")
-}
-
-pub fn manifest_path(install_dir: &Path) -> PathBuf {
-    install_dir.join(".litecode-app.json")
-}
-
-pub fn logs_dir(install_dir: &Path) -> PathBuf {
-    install_dir.join("logs")
-}
-
-pub fn app_dir(install_dir: &Path) -> PathBuf {
-    install_dir.join("app")
-}
-
-fn sibling(install_dir: &Path, suffix: &str) -> PathBuf {
-    let mut name = install_dir
-        .file_name()
-        .map(|s| s.to_os_string())
-        .unwrap_or_default();
+fn sibling(dir: &Path, suffix: &str) -> PathBuf {
+    let mut name = dir.file_name().map(|s| s.to_os_string()).unwrap_or_default();
     name.push(".");
     name.push(suffix);
-    install_dir.with_file_name(name)
+    dir.with_file_name(name)
 }
 
-/// Remove abandoned staging trees left by a prior sidecar. The name is the
-/// install directory plus `.staging-<uuid>`; a fresh install never shares it.
-pub fn cleanup_stale_staging(apps_root: &Path) {
-    cleanup_staging_in(apps_root);
-    let Ok(entries) = std::fs::read_dir(apps_root.join("ws")) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            cleanup_staging_in(&entry.path());
-        }
-    }
+pub fn app_dir(install_dir: &Path) -> PathBuf { install_dir.join("app") }
+pub fn logs_dir(install_dir: &Path) -> PathBuf { install_dir.join("logs") }
+pub fn marker_path(install_dir: &Path) -> PathBuf { sibling(install_dir, "install.json") }
+fn lock_path(install_dir: &Path) -> PathBuf { sibling(install_dir, "lock") }
+
+pub fn read_marker(install_dir: &Path) -> Option<InstallMarker> {
+    serde_json::from_str(&std::fs::read_to_string(marker_path(install_dir)).ok()?).ok()
 }
 
-fn cleanup_staging_in(parent: &Path) {
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !name.contains(".staging-") {
-            continue;
-        }
-        let stale = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .map(|age| age > Duration::from_secs(24 * 60 * 60))
-            .unwrap_or(false);
-        if stale {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
+pub fn clear_marker(install_dir: &Path) { let _ = std::fs::remove_file(marker_path(install_dir)); }
+
+pub fn log_tail(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    Some(lines[lines.len().saturating_sub(20)..].join("\n"))
 }
 
-pub fn install_in_progress(install_dir: &Path) -> bool {
-    let path = lock_path(install_dir);
-    if !path.exists() {
-        return false;
-    }
-    let owner = std::fs::read_to_string(&path).ok().and_then(|text| {
-        text.lines()
-            .find_map(|line| line.strip_prefix("pid="))
-            .and_then(|pid| pid.trim().parse::<u32>().ok())
-    });
-    owner
+fn lock_owner_alive(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("pid="))?.trim().parse::<u32>().ok())
         .map(crate::serve::shutdown::is_process_alive)
         .unwrap_or(true)
 }
 
-pub fn read_marker(install_dir: &Path) -> Option<InstallMarker> {
-    let text = std::fs::read_to_string(marker_path(install_dir)).ok()?;
-    serde_json::from_str(&text).ok()
+pub fn install_in_progress(install_dir: &Path) -> bool {
+    let p = lock_path(install_dir);
+    p.exists() && lock_owner_alive(&p)
 }
 
-pub fn clear_marker(install_dir: &Path) {
-    let _ = std::fs::remove_file(marker_path(install_dir));
-}
-
-fn write_marker(install_dir: &Path, marker: &InstallMarker) {
-    if let Some(parent) = marker_path(install_dir).parent() {
-        let _ = std::fs::create_dir_all(parent);
+pub fn cleanup_stale_staging(apps_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(apps_root) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(|s| s.contains(".staging-")) {
+            continue;
+        }
+        let stale = entry.metadata().and_then(|m| m.modified()).ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age > Duration::from_secs(86_400));
+        if stale { let _ = std::fs::remove_dir_all(entry.path()); }
     }
-    if let Ok(text) = serde_json::to_string_pretty(marker) {
-        let _ = std::fs::write(marker_path(install_dir), text);
-    }
 }
 
-fn marker(
-    install_dir: &Path,
-    phase: &str,
-    percent: Option<u8>,
-    message: Option<String>,
-    log_path: Option<PathBuf>,
-) {
-    write_marker(
-        install_dir,
-        &InstallMarker {
-            status: "installing".into(),
-            phase: phase.into(),
-            percent,
-            message,
-            error: None,
-            log_path: log_path.map(|p| p.to_string_lossy().to_string()),
-            updated_at: now_ms(),
-        },
-    );
-}
-
-struct InstallLock {
-    path: PathBuf,
-}
+struct InstallLock(PathBuf);
 
 impl InstallLock {
     fn acquire(path: PathBuf) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("create install parent: {e}"))?;
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p).map_err(|e| format!("create install dir: {e}"))?;
         }
         match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                let _ = writeln!(file, "pid={}", std::process::id());
-                Ok(Self { path })
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let dead_owner = std::fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|text| {
-                        text.lines()
-                            .find_map(|line| line.strip_prefix("pid="))
-                            .and_then(|pid| pid.trim().parse::<u32>().ok())
-                    })
-                    .map(|pid| !crate::serve::shutdown::is_process_alive(pid))
-                    .unwrap_or(false);
-                let stale = std::fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|m| SystemTime::now().duration_since(m).ok())
-                    .map(|age| age > Duration::from_secs(6 * 60 * 60))
-                    .unwrap_or(false);
-                if dead_owner || stale {
+            Ok(mut f) => { let _ = writeln!(f, "pid={}", std::process::id()); Ok(Self(path)) }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !lock_owner_alive(&path) {
                     let _ = std::fs::remove_file(&path);
                     return Self::acquire(path);
                 }
                 Err("another install is already running for this app".into())
             }
-            Err(err) => Err(format!("create install lock: {err}")),
+            Err(e) => Err(format!("create install lock: {e}")),
         }
     }
 }
 
-impl Drop for InstallLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+impl Drop for InstallLock { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+
+fn write_marker(install_dir: &Path, status: &str, phase: &str, percent: Option<u8>, message: Option<String>, error: Option<String>, log: &Path) {
+    if let Some(p) = marker_path(install_dir).parent() { let _ = std::fs::create_dir_all(p); }
+    let m = InstallMarker {
+        status: status.into(), phase: phase.into(), percent, message, error,
+        log_path: Some(log.to_string_lossy().into()), updated_at: now_ms(),
+    };
+    if let Ok(text) = serde_json::to_string_pretty(&m) {
+        let _ = std::fs::write(marker_path(install_dir), text);
     }
 }
 
-fn write_error(install_dir: &Path, log: &Path, message: &str) {
-    write_marker(
-        install_dir,
-        &InstallMarker {
-            status: "error".into(),
-            phase: "error".into(),
-            percent: None,
-            message: None,
-            error: Some(message.to_string()),
-            log_path: Some(log.to_string_lossy().to_string()),
-            updated_at: now_ms(),
-        },
-    );
-}
-
-pub fn log_tail(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(20);
-    Some(lines[start..].join("\n"))
-}
-
-pub fn install_blocking(registry: &AppRegistry, app: &RegisteredApp) -> Result<(), String> {
-    let spec = app
-        .managed_install()
-        .ok_or_else(|| "this app has no managed install".to_string())?;
-    if !spec.manages_files() {
-        return Err("this app has no managed install steps".to_string());
-    }
-    let install_dir = registry
-        .install_dir(app)
-        .ok_or_else(|| "this app has no managed install".to_string())?;
-    let lock = InstallLock::acquire(lock_path(&install_dir))?;
-    clear_marker(&install_dir);
-    std::fs::create_dir_all(&install_dir).map_err(|e| format!("create install dir: {e}"))?;
-    let logs = logs_dir(&install_dir);
-    std::fs::create_dir_all(&logs).map_err(|e| format!("create logs dir: {e}"))?;
-    let log = logs.join("install.log");
+pub fn install_blocking(install_dir: &Path, spec: &InstallSpec) -> Result<(), String> {
+    let _lock = InstallLock::acquire(lock_path(install_dir))?;
+    clear_marker(install_dir);
+    std::fs::create_dir_all(logs_dir(install_dir)).map_err(|e| format!("create logs dir: {e}"))?;
+    let log = logs_dir(install_dir).join("install.log");
     let _ = std::fs::write(&log, b"");
-    marker(&install_dir, "preparing", Some(1), None, Some(log.clone()));
+    write_marker(install_dir, "installing", "preparing", Some(1), Some("preparing".into()), None, &log);
 
-    let result = install_inner(registry, app, spec, &install_dir, &log);
-    match result {
-        Ok(()) => {
-            let manifest = InstallManifest {
-                app_id: app.id.clone(),
-                source: app.source.as_str().into(),
-                installed_at: now_ms(),
-                definition_hash: app.definition_hash(),
-            };
-            let _ = std::fs::write(
-                manifest_path(&install_dir),
-                serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-            );
-            clear_marker(&install_dir);
-            drop(lock);
-            Ok(())
-        }
+    match install_inner(install_dir, spec, &log) {
+        Ok(()) => { clear_marker(install_dir); Ok(()) }
         Err(err) => {
-            write_error(&install_dir, &log, &err);
-            drop(lock);
+            write_marker(install_dir, "error", "error", None, None, Some(err.clone()), &log);
             Err(err)
         }
     }
 }
 
-fn install_inner(
-    registry: &AppRegistry,
-    app: &RegisteredApp,
-    spec: &super::builtin::InstallSpec,
-    install_dir: &Path,
-    log: &Path,
-) -> Result<(), String> {
+fn install_inner(install_dir: &Path, spec: &InstallSpec, log: &Path) -> Result<(), String> {
     let staging = sibling(install_dir, &format!("staging-{}", uuid::Uuid::new_v4()));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(|e| format!("clean staging: {e}"))?;
-    }
-    std::fs::create_dir_all(&staging).map_err(|e| format!("create staging: {e}"))?;
     let stage_app = staging.join("app");
-    std::fs::create_dir_all(&stage_app).map_err(|e| format!("create staging app: {e}"))?;
-    let data = registry
-        .data_dir(app, install_dir)
-        .unwrap_or_else(|| install_dir.join("data"));
-    std::fs::create_dir_all(&data).map_err(|e| format!("create data dir: {e}"))?;
+    std::fs::create_dir_all(&stage_app).map_err(|e| format!("create staging: {e}"))?;
 
-    let result = (|| {
-        for (index, step) in spec.steps.iter().enumerate() {
-            let percent = 5 + ((index as u32 * 80) / spec.steps.len().max(1) as u32) as u8;
+    let outcome = (|| {
+        let total = spec.steps.len().max(1) as u32;
+        for (i, step) in spec.steps.iter().enumerate() {
+            let pct = Some(5 + ((i as u32 * 80) / total) as u8);
             match step {
                 InstallStep::Download { url, sha256, file } => {
-                    marker(
-                        install_dir,
-                        "downloading",
-                        Some(percent),
-                        Some(url.clone()),
-                        Some(log.to_path_buf()),
-                    );
-                    download(url, sha256.as_deref(), &staging.join(file), log)?;
+                    write_marker(install_dir, "installing", "downloading", pct, Some((*url).into()), None, log);
+                    download(url, sha256, &staging.join(file), log)?;
                 }
-                InstallStep::Extract {
-                    file,
-                    format,
-                    strip,
-                    into,
-                } => {
-                    marker(
-                        install_dir,
-                        "extracting",
-                        Some(percent),
-                        Some(format!("extract {file}")),
-                        Some(log.to_path_buf()),
-                    );
-                    let source = staging.join(file);
-                    let target = safe_join(&stage_app, into)?;
-                    std::fs::create_dir_all(&target)
-                        .map_err(|e| format!("create extract target: {e}"))?;
-                    extract_archive(&source, *format, *strip, &target)?;
+                InstallStep::Extract { file, format, strip } => {
+                    write_marker(install_dir, "installing", "extracting", pct, Some(format!("extract {file}")), None, log);
+                    extract_archive(&staging.join(file), *format, *strip, &stage_app)?;
                 }
                 InstallStep::Write { file, contents } => {
-                    marker(
-                        install_dir,
-                        "writing",
-                        Some(percent),
-                        Some(format!("write {file}")),
-                        Some(log.to_path_buf()),
-                    );
+                    write_marker(install_dir, "installing", "writing", pct, Some(format!("write {file}")), None, log);
                     let target = safe_join(&stage_app, file)?;
-                    if let Some(parent) = target.parent() {
-                        std::fs::create_dir_all(parent)
-                            .map_err(|e| format!("create write target: {e}"))?;
-                    }
-                    std::fs::write(&target, contents)
-                        .map_err(|e| format!("write {file}: {e}"))?;
+                    if let Some(p) = target.parent() { std::fs::create_dir_all(p).map_err(|e| format!("create dir: {e}"))?; }
+                    std::fs::write(&target, contents).map_err(|e| format!("write {file}: {e}"))?;
                 }
-                InstallStep::Run {
-                    command,
-                    args,
-                    cwd,
-                    env,
-                    timeout_ms,
-                } => {
-                    marker(
-                        install_dir,
-                        "running",
-                        Some(percent),
-                        Some(format!("run {command}")),
-                        Some(log.to_path_buf()),
-                    );
-                    let workdir = match cwd.as_deref().unwrap_or("app") {
-                        "workspace" => registry.workspace_root.clone(),
-                        _ => stage_app.clone(),
-                    };
-                    let mut resolved_env = BTreeMap::new();
-                    for (key, value) in env {
-                        resolved_env.insert(
-                            key.clone(),
-                            expand_tokens(value, registry, &stage_app, &data),
-                        );
-                    }
-                    let expanded_args: Vec<String> = args
-                        .iter()
-                        .map(|arg| expand_tokens(arg, registry, &stage_app, &data))
-                        .collect();
-                    run_command(
-                        command,
-                        &expanded_args,
-                        &workdir,
-                        &resolved_env,
-                        *timeout_ms,
-                        log,
-                    )?;
+                InstallStep::Run { command, args } => {
+                    write_marker(install_dir, "installing", "running", pct, Some(format!("run {command}")), None, log);
+                    run_step(command, args, &stage_app, log)?;
                 }
             }
         }
-        marker(
-            install_dir,
-            "verifying",
-            Some(90),
-            Some("verify install".into()),
-            Some(log.to_path_buf()),
-        );
-        if let Some(check) = &spec.check {
-            let path = safe_join(&stage_app, &check.path)?;
-            if !path.exists() {
-                return Err(format!("install check failed: {} is missing", check.path));
-            }
+        write_marker(install_dir, "installing", "verifying", Some(90), Some("verify install".into()), None, log);
+        if !safe_join(&stage_app, spec.check)?.exists() {
+            return Err(format!("install check failed: {} missing", spec.check));
         }
         Ok(())
     })();
 
-    if let Err(err) = result {
+    if let Err(err) = outcome {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(err);
     }
 
-    swap_staging(install_dir, &staging)?;
+    let app = app_dir(install_dir);
+    let old = sibling(install_dir, &format!("old-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(install_dir).map_err(|e| format!("create install dir: {e}"))?;
+    let had_old = app.exists();
+    if had_old { std::fs::rename(&app, &old).map_err(|e| format!("park old app: {e}"))?; }
+    if let Err(err) = std::fs::rename(&stage_app, &app) {
+        if had_old { let _ = std::fs::rename(&old, &app); }
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("activate app: {err}"));
+    }
+    if had_old { let _ = std::fs::remove_dir_all(&old); }
     let _ = std::fs::remove_dir_all(&staging);
     Ok(())
 }
 
-fn swap_staging(install_dir: &Path, staging: &Path) -> Result<(), String> {
-    let app = app_dir(install_dir);
-    let new_app = staging.join("app");
-    let old_app = sibling(install_dir, &format!("old-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(install_dir).map_err(|e| format!("create install dir: {e}"))?;
-    let had_old = app.exists();
-    if had_old {
-        std::fs::rename(&app, &old_app).map_err(|e| format!("park old app: {e}"))?;
-    }
-    if let Err(err) = std::fs::rename(&new_app, &app) {
-        if had_old {
-            let _ = std::fs::rename(&old_app, &app);
-        }
-        return Err(format!("activate new app: {err}"));
-    }
-    if had_old {
-        let _ = std::fs::remove_dir_all(&old_app);
-    }
-    Ok(())
-}
-
-fn download(url: &str, expected: Option<&str>, dest: &Path, log: &Path) -> Result<(), String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(60 * 30))
-        .build()
+fn download(url: &str, expected_sha256: &str, dest: &Path, log: &Path) -> Result<(), String> {
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(1800)).build()
         .map_err(|e| format!("download client: {e}"))?;
-    let mut response = client
-        .get(url)
-        .header(
-            reqwest::header::USER_AGENT,
-            concat!("LiteCode/", env!("CARGO_PKG_VERSION")),
-        )
-        .send()
-        .map_err(|e| format!("download {url}: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("download {url}: HTTP {}", response.status()));
-    }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create download dir: {e}"))?;
-    }
+    let mut resp = client.get(url).header(reqwest::header::USER_AGENT, concat!("LiteCode/", env!("CARGO_PKG_VERSION")))
+        .send().map_err(|e| format!("download {url}: {e}"))?;
+    if !resp.status().is_success() { return Err(format!("download {url}: HTTP {}", resp.status())); }
     let mut file = File::create(dest).map_err(|e| format!("create download: {e}"))?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buf = [0u8; 64 * 1024];
     loop {
-        let read = response
-            .read(&mut buffer)
-            .map_err(|e| format!("download body: {e}"))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        file.write_all(&buffer[..read])
-            .map_err(|e| format!("write download: {e}"))?;
+        let n = resp.read(&mut buf).map_err(|e| format!("download read: {e}"))?;
+        if n == 0 { break; }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n]).map_err(|e| format!("download write: {e}"))?;
     }
-    file.flush().map_err(|e| format!("flush download: {e}"))?;
-    if let Some(expected) = expected {
-        let actual = format!("{:x}", hasher.finalize());
-        if !actual.eq_ignore_ascii_case(expected) {
-            let _ = std::fs::remove_file(dest);
-            return Err(format!(
-                "sha256 mismatch: expected {expected}, got {actual}"
-            ));
-        }
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        let _ = std::fs::remove_file(dest);
+        return Err(format!("sha256 mismatch: expected {expected_sha256}, got {actual}"));
     }
-    let _ = append_log(log, &format!("downloaded {url}"));
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log) { let _ = writeln!(f, "downloaded {url}"); }
     Ok(())
 }
 
-fn safe_join(base: &Path, relative: &str) -> Result<PathBuf, String> {
+fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
     let mut out = base.to_path_buf();
-    let path = Path::new(relative);
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(part) => out.push(part),
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("unsafe path: {relative}"));
-            }
-        }
+    for c in Path::new(rel).components() {
+        match c { Component::CurDir => {} Component::Normal(p) => out.push(p), _ => return Err(format!("unsafe path: {rel}")) }
     }
     Ok(out)
 }
 
-#[cfg(unix)]
-fn apply_unix_mode(path: &Path, mode: Option<u32>) {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(mode) = mode else { return };
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o777));
-}
-
-#[cfg(not(unix))]
-fn apply_unix_mode(_path: &Path, _mode: Option<u32>) {}
-
 fn strip_components(path: &Path, strip: usize) -> Option<PathBuf> {
     let parts: Vec<Component<'_>> = path.components().collect();
-    if parts.len() < strip {
-        return None;
-    }
+    if parts.len() < strip { return None; }
     let mut out = PathBuf::new();
-    for component in parts.into_iter().skip(strip) {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(part) => out.push(part),
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
-        }
+    for c in parts.into_iter().skip(strip) {
+        match c { Component::CurDir => {} Component::Normal(p) => out.push(p), _ => return None }
     }
-    if out.as_os_str().is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    (!out.as_os_str().is_empty()).then_some(out)
 }
 
-fn extract_archive(
-    source: &Path,
-    format: ArchiveFormat,
-    strip: usize,
-    target: &Path,
-) -> Result<(), String> {
-    match format {
-        ArchiveFormat::Zip => extract_zip(source, strip, target),
-        ArchiveFormat::TarGz => extract_tar_gz(source, strip, target),
-        ArchiveFormat::SevenZ => {
-            Err("7z extraction is not available; install this app manually".into())
-        }
-    }
+#[cfg(unix)]
+fn apply_mode(path: &Path, mode: Option<u32>) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(m) = mode { let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(m & 0o777)); }
+}
+#[cfg(not(unix))]
+fn apply_mode(_: &Path, _: Option<u32>) {}
+
+fn write_extracted(target: &Path, reader: &mut impl Read, mode: Option<u32>) -> Result<(), String> {
+    if let Some(p) = target.parent() { std::fs::create_dir_all(p).map_err(|e| format!("extract parent: {e}"))?; }
+    let mut out = File::create(target).map_err(|e| format!("extract file: {e}"))?;
+    std::io::copy(reader, &mut out).map_err(|e| format!("extract copy: {e}"))?;
+    apply_mode(target, mode);
+    Ok(())
 }
 
-fn extract_zip(source: &Path, strip: usize, target: &Path) -> Result<(), String> {
-    let file = File::open(source).map_err(|e| format!("open zip: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|e| format!("zip entry: {e}"))?;
-        let Some(name) = entry.enclosed_name() else {
-            continue;
-        };
-        let Some(rel) = strip_components(&name, strip) else {
-            continue;
-        };
-        let dest = target.join(rel);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&dest).map_err(|e| format!("zip dir: {e}"))?;
-            apply_unix_mode(&dest, entry.unix_mode());
-        } else {
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("zip parent: {e}"))?;
+fn extract_archive(src: &Path, fmt: ArchiveFormat, strip: usize, dest: &Path) -> Result<(), String> {
+    let file = File::open(src).map_err(|e| format!("open archive: {e}"))?;
+    match fmt {
+        ArchiveFormat::Zip => {
+            let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
+            for i in 0..zip.len() {
+                let mut e = zip.by_index(i).map_err(|err| format!("zip entry: {err}"))?;
+                let Some(rel) = e.enclosed_name().and_then(|p| strip_components(&p, strip)) else { continue };
+                let target = dest.join(rel);
+                if e.is_dir() {
+                    std::fs::create_dir_all(&target).map_err(|err| format!("zip dir: {err}"))?;
+                    apply_mode(&target, e.unix_mode());
+                } else {
+                    let mode = e.unix_mode();
+                    write_extracted(&target, &mut e, mode)?;
+                }
             }
-            let mut out = File::create(&dest).map_err(|e| format!("zip file: {e}"))?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| format!("zip copy: {e}"))?;
-            drop(out);
-            apply_unix_mode(&dest, entry.unix_mode());
+        }
+        ArchiveFormat::TarGz => {
+            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+            for entry in tar.entries().map_err(|e| format!("read tar: {e}"))? {
+                let mut e = entry.map_err(|err| format!("tar entry: {err}"))?;
+                let path = e.path().map_err(|err| format!("tar path: {err}"))?.into_owned();
+                let Some(rel) = strip_components(&path, strip) else { continue };
+                let target = dest.join(rel);
+                let mode = e.header().mode().ok();
+                if e.header().entry_type().is_dir() {
+                    std::fs::create_dir_all(&target).map_err(|err| format!("tar dir: {err}"))?;
+                    apply_mode(&target, mode);
+                } else if e.header().entry_type().is_file() {
+                    write_extracted(&target, &mut e, mode)?;
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn extract_tar_gz(source: &Path, strip: usize, target: &Path) -> Result<(), String> {
-    let file = File::open(source).map_err(|e| format!("open tar.gz: {e}"))?;
-    let decoder = flate2::read::GzDecoder::new(file);
-    let mut archive = tar::Archive::new(decoder);
-    for entry in archive.entries().map_err(|e| format!("read tar.gz: {e}"))? {
-        let mut entry = entry.map_err(|e| format!("tar entry: {e}"))?;
-        let path = entry
-            .path()
-            .map_err(|e| format!("tar path: {e}"))?
-            .into_owned();
-        let Some(rel) = strip_components(&path, strip) else {
-            continue;
-        };
-        let dest = target.join(rel);
-        let mode = entry.header().mode().ok();
-        if entry.header().entry_type().is_dir() {
-            std::fs::create_dir_all(&dest).map_err(|e| format!("tar dir: {e}"))?;
-            apply_unix_mode(&dest, mode);
-        } else if entry.header().entry_type().is_file() {
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("tar parent: {e}"))?;
-            }
-            let mut out = File::create(&dest).map_err(|e| format!("tar file: {e}"))?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| format!("tar copy: {e}"))?;
-            drop(out);
-            apply_unix_mode(&dest, mode);
-        }
-    }
-    Ok(())
-}
-
-fn expand_tokens(value: &str, registry: &AppRegistry, app_dir: &Path, data: &Path) -> String {
-    value
-        .replace("{workspace}", &registry.workspace_root.to_string_lossy())
-        .replace("{appdir}", &app_dir.to_string_lossy())
-        .replace("{data}", &data.to_string_lossy())
-}
-
-fn run_command(
-    command: &str,
-    args: &[String],
-    cwd: &Path,
-    env: &BTreeMap<String, String>,
-    timeout_ms: u64,
-    log: &Path,
-) -> Result<(), String> {
-    let program = super::exec::resolve_executable(command, cwd)?;
-    let all_args = args.to_vec();
+fn run_step(command: &str, args: &[&str], cwd: &Path, log: &Path) -> Result<(), String> {
+    let program = resolve_executable(command, cwd)?;
+    let mut log_file = OpenOptions::new().create(true).append(true).open(log).map_err(|e| format!("open log: {e}"))?;
+    let _ = writeln!(log_file, "\n$ {} {}", program.display(), args.join(" "));
+    let stdout = log_file.try_clone().map_err(|e| format!("clone log: {e}"))?;
+    let stderr = log_file.try_clone().map_err(|e| format!("clone log: {e}"))?;
     let mut cmd = Command::new(&program);
-    cmd.args(&all_args)
-        .current_dir(cwd)
-        .envs(env)
-        .stdin(Stdio::null());
+    cmd.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    let mut log_file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .map_err(|e| format!("open install log: {e}"))?;
-    let _ = writeln!(
-        log_file,
-        "\n$ {} {}\n(cwd: {})",
-        program.display(),
-        all_args.join(" "),
-        cwd.display()
-    );
-    let stdout = log_file
-        .try_clone()
-        .map_err(|e| format!("clone install log: {e}"))?;
-    let stderr = log_file
-        .try_clone()
-        .map_err(|e| format!("clone install log: {e}"))?;
-    cmd.stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+    { use std::os::unix::process::CommandExt; cmd.process_group(0); }
     crate::proc_lifetime::configure_parent_death(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("spawn {}: {e}", program.display()))?;
+    let mut child = cmd.spawn().map_err(|e| format!("spawn {}: {e}", program.display()))?;
     crate::proc_lifetime::bind_child_to_parent(child.id());
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                if status.success() {
-                    return Ok(());
-                }
-                return Err(format!("command failed with {}: {}", status, command));
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(s)) => return Err(format!("command failed ({s}): {command}")),
+            Ok(None) if started.elapsed() > Duration::from_millis(STEP_TIMEOUT_MS) => {
+                crate::terminal::kill_process_tree(child.id());
+                let _ = child.wait();
+                return Err(format!("command timed out: {command}"));
             }
-            Ok(None) => {
-                if started.elapsed() > Duration::from_millis(timeout_ms) {
-                    let pid = child.id();
-                    crate::terminal::kill_process_tree(pid);
-                    let _ = child.wait();
-                    return Err(format!("command timed out after {timeout_ms}ms: {command}"));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(err) => return Err(format!("wait for command: {err}")),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("wait command: {e}")),
         }
-    }
-}
-
-fn append_log(path: &Path, line: &str) {
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{line}");
     }
 }
