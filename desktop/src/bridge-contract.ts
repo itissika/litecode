@@ -183,6 +183,7 @@ export type AppViewCreateInput = {
   url: string;
   backgroundColor: string;
   permissions: string[];
+  downloadDir?: string;
 };
 
 export type BrowserOpenRequest = { id: string; url: string };

@@ -17,10 +17,21 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::runtime::{any_live_run_port, live_run_port};
+use super::runtime::{LiveInstance, any_live_run_instance, live_run_instance};
 use super::schema::validate_id;
 
 const MAX_ERROR_CHARS: usize = 400;
+
+pub struct BridgeOptions<'a> {
+    pub app_id: &'a str,
+    pub path: &'a str,
+    pub headers: &'a [String],
+    pub header_envs: &'a [String],
+    pub timeout_secs: u64,
+    pub workspace: Option<&'a Path>,
+    pub state_dir: Option<&'a Path>,
+    pub any_workspace: bool,
+}
 
 struct Target {
     app_id: String,
@@ -28,18 +39,24 @@ struct Target {
     headers: Vec<(String, String)>,
     global_data: PathBuf,
     workspace_hash: String,
+    workspace_display: String,
+    any_workspace: bool,
 }
 
 impl Target {
-    fn port(&self) -> Result<u16, String> {
-        live_run_port(&self.global_data, &self.app_id, &self.workspace_hash)
-            .or_else(|| any_live_run_port(&self.global_data, &self.app_id))
-            .ok_or_else(|| {
-                format!(
-                    "app '{}' is not running; start it in Apps first",
-                    self.app_id
-                )
-            })
+    fn instance(&self) -> Result<LiveInstance, String> {
+        let exact = live_run_instance(&self.global_data, &self.app_id, &self.workspace_hash);
+        let found = if self.any_workspace {
+            exact.or_else(|| any_live_run_instance(&self.global_data, &self.app_id))
+        } else {
+            exact
+        };
+        found.ok_or_else(|| {
+            format!(
+                "app '{}' is not running in workspace '{}'; start it in Apps first",
+                self.app_id, self.workspace_display
+            )
+        })
     }
 
     fn url(&self, port: u16) -> String {
@@ -48,37 +65,37 @@ impl Target {
 }
 
 /// Bridge stdio JSON-RPC to `app_id`'s MCP endpoint until stdin closes.
-pub fn run(
-    app_id: &str,
-    path: &str,
-    headers: &[String],
-    timeout_secs: u64,
-    workspace: Option<&Path>,
-) -> Result<()> {
-    validate_id(app_id).map_err(anyhow::Error::msg)?;
-    if !path.starts_with('/') {
+pub fn run(opts: BridgeOptions<'_>) -> Result<()> {
+    validate_id(opts.app_id).map_err(anyhow::Error::msg)?;
+    if !opts.path.starts_with('/') {
         bail!("--path must start with '/', e.g. /mcp/<endpoint>");
     }
-    let headers = headers
+    let mut headers = opts
+        .headers
         .iter()
         .map(|header| parse_header(header))
         .collect::<Result<Vec<_>>>()?;
-    let workspace = match workspace {
+    for spec in opts.header_envs {
+        headers.push(parse_header_env(spec)?);
+    }
+    let workspace = match opts.workspace {
         Some(path) => path.to_path_buf(),
         None => std::env::current_dir().context("resolve current directory")?,
     };
     let target = Target {
-        app_id: app_id.to_string(),
-        path: path.to_string(),
+        app_id: opts.app_id.to_string(),
+        path: opts.path.to_string(),
         headers,
-        global_data: global_data_dir(),
+        global_data: global_data_dir(opts.state_dir),
         workspace_hash: super::registry::workspace_hash(&workspace),
+        workspace_display: workspace.display().to_string(),
+        any_workspace: opts.any_workspace,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("start bridge runtime")?;
-    runtime.block_on(pump(target, timeout_secs.max(1)))
+    runtime.block_on(pump(target, opts.timeout_secs.max(1)))
 }
 
 async fn pump(target: Target, timeout_secs: u64) -> Result<()> {
@@ -89,6 +106,8 @@ async fn pump(target: Target, timeout_secs: u64) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
     let mut session: Option<String> = None;
+    let mut last_instance: Option<LiveInstance> = None;
+    let mut cached_initialize: Option<String> = None;
 
     while let Some(line) = lines.next_line().await? {
         let line = line.trim();
@@ -100,9 +119,25 @@ async fn pump(target: Target, timeout_secs: u64) -> Result<()> {
             continue;
         };
         let id = message.get("id").cloned();
+        let method = message.get("method").and_then(Value::as_str);
+        if method == Some("initialize") {
+            cached_initialize = Some(line.to_string());
+        }
         let outcome = async {
-            let port = target.port()?;
-            forward(&client, &target, &target.url(port), &mut session, line).await
+            let instance = target.instance()?;
+            let url = target.url(instance.port);
+            if last_instance.is_some_and(|prev| prev != instance) {
+                session = None;
+                last_instance = Some(instance);
+                if method != Some("initialize") {
+                    if let Some(init_body) = cached_initialize.as_deref() {
+                        let _ = forward(&client, &target, &url, &mut session, init_body).await;
+                    }
+                }
+            } else if last_instance.is_none() {
+                last_instance = Some(instance);
+            }
+            forward(&client, &target, &url, &mut session, line).await
         };
         let payloads = match outcome.await {
             Ok(payloads) => payloads,
@@ -211,6 +246,26 @@ fn parse_header(raw: &str) -> Result<(String, String)> {
     Ok((name.to_string(), value.trim().to_string()))
 }
 
+fn parse_header_env(raw: &str) -> Result<(String, String)> {
+    let (name, var) = raw
+        .split_once('=')
+        .with_context(|| format!("--header-env expects 'name=ENV_VAR', got '{raw}'"))?;
+    let name = name.trim();
+    let var = var.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) || name.contains(':') {
+        bail!("--header-env has an invalid header name: '{raw}'");
+    }
+    if var.is_empty() || var.contains(char::is_whitespace) {
+        bail!("--header-env has an invalid env var name: '{raw}'");
+    }
+    let value = std::env::var(var)
+        .with_context(|| format!("--header-env env var '{var}' is not set"))?;
+    if value.trim().is_empty() {
+        bail!("--header-env env var '{var}' is empty");
+    }
+    Ok((name.to_string(), value))
+}
+
 fn snippet(text: &str) -> String {
     let flat = text.trim().replace('\n', " ");
     if flat.chars().count() <= MAX_ERROR_CHARS {
@@ -220,8 +275,16 @@ fn snippet(text: &str) -> String {
     format!("{cut}...")
 }
 
-/// Global data root, the same directory the app service keys its markers by.
-fn global_data_dir() -> PathBuf {
+/// Global data root, honoring `--state-dir`, `LITECODE_STATE_DIR`, then default DB parent.
+fn global_data_dir(state_dir: Option<&Path>) -> PathBuf {
+    if let Some(dir) = state_dir {
+        return dir.to_path_buf();
+    }
+    if let Ok(env_dir) = std::env::var("LITECODE_STATE_DIR") {
+        if !env_dir.trim().is_empty() {
+            return PathBuf::from(env_dir);
+        }
+    }
     crate::config::global_db::default_db_path()
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -275,14 +338,47 @@ mod tests {
             headers: Vec::new(),
             global_data,
             workspace_hash: "000000000000".to_string(),
+            workspace_display: "/tmp/ws".to_string(),
+            any_workspace: false,
         }
     }
 
     #[test]
     fn a_stopped_app_reports_itself_instead_of_hanging() {
         let missing = std::env::temp_dir().join("litecode-bridge-missing");
-        let error = target(missing, "nocodb").port().expect_err("no marker");
+        let error = target(missing, "nocodb").instance().expect_err("no marker");
         assert!(error.contains("is not running"), "{error}");
+    }
+
+    #[test]
+    fn strict_workspace_mode_never_crosses_to_another_workspace() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let marker_dir = dir.path().join("app-runtime").join("nocodb");
+        std::fs::create_dir_all(&marker_dir).unwrap();
+        let other = json!({
+            "workspace": "otherws12345",
+            "pid": std::process::id(),
+            "port": 41234
+        });
+        std::fs::write(marker_dir.join("otherws12345.json"), other.to_string()).unwrap();
+
+        let strict = target(dir.path().to_path_buf(), "nocodb");
+        assert!(strict.instance().is_err());
+
+        let mut loose = target(dir.path().to_path_buf(), "nocodb");
+        loose.any_workspace = true;
+        let inst = loose.instance().expect("fallback with flag");
+        assert_eq!(inst.port, 41234);
+    }
+
+    #[test]
+    fn header_env_rejects_malformed_and_missing_vars() {
+        assert!(parse_header_env("no-equals").is_err());
+        assert!(parse_header_env(":bad=PATH").is_err());
+        assert!(parse_header_env("x-token=__LITECODE_MISSING_VAR_XYZ__").is_err());
+        let (k, v) = parse_header_env("x-path=PATH").expect("PATH exists");
+        assert_eq!(k, "x-path");
+        assert!(!v.is_empty());
     }
 
     /// Live check against a running app. Run with:

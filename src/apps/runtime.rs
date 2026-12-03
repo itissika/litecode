@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
-use std::net::{TcpListener as StdTcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::net::TcpStream;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,8 +20,9 @@ use tokio::sync::oneshot;
 use tower_http::services::{ServeDir, ServeFile};
 
 use super::exec;
+use super::ports;
 use super::registry::{AppRegistry, RegisteredApp};
-use super::schema::{AppStatus, LaunchSpec, PortSpec};
+use super::schema::{AppStatus, LaunchSpec};
 use crate::config::path::strip_verbatim;
 use crate::serve::shutdown::is_process_alive;
 
@@ -108,7 +109,14 @@ struct RuntimeState {
     error: Option<String>,
     started_at: Option<i64>,
     kind: Option<RuntimeKind>,
+    last_output: Option<OutputTail>,
     run_marker: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LiveInstance {
+    pub pid: u32,
+    pub port: u16,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -130,6 +138,7 @@ impl RuntimeState {
             error: None,
             started_at: None,
             kind: None,
+            last_output: None,
             run_marker: None,
         }
     }
@@ -189,13 +198,31 @@ impl AppRuntime {
         self.view(app_id).status
     }
 
+    pub fn logs(&self, app_id: &str) -> Option<String> {
+        let states = self.states.lock().expect("app runtime lock");
+        let state = states.get(app_id)?;
+        if let Some(RuntimeKind::Process { output, .. }) = state.kind.as_ref() {
+            return Some(output.text());
+        }
+        state.last_output.as_ref().map(OutputTail::text)
+    }
+
     pub fn stop(&self, app_id: &str) {
+        let _ = self.stop_inner(app_id);
+    }
+
+    pub async fn stop_async(&self, app_id: &str) {
+        if let Some(task) = self.stop_inner(app_id) {
+            let _ = task.await;
+        }
+    }
+
+    fn stop_inner(&self, app_id: &str) -> Option<tokio::task::JoinHandle<()>> {
         let mut states = self.states.lock().expect("app runtime lock");
-        let Some(state) = states.get_mut(app_id) else {
-            return;
-        };
+        let state = states.get_mut(app_id)?;
         state.status = AppStatus::Stopping;
         let run_marker = state.run_marker.take();
+        let mut static_task = None;
         match state.kind.take() {
             Some(RuntimeKind::Process { mut child, pid, .. }) => {
                 crate::terminal::kill_process_tree(pid);
@@ -206,6 +233,7 @@ impl AppRuntime {
                     let _ = tx.send(());
                 }
                 task.abort();
+                static_task = Some(task);
             }
             None => {}
         }
@@ -217,6 +245,7 @@ impl AppRuntime {
         if let Some(path) = run_marker {
             let _ = std::fs::remove_file(path);
         }
+        static_task
     }
 
     pub fn stop_all(&self) {
@@ -263,7 +292,8 @@ impl AppRuntime {
                 return Err("app is already running".into());
             }
         }
-        let port = allocate_port(port)?;
+        prepare_workspace_data(app, ctx)?;
+        let port = ports::allocate_process_port(&self.registry, &app.id, port)?;
         let workdir = resolve_workdir(&expand(cwd, ctx, port)?, ctx)?;
         let expanded_url = expand(url, ctx, port)?;
         let program = exec::resolve_executable(&expand(command, ctx, port)?, &workdir)
@@ -395,6 +425,7 @@ impl AppRuntime {
                     error: Some(message.clone()),
                     started_at: None,
                     kind: None,
+                    last_output: Some(output),
                     run_marker: None,
                 },
             );
@@ -411,6 +442,7 @@ impl AppRuntime {
                     url: Some(expanded_url.clone()),
                     error: None,
                     started_at: Some(now_ms()),
+                    last_output: Some(output.clone()),
                     kind: Some(RuntimeKind::Process { child, pid, output }),
                     run_marker: marker,
                 },
@@ -442,6 +474,7 @@ impl AppRuntime {
                 return Err("app is already running".into());
             }
         }
+        prepare_workspace_data(app, ctx)?;
         let app_dir = resolve_workdir(&expand(dir, ctx, 0)?, ctx)?;
         if !app_dir.is_dir() {
             return Err(format!(
@@ -455,8 +488,8 @@ impl AppRuntime {
                 app_dir.display()
             ));
         }
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
+        let std_listener = ports::bind_static_listener(&self.registry, &app.id)?;
+        let listener = tokio::net::TcpListener::from_std(std_listener)
             .map_err(|e| format!("bind static app: {e}"))?;
         let addr = listener
             .local_addr()
@@ -505,6 +538,7 @@ impl AppRuntime {
                     shutdown: Some(tx),
                     task,
                 }),
+                last_output: None,
                 run_marker: marker,
             },
         );
@@ -540,21 +574,30 @@ fn read_live_marker(path: &Path) -> Option<RunMarker> {
     Some(marker)
 }
 
-/// Port of this workspace's live instance of `app_id`.
-pub(crate) fn live_run_port(global_data: &Path, app_id: &str, workspace: &str) -> Option<u16> {
+/// Live instance of this workspace's `app_id`.
+pub(crate) fn live_run_instance(
+    global_data: &Path,
+    app_id: &str,
+    workspace: &str,
+) -> Option<LiveInstance> {
     let path = global_run_marker_dir(global_data, app_id).join(format!("{workspace}.json"));
-    read_live_marker(&path).map(|marker| marker.port)
+    read_live_marker(&path).map(|marker| LiveInstance {
+        pid: marker.pid,
+        port: marker.port,
+    })
 }
 
-/// Port of any live instance of `app_id`. Used when the caller cannot name a
-/// workspace: single-instance apps have exactly one live marker.
-pub(crate) fn any_live_run_port(global_data: &Path, app_id: &str) -> Option<u16> {
+/// Live instance of any workspace's `app_id` (only when explicitly requested).
+pub(crate) fn any_live_run_instance(global_data: &Path, app_id: &str) -> Option<LiveInstance> {
     let entries = std::fs::read_dir(global_run_marker_dir(global_data, app_id)).ok()?;
     entries
         .flatten()
         .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json"))
         .find_map(|entry| read_live_marker(&entry.path()))
-        .map(|marker| marker.port)
+        .map(|marker| LiveInstance {
+            pid: marker.pid,
+            port: marker.port,
+        })
 }
 
 fn claim_run_marker(
@@ -583,7 +626,7 @@ fn claim_run_marker(
             if marker.workspace == registry.workspace_hash() {
                 continue;
             }
-            if is_process_alive(marker.pid) {
+            if marker.port != 0 && is_process_alive(marker.pid) {
                 if app.definition.single_instance {
                     return Err("this app is already running in another workspace".into());
                 }
@@ -619,7 +662,7 @@ pub fn has_live_run_marker(registry: &AppRegistry, app_id: &str) -> bool {
             let _ = std::fs::remove_file(&path);
             continue;
         };
-        if is_process_alive(marker.pid) {
+        if marker.port != 0 && is_process_alive(marker.pid) {
             live = true;
         } else {
             let _ = std::fs::remove_file(&path);
@@ -731,21 +774,35 @@ fn listens_on_lan(port: u16) -> bool {
     TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(350)).is_ok()
 }
 
-fn allocate_port(spec: &PortSpec) -> Result<u16, String> {
-    if let Some(port) = spec.fixed() {
-        let listener = StdTcpListener::bind(("127.0.0.1", port))
-            .map_err(|e| format!("port {port} is not available: {e}"))?;
-        drop(listener);
-        return Ok(port);
+fn prepare_workspace_data(app: &RegisteredApp, ctx: &LaunchContext) -> Result<(), String> {
+    let Some(data_dir) = ctx.data_dir.as_deref() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("create app data dir: {e}"))?;
+    let Some(meta) = app.builtin_meta() else {
+        return Ok(());
+    };
+    for (rel, contents) in meta.workspace_files {
+        let rel_path = Path::new(rel);
+        if rel_path.is_absolute()
+            || !rel_path
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(format!("unsafe workspace bootstrap file: {rel}"));
+        }
+        let dest = data_dir.join(rel_path);
+        if dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create bootstrap dir for {rel}: {e}"))?;
+        }
+        std::fs::write(&dest, contents)
+            .map_err(|e| format!("write bootstrap file {rel}: {e}"))?;
     }
-    let listener =
-        StdTcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("allocate app port: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("app port: {e}"))?
-        .port();
-    drop(listener);
-    Ok(port)
+    Ok(())
 }
 
 /// Substitute the tokens LiteCode owns. A bundled app also gets its install
@@ -877,5 +934,98 @@ mod tests {
         let missing = resolve_workdir("nope", &ctx).expect_err("missing dir");
         assert!(missing.contains("does not exist"), "{missing}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_data_and_bootstrap_files_are_created_idempotently() {
+        use super::super::builtin::{BuiltinDataScope, BuiltinDocs, BuiltinMeta};
+        use super::super::schema::{AppCategory, AppDefinition, AppSource};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let data_dir = dir.path().join("ws").join(".litecode").join("apps").join("demo");
+        let ctx = LaunchContext {
+            workspace: dir.path().join("ws"),
+            app_dir: Some(dir.path().join("app")),
+            data_dir: Some(data_dir.clone()),
+        };
+        let app = RegisteredApp {
+            id: "demo".into(),
+            definition: AppDefinition {
+                name: "Demo".into(),
+                description: "Demo".into(),
+                description_i18n: Default::default(),
+                category: AppCategory::Data,
+                icon: "D".into(),
+                repo: None,
+                docs: None,
+                launch: LaunchSpec::Static {
+                    dir: "{appdir}".into(),
+                    spa: false,
+                },
+                single_instance: false,
+                permissions: vec![],
+                mcp: None,
+            },
+            source: AppSource::Builtin,
+            builtin: Some(BuiltinMeta {
+                install: None,
+                data: BuiltinDataScope::Workspace,
+                docs: BuiltinDocs { en: "", zh: "" },
+                workspace_files: &[("site/index.sql", "SELECT 1;")],
+            }),
+        };
+
+        prepare_workspace_data(&app, &ctx).expect("first prepare");
+        let target = data_dir.join("site/index.sql");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "SELECT 1;");
+
+        std::fs::write(&target, "SELECT 2;").unwrap();
+        prepare_workspace_data(&app, &ctx).expect("second prepare");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "SELECT 2;",
+            "existing user edits must never be overwritten"
+        );
+    }
+
+    #[tokio::test]
+    async fn static_app_keeps_stable_port_across_restart() {
+        use super::super::schema::{AppCategory, AppDefinition, AppSource};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let ws = dir.path().join("ws");
+        let site = ws.join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(site.join("index.html"), "<h1>ok</h1>").unwrap();
+        let registry = Arc::new(AppRegistry::new(ws.clone(), dir.path().join("global")));
+        let runtime = AppRuntime::new(registry);
+        let app = RegisteredApp {
+            id: "demo-static".into(),
+            definition: AppDefinition {
+                name: "Demo".into(),
+                description: "Demo".into(),
+                description_i18n: Default::default(),
+                category: AppCategory::General,
+                icon: "D".into(),
+                repo: None,
+                docs: None,
+                launch: LaunchSpec::Static {
+                    dir: "site".into(),
+                    spa: false,
+                },
+                single_instance: false,
+                permissions: vec![],
+                mcp: None,
+            },
+            source: AppSource::Workspace,
+            builtin: None,
+        };
+        let ctx = LaunchContext::registered(ws);
+        let first = runtime.start_static(&app, &ctx).await.expect("first start");
+        runtime.stop_async(&app.id).await;
+        let second = runtime.start_static(&app, &ctx).await.expect("second start");
+        runtime.stop_async(&app.id).await;
+        assert_eq!(first.port, second.port);
+        assert!(first.port.is_some());
     }
 }

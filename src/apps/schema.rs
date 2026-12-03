@@ -68,6 +68,7 @@ pub enum Permission {
     ClipboardRead,
     ClipboardWrite,
     Fullscreen,
+    FileSystem,
 }
 
 impl Permission {
@@ -78,8 +79,20 @@ impl Permission {
             Self::ClipboardRead => "clipboard-read",
             Self::ClipboardWrite => "clipboard-write",
             Self::Fullscreen => "fullscreen",
+            Self::FileSystem => "file-system",
         }
     }
+}
+
+/// Optional metadata declaring an app's Streamable HTTP MCP endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppMcpSpec {
+    pub path: String,
+    #[serde(default)]
+    pub token_header: Option<String>,
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 /// NotInstalled through Uninstalling only appear for bundled apps that ship a
@@ -146,6 +159,8 @@ pub struct AppDefinition {
     pub single_instance: bool,
     #[serde(default)]
     pub permissions: Vec<Permission>,
+    #[serde(default)]
+    pub mcp: Option<AppMcpSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,6 +189,31 @@ pub enum LaunchSpec {
         #[serde(default)]
         spa: bool,
     },
+}
+
+impl LaunchSpec {
+    pub fn uses_data_token(&self) -> bool {
+        match self {
+            Self::Process {
+                command,
+                args,
+                cwd,
+                env,
+                url,
+                ready_path,
+                ..
+            } => {
+                command.contains("{data}")
+                    || cwd.contains("{data}")
+                    || url.contains("{data}")
+                    || ready_path.as_deref().is_some_and(|p| p.contains("{data}"))
+                    || args.iter().any(|a| a.contains("{data}"))
+                    || env.values().any(|v| v.contains("{data}"))
+            }
+            Self::Static { dir, .. } => dir.contains("{data}"),
+            Self::Builtin { .. } => false,
+        }
+    }
 }
 
 fn default_cwd() -> String {
@@ -263,7 +303,34 @@ pub fn validate_definition(
     if let Some(docs) = &def.docs {
         validate_https_link("docs", docs)?;
     }
+    if let Some(mcp) = &def.mcp {
+        validate_mcp(mcp)?;
+    }
     validate_launch(&def.launch, source)?;
+    Ok(())
+}
+
+fn validate_mcp(mcp: &AppMcpSpec) -> Result<(), String> {
+    if !mcp.path.starts_with('/') || mcp.path.chars().any(|c| c.is_whitespace() || c == '\0') {
+        return Err("mcp.path must start with '/' and contain no whitespace".into());
+    }
+    if let Some(header) = &mcp.token_header {
+        if header.is_empty()
+            || header
+                .chars()
+                .any(|c| c.is_whitespace() || c == ':' || c == '\0')
+        {
+            return Err("mcp.token_header is invalid".into());
+        }
+    }
+    if let Some(id) = &mcp.server_id {
+        let mut chars = id.chars();
+        let valid_first = chars.next().is_some_and(|c| c.is_ascii_lowercase());
+        let valid_rest = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !valid_first || !valid_rest {
+            return Err("mcp.server_id must match [a-z][a-z0-9_]*".into());
+        }
+    }
     Ok(())
 }
 
@@ -341,15 +408,13 @@ fn validate_icon(icon: &str, source: AppSource, workspace_root: &Path) -> Result
     Ok(())
 }
 
-/// The bundled catalog points at its own install directory with these tokens.
-/// A registered app has neither, so it must not use them.
+/// `{appdir}` is reserved for bundled managed installs; `{data}` is available
+/// to all apps and maps to `<workspace>/.litecode/apps/<id>`.
 fn reject_bundled_tokens(field: &str, value: &str) -> Result<(), String> {
-    for token in ["{appdir}", "{data}"] {
-        if value.contains(token) {
-            return Err(format!(
-                "launch.{field} uses {token}, which is reserved for bundled apps"
-            ));
-        }
+    if value.contains("{appdir}") {
+        return Err(format!(
+            "launch.{field} uses {{appdir}}, which is reserved for bundled apps"
+        ));
     }
     Ok(())
 }
@@ -681,8 +746,8 @@ mod tests {
     }
 
     #[test]
-    fn bundled_tokens_are_rejected_for_registered_apps() {
-        let def: AppDefinition = serde_json::from_str(
+    fn appdir_is_rejected_while_data_and_file_system_are_allowed_for_registered_apps() {
+        let bad: AppDefinition = serde_json::from_str(
             r#"{
                 "name": "Notes",
                 "description": "A tiny local notes UI.",
@@ -691,14 +756,35 @@ mod tests {
                 "launch": {
                     "kind": "process",
                     "command": "node",
-                    "args": ["{data}/x.js"],
+                    "args": ["{appdir}/x.js"],
                     "url": "http://127.0.0.1:{port}/"
                 }
             }"#,
         )
         .expect("definition");
-        let err = validate_definition(&def, AppSource::Workspace, Path::new("."))
-            .expect_err("data token");
-        assert!(err.contains("{data}"), "{err}");
+        let err = validate_definition(&bad, AppSource::Workspace, Path::new("."))
+            .expect_err("appdir token");
+        assert!(err.contains("{appdir}"), "{err}");
+
+        let ok: AppDefinition = serde_json::from_str(
+            r#"{
+                "name": "Notes",
+                "description": "A tiny local notes UI.",
+                "category": "general",
+                "icon": "N",
+                "permissions": ["file-system", "clipboard-write"],
+                "mcp": { "path": "/mcp/{endpoint}", "token_header": "x-token", "server_id": "notes" },
+                "launch": {
+                    "kind": "process",
+                    "command": "node",
+                    "args": ["server.js", "--data", "{data}"],
+                    "url": "http://127.0.0.1:{port}/"
+                }
+            }"#,
+        )
+        .expect("definition");
+        validate_definition(&ok, AppSource::Workspace, Path::new(".")).expect("valid");
+        assert!(ok.launch.uses_data_token());
+        assert_eq!(ok.permissions[0], Permission::FileSystem);
     }
 }

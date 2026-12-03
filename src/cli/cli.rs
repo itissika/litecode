@@ -122,6 +122,15 @@ enum Commands {
         /// Extra HTTP header as 'name: value'. Repeatable.
         #[arg(long = "header")]
         headers: Vec<String>,
+        /// Extra HTTP header read from an env var as 'name=ENV_VAR'. Repeatable.
+        #[arg(long = "header-env")]
+        header_envs: Vec<String>,
+        /// Directory holding the global DB (overrides default app-runtime root).
+        #[arg(long)]
+        state_dir: Option<std::path::PathBuf>,
+        /// Allow falling back to any workspace's running instance of this app.
+        #[arg(long)]
+        any_workspace: bool,
         /// Per-request timeout in seconds.
         #[arg(long, default_value_t = 60)]
         timeout: u64,
@@ -963,11 +972,23 @@ pub fn run() -> anyhow::Result<()> {
         app_id,
         path,
         headers,
+        header_envs,
+        state_dir,
+        any_workspace,
         timeout,
     }) = &cli.command
     {
         let workspace = cli.workspace.as_deref().map(Path::new);
-        return crate::apps::mcp_bridge::run(app_id, path, headers, *timeout, workspace);
+        return crate::apps::mcp_bridge::run(crate::apps::mcp_bridge::BridgeOptions {
+            app_id,
+            path,
+            headers,
+            header_envs,
+            timeout_secs: *timeout,
+            workspace,
+            state_dir: state_dir.as_deref(),
+            any_workspace: *any_workspace,
+        });
     }
 
     if let Some(Commands::Config { command }) = &cli.command {
@@ -1371,6 +1392,8 @@ mod tests {
             "/mcp/abc",
             "--header",
             "xc-mcp-token: secret",
+            "--header-env",
+            "xc-mcp-token=NOCODB_MCP_TOKEN",
             "--timeout",
             "30",
         ])
@@ -1380,11 +1403,17 @@ mod tests {
                 app_id,
                 path,
                 headers,
+                header_envs,
+                state_dir,
+                any_workspace,
                 timeout,
             }) => {
                 assert_eq!(app_id, "nocodb");
                 assert_eq!(path, "/mcp/abc");
                 assert_eq!(headers, vec!["xc-mcp-token: secret".to_string()]);
+                assert_eq!(header_envs, vec!["xc-mcp-token=NOCODB_MCP_TOKEN".to_string()]);
+                assert!(state_dir.is_none());
+                assert!(!any_workspace);
                 assert_eq!(timeout, 30);
             }
             _ => panic!("expected app-mcp"),

@@ -8,7 +8,9 @@ use base64::Engine as _;
 use super::builtin::{
     ArchiveFormat, BuiltinApp, BuiltinDataScope, BuiltinDocs, CheckSpec, InstallSpec, InstallStep,
 };
-use super::schema::{AppCategory, AppDefinition, BuiltinView, LaunchSpec, Permission, PortSpec};
+use super::schema::{
+    AppCategory, AppDefinition, AppMcpSpec, BuiltinView, LaunchSpec, Permission, PortSpec,
+};
 
 fn empty_env() -> BTreeMap<String, String> {
     BTreeMap::new()
@@ -48,17 +50,6 @@ fn run(command: &str, args: &[&str]) -> InstallStep {
     }
 }
 
-#[cfg(windows)]
-fn run_with_env(command: &str, args: &[&str], env: BTreeMap<String, String>) -> InstallStep {
-    InstallStep::Run {
-        command: command.into(),
-        args: args.iter().map(|s| (*s).to_string()).collect(),
-        cwd: None,
-        env,
-        timeout_ms: 600_000,
-    }
-}
-
 /// A managed install: pinned steps plus the file that proves they worked.
 fn steps(steps: Vec<InstallStep>, check: &str) -> Option<InstallSpec> {
     Some(InstallSpec {
@@ -73,6 +64,7 @@ fn process(
     cwd: &str,
     env: BTreeMap<String, String>,
     url: &str,
+    ready_path: Option<&str>,
 ) -> LaunchSpec {
     LaunchSpec::Process {
         command: command.into(),
@@ -81,7 +73,7 @@ fn process(
         env,
         port: PortSpec::Auto("auto".into()),
         url: url.into(),
-        ready_path: None,
+        ready_path: ready_path.map(Into::into),
         timeout_ms: 60_000,
     }
 }
@@ -122,10 +114,12 @@ fn app(
             launch,
             single_instance,
             permissions,
+            mcp: None,
         },
         install,
         data,
         docs,
+        workspace_files: &[],
     }
 }
 
@@ -190,16 +184,10 @@ httpServer.on('error', (error) => {
 "#;
 
 #[cfg(windows)]
-const SQLPAGE_BOOTSTRAP: &str = r#"$site = Join-Path $env:LITECODE_APP_DATA 'site'
-New-Item -ItemType Directory -Force -Path $site | Out-Null
-$index = Join-Path $site 'index.sql'
-if (-not (Test-Path -LiteralPath $index)) {
-  $text = @'
-SELECT 'text' AS component, 'SQLPage is ready. Edit site/index.sql.' AS contents;
-'@
-  [IO.File]::WriteAllText($index, $text, (New-Object System.Text.UTF8Encoding -ArgumentList $false))
-}
-"#;
+const SQLPAGE_WORKSPACE_FILES: &[(&str, &str)] = &[(
+    "site/index.sql",
+    "SELECT 'text' AS component, 'SQLPage is ready. Edit site/index.sql.' AS contents;\n",
+)];
 
 /// All built-ins. Each one has a managed install, so LiteCode owns its app
 /// directory and can remove it again. Apps that need a user-supplied runtime
@@ -219,7 +207,7 @@ pub fn builtins() -> Vec<BuiltinApp> {
 }
 
 fn nocodb() -> BuiltinApp {
-    app(
+    let mut entry = app(
         "nocodb",
         "NocoDB",
         "Airtable-style database UI for local data.",
@@ -242,11 +230,18 @@ fn nocodb() -> BuiltinApp {
                 ("NC_DISABLE_TELE".into(), "true".into()),
             ]),
             "http://127.0.0.1:{port}/",
+            Some("/api/v1/health"),
         ),
         BuiltinDataScope::Workspace,
         false,
-        vec![],
-    )
+        vec![Permission::ClipboardRead, Permission::ClipboardWrite],
+    );
+    entry.definition.mcp = Some(AppMcpSpec {
+        path: "/mcp/{endpoint}".into(),
+        token_header: Some("xc-mcp-token".into()),
+        server_id: Some("nocodb".into()),
+    });
+    entry
 }
 
 #[cfg(windows)]
@@ -277,10 +272,11 @@ fn openrefine() -> BuiltinApp {
             "{appdir}",
             BTreeMap::from([("JAVA_HOME".into(), "{appdir}/server/target/jre".into())]),
             "http://127.0.0.1:{port}/",
+            Some("/"),
         ),
         BuiltinDataScope::Workspace,
         false,
-        vec![],
+        vec![Permission::ClipboardRead, Permission::ClipboardWrite],
     )
 }
 
@@ -312,10 +308,11 @@ fn openrefine() -> BuiltinApp {
             "{appdir}",
             empty_env(),
             "http://127.0.0.1:{port}/",
+            Some("/"),
         ),
         BuiltinDataScope::Workspace,
         false,
-        vec![],
+        vec![Permission::ClipboardRead, Permission::ClipboardWrite],
     )
 }
 
@@ -347,10 +344,11 @@ fn memos() -> BuiltinApp {
             "{appdir}",
             BTreeMap::from([("MEMOS_DATA".into(), "{data}".into())]),
             "http://127.0.0.1:{port}/",
+            Some("/"),
         ),
         BuiltinDataScope::Workspace,
         false,
-        vec![],
+        vec![Permission::ClipboardRead, Permission::ClipboardWrite],
     )
 }
 
@@ -382,10 +380,11 @@ fn memos() -> BuiltinApp {
             "{appdir}",
             BTreeMap::from([("MEMOS_DATA".into(), "{data}".into())]),
             "http://127.0.0.1:{port}/",
+            Some("/"),
         ),
         BuiltinDataScope::Workspace,
         false,
-        vec![],
+        vec![Permission::ClipboardRead, Permission::ClipboardWrite],
     )
 }
 
@@ -433,16 +432,17 @@ fn vikunja() -> BuiltinApp {
             "{appdir}",
             vikunja_env(),
             "http://127.0.0.1:{port}/",
+            Some("/"),
         ),
         BuiltinDataScope::Workspace,
         false,
-        vec![],
+        vec![Permission::ClipboardRead, Permission::ClipboardWrite],
     )
 }
 
 #[cfg(windows)]
 fn sqlpage() -> BuiltinApp {
-    app(
+    let mut entry = app(
         "sqlpage",
         "SQLPage",
         "Build data apps from SQL files locally.",
@@ -459,16 +459,6 @@ fn sqlpage() -> BuiltinApp {
                     "sqlpage.zip",
                 ),
                 extract("sqlpage.zip", ArchiveFormat::Zip, 0),
-                run_with_env(
-                    "powershell",
-                    &[
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        SQLPAGE_BOOTSTRAP,
-                    ],
-                    BTreeMap::from([("LITECODE_APP_DATA".into(), "{data}".into())]),
-                ),
             ],
             "sqlpage.exe",
         ),
@@ -489,11 +479,14 @@ fn sqlpage() -> BuiltinApp {
                 ),
             ]),
             "http://127.0.0.1:{port}/",
+            Some("/"),
         ),
         BuiltinDataScope::Workspace,
         false,
-        vec![],
-    )
+        vec![Permission::ClipboardRead, Permission::ClipboardWrite],
+    );
+    entry.workspace_files = SQLPAGE_WORKSPACE_FILES;
+    entry
 }
 
 fn audiomass() -> BuiltinApp {
@@ -520,7 +513,12 @@ fn audiomass() -> BuiltinApp {
         static_launch(),
         BuiltinDataScope::Workspace,
         false,
-        vec![Permission::Microphone],
+        vec![
+            Permission::Microphone,
+            Permission::FileSystem,
+            Permission::ClipboardRead,
+            Permission::ClipboardWrite,
+        ],
     )
 }
 
@@ -564,6 +562,7 @@ fn xprite() -> BuiltinApp {
         BuiltinDataScope::Workspace,
         false,
         vec![
+            Permission::FileSystem,
             Permission::ClipboardRead,
             Permission::ClipboardWrite,
             Permission::Fullscreen,
@@ -630,10 +629,11 @@ fn marimo() -> BuiltinApp {
             "{workspace}",
             empty_env(),
             "http://127.0.0.1:{port}/",
+            Some("/"),
         ),
         BuiltinDataScope::Workspace,
         false,
-        vec![],
+        vec![Permission::ClipboardRead, Permission::ClipboardWrite],
     )
 }
 

@@ -21,6 +21,8 @@
 }
 ```
 
+**接入本地 Apps 的 MCP。** 若要连接 Apps 面板里带 HTTP MCP 端点的本地应用（如 NocoDB），不要硬编码端口或手写桥接脚本，直接使用内置桥接命令：`command: "litecode"`，`args: ["app-mcp", "<app_id>", "--path", "/mcp/<endpoint>", "--header-env", "<header>=<ENV_VAR>"]`，把密钥放在 `env` 里（详见 `workspace.help({ topic: "apps" })`）。
+
 **怎么生效。** 下一个 turn 开始时读盘生效，进行中的 turn 不受影响。告诉人即可。已经给这个 agent 打开的服务器，会在那时按新定义重新拉起；人也可以在设置页启动。
 
 **怎么验证。** 调用 `workspace.refresh()` 校验本文件（JSON 合法性、id 规则 `[a-z][a-z0-9_]*`、是否与内置工具撞名、`command` 是否为空）。它不拉起进程；启用后在 `run_code` 内通过 `tools.mcp_<id>.<tool>(args)` 调用。

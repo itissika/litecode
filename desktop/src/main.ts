@@ -120,6 +120,7 @@ import { readTraySettings, writeTraySettings } from "./tray-settings";
 import { httpOrigin, isAllowedExternalUrl, isAllowedLoadUrl, isLoopbackHttpUrl, sameAppHttpOrigin } from "./url-policy";
 import { senderOwnedWindow } from "./window-guard";
 import { BrowserHost } from "./browser-host";
+import { sanitizeAppDownloadDir } from "./app-session-policy";
 import { configureAppSession, createAppViewHost, createBrowserHost } from "./browser-view";
 import { createBrowserAutomation } from "./browser-automation";
 import {
@@ -2248,7 +2249,8 @@ function registerAppViewIpc(): void {
     const permissions = Array.isArray(body.permissions)
       ? body.permissions.filter((value): value is string => typeof value === "string")
       : [];
-    configureAppSession(partition, permissions);
+    const downloadDir = sanitizeAppDownloadDir(body.downloadDir);
+    configureAppSession(partition, permissions, downloadDir);
     appViewPartitions.set(id, partition);
     appViewOrigins.set(id, origin);
     const host = ensureAppViewHost();

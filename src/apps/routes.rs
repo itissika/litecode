@@ -30,6 +30,12 @@ struct AppIdData {
     id: String,
 }
 
+#[derive(Serialize)]
+struct AppLogsData {
+    id: String,
+    logs: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct TrustBody {
     definition_hash: String,
@@ -43,6 +49,7 @@ pub fn router() -> Router<ServeState> {
         .route("/{id}/stop", post(post_stop))
         .route("/{id}/uninstall", post(post_uninstall))
         .route("/{id}/trust", post(post_trust))
+        .route("/{id}/logs", get(get_logs))
 }
 
 async fn list_apps(State(state): State<ServeState>) -> Response {
@@ -65,7 +72,16 @@ async fn post_install(State(state): State<ServeState>, Path(id): Path<String>) -
 
 async fn post_start(State(state): State<ServeState>, Path(id): Path<String>) -> Response {
     match state.apps.start(&id).await {
-        Ok(()) => ok(AppIdData { id }),
+        Ok(()) => {
+            let pool = state
+                .runtime
+                .read()
+                .expect("runtime lock")
+                .mcp_pool
+                .clone();
+            pool.clear_errors_for_app(&id).await;
+            ok(AppIdData { id })
+        }
         Err(err) => app_err(err),
     }
 }
@@ -91,6 +107,13 @@ async fn post_trust(
 ) -> Response {
     match state.apps.trust(&id, &body.definition_hash) {
         Ok(()) => ok(AppIdData { id }),
+        Err(err) => app_err(err),
+    }
+}
+
+async fn get_logs(State(state): State<ServeState>, Path(id): Path<String>) -> Response {
+    match state.apps.logs(&id) {
+        Ok(logs) => ok(AppLogsData { id, logs }),
         Err(err) => app_err(err),
     }
 }

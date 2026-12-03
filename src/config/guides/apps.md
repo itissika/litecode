@@ -75,7 +75,8 @@ Apps 面板把应用分成两类：
 - `repo`：官方仓库链接，必须是 https URL。
 - `docs`：可选的官方文档链接，必须是 https URL。
 - `single_instance`：为 true 时，同一应用在其他工作区已运行则拒绝再启动。
-- `permissions`：只接受 `microphone`、`camera`、`clipboard-read`、`clipboard-write`、`fullscreen`。
+- `permissions`：接受 `microphone`、`camera`、`clipboard-read`、`clipboard-write`、`fullscreen`、`file-system`（`file-system` 开放 File System Access API 保存/打开本地文件，仅限 loopback origin）。
+- `mcp`（可选）：声明该应用自带的 Streamable HTTP MCP 端点元数据（`path`、`token_header`、`server_id`），便于面板直接生成工作区 `app-mcp` 配置。
 
 `category` 取值：`data` / `analysis` / `document` / `design` / `image` / `video` / `audio` / `task` / `general`。
 `icon` 用 emoji 或文本；工作区注册表可用 `"file:assets/icon.png"`（相对工作区，最大 64 KiB）。
@@ -85,23 +86,46 @@ Apps 面板把应用分成两类：
 - `launch.kind: "process"`：
   - `command` 原样执行，LiteCode 不改写命令或参数（`npx` 就是 `npx`）。绝对路径直接用；带路径分隔符的相对路径按 `cwd` 解析；裸命令先查 `PATH`（Windows 含 `PATHEXT`），再查 `cwd`。
   - `cwd` 默认 `"{workspace}"`；可写相对工作区的路径或绝对路径。目录必须已存在，LiteCode 不会替你创建。
-  - `args`、`cwd`、`env` 和 `url` 支持 `{workspace}`、`{port}`。`{appdir}`、`{data}` 是内置应用专用，外置注册表使用会被拒绝。
-  - `port` 为 `"auto"`（默认）或固定数字；`{port}` 会替换成实际分配的端口。
+  - `args`、`cwd`、`env` 和 `url` 支持 `{workspace}`、`{port}` 与 `{data}`（`{data}` 展开为 `<workspace>/.litecode/apps/<id>`，启动前自动创建）。`{appdir}` 仍为内置应用专用，外置注册表使用会被拒绝。
+  - `port` 为 `"auto"`（默认）或固定数字；`"auto"` 会按 `(workspace, app)` 持久化租约端口，跨重启保持同一 Origin（浏览器 IndexedDB / localStorage 不会丢）且多工作区互不冲突，外置应用无需硬编码固定端口。
   - `url` 必须是 `http` 且指向 `127.0.0.1`、`localhost` 或 `::1`。
   - `ready_path`（可选，须以 `/` 开头）：除端口可达外，还要求该路径返回 2xx/3xx。
   - `timeout_ms` 默认 30000，最大 3600000；超时报错并停止进程。
   - 启动后 LiteCode 会从本机 LAN 地址回连端口；若可达，立即杀掉进程并报 `non-loopback interface`。
-- `launch.kind: "static"`：`dir` 指向工作区里的目录（相对工作区或绝对路径），由 LiteCode 在随机 loopback 端口提供；`spa: true` 启用单页回退。目录不存在或缺少 `index.html`（非 SPA）会直接报错。
+- `launch.kind: "static"`：`dir` 指向工作区里的目录（相对工作区或绝对路径），由 LiteCode 在持久化租约的 loopback 端口提供（Origin 跨重启稳定）；`spa: true` 启用单页回退。目录不存在或缺少 `index.html`（非 SPA）会直接报错。
+- 桌面端从应用视图下载/导出文件时，保存对话框默认定位到当前工作区根目录。
 
 ### 内置应用与数据
 
 - 内置应用由 LiteCode 管理安装目录：程序在 `<全局数据>/apps/<id>/app/`，安装日志和标记也在同一父目录。
-- 工作区数据在 `<workspace>/.litecode/apps/<id>/`；应用私有数据在安装目录的 `data/`。卸载只删程序与安装日志，**保留数据**。
+- 工作区数据在 `<workspace>/.litecode/apps/<id>/`；首次在某个工作区启动时自动创建目录及幂等初始文件。卸载只删程序与安装日志，**保留数据**。
 - 内置应用的离线说明随应用展示；外置应用没有离线说明，只有摘要、仓库链接和可选的 `docs` 链接。
+
+### 接入应用自带 MCP（`litecode app-mcp`）
+
+若应用提供本地 HTTP / Streamable HTTP MCP 端点（例如 NocoDB），**禁止手写固定端口的 Node 桥接脚本**，应写入当前工作区 `.litecode/mcp.json`：
+
+```json
+{
+  "version": 1,
+  "servers": {
+    "nocodb": {
+      "command": "litecode",
+      "args": ["app-mcp", "nocodb", "--path", "/mcp/<endpoint>", "--header-env", "xc-mcp-token=NOCODB_MCP_TOKEN"],
+      "env": { "NOCODB_MCP_TOKEN": "<token>" },
+      "transport": { "type": "stdio" },
+      "timeout": 60
+    }
+  }
+}
+```
+
+- `command: "litecode"` 由运行时自动解析到当前可执行文件，桌面打包版无需配置 `PATH`。
+- `app-mcp` 默认严格匹配当前工作区运行中的实例（不串库），每次请求动态解析活端口并在应用重启后自动重置会话；敏感 Token 用 `--header-env` 放在 `env` 中。
 
 ### 外置应用边界
 
-- 自定义应用没有 `install`、`data`、`summary`、`homepage`、`readme_url`、体积这些字段。`version: 1` 仍可读，但这些字段会被忽略并给出弃用警告；`cwd: "app"` 或自定义静态缺少 `dir` 会成为该应用自己的错误。
+- 注册表严格要求 `version: 2`。自定义应用没有 `install`、`data`、`summary`、`homepage`、`readme_url`、体积这些字段，出现未知字段会报错；`cwd: "app"` 已被移除。
 - LiteCode 不为外置应用安装依赖、不接管工作目录、不保存日志、不清理缓存。应用自己的数据、日志和依赖都在它自己的位置。
 - Docker、远程主机、任意 URL 代理都不在这个能力范围；进程只监听 loopback。
 

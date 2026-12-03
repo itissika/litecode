@@ -52,6 +52,12 @@ export interface AppDocs {
   zh: string;
 }
 
+export interface AppMcpSpec {
+  path: string;
+  token_header: string | null;
+  server_id: string | null;
+}
+
 export interface AppView {
   id: string;
   name: string;
@@ -79,6 +85,9 @@ export interface AppView {
   trust_preview: string | null;
   permissions: string[];
   single_instance: boolean;
+  data_dir: string | null;
+  workspace_root: string;
+  mcp: AppMcpSpec | null;
   /** null for registered apps: they bring their own dependencies. */
   install: AppInstallState | null;
   runtime_error: string | null;
@@ -181,4 +190,15 @@ export async function trustApp(
     },
     workspaceId,
   );
+}
+
+export async function fetchAppLogs(id: string, workspaceId?: string): Promise<string> {
+  const data = await parse<{ id: string; logs: string }>(
+    await apiFetch(
+      `/api/workspace/apps/${encodeURIComponent(id)}/logs`,
+      { cache: "no-store" },
+      workspaceId ? { workspaceId } : undefined,
+    ),
+  );
+  return data.logs;
 }

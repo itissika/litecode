@@ -7,6 +7,10 @@ import {
 
 import { APP_VIEW_STATE_CHANNEL, BROWSER_STATE_CHANNEL } from "./bridge-contract";
 import {
+  appPermissionAllowed,
+  defaultAppDownloadPath,
+} from "./app-session-policy";
+import {
   BROWSER_PARTITION,
   BrowserHost,
   type BrowserPage,
@@ -17,36 +21,7 @@ import { isAllowedLoadUrl } from "./url-policy";
 
 let guestSessionReady = false;
 const downloadPolicyPartitions = new Set<string>();
-
-function mediaAllowed(
-  permissions: readonly string[],
-  mediaTypes: readonly ("audio" | "video")[] | undefined,
-): boolean {
-  if (!mediaTypes || mediaTypes.length === 0) {
-    // Chromium sometimes performs a generic media check before the concrete
-    // request. Keep the configured device family available.
-    return permissions.includes("microphone") || permissions.includes("camera");
-  }
-  return mediaTypes.every((type) =>
-    type === "audio"
-      ? permissions.includes("microphone")
-      : permissions.includes("camera"),
-  );
-}
-
-function permissionAllowed(
-  permission: string,
-  permissions: readonly string[],
-  mediaTypes?: readonly ("audio" | "video")[],
-): boolean {
-  if (permission === "media") {
-    return mediaAllowed(permissions, mediaTypes);
-  }
-  if (permission === "clipboard-sanitized-write") {
-    return permissions.includes("clipboard-write");
-  }
-  return permissions.includes(permission);
-}
+const appSessionDownloadDirs = new Map<string, string>();
 
 function prepareSession(
   partition: string,
@@ -54,30 +29,51 @@ function prepareSession(
   allowDownloads: boolean,
 ): void {
   const ses = session.fromPartition(partition);
-  ses.setPermissionCheckHandler((_wc, permission, _origin, details) => {
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const mediaTypes =
       permission === "media" &&
       "mediaType" in details &&
       (details.mediaType === "audio" || details.mediaType === "video")
         ? [details.mediaType]
         : undefined;
-    return permissionAllowed(permission, permissions, mediaTypes);
+    const origin =
+      requestingOrigin ||
+      ("requestingUrl" in details && typeof details.requestingUrl === "string"
+        ? details.requestingUrl
+        : wc && !wc.isDestroyed()
+          ? wc.getURL()
+          : "");
+    return appPermissionAllowed(permission, permissions, { mediaTypes, origin });
   });
-  ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const mediaTypes =
       permission === "media" &&
       "mediaTypes" in details &&
       Array.isArray(details.mediaTypes)
         ? details.mediaTypes
         : undefined;
-    callback(permissionAllowed(permission, permissions, mediaTypes));
+    const origin =
+      "requestingUrl" in details && typeof details.requestingUrl === "string"
+        ? details.requestingUrl
+        : !wc.isDestroyed()
+          ? wc.getURL()
+          : "";
+    callback(appPermissionAllowed(permission, permissions, { mediaTypes, origin }));
   });
-  // A partition is long-lived and app views may be recreated; register the
-  // download policy once, not once per view.
   if (!downloadPolicyPartitions.has(partition)) {
     downloadPolicyPartitions.add(partition);
-    ses.on("will-download", (event) => {
-      if (!allowDownloads) event.preventDefault();
+    ses.on("will-download", (event, item) => {
+      if (!allowDownloads) {
+        event.preventDefault();
+        return;
+      }
+      const defaultPath = defaultAppDownloadPath(
+        appSessionDownloadDirs.get(partition),
+        item.getFilename(),
+      );
+      if (defaultPath) {
+        item.setSaveDialogOptions({ defaultPath });
+      }
     });
   }
 }
@@ -272,9 +268,15 @@ export const APP_VIEW_ID_PATTERN = /^app-[a-z0-9][a-z0-9-]{0,63}$/;
 const appSessionPermissions = new Map<string, readonly string[]>();
 
 /** App views keep their own persistent partition, permission allowlist, and
- * downloads. The partition is derived from the workspace/app view key. */
-export function configureAppSession(partition: string, permissions: readonly string[]): void {
+ * workspace-default downloads derived from the workspace/app view key. */
+export function configureAppSession(
+  partition: string,
+  permissions: readonly string[],
+  downloadDir?: string,
+): void {
   appSessionPermissions.set(partition, permissions);
+  if (downloadDir) appSessionDownloadDirs.set(partition, downloadDir);
+  else appSessionDownloadDirs.delete(partition);
   prepareSession(partition, permissions, true);
 }
 

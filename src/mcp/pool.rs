@@ -232,6 +232,31 @@ impl McpConnectionPool {
             .await;
     }
 
+    /// Clear stale Error states for MCP servers bridged to `app_id` via `app-mcp`.
+    pub async fn clear_errors_for_app(&self, app_id: &str) {
+        let inner = Arc::clone(&self.inner);
+        let app_id = app_id.to_string();
+        let _ = self
+            .on_hub(async move {
+                let mut map = inner.lock().await;
+                for entry in map.values_mut() {
+                    if entry.status != McpRunState::Error {
+                        continue;
+                    }
+                    let matches_app = entry.def.as_ref().is_some_and(|def| {
+                        def.args
+                            .windows(2)
+                            .any(|pair| pair[0] == "app-mcp" && pair[1] == app_id)
+                    });
+                    if matches_app {
+                        entry.status = McpRunState::Stopped;
+                        entry.error = None;
+                    }
+                }
+            })
+            .await;
+    }
+
     /// Start if needed, then return the live client. Used by tests.
     pub async fn get_or_create(
         &self,
@@ -532,4 +557,56 @@ async fn call_initialized(
         guard.initialize().await?;
     }
     guard.call_tool(tool_name, input).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn clear_errors_for_app_only_resets_matching_app_mcp_errors() {
+        let pool = McpConnectionPool::new();
+        {
+            let mut map = pool.inner.lock().await;
+            map.insert(
+                "workspace:nocodb".into(),
+                Entry {
+                    status: McpRunState::Error,
+                    error: Some("not running".into()),
+                    client: None,
+                    schemas: vec![],
+                    def: Some(McpServerDefinition {
+                        command: "litecode".into(),
+                        args: vec!["app-mcp".into(), "nocodb".into(), "--path".into(), "/mcp/a".into()],
+                        ..Default::default()
+                    }),
+                    cwd: None,
+                },
+            );
+            map.insert(
+                "workspace:other".into(),
+                Entry {
+                    status: McpRunState::Error,
+                    error: Some("broken".into()),
+                    client: None,
+                    schemas: vec![],
+                    def: Some(McpServerDefinition {
+                        command: "npx".into(),
+                        args: vec!["other-mcp".into()],
+                        ..Default::default()
+                    }),
+                    cwd: None,
+                },
+            );
+        }
+
+        pool.clear_errors_for_app("nocodb").await;
+
+        let noco = pool.snapshot("workspace:nocodb").await;
+        assert_eq!(noco.status, McpRunState::Stopped);
+        assert!(noco.error.is_none());
+
+        let other = pool.snapshot("workspace:other").await;
+        assert_eq!(other.status, McpRunState::Error);
+    }
 }

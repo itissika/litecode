@@ -11,8 +11,9 @@ use super::install::{self, InstallMarker};
 use super::recommend;
 use super::registry::{AppRegistry, RegisteredApp, RegistryPaths, RegistrySnapshot};
 use super::runtime::{self, AppRuntime, LaunchContext};
-use super::schema::{AppDefinition, AppSource, AppStatus, LaunchSpec};
+use super::schema::{AppDefinition, AppMcpSpec, AppSource, AppStatus, LaunchSpec};
 use super::trust;
+use crate::config::path::strip_verbatim;
 
 #[derive(Debug)]
 pub enum AppError {
@@ -108,6 +109,9 @@ pub struct AppView {
     pub trust_preview: Option<String>,
     pub permissions: Vec<String>,
     pub single_instance: bool,
+    pub data_dir: Option<String>,
+    pub workspace_root: String,
+    pub mcp: Option<AppMcpSpec>,
     pub install: Option<InstallStateView>,
     pub runtime_error: Option<String>,
 }
@@ -234,6 +238,17 @@ impl AppService {
                 error,
             }
         });
+        let data_dir = match (install_dir.as_deref(), app.builtin_meta()) {
+            (Some(dir), Some(_)) => self.registry.data_dir(app, dir),
+            _ => app
+                .definition
+                .launch
+                .uses_data_token()
+                .then(|| self.registry.workspace_data_dir(&app.id)),
+        };
+        let workspace_root = strip_verbatim(self.registry.workspace_root.clone())
+            .to_string_lossy()
+            .to_string();
         AppView {
             id: app.id.clone(),
             name: app.definition.name.clone(),
@@ -266,6 +281,9 @@ impl AppService {
                 .map(|p| p.as_str().to_string())
                 .collect(),
             single_instance: app.definition.single_instance,
+            data_dir: data_dir.map(|p| strip_verbatim(p).to_string_lossy().to_string()),
+            workspace_root,
+            mcp: app.definition.mcp.clone(),
             install,
             runtime_error: runtime.error.clone(),
         }
@@ -447,8 +465,21 @@ impl AppService {
                 app_dir: Some(install::app_dir(dir)),
                 data_dir: self.registry.data_dir(app, dir),
             },
-            _ => LaunchContext::registered(workspace),
+            _ => LaunchContext {
+                workspace,
+                app_dir: None,
+                data_dir: app
+                    .definition
+                    .launch
+                    .uses_data_token()
+                    .then(|| self.registry.workspace_data_dir(&app.id)),
+            },
         }
+    }
+
+    pub fn logs(&self, id: &str) -> Result<String, AppError> {
+        let (_, app) = self.find(id)?;
+        Ok(self.runtime.logs(&app.id).unwrap_or_default())
     }
 
     pub async fn stop(self: &Arc<Self>, id: &str) -> Result<(), AppError> {
@@ -462,9 +493,17 @@ impl AppService {
             return Err(AppError::Conflict("app is starting".into()));
         }
         let runtime = Arc::clone(&self.runtime);
-        tokio::task::spawn_blocking(move || runtime.stop(&app.id))
-            .await
-            .map_err(|e| AppError::Internal(format!("stop task: {e}")))?;
+        let app_id = app.id.clone();
+        match app.definition.launch {
+            LaunchSpec::Static { .. } => {
+                runtime.stop_async(&app_id).await;
+            }
+            _ => {
+                tokio::task::spawn_blocking(move || runtime.stop(&app_id))
+                    .await
+                    .map_err(|e| AppError::Internal(format!("stop task: {e}")))?;
+            }
+        }
         Ok(())
     }
 

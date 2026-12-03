@@ -117,6 +117,7 @@ pub struct BuiltinMeta {
     pub install: Option<InstallSpec>,
     pub data: BuiltinDataScope,
     pub docs: BuiltinDocs,
+    pub workspace_files: &'static [(&'static str, &'static str)],
 }
 
 impl BuiltinMeta {
@@ -132,6 +133,7 @@ pub struct BuiltinApp {
     pub install: Option<InstallSpec>,
     pub data: BuiltinDataScope,
     pub docs: BuiltinDocs,
+    pub workspace_files: &'static [(&'static str, &'static str)],
 }
 
 impl BuiltinApp {
@@ -140,6 +142,7 @@ impl BuiltinApp {
             install: self.install.clone(),
             data: self.data,
             docs: self.docs,
+            workspace_files: self.workspace_files,
         }
     }
 }

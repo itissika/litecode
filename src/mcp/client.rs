@@ -44,6 +44,19 @@ impl Drop for DirtyOnDrop<'_> {
     }
 }
 
+fn resolve_mcp_command(command: &str) -> std::ffi::OsString {
+    let is_self = command == "litecode"
+        || (cfg!(windows) && command.eq_ignore_ascii_case("litecode.exe"));
+    if is_self {
+        if let Ok(exe) = std::env::current_exe() {
+            if exe.is_file() {
+                return exe.into_os_string();
+            }
+        }
+    }
+    std::ffi::OsString::from(command)
+}
+
 impl McpStdioClient {
     pub fn new(
         command: &str,
@@ -51,7 +64,8 @@ impl McpStdioClient {
         env: &HashMap<String, String>,
         cwd: Option<&Path>,
     ) -> Result<Self> {
-        let mut cmd = Command::new(command);
+        let program = resolve_mcp_command(command);
+        let mut cmd = Command::new(&program);
         cmd.args(args)
             .envs(env)
             .stdin(std::process::Stdio::piped())
@@ -386,6 +400,13 @@ mod tests {
         let (cmd, args, mut env) = mock_cmd();
         env.insert("MCP_MOCK_MODE".into(), mode.into());
         (cmd, args, env)
+    }
+
+    #[test]
+    fn resolve_mcp_command_maps_litecode_to_current_exe() {
+        let exe = std::env::current_exe().expect("current exe");
+        assert_eq!(resolve_mcp_command("litecode"), exe.as_os_str());
+        assert_eq!(resolve_mcp_command("npx"), std::ffi::OsStr::new("npx"));
     }
 
     #[cfg(unix)]
