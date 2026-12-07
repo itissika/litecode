@@ -244,12 +244,21 @@ fn applying_binds_exactly_the_profile_surface() {
     }
 }
 
-/// Acceptance 1, web side: the same file with the probe saying `on` adds the
-/// network tools and nothing else.
+/// Acceptance 1, web side: a profile with `network` tools binds them when web is on.
 #[test]
 fn a_networked_container_gets_the_web_group() {
     let fixture = Fixture::new();
-    let profile = repo_profile();
+    let profile = EvalProfile::parse(
+        r#"name = "net-test"
+web = "auto"
+[tools]
+on = ["read", "run_code"]
+network = ["webfetch", "websearch"]
+[permissions]
+read = "all"
+"#,
+    )
+    .expect("parses");
     fixture.apply(&profile, WebMode::On).expect("apply");
     let settings = fixture.settings();
     let bound = settings.agents.get(AGENT_ID).expect("default agent");
@@ -405,8 +414,19 @@ on = ["read", "run_code"]
 #[test]
 fn auto_web_needs_an_answer() {
     let fixture = Fixture::new();
+    let profile = EvalProfile::parse(
+        r#"name = "auto-test"
+web = "auto"
+[tools]
+on = ["read", "run_code"]
+network = ["webfetch"]
+[permissions]
+read = "all"
+"#,
+    )
+    .expect("parses");
     let writer = SettingsWriter::with_path(&fixture.db, Arc::new(TurnGuard::new()));
-    let error = eval_profile::apply(&writer, &fixture.resolved(), &repo_profile(), None)
+    let error = eval_profile::apply(&writer, &fixture.resolved(), &profile, None)
         .expect_err("auto without a probe answer");
     assert!(error.to_string().contains("--web"), "{error}");
 }
@@ -618,8 +638,6 @@ fn the_cli_applies_the_repository_profile() {
     assert_eq!(document["web"], "on");
     assert_eq!(document["permissions"]["exec"], "all");
     let mut expected = repo_profile().tools.on;
-    expected.push("webfetch".to_string());
-    expected.push("websearch".to_string());
     expected.sort();
     let tools: Vec<String> = document["tools"]
         .as_array()

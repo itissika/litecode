@@ -12,12 +12,8 @@
 
 name = "harbor"
 
-# Web tools follow the container, not a fixed answer: the adapter probes once
-# (bounded by a timeout) and passes `--web on|off`. Forcing them off on a
-# networked task would forfeit what every other harness has; forcing them on
-# offline only buys timeouts. Browser tools are not in this group: they are an
-# environment fact (no display, no browser) and are always off.
-web = "auto"
+# Web tools are disabled in scored coding runs; browser tools are always off.
+web = "off"
 
 [tools]
 on = [
@@ -71,6 +67,9 @@ off = [
   "workspace.help",
   "workspace.refresh",
   "workspace.status",
+  # Web: disabled for pure coding / exec scored runs.
+  "webfetch",
+  "websearch",
   # Subagents: the same model in another context. The eval scores one
   # trajectory, and spawning would make the score depend on delegation.
   "subagent.launch",
@@ -79,11 +78,7 @@ off = [
   "subagent.list",
   "subagent.send",
 ]
-# Follows `web` above: bound when the probe says the container has a network.
-network = [
-  "webfetch",   # fetch one URL
-  "websearch",  # Exa endpoint; key from EXA_API_KEY, rate-limited without one
-]
+network = []
 
 [permissions]
 # Keys are capability cards, because a binding carries one tier. Every bound
