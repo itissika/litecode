@@ -341,6 +341,31 @@ impl DaemonState {
             .collect()
     }
 
+    /// Sync loaded sessions across every mounted workspace after a global LLM change.
+    pub async fn sync_loaded_session_models(&self, docs: &[crate::config::DocId]) {
+        if !docs.contains(&crate::config::DocId::Llm) {
+            return;
+        }
+        for mounted in self.mounted_workspaces() {
+            let (resolved, default_primary) = {
+                let runtime = mounted
+                    .state
+                    .runtime
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
+                (
+                    runtime.resolved.clone(),
+                    runtime.desired_primary_agent().to_string(),
+                )
+            };
+            mounted
+                .state
+                .service
+                .sync_loaded_session_models(&resolved, &default_primary)
+                .await;
+        }
+    }
+
     /// True process-wide aggregate RSS: this daemon, the shared embed worker and
     /// every mounted workspace's code-search worker + language servers, taken
     /// with one OS process-table snapshot.

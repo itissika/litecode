@@ -535,11 +535,8 @@ export function AgentChatInput({
   };
 
   const isRunning = runState === "running" || runState === "cancelling";
-  // A session with no stored model is not a dead end: the server repairs it
-  // (the agent's model, else the first runnable one) before the turn reads it,
-  // so sending is allowed as soon as ANY model is selectable. With no model at
-  // all the turn really cannot run — stay blocked.
-  const hasModel = Boolean(sessionModelId) || availableModels.length > 0;
+  // Visible equals runnable: sending requires at least one enabled model.
+  const hasModel = availableModels.length > 0;
   const connBlocked = connection !== "connected" || isRunning || replaying;
   // Stop is the one control that must survive a live turn: `connBlocked`
   // folds in `isRunning`, which is exactly the state a stop exists to

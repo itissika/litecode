@@ -1025,6 +1025,16 @@ impl SessionController {
         // Ensure the SessionRecord exists in SessionManager (resume from SQLite if needed).
         self.service.ensure_entry(session_id).await?;
 
+        let _ = self.runtime.apply_non_engine();
+        let default_primary = self.runtime.desired_primary_agent().to_string();
+        let sync_agent = self
+            .service
+            .resolve_primary_agent(session_id, &default_primary, &self.runtime.resolved)
+            .unwrap_or(default_primary);
+        self.service
+            .ensure_session_model(&self.runtime.resolved, session_id, &sync_agent)
+            .await;
+
         // Ensure the session runtime exists (attach).
         let cached = self.service.attach(session_id);
 

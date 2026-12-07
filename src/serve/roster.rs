@@ -379,6 +379,19 @@ impl DaemonRoster {
                 sort_sessions(&mut roster.sessions);
                 false
             }
+            LifecycleEvent::SessionModelChanged {
+                session_id,
+                model_id,
+                api_model_id,
+                label,
+            } => {
+                if let Some(row) = roster.sessions.iter_mut().find(|s| s.id == *session_id) {
+                    row.model_id = model_id.clone();
+                    row.api_model_id = api_model_id.clone();
+                    row.label = label.clone();
+                }
+                false
+            }
         }
     }
 

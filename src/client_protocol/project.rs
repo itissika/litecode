@@ -1173,6 +1173,22 @@ pub fn lifecycle_event_to_wire(ev: &LifecycleEvent) -> Value {
             kind,
             progress,
         } => session_lifecycle_turn_step(session_id, kind, &turn_progress_to_snapshot(progress)),
+        LifecycleEvent::SessionModelChanged {
+            session_id,
+            model_id,
+            api_model_id,
+            label,
+        } => notification(
+            "session/lifecycle",
+            json!({
+                "session_id": session_id,
+                "event": "model_changed",
+                "turn": null,
+                "model_id": model_id,
+                "api_model_id": api_model_id,
+                "label": label,
+            }),
+        ),
     }
 }
 

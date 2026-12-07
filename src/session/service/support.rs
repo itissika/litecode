@@ -204,7 +204,42 @@ impl SessionService {
         session_id: &str,
         agent_id: &str,
     ) -> Option<String> {
-        crate::runtime::ensure_session_model(resolved, &self.sessions, session_id, agent_id).await
+        let before = self.sessions.session_model_id(session_id);
+        let after =
+            crate::runtime::ensure_session_model(resolved, &self.sessions, session_id, agent_id)
+                .await;
+        if before != after {
+            let (api_model_id, label) = after
+                .as_deref()
+                .and_then(|id| resolved.catalog().model(id))
+                .map(|m| (m.id.clone(), m.label.clone()))
+                .unwrap_or_default();
+            self.sessions
+                .emit_model_changed(session_id, after.clone(), api_model_id, label);
+        }
+        after
+    }
+
+    pub(crate) async fn sync_loaded_session_models(
+        &self,
+        resolved: &ResolvedConfig,
+        default_primary: &str,
+    ) -> usize {
+        let mut changed = 0;
+        for session_id in self.sessions.loaded_session_ids() {
+            let agent_id = self
+                .sessions
+                .resolve_primary_agent(&session_id, default_primary, resolved)
+                .unwrap_or_else(|_| default_primary.to_string());
+            let before = self.sessions.session_model_id(&session_id);
+            let after = self
+                .ensure_session_model(resolved, &session_id, &agent_id)
+                .await;
+            if before != after {
+                changed += 1;
+            }
+        }
+        changed
     }
 
     pub(crate) fn preview_session_model(

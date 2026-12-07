@@ -379,6 +379,7 @@ async fn put_provider_key(
     {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -395,6 +396,7 @@ async fn delete_provider_key(
     match daemon.settings_writer.delete_provider_key(&provider_id) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -419,6 +421,7 @@ async fn put_model_enabled(
     {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -447,6 +450,7 @@ async fn put_websearch(
     match daemon.settings_writer.write_websearch(current) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -518,6 +522,7 @@ async fn put_agent(
     match daemon.settings_writer.write_agent(&id, body.profile) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -671,6 +676,7 @@ async fn put_global_custom_tool(
     match daemon.settings_writer.write_custom_tool(&id, body) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -685,6 +691,7 @@ async fn delete_global_custom_tool(
     match daemon.settings_writer.delete_custom_tool(&id, &workspace) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -727,6 +734,7 @@ async fn put_global_custom_suite(
     match daemon.settings_writer.write_custom_suite(&id, body) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -741,6 +749,7 @@ async fn delete_global_custom_suite(
     match daemon.settings_writer.delete_custom_suite(&id, &workspace) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -842,6 +851,7 @@ async fn put_global_mcp_server(
     match daemon.settings_writer.write_mcp_server(&id, body) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -965,6 +975,7 @@ async fn put_log(State(daemon): State<DaemonState>, Json(body): Json<LogBody>) -
     {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),

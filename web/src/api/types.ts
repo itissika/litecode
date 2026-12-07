@@ -514,7 +514,8 @@ type SessionLifecycleEvent =
   | "preview_updated"
   | "turn_step"
   /** WP-086: aggregate status change (e.g. parent ↔ running_with_subagent). */
-  | "status_changed";
+  | "status_changed"
+  | "model_changed";
 
 export type TurnStepKind = "reasoning" | "toolcall" | "text";
 
@@ -540,6 +541,10 @@ export interface SessionLifecycle {
   cancelled_by?: CancelledBy;
   /** WP-086: raw SessionStatus on turn_started / turn_finished / status_changed. */
   status?: SessionStatus;
+  /** Sent with `model_changed`. */
+  model_id?: string | null;
+  api_model_id?: string;
+  label?: string;
 }
 
 export interface WorkspaceChanged {

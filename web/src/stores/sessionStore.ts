@@ -430,6 +430,9 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       responsibility,
       reason,
       status,
+      model_id,
+      api_model_id,
+      label,
     } = params;
     const hasCancelledBy = "cancelled_by" in params;
     const cancelledBy = params.cancelled_by ?? null;
@@ -464,6 +467,24 @@ export const useSessionStore = create<SessionStore>((set, get) => {
           scope.sessions.map((s) =>
             s.id === session_id
               ? { ...s, status, running: status !== "idle" }
+              : s,
+          ),
+        ),
+      });
+    }
+    if (event === "model_changed") {
+      if (!exists) return unchanged();
+      return unchanged({
+        changed: true,
+        sessions: sortSessions(
+          scope.sessions.map((s) =>
+            s.id === session_id
+              ? {
+                  ...s,
+                  model_id: model_id ?? null,
+                  api_model_id: api_model_id ?? "",
+                  label: label ?? "",
+                }
               : s,
           ),
         ),
@@ -643,6 +664,17 @@ export const useSessionStore = create<SessionStore>((set, get) => {
 
     if (outcome.deleted) set({ deletedSessionIds: outcome.deletedSessionIds });
     if (outcome.changed) writeScope(key, { sessions: outcome.sessions });
+    if (
+      !scope.deletedSessionIds[params.session_id] &&
+      params.event === "model_changed" &&
+      get().byId.has(params.session_id)
+    ) {
+      patch(params.session_id, {
+        modelId: params.model_id ?? null,
+        apiModelId: params.api_model_id ?? "",
+        label: params.label ?? "",
+      });
+    }
     if (!scope.deletedSessionIds[params.session_id] && params.event === "turn_started" && params.turn?.turn_id) {
       useTurnStore.getState().onTurnStarted({
         session_id: params.session_id,

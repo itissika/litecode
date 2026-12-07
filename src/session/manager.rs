@@ -3862,6 +3862,26 @@ impl SessionManager {
         records.get(session_id).and_then(|r| r.model_id.clone())
     }
 
+    pub fn loaded_session_ids(&self) -> Vec<String> {
+        let records = self.records.lock().unwrap();
+        records.keys().cloned().collect()
+    }
+
+    pub(crate) fn emit_model_changed(
+        &self,
+        session_id: &str,
+        model_id: Option<String>,
+        api_model_id: String,
+        label: String,
+    ) {
+        self.emit_lifecycle(LifecycleEvent::SessionModelChanged {
+            session_id: session_id.to_string(),
+            model_id,
+            api_model_id,
+            label,
+        });
+    }
+
     /// Persist the agent-id mirror. Crate-private: only bot lifecycle/startup
     /// reconciliation and the guarded primary-agent setter may write it.
     pub(crate) async fn set_agent_id(&self, session_id: &str, agent_id: String) -> Result<()> {

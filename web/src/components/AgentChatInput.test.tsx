@@ -561,6 +561,16 @@ describe("AgentChatInput model gate", () => {
     );
     expect(useConnectionStore.getState().sendRpc).not.toHaveBeenCalled();
   });
+
+  it("stays blocked when availableModels is empty even if sessionModelId is stale", () => {
+    useSessionStore.setState({ availableModels: [] } as never);
+    render(<AgentChatInput sessionId="session-1" />);
+    setComposerText(COMPOSER, "hello");
+
+    expect((screen.getByTitle("Send") as HTMLButtonElement).disabled).toBe(true);
+    pressComposerKey(COMPOSER, "Enter");
+    expect(useConnectionStore.getState().sendRpc).not.toHaveBeenCalled();
+  });
 });
 
 describe("AgentChatInput images", () => {
