@@ -303,6 +303,7 @@
       "title": "Providers",
       "emptyKey": "Empty key",
       "currentKey": "Current: {{key}}",
+      "deleteKey": "Delete API key for {{name}}",
       "plan": "Plan",
       "api": "API"
     },

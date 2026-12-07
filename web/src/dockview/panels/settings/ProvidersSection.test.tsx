@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -7,6 +7,7 @@ import type {
   LlmSettings,
 } from "../../../api/settings";
 import { useSettingsStore } from "../../../stores/settingsStore";
+import { useTurnStore } from "../../../stores/turnStore";
 import { ProvidersSection } from "./ProvidersSection";
 import {
   partitionProviders,
@@ -19,13 +20,19 @@ vi.mock("../../../api/settings", async (importOriginal) => {
     ...actual,
     getLlmSettings: vi.fn(),
     putProviderKey: vi.fn(),
+    deleteProviderKey: vi.fn(),
   };
 });
 
-import { getLlmSettings, putProviderKey } from "../../../api/settings";
+import {
+  deleteProviderKey,
+  getLlmSettings,
+  putProviderKey,
+} from "../../../api/settings";
 
 const mockedLlm = vi.mocked(getLlmSettings);
 const mockedPut = vi.mocked(putProviderKey);
+const mockedDelete = vi.mocked(deleteProviderKey);
 
 function catalogModel(patch: Partial<CatalogModelDto> = {}): CatalogModelDto {
   return {
@@ -113,10 +120,23 @@ function llmDoc(patch: Partial<LlmSettings> = {}): LlmSettings {
   };
 }
 
+function withoutKey(id: string): CatalogProviderDto[] {
+  return baseProviders.map((p) =>
+    p.id === id ? { ...p, configured: false, masked_api_key: null } : p,
+  );
+}
+
+function removeButton(providerName: string): HTMLButtonElement {
+  return screen.getByRole("button", {
+    name: `Delete API key for ${providerName}`,
+  }) as HTMLButtonElement;
+}
+
 describe("ProvidersSection", () => {
   beforeEach(() => {
     mockedLlm.mockReset().mockResolvedValue(llmDoc());
     mockedPut.mockReset().mockResolvedValue({ revision: 4, docs: ["llm"] });
+    mockedDelete.mockReset().mockResolvedValue({ revision: 5, docs: ["llm"] });
     useSettingsStore.setState({
       open: true,
       section: "connection",
@@ -170,9 +190,168 @@ describe("ProvidersSection", () => {
     );
   });
 
-  it("offers no way to remove a credential: a key is only ever overwritten", () => {
+  it("offers a delete control only on cards that hold a stored key", () => {
     render(<ProvidersSection />);
-    expect(screen.queryByRole("button", { name: /Remove/i })).toBeNull();
+    expect(removeButton("Command Code Goat")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Delete API key for Ark Coding" }),
+    ).toBeNull();
+  });
+
+  it("removes a stored key through the key API and empties the card", async () => {
+    mockedLlm.mockResolvedValue(
+      llmDoc({ revision: 5, providers: withoutKey("commandcode") }),
+    );
+    render(<ProvidersSection />);
+
+    fireEvent.click(removeButton("Command Code Goat"));
+
+    await waitFor(() =>
+      expect(cardFor("Command Code Goat").getAttribute("data-configured")).toBe(
+        "false",
+      ),
+    );
+    expect(mockedDelete).toHaveBeenCalledTimes(1);
+    expect(mockedDelete).toHaveBeenCalledWith("commandcode");
+    expect(mockedPut).not.toHaveBeenCalled();
+    expect(
+      (screen.getByLabelText("API key for Command Code Goat") as HTMLInputElement)
+        .placeholder,
+    ).toBe("Empty key");
+    expect(
+      screen.queryByRole("button", {
+        name: "Delete API key for Command Code Goat",
+      }),
+    ).toBeNull();
+  });
+
+  it("saves the same key again after it was removed", async () => {
+    vi.useFakeTimers();
+    render(<ProvidersSection />);
+
+    fireEvent.change(screen.getByLabelText("API key for Command Code Goat"), {
+      target: { value: "sk-replaced" },
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockedPut).toHaveBeenCalledTimes(1);
+
+    mockedLlm.mockResolvedValue(
+      llmDoc({ revision: 5, providers: withoutKey("commandcode") }),
+    );
+    fireEvent.click(removeButton("Command Code Goat"));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockedDelete).toHaveBeenCalledWith("commandcode");
+
+    fireEvent.change(screen.getByLabelText("API key for Command Code Goat"), {
+      target: { value: "sk-replaced" },
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockedPut).toHaveBeenCalledTimes(2);
+    expect(mockedPut).toHaveBeenLastCalledWith("commandcode", "sk-replaced");
+  });
+
+  it("does not resurrect a removed key on a later save of another card", async () => {
+    vi.useFakeTimers();
+    render(<ProvidersSection />);
+    const commandCodeField = () =>
+      screen.getByLabelText("API key for Command Code Goat") as HTMLInputElement;
+
+    fireEvent.change(commandCodeField(), { target: { value: "sk-same" } });
+    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockedPut).toHaveBeenCalledTimes(1);
+
+    // Same value as the last commit: skipped, but still sitting in the field.
+    fireEvent.change(commandCodeField(), { target: { value: "sk-same" } });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(mockedPut).toHaveBeenCalledTimes(1);
+
+    mockedLlm.mockResolvedValue(
+      llmDoc({ revision: 5, providers: withoutKey("commandcode") }),
+    );
+    fireEvent.click(removeButton("Command Code Goat"));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commandCodeField().value).toBe("");
+
+    fireEvent.change(screen.getByLabelText("API key for OpenCode Go"), {
+      target: { value: "sk-other" },
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockedPut).toHaveBeenCalledTimes(2);
+    expect(mockedPut).toHaveBeenLastCalledWith("opencode-go", "sk-other");
+  });
+
+  it("holds the delete control while a key save is pending", async () => {
+    vi.useFakeTimers();
+    render(<ProvidersSection />);
+
+    fireEvent.change(screen.getByLabelText("API key for Command Code Goat"), {
+      target: { value: "sk-typed" },
+    });
+    expect(removeButton("Command Code Goat").disabled).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockedPut).toHaveBeenCalledTimes(1);
+    expect(removeButton("Command Code Goat").disabled).toBe(false);
+  });
+
+  it("holds the delete control until an in-flight removal settles", async () => {
+    let finish: () => void = () => {};
+    mockedDelete.mockReturnValue(
+      new Promise((resolve) => {
+        finish = () => resolve({ revision: 5, docs: ["llm"] });
+      }),
+    );
+    render(<ProvidersSection />);
+
+    fireEvent.click(removeButton("Command Code Goat"));
+    expect(removeButton("Command Code Goat").disabled).toBe(true);
+
+    fireEvent.click(removeButton("Command Code Goat"));
+    expect(mockedDelete).toHaveBeenCalledTimes(1);
+
+    finish();
+    await waitFor(() =>
+      expect(removeButton("Command Code Goat").disabled).toBe(false),
+    );
+  });
+
+  it("re-enables the delete control when a removal fails", async () => {
+    mockedDelete.mockRejectedValue(new Error("network down"));
+    render(<ProvidersSection />);
+
+    fireEvent.click(removeButton("Command Code Goat"));
+
+    await waitFor(() =>
+      expect(removeButton("Command Code Goat").disabled).toBe(false),
+    );
+    expect(mockedDelete).toHaveBeenCalledTimes(1);
+    expect(cardFor("Command Code Goat").getAttribute("data-configured")).toBe(
+      "true",
+    );
+  });
+
+  it("holds the delete control while a turn is running", () => {
+    useTurnStore.setState({
+      byId: new Map([["session-1", { runState: "running" } as never]]),
+    });
+    try {
+      render(<ProvidersSection />);
+      expect(removeButton("Command Code Goat").disabled).toBe(true);
+    } finally {
+      useTurnStore.setState({ byId: new Map() });
+    }
   });
 
   it("leaves models to the Models page", () => {

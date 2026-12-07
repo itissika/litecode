@@ -1,41 +1,37 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Trash } from "@phosphor-icons/react";
 
 import { type CatalogProviderDto } from "../../../api/settings";
 import { useSettingsStore } from "../../../stores/settingsStore";
 import { ProviderLogo } from "../../../components/ProviderLogos";
 import { SettingsPageShell, TextInput, useSettingsSaveBlocked } from "./shared";
 import {
+  isPersistBusy,
   useDocPersist,
   useSettingsPersist,
   type SerializeResult,
 } from "./persist";
 import { partitionProviders } from "./providerBilling";
 
-/**
- * One provider, one credential field. Nothing to add and nothing to remove: a
- * provider exists because the catalog file declares it, and the only thing the
- * Web app owns is its API key.
- *
- * The key is overwrite-only. An empty field is never serialized, so clearing it
- * is not a delete — a stored credential is replaced by typing a new one.
- *
- * The card is a bare wireframe with no background. A card with no stored key
- * is dimmed as a whole, so one glance says which providers still need one
- * (`.settings-provider-card[data-configured]`).
- */
+/** One key field; delete shows while a key is stored. */
 function ProviderCard({
   provider,
   draftKey,
   saveBlocked,
+  removeDisabled,
   onKeyChange,
+  onRemoveKey,
 }: {
   provider: CatalogProviderDto;
   draftKey: string;
   saveBlocked: boolean;
+  removeDisabled: boolean;
   onKeyChange: (key: string) => void;
+  onRemoveKey: () => void;
 }) {
   const { t } = useTranslation();
+  const deleteLabel = t("settings.providers.deleteKey", { name: provider.name });
   return (
     <div
       className="settings-provider-card"
@@ -46,6 +42,18 @@ function ProviderCard({
         <span className="truncate text-dk-lg text-(--_dk-text-primary)">
           {provider.name}
         </span>
+        {provider.configured ? (
+          <button
+            type="button"
+            className="btn-danger btn-icon ml-auto shrink-0"
+            disabled={removeDisabled}
+            onClick={onRemoveKey}
+            aria-label={deleteLabel}
+            title={deleteLabel}
+          >
+            <Trash size={16} />
+          </button>
+        ) : null}
       </div>
       <TextInput
         type="password"
@@ -74,11 +82,17 @@ export function ProvidersSection() {
   const { t } = useTranslation();
   const llm = useSettingsStore((s) => s.llm);
   const saveProviderKey = useSettingsStore((s) => s.saveProviderKey);
+  const removeProviderKey = useSettingsStore((s) => s.removeProviderKey);
   const saveBlocked = useSettingsSaveBlocked();
-  const { setPersistStatus } = useDocPersist("llm");
+  const { persistStatus, setPersistStatus } = useDocPersist("llm");
 
   /** provider id → key typed in the field but not yet stored. */
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
+  /** Bumped by every removal; part of the autosave fingerprint. */
+  const keyEpochRef = useRef(0);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const removeDisabled =
+    saveBlocked || isPersistBusy(persistStatus) || removingId !== null;
 
   // `visible: false` is the catalog's way of saying "not offered in the UI", so
   // the page lists exactly the providers the user may hold a key for.
@@ -87,12 +101,13 @@ export function ProvidersSection() {
     [llm],
   );
 
-  // The key field is the only editor: debounced autosave, exactly like the rest
-  // of Settings. An empty field is never serialized, so an untouched card can
-  // never PUT, and clearing a field is a no-op rather than a delete.
+  // Clearing a field never deletes a stored key.
   useSettingsPersist(draftKeys, {
     debounceMs: 400,
     setStatus: setPersistStatus,
+    // Re-typing a removed key must not look unchanged.
+    fingerprint: (keys: Record<string, string>) =>
+      `${keyEpochRef.current}:${JSON.stringify(keys)}`,
     serialize: (keys): SerializeResult<Record<string, string>> => {
       const payload: Record<string, string> = {};
       for (const provider of providers) {
@@ -119,6 +134,25 @@ export function ProvidersSection() {
       // Keep what was typed — the store already toasted the reason.
     },
   });
+
+  const removeKey = async (providerId: string) => {
+    keyEpochRef.current += 1;
+    // Drop a stale draft, or the next save re-stores it.
+    setDraftKeys((prev) => {
+      if (!(providerId in prev)) return prev;
+      const next = { ...prev };
+      delete next[providerId];
+      return next;
+    });
+    setRemovingId(providerId);
+    try {
+      await removeProviderKey(providerId);
+    } catch {
+      // The store already toasted the reason.
+    } finally {
+      setRemovingId(null);
+    }
+  };
 
   const { plan, api } = useMemo(
     () => partitionProviders(providers),
@@ -148,9 +182,11 @@ export function ProvidersSection() {
               provider={provider}
               draftKey={draftKeys[provider.id] ?? ""}
               saveBlocked={saveBlocked}
+              removeDisabled={removeDisabled}
               onKeyChange={(key) =>
                 setDraftKeys((prev) => ({ ...prev, [provider.id]: key }))
               }
+              onRemoveKey={() => void removeKey(provider.id)}
             />
           ))}
         </div>

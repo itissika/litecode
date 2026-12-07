@@ -303,6 +303,7 @@
       "title": "供应商",
       "emptyKey": "空密钥",
       "currentKey": "当前：{{key}}",
+      "deleteKey": "删除 {{name}} 的 API 密钥",
       "plan": "套餐",
       "api": "API"
     },
