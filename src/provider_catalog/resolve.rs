@@ -361,6 +361,12 @@ fn resolve_model(
     if model.max_output == 0 {
         return Err("max_output must be > 0".into());
     }
+    if (model.max_output as usize) >= model.context_window {
+        return Err(format!(
+            "max_output ({}) must be smaller than context_window ({})",
+            model.max_output, model.context_window
+        ));
+    }
     let context_window_max = model.context_window_max.unwrap_or(model.context_window);
     if context_window_max < model.context_window {
         return Err(format!(

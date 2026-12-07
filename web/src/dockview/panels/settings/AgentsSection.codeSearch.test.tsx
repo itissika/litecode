@@ -22,8 +22,9 @@ const model: CatalogModelDto = {
 };
 const llmDoc: LlmSettings = {
   catalog_path: "x", revision: 1,
+  custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
   providers: [{
-    id: "prov", name: "Prov", visible: true, configured: true,
+    id: "prov", name: "Prov", source: "seed", visible: true, configured: true,
     masked_api_key: "sk-***x", endpoint: "https://prov.example/v1",
     endpoint_type: "responses", models: [model],
   }],

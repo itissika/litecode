@@ -129,6 +129,11 @@ pub fn daemon_router() -> Router<DaemonState> {
             "/providers/{id}/key",
             put(put_provider_key).delete(delete_provider_key),
         )
+        .route("/custom-providers", post(post_custom_provider))
+        .route(
+            "/custom-providers/{id}",
+            put(put_custom_provider).delete(delete_custom_provider),
+        )
         // The model ref travels in the body, never in the path: a ref carries two
         // slashes (`commandcode/deepseek/deepseek-v4-flash`).
         .route("/models/enabled", put(put_model_enabled))
@@ -394,6 +399,84 @@ async fn delete_provider_key(
         return response;
     }
     match daemon.settings_writer.delete_provider_key(&provider_id) {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+/// 409 on an id that is already taken; everything else is the writer's call.
+async fn post_custom_provider(
+    State(daemon): State<DaemonState>,
+    Json(body): Json<crate::provider_catalog::CustomProviderInput>,
+) -> Response {
+    let provider_id = body.provider_id();
+    match daemon.settings_writer.catalog() {
+        Ok(catalog) if catalog.provider(&provider_id).is_some() => {
+            return (
+                StatusCode::CONFLICT,
+                Json(ApiErr {
+                    ok: false,
+                    error: format!("provider '{provider_id}' already exists"),
+                }),
+            )
+                .into_response();
+        }
+        Ok(_) => {}
+        Err(error) => return settings_error(error),
+    }
+    match daemon.settings_writer.add_custom_provider(&body) {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+/// Only custom providers can be edited; a seed id is a not-found.
+async fn put_custom_provider(
+    State(daemon): State<DaemonState>,
+    AxumPath(provider_id): AxumPath<String>,
+    Json(body): Json<crate::provider_catalog::CustomProviderUpdate>,
+) -> Response {
+    let declared = match daemon.settings_writer.catalog() {
+        Ok(catalog) => catalog.provider(&provider_id).is_some(),
+        Err(error) => return settings_error(error),
+    };
+    if !crate::provider_catalog::is_custom_provider_id(&provider_id) || !declared {
+        return not_found(format!("custom provider '{provider_id}' does not exist"));
+    }
+    match daemon
+        .settings_writer
+        .update_custom_provider(&provider_id, &body)
+    {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+/// Only custom providers can be deleted; a seed id is a not-found.
+async fn delete_custom_provider(
+    State(daemon): State<DaemonState>,
+    AxumPath(provider_id): AxumPath<String>,
+) -> Response {
+    let declared = match daemon.settings_writer.catalog() {
+        Ok(catalog) => catalog.provider(&provider_id).is_some(),
+        Err(error) => return settings_error(error),
+    };
+    if !crate::provider_catalog::is_custom_provider_id(&provider_id) || !declared {
+        return not_found(format!("custom provider '{provider_id}' does not exist"));
+    }
+    match daemon.settings_writer.delete_custom_provider(&provider_id) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
             daemon.sync_loaded_session_models(&ack.docs).await;

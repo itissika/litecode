@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import {
+  deleteCustomProvider,
   deleteGlobalCustomSuite,
   deleteGlobalCustomTool,
   deleteGlobalMcpServer,
@@ -26,6 +27,8 @@ import {
   putGlobalCustomTool,
   putGlobalMcpServer,
   putLogSettings,
+  postCustomProvider,
+  putCustomProvider,
   putModelEnabled,
   putProviderKey,
   putWebSearch,
@@ -44,6 +47,8 @@ import {
   type AgentProfile,
   type AvailableTool,
   type CustomSuiteDefinition,
+  type CustomProviderInput,
+  type CustomProviderUpdate,
   type CustomToolsDoc,
   type CustomToolDefinition,
   type LlmSettings,
@@ -166,6 +171,12 @@ interface SettingsStore extends SettingsStoreState {
   setSelectedAgentId: (id: string) => void;
   saveProviderKey: (providerId: string, apiKey: string) => Promise<void>;
   removeProviderKey: (providerId: string) => Promise<void>;
+  addCustomProvider: (input: CustomProviderInput) => Promise<void>;
+  updateCustomProvider: (
+    providerId: string,
+    input: CustomProviderUpdate,
+  ) => Promise<void>;
+  removeCustomProvider: (providerId: string) => Promise<void>;
   /** Switch one catalog model on or off for every picker. */
   setModelEnabled: (modelRef: string, enabled: boolean) => Promise<void>;
   saveWebSearch: (body: { api_key?: string }) => Promise<void>;
@@ -241,16 +252,19 @@ function handleSaveError(err: unknown): void {
     .showToast(message, "error", 5000, SETTINGS_PERSIST_ERROR_CHANNEL);
 }
 
-async function withTurnGuard<T>(fn: () => Promise<T>): Promise<T> {
+async function withTurnGuard<T>(
+  fn: () => Promise<T>,
+  opts?: { silentError?: boolean },
+): Promise<T> {
   if (isTurnBusy()) {
     const err = new SettingsApiError(409, "turn_in_progress");
-    handleSaveError(err);
+    if (!opts?.silentError) handleSaveError(err);
     throw err;
   }
   try {
     return await fn();
   } catch (err) {
-    handleSaveError(err);
+    if (!opts?.silentError) handleSaveError(err);
     throw err;
   }
 }
@@ -836,6 +850,45 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     removeProviderKey: (providerId) =>
       withTurnGuard(async () => {
         const { revision } = await deleteProviderKey(providerId);
+        const llm = await getLlmSettings();
+        set({
+          revision,
+          llm,
+          docClock: stampClock(get().docClock, ["llm"], revision),
+        });
+      }),
+
+    addCustomProvider: (input) =>
+      withTurnGuard(
+        async () => {
+          const { revision } = await postCustomProvider(input);
+          const llm = await getLlmSettings();
+          set({
+            revision,
+            llm,
+            docClock: stampClock(get().docClock, ["llm"], revision),
+          });
+        },
+        { silentError: true },
+      ),
+
+    updateCustomProvider: (providerId, input) =>
+      withTurnGuard(
+        async () => {
+          const { revision } = await putCustomProvider(providerId, input);
+          const llm = await getLlmSettings();
+          set({
+            revision,
+            llm,
+            docClock: stampClock(get().docClock, ["llm"], revision),
+          });
+        },
+        { silentError: true },
+      ),
+
+    removeCustomProvider: (providerId) =>
+      withTurnGuard(async () => {
+        const { revision } = await deleteCustomProvider(providerId);
         const llm = await getLlmSettings();
         set({
           revision,

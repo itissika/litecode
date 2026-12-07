@@ -33,11 +33,13 @@ const model: CatalogModelDto = {
 
 const llmDoc: LlmSettings = {
   catalog_path: "C:\\x\\provider-catalog.toml",
+  custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
   revision: 1,
   providers: [
     {
       id: "prov",
       name: "Prov",
+      source: "seed",
       visible: true,
       configured: true,
       masked_api_key: "sk-***x",
@@ -218,6 +220,7 @@ describe("AgentsSection read-only identity", () => {
           {
             id: "other",
             name: "Other",
+            source: "seed",
             visible: true,
             configured: true,
             masked_api_key: "sk-***y",
@@ -824,6 +827,7 @@ describe("AgentsSection model picker", () => {
           {
             id: "other",
             name: "Other",
+            source: "seed",
             visible: true,
             configured: true,
             masked_api_key: "sk-***y",

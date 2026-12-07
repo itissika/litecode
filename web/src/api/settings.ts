@@ -35,7 +35,7 @@ export interface SettingsSummary {
   setup_guidance?: string | null;
 }
 
-/** Wire shape of one entry from `provider-catalog.toml` (backend-owned). */
+/** One catalog model: built-in seed or a user's custom provider. */
 export interface CatalogModelDto {
   /** Stable composite reference `{provider_id}/{model_id}`; sessions store this. */
   ref: string;
@@ -47,18 +47,24 @@ export interface CatalogModelDto {
   provider_name: string;
   context_window: number;
   context_window_max: number;
+  max_output?: number;
   modalities: string[];
   tool_call: boolean;
   json_output: boolean;
   /** The Models page switched it on. Off models stay out of every picker. */
   enabled: boolean;
+  reasoning?: CustomReasoningInput;
 }
 
 export type EndpointType = "responses" | "chat_completions" | "messages";
 
+/** `seed` ships with the build; `custom` was added in Settings. */
+export type ProviderSource = "seed" | "custom";
+
 export interface CatalogProviderDto {
   id: string;
   name: string;
+  source: ProviderSource;
   /** Catalog providers the user may add a credential for. */
   visible: boolean;
   /** A credential exists. */
@@ -71,12 +77,54 @@ export interface CatalogProviderDto {
 
 /** `GET /api/settings/llm` — the single read model for every LLM surface. */
 export interface LlmSettings {
-  /** Absolute path of the user-editable catalog, for diagnostics. */
+  /** Name of the built-in catalog, for diagnostics. */
   catalog_path: string;
   revision: number;
   providers: CatalogProviderDto[];
   /** Only models whose provider holds a credential. */
   active_models: CatalogModelDto[];
+  custom_catalog: CustomCatalogStatus;
+}
+
+/** Custom provider file; `error` says why it was not loaded at startup. */
+export interface CustomCatalogStatus {
+  path: string;
+  error: string | null;
+}
+
+/** Every custom provider id is this prefix plus the user's suffix. */
+export const CUSTOM_PROVIDER_PREFIX = "custom-";
+
+export interface CustomReasoningInput {
+  low: string;
+  medium: string;
+  high: string;
+}
+
+export interface CustomModelInput {
+  id: string;
+  context_window: number;
+  max_output: number;
+  /** Vendor literals for the low / medium / high thinking tiers. */
+  reasoning?: CustomReasoningInput;
+}
+
+export interface CustomProviderInput {
+  id_suffix: string;
+  name: string;
+  endpoint: string;
+  endpoint_type: EndpointType;
+  api_key: string;
+  models: CustomModelInput[];
+}
+
+export interface CustomProviderUpdate {
+  name: string;
+  endpoint: string;
+  endpoint_type: EndpointType;
+  /** Omit or leave empty to preserve the stored API key. */
+  api_key?: string;
+  models: CustomModelInput[];
 }
 
 /**
@@ -417,6 +465,37 @@ export async function getLlmSettings(): Promise<LlmSettings> {
   return requestJson<LlmSettings>("/api/settings/llm");
 }
 
+/** Add a custom provider with its models and key; 409 when the id is taken. */
+export async function postCustomProvider(
+  input: CustomProviderInput,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    "/api/settings/custom-providers",
+    jsonInit("POST", input),
+  );
+}
+
+/** Update a custom provider's facts, models and optionally its API key. */
+export async function putCustomProvider(
+  providerId: string,
+  input: CustomProviderUpdate,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `/api/settings/custom-providers/${encodeURIComponent(providerId)}`,
+    jsonInit("PUT", input),
+  );
+}
+
+/** Remove a custom provider with its models and key. */
+export async function deleteCustomProvider(
+  providerId: string,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `/api/settings/custom-providers/${encodeURIComponent(providerId)}`,
+    { method: "DELETE" },
+  );
+}
+
 /** Store (or replace) one provider credential. Never writes the catalog file. */
 export async function putProviderKey(
   providerId: string,
@@ -428,7 +507,7 @@ export async function putProviderKey(
   );
 }
 
-/** Drop one provider credential; the catalog provider is never deleted. */
+/** Drop one provider credential; the provider itself stays. */
 export async function deleteProviderKey(
   providerId: string,
 ): Promise<RevisionResponse> {

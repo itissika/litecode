@@ -76,7 +76,7 @@ pub fn binding_projection(
         Some(id) => match resolved.catalog().model(id) {
             Some(m) => (
                 m.id.clone(),
-                m.label.clone(),
+                m.display_label().to_string(),
                 effective_context_window(m, context_mode_enum),
                 m.max_output,
             ),
@@ -127,7 +127,7 @@ pub fn list_binding_projection(
         Some(id) => match resolved.catalog().model(id) {
             Some(m) => (
                 m.id.clone(),
-                m.label.clone(),
+                m.display_label().to_string(),
                 effective_context_window(m, context_mode_enum),
                 m.max_output,
             ),
@@ -822,6 +822,7 @@ pub fn model_infos(resolved: &crate::config::ResolvedConfig) -> Vec<ModelInfo> {
             label: model.display_label().to_string(),
             context_window: model.context_window,
             provider_id: model.provider_id.clone(),
+            provider_name: model.provider_name.clone(),
             modalities: model
                 .modalities
                 .iter()

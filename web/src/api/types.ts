@@ -393,6 +393,7 @@ export interface ModelInfo {
   /** Wire model id; may contain `/`. */
   api_model_id: string;
   provider_id: string;
+  provider_name?: string;
   label: string;
   context_window: number;
   /** Input modalities this model accepts. Absent on an older handshake. */

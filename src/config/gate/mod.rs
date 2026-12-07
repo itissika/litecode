@@ -19,9 +19,8 @@ pub enum EvalView {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DocId {
-    /// The single LLM document: provider credentials from the database plus the
-    /// provider catalog projection. Provider/model facts themselves need a
-    /// restart, never a settings commit.
+    /// The single LLM document: credentials, model switches and custom
+    /// providers. Seed provider/model facts never change at runtime.
     #[serde(rename = "llm")]
     Llm,
     #[serde(rename = "agents")]

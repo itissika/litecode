@@ -151,7 +151,7 @@ fn binding_from_ref(
     let catalog = resolved.catalog();
     let model = catalog.model(model_ref).cloned().ok_or_else(|| {
         LitecodeError::Config(format!(
-            "model '{model_ref}' is not in this build's provider catalog. {MISSING_MODEL_HINT}"
+            "model '{model_ref}' is not in the provider catalog. {MISSING_MODEL_HINT}"
         ))
     })?;
     if resolved.global().disabled_models.contains(&model.reference) {
@@ -260,7 +260,7 @@ pub(crate) fn preview_session_model(
         .cloned()
         .ok_or_else(|| {
             LitecodeError::Config(format!(
-                "model '{model_ref}' is not in this build's provider catalog"
+                "model '{model_ref}' is not in the provider catalog"
             ))
         })?;
     let rows = sessions.data().working_set_blocking(session_id)?;

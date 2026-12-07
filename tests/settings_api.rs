@@ -246,6 +246,139 @@ async fn settings_provider_key_write_bumps_revision_and_masks_secret() {
 }
 
 #[tokio::test]
+async fn custom_provider_routes_add_conflict_and_delete() {
+    let ws = TempDir::new().expect("ws");
+    let db_dir = TempDir::new().expect("db");
+    let db_path = db_dir.path().join("litecode.db");
+    // No pinned fixture: custom providers compose onto the real seed.
+    litecode::provider_catalog::forget(&db_path);
+    write_global_db(&db_path, &default_test_global());
+
+    let (state, web_dist) = test_state(ws.path().to_path_buf(), db_path.clone());
+    let addr = spawn_server(state, web_dist).await;
+    let client = test_http_client();
+    let body = serde_json::json!({
+        "id_suffix": "gw",
+        "name": "Gateway",
+        "endpoint": "https://gw.example/v1",
+        "endpoint_type": "chat_completions",
+        "api_key": "sk-gateway-secret",
+        "models": [{ "id": "m1", "context_window": 128000, "max_output": 8192,
+                     "reasoning": { "low": "low", "medium": "medium", "high": "high" } }]
+    });
+    let url = format!("http://{addr}/api/settings/custom-providers");
+
+    let added = client.post(&url).json(&body).send().await.expect("post");
+    assert_eq!(added.status(), 200);
+    let llm: Value = client
+        .get(format!("http://{addr}/api/settings/llm"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let gw = llm["providers"]
+        .as_array()
+        .expect("providers")
+        .iter()
+        .find(|p| p["id"] == "custom-gw")
+        .expect("custom provider listed")
+        .clone();
+    assert_eq!(gw["source"], "custom");
+    assert_eq!(gw["configured"], serde_json::json!(true));
+    assert!(llm["custom_catalog"]["error"].is_null(), "{llm}");
+    assert!(!llm.to_string().contains("sk-gateway-secret"));
+
+    let again = client.post(&url).json(&body).send().await.expect("post");
+    assert_eq!(again.status(), 409);
+
+    let mut plain = body.clone();
+    plain["id_suffix"] = "plain".into();
+    plain["endpoint"] = "http://gw.example/v1".into();
+    let refused = client.post(&url).json(&plain).send().await.expect("post");
+    assert_eq!(refused.status(), 400);
+
+    let update_body = serde_json::json!({
+        "name": "Gateway Updated",
+        "endpoint": "https://gw2.example/v1",
+        "endpoint_type": "responses",
+        "models": [
+            { "id": "m1", "context_window": 128000, "max_output": 8192 },
+            { "id": "m2", "context_window": 256000, "max_output": 16384 }
+        ]
+    });
+    let edited = client
+        .put(format!("{url}/custom-gw"))
+        .json(&update_body)
+        .send()
+        .await
+        .expect("put");
+    assert_eq!(edited.status(), 200);
+    let llm_after_edit: Value = client
+        .get(format!("http://{addr}/api/settings/llm"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let gw_after = llm_after_edit["providers"]
+        .as_array()
+        .expect("providers")
+        .iter()
+        .find(|p| p["id"] == "custom-gw")
+        .expect("edited provider listed");
+    assert_eq!(gw_after["name"], "Gateway Updated");
+    assert_eq!(gw_after["endpoint"], "https://gw2.example/v1");
+    assert_eq!(gw_after["configured"], serde_json::json!(true));
+    assert_eq!(gw_after["models"].as_array().expect("models").len(), 2);
+
+    let bad_limits = serde_json::json!({
+        "name": "Gateway Updated",
+        "endpoint": "https://gw2.example/v1",
+        "endpoint_type": "responses",
+        "models": [{ "id": "m1", "context_window": 8192, "max_output": 8192 }]
+    });
+    let refused_limits = client
+        .put(format!("{url}/custom-gw"))
+        .json(&bad_limits)
+        .send()
+        .await
+        .expect("put");
+    assert_eq!(refused_limits.status(), 400);
+
+    let seed_edit = client
+        .put(format!("{url}/openai"))
+        .json(&update_body)
+        .send()
+        .await
+        .expect("put");
+    assert_eq!(seed_edit.status(), 404, "seed providers cannot be edited");
+
+    let seed = client
+        .delete(format!("{url}/openai"))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(seed.status(), 404, "seed providers cannot be deleted");
+
+    let deleted = client
+        .delete(format!("{url}/custom-gw"))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(deleted.status(), 200);
+    let gone = client
+        .delete(format!("{url}/custom-gw"))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(gone.status(), 404);
+    litecode::provider_catalog::forget(&db_path);
+}
+
+#[tokio::test]
 async fn set_session_model_persists_selectable_catalog_ref() {
     use litecode::client_protocol::controller::SessionController;
     use litecode::runtime::RuntimeHandle;

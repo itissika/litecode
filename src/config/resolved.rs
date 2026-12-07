@@ -119,7 +119,7 @@ impl WorkspaceState {
 pub struct ResolvedConfig {
     global: GlobalSettings,
     workspace: WorkspaceState,
-    /// Provider/model facts for this process lifetime (edits need a restart).
+    /// Provider/model facts this snapshot was resolved against.
     #[serde(skip)]
     catalog: Arc<ProviderCatalog>,
 }

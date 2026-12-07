@@ -26,8 +26,8 @@ pub use path::{
 pub use resolved::{ResolvedConfig, WorkspacePaths, WorkspaceState, resolve};
 pub use schema::GlobalSettings;
 pub use settings_writer::{
-    CatalogModelView, LlmProviderView, LlmSettingsView, SettingsChangedEvent, SettingsSummary,
-    SettingsWriteError, SettingsWriter,
+    CatalogModelView, CustomCatalogView, LlmProviderView, LlmSettingsView, SettingsChangedEvent,
+    SettingsSummary, SettingsWriteError, SettingsWriter,
 };
 pub use turn_guard::{TurnGuard, TurnGuardRegistry, cli_turn_guard};
 pub use workspace::{

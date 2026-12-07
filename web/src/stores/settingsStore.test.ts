@@ -93,6 +93,7 @@ function provider(patch: Partial<CatalogProviderDto> = {}): CatalogProviderDto {
   return {
     id: "openai",
     name: "OpenAI",
+    source: "seed",
     visible: true,
     configured: false,
     masked_api_key: null,
@@ -105,6 +106,7 @@ function provider(patch: Partial<CatalogProviderDto> = {}): CatalogProviderDto {
 
 const llmDoc: LlmSettings = {
   catalog_path: "C:\\x\\provider-catalog.toml",
+  custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
   revision: 1,
   providers: [provider()],
   active_models: [],

@@ -21,18 +21,27 @@ vi.mock("../../../api/settings", async (importOriginal) => {
     getLlmSettings: vi.fn(),
     putProviderKey: vi.fn(),
     deleteProviderKey: vi.fn(),
+    postCustomProvider: vi.fn(),
+    putCustomProvider: vi.fn(),
+    deleteCustomProvider: vi.fn(),
   };
 });
 
 import {
+  deleteCustomProvider,
   deleteProviderKey,
   getLlmSettings,
+  postCustomProvider,
+  putCustomProvider,
   putProviderKey,
 } from "../../../api/settings";
 
 const mockedLlm = vi.mocked(getLlmSettings);
 const mockedPut = vi.mocked(putProviderKey);
 const mockedDelete = vi.mocked(deleteProviderKey);
+const mockedPostCustom = vi.mocked(postCustomProvider);
+const mockedPutCustom = vi.mocked(putCustomProvider);
+const mockedDeleteCustom = vi.mocked(deleteCustomProvider);
 
 function catalogModel(patch: Partial<CatalogModelDto> = {}): CatalogModelDto {
   return {
@@ -62,6 +71,7 @@ function provider(patch: Partial<CatalogProviderDto> = {}): CatalogProviderDto {
   return {
     id: "opencode-go",
     name: "OpenCode Go",
+    source: "seed",
     visible: true,
     configured: false,
     masked_api_key: null,
@@ -89,6 +99,7 @@ const arkProvider = provider({
 const hiddenProvider = provider({
   id: "hidden-one",
   name: "Hidden One",
+  source: "seed",
   visible: false,
   models: [],
 });
@@ -113,6 +124,7 @@ function cardFor(providerName: string): HTMLElement {
 function llmDoc(patch: Partial<LlmSettings> = {}): LlmSettings {
   return {
     catalog_path: "C:\\Users\\x\\provider-catalog.toml",
+    custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
     revision: 3,
     providers: baseProviders,
     active_models: [commandCodeModel],
@@ -128,7 +140,7 @@ function withoutKey(id: string): CatalogProviderDto[] {
 
 function removeButton(providerName: string): HTMLButtonElement {
   return screen.getByRole("button", {
-    name: `Delete API key for ${providerName}`,
+    name: `Clear API key for ${providerName}`,
   }) as HTMLButtonElement;
 }
 
@@ -153,11 +165,17 @@ describe("ProvidersSection", () => {
     vi.useRealTimers();
   });
 
-  it("lists every visible provider up front, with no add control", () => {
+  it("lists every visible provider up front, with add only for custom endpoints", () => {
     render(<ProvidersSection />);
 
-    // The catalog is the only source of providers, so there is nothing to add.
+    // Seed providers are fixed; the only add control is the custom group's.
     expect(screen.queryByRole("button", { name: "Add provider" })).toBeNull();
+    expect(
+      screen
+        .getByTestId("providers-group-custom")
+        .querySelector("button")
+        ?.textContent,
+    ).toContain("Add custom endpoint");
 
     expect(screen.getByLabelText("API key for OpenCode Go")).toBeTruthy();
     expect(screen.getByLabelText("API key for Command Code Goat")).toBeTruthy();
@@ -190,12 +208,15 @@ describe("ProvidersSection", () => {
     );
   });
 
-  it("offers a delete control only on cards that hold a stored key", () => {
+  it("offers clear-key only on cards that hold a stored key, inside the field", () => {
     render(<ProvidersSection />);
-    expect(removeButton("Command Code Goat")).toBeTruthy();
+    const clear = removeButton("Command Code Goat");
+    expect(clear.parentElement?.querySelector("input")).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Delete API key for Ark Coding" }),
+      screen.queryByRole("button", { name: "Clear API key for Ark Coding" }),
     ).toBeNull();
+    // Seed providers can never be deleted.
+    expect(screen.queryByRole("button", { name: /^Delete provider/ })).toBeNull();
   });
 
   it("removes a stored key through the key API and empties the card", async () => {
@@ -220,7 +241,7 @@ describe("ProvidersSection", () => {
     ).toBe("Empty key");
     expect(
       screen.queryByRole("button", {
-        name: "Delete API key for Command Code Goat",
+        name: "Clear API key for Command Code Goat",
       }),
     ).toBeNull();
   });
@@ -551,6 +572,215 @@ describe("ProvidersSection — Plan / API groups (WP-114)", () => {
   });
 });
 
+const gatewayProvider = provider({
+  id: "custom-gw",
+  name: "Gateway",
+  source: "custom",
+  configured: true,
+  masked_api_key: "sk-***gw",
+  endpoint: "https://gw.example/v1",
+  endpoint_type: "chat_completions",
+  models: [
+    catalogModel({
+      ref: "custom-gw/m1",
+      id: "m1",
+      label: "m1",
+      provider_id: "custom-gw",
+      provider_name: "Gateway",
+      context_window: 128000,
+      context_window_max: 128000,
+      max_output: 8192,
+      reasoning: { low: "low", medium: "medium", high: "max" },
+    }),
+  ],
+});
+
+describe("ProvidersSection — custom providers", () => {
+  function seedDoc(patch: Partial<LlmSettings> = {}) {
+    const doc = llmDoc({ providers: [...baseProviders, gatewayProvider], ...patch });
+    mockedLlm.mockReset().mockResolvedValue(doc);
+    useSettingsStore.setState({
+      open: true,
+      section: "connection",
+      revision: 3,
+      llm: doc,
+      persistByDoc: {},
+      docClock: {},
+      loadError: null,
+    });
+  }
+
+  beforeEach(() => {
+    mockedPostCustom.mockReset().mockResolvedValue({ revision: 4, docs: ["llm"] });
+    mockedPutCustom.mockReset().mockResolvedValue({ revision: 4, docs: ["llm"] });
+    mockedDeleteCustom.mockReset().mockResolvedValue({ revision: 4, docs: ["llm"] });
+    seedDoc();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("lists custom providers in the custom group with a delete control", () => {
+    render(<ProvidersSection />);
+    expect(idsInSection("providers-group-custom")).toContain("Gateway");
+    expect(idsInSection("providers-group-plan")).not.toContain("Gateway");
+    expect(
+      screen.getByRole("button", { name: "Delete provider Gateway" }),
+    ).toBeTruthy();
+  });
+
+  it("deletes a custom provider only after confirmation", async () => {
+    render(<ProvidersSection />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete provider Gateway" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Delete Gateway?");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockedDeleteCustom).not.toHaveBeenCalled();
+
+    mockedLlm.mockResolvedValue(llmDoc({ revision: 4 }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete provider Gateway" }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(mockedDeleteCustom).toHaveBeenCalledWith("custom-gw"));
+    await waitFor(() => expect(screen.queryByLabelText("API key for Gateway")).toBeNull());
+    expect(mockedDelete).not.toHaveBeenCalled();
+  });
+
+  it("shows why the custom file was not loaded", () => {
+    seedDoc({
+      custom_catalog: { path: "C:\\x\\custom-providers.toml", error: "bad toml" },
+    });
+    render(<ProvidersSection />);
+    expect(screen.getByRole("alert").textContent).toContain("bad toml");
+  });
+
+  function openDialog() {
+    render(<ProvidersSection />);
+    fireEvent.click(screen.getByRole("button", { name: /Add custom endpoint/ }));
+    return screen.getByRole("dialog");
+  }
+
+  // Required field labels carry a trailing "*".
+  const REQUIRED = new Set(["Name", "ID", "Base URL", "API key"]);
+  function fill(label: string, value: string) {
+    const text = REQUIRED.has(label) ? `${label} *` : label;
+    fireEvent.change(screen.getByLabelText(text), { target: { value } });
+  }
+
+  it("adds a custom provider through the form", async () => {
+    mockedLlm.mockResolvedValue(llmDoc({ revision: 4 }));
+    openDialog();
+    fill("Name", "My Gateway");
+    fill("Base URL", "https://api.gw.example/v1");
+    fill("API key", "sk-new");
+    fill("Model ID 1", "gpt-x");
+    fill("Context window 1", "200000");
+    fill("Max output 1", "16000");
+    fireEvent.click(screen.getByRole("switch", { name: "Reasoning effort mapping 1" }));
+    fill("High 1", "max");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() => expect(mockedPostCustom).toHaveBeenCalledTimes(1));
+    expect(mockedPostCustom).toHaveBeenCalledWith({
+      id_suffix: "my-gateway",
+      name: "My Gateway",
+      endpoint: "https://api.gw.example/v1",
+      endpoint_type: "chat_completions",
+      api_key: "sk-new",
+      models: [
+        {
+          id: "gpt-x",
+          context_window: 200000,
+          max_output: 16000,
+          reasoning: { low: "low", medium: "medium", high: "max" },
+        },
+      ],
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("refuses http and taken ids before calling the backend", () => {
+    openDialog();
+    fill("Name", "Other");
+    fill("API key", "sk-new");
+    fill("Model ID 1", "m");
+    fill("Base URL", "http://api.gw.example/v1");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByRole("alert").textContent).toContain("https://");
+
+    fill("Base URL", "https://api.gw.example/v1/chat/completions");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByRole("alert").textContent).toContain("/chat/completions");
+
+    fill("Base URL", "https://api.gw.example/v1");
+    fill("ID", "other");
+    fill("Context window 1", "8192");
+    fill("Max output 1", "8192");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByRole("alert").textContent).toContain("smaller than the context window");
+
+    fill("Context window 1", "128000");
+    fill("ID", "gw");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByRole("alert").textContent).toContain("custom-gw already exists");
+    expect(mockedPostCustom).not.toHaveBeenCalled();
+  });
+
+  it("reuses the dialog to edit a custom provider and keeps the key when left blank", async () => {
+    mockedLlm.mockResolvedValue(llmDoc({ revision: 4 }));
+    render(<ProvidersSection />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit provider Gateway" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("Edit custom endpoint");
+    expect((screen.getByLabelText("ID") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Name *") as HTMLInputElement).value).toBe("Gateway");
+    expect((screen.getByLabelText("Model ID 1") as HTMLInputElement).value).toBe("m1");
+
+    fireEvent.change(screen.getByLabelText("Name *"), { target: { value: "Gateway v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.change(screen.getByLabelText("Model ID 2"), { target: { value: "m2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(mockedPutCustom).toHaveBeenCalledTimes(1));
+    expect(mockedPutCustom).toHaveBeenCalledWith("custom-gw", {
+      name: "Gateway v2",
+      endpoint: "https://gw.example/v1",
+      endpoint_type: "chat_completions",
+      models: [
+        {
+          id: "m1",
+          context_window: 128000,
+          max_output: 8192,
+          reasoning: { low: "low", medium: "medium", high: "max" },
+        },
+        {
+          id: "m2",
+          context_window: 128000,
+          max_output: 8192,
+        },
+      ],
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("keeps the dialog open with the backend's reason on failure", async () => {
+    mockedPostCustom.mockRejectedValue(new Error("model 'custom-x/m': bad"));
+    openDialog();
+    fill("Name", "X");
+    fill("Base URL", "https://x.example/v1");
+    fill("API key", "sk-new");
+    fill("Model ID 1", "m");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("custom-x/m"),
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+});
+
 describe("partitionProviders (WP-114)", () => {
   it("routes plan allowlist to plan and everything else to api", () => {
     const list = [
@@ -560,9 +790,20 @@ describe("partitionProviders (WP-114)", () => {
       provider({ id: "opencode", name: "OC" }),
       provider({ id: "unknown-x", name: "U" }),
     ];
-    const { plan, api } = partitionProviders(list);
+    const { plan, api, custom } = partitionProviders(list);
     expect(plan.map((p) => p.id)).toEqual(["ark-coding", "opencode-go"]);
     expect(api.map((p) => p.id)).toEqual(["openai", "opencode", "unknown-x"]);
+    expect(custom).toEqual([]);
+  });
+
+  it("puts custom providers in their own group", () => {
+    const { plan, api, custom } = partitionProviders([
+      provider({ id: "custom-ark-coding", name: "Mine", source: "custom" }),
+      provider({ id: "openai", name: "O" }),
+    ]);
+    expect(custom.map((p) => p.id)).toEqual(["custom-ark-coding"]);
+    expect(plan).toEqual([]);
+    expect(api.map((p) => p.id)).toEqual(["openai"]);
   });
 
   it("opencode-go and commandcode are Plan; opencode is API", () => {

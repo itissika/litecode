@@ -42,6 +42,7 @@ function toSwitcherModel(model: CatalogModelDto): ModelInfo {
     id: model.ref,
     api_model_id: model.id,
     provider_id: model.provider_id,
+    provider_name: model.provider_name,
     label: model.label,
     context_window: model.context_window,
     modalities: model.modalities,

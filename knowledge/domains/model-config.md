@@ -1,7 +1,7 @@
 ```node
 node : model-config
 status : enabled
-summary : 配置只有 SettingsWriter 一道写门且按 URL 隔离双写域，运行态永不回写文档；模型目录以官方内嵌种子起步，按 EndpointKind 选 codec。
+summary : 配置只有 SettingsWriter 一道写门且按 URL 隔离双写域，运行态永不回写文档；模型目录为官方内嵌种子加用户自定义供应商，按 EndpointKind 选 codec。
 domain : model-config
 x : 990
 y : 188
@@ -17,7 +17,7 @@ h : 440
 - **唯一写门与双写域隔离**：任何配置修改统一走 `SettingsWriter`；Global 写域挂 `/api/settings/*` 与 `/api/daemon/engines/retrieval`，Workspace 写域挂 `/api/workspaces/{id}/settings/*`，设置页与写域一一对应。
 - **单调 generation 与就近覆盖**：双写域各自维护单调递增 generation；`ResolvedConfig` 按 `Builtin < Global < Workspace` 分层解析；各工作区 Turn 开始前按双游标追平配置。
 - **意图与运行态严格分离**：配置只记录 `desired` 意图，工具 readiness 从配置派生；真实运行态、进程存活与可用性另由 owner 发布只读投影。
-- **按协议分派模型接入**：Rust 侧只维护目录契约和每种 `EndpointKind` 对应的一套 codec，经 `provider_from_model` 路由；当前阶段以构建时内嵌的 `default_catalog.toml`（`embedded`）作为已验证官方种子。
+- **按协议分派模型接入**：Rust 侧只维护目录契约和每种 `EndpointKind` 对应的一套 codec，经 `provider_from_model` 路由；运行时目录 = 构建时内嵌的 `default_catalog.toml`（`embedded`，已验证官方种子，只读）+ 用户在设置页追加的 `custom-` 自定义供应商。
 
 **绝对不做：**
 - 绕过 `SettingsWriter` 直接写盘，或用 `?scope=` 查询参数把 Global 与 Workspace 混在同一接口或页面里。
@@ -30,4 +30,4 @@ h : 440
 - 下层：[config-commit](knowledge/contracts/model-config/config-commit.md)、[platform-knobs](knowledge/contracts/model-config/platform-knobs.md)、[llm-provider-surface](knowledge/contracts/model-config/llm-provider-surface.md)、[llm-stream-contract](knowledge/contracts/model-config/llm-stream-contract.md)
 - 相关：[workspace](knowledge/domains/workspace.md)、[agent](knowledge/domains/agent.md)
 
-**其他补充：** 当前阶段优先内置经完整验证的官方种子目录保证切模型稳定性，后续有明确需求时可沿同一 `EndpointKind` 协议口子开放自定义端点，不提前封死。
+**其他补充：** 官方种子目录经完整验证、保证切模型稳定性；自定义端点沿同一 `EndpointKind` 协议口子开放，只追加不覆盖种子，固定 Bearer 认证、仅 https，表单只开放上下文窗口、最大输出与思考强度映射。

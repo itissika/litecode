@@ -212,7 +212,7 @@ impl SessionService {
             let (api_model_id, label) = after
                 .as_deref()
                 .and_then(|id| resolved.catalog().model(id))
-                .map(|m| (m.id.clone(), m.label.clone()))
+                .map(|m| (m.id.clone(), m.display_label().to_string()))
                 .unwrap_or_default();
             self.sessions
                 .emit_model_changed(session_id, after.clone(), api_model_id, label);

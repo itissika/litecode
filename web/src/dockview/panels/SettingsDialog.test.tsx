@@ -29,11 +29,13 @@ vi.mock("../../api/workspace", async (importOriginal) => {
 
 const llmDoc: LlmSettings = {
   catalog_path: "C:\\x\\provider-catalog.toml",
+  custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
   revision: 1,
   providers: [
     {
       id: "openai",
       name: "OpenAI",
+      source: "seed",
       visible: true,
       configured: false,
       masked_api_key: null,

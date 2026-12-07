@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Trash } from "@phosphor-icons/react";
+import { PencilSimple, Plus, Trash, X } from "@phosphor-icons/react";
 
 import { type CatalogProviderDto } from "../../../api/settings";
+import { useConfirmDialog } from "../../../components/ui/useConfirmDialog";
 import { useSettingsStore } from "../../../stores/settingsStore";
 import { ProviderLogo } from "../../../components/ProviderLogos";
 import { SettingsPageShell, TextInput, useSettingsSaveBlocked } from "./shared";
@@ -12,9 +13,10 @@ import {
   useSettingsPersist,
   type SerializeResult,
 } from "./persist";
+import { CustomProviderDialog } from "./CustomProviderDialog";
 import { partitionProviders } from "./providerBilling";
 
-/** One key field; delete shows while a key is stored. */
+/** One key field; clear-key sits in the field, edit/delete only on custom cards. */
 function ProviderCard({
   provider,
   draftKey,
@@ -22,6 +24,8 @@ function ProviderCard({
   removeDisabled,
   onKeyChange,
   onRemoveKey,
+  onEditProvider,
+  onDeleteProvider,
 }: {
   provider: CatalogProviderDto;
   draftKey: string;
@@ -29,9 +33,13 @@ function ProviderCard({
   removeDisabled: boolean;
   onKeyChange: (key: string) => void;
   onRemoveKey: () => void;
+  onEditProvider?: () => void;
+  onDeleteProvider?: () => void;
 }) {
   const { t } = useTranslation();
-  const deleteLabel = t("settings.providers.deleteKey", { name: provider.name });
+  const clearLabel = t("settings.providers.clearKey", { name: provider.name });
+  const editLabel = t("settings.providers.editProvider", { name: provider.name });
+  const deleteLabel = t("settings.providers.deleteProvider", { name: provider.name });
   return (
     <div
       className="settings-provider-card"
@@ -42,32 +50,71 @@ function ProviderCard({
         <span className="truncate text-dk-lg text-(--_dk-text-primary)">
           {provider.name}
         </span>
+        {onEditProvider || onDeleteProvider ? (
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            {onEditProvider ? (
+              <button
+                type="button"
+                className="btn-ghost btn-icon shrink-0"
+                disabled={removeDisabled}
+                onClick={onEditProvider}
+                aria-label={editLabel}
+                title={editLabel}
+              >
+                <PencilSimple size={15} />
+              </button>
+            ) : null}
+            {onDeleteProvider ? (
+              <button
+                type="button"
+                className="btn-danger btn-icon shrink-0"
+                disabled={removeDisabled}
+                onClick={onDeleteProvider}
+                aria-label={deleteLabel}
+                title={deleteLabel}
+              >
+                <Trash size={16} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {provider.source === "custom" && provider.endpoint ? (
+        <span
+          className="truncate text-xs text-(--_dk-text-disabled)"
+          title={provider.endpoint}
+        >
+          {provider.endpoint}
+        </span>
+      ) : null}
+      <div className="relative">
+        <TextInput
+          type="password"
+          value={draftKey}
+          onChange={(e) => onKeyChange(e.target.value)}
+          placeholder={
+            provider.masked_api_key
+              ? t("settings.providers.currentKey", { key: provider.masked_api_key })
+              : t("settings.providers.emptyKey")
+          }
+          disabled={saveBlocked}
+          autoComplete="new-password"
+          aria-label={t("settings.providers.apiKey", { name: provider.name })}
+          className={provider.configured ? "pr-7" : ""}
+        />
         {provider.configured ? (
           <button
             type="button"
-            className="btn-danger btn-icon ml-auto shrink-0"
+            className="btn-ghost btn-icon absolute top-1/2 right-0 -translate-y-1/2"
             disabled={removeDisabled}
             onClick={onRemoveKey}
-            aria-label={deleteLabel}
-            title={deleteLabel}
+            aria-label={clearLabel}
+            title={clearLabel}
           >
-            <Trash size={16} />
+            <X size={14} />
           </button>
         ) : null}
       </div>
-      <TextInput
-        type="password"
-        value={draftKey}
-        onChange={(e) => onKeyChange(e.target.value)}
-        placeholder={
-          provider.masked_api_key
-            ? t("settings.providers.currentKey", { key: provider.masked_api_key })
-            : t("settings.providers.emptyKey")
-        }
-        disabled={saveBlocked}
-        autoComplete="new-password"
-        aria-label={t("settings.providers.apiKey", { name: provider.name })}
-      />
     </div>
   );
 }
@@ -83,6 +130,11 @@ export function ProvidersSection() {
   const llm = useSettingsStore((s) => s.llm);
   const saveProviderKey = useSettingsStore((s) => s.saveProviderKey);
   const removeProviderKey = useSettingsStore((s) => s.removeProviderKey);
+  const removeCustomProvider = useSettingsStore((s) => s.removeCustomProvider);
+  const { confirm, dialog: confirmDialog } = useConfirmDialog();
+  const [customDialog, setCustomDialog] = useState<
+    null | { kind: "add" } | { kind: "edit"; provider: CatalogProviderDto }
+  >(null);
   const saveBlocked = useSettingsSaveBlocked();
   const { persistStatus, setPersistStatus } = useDocPersist("llm");
 
@@ -154,13 +206,44 @@ export function ProvidersSection() {
     }
   };
 
-  const { plan, api } = useMemo(
+  const deleteProvider = async (provider: CatalogProviderDto) => {
+    const ok = await confirm({
+      title: t("settings.providers.deleteProviderTitle", { name: provider.name }),
+      body: t("settings.providers.deleteProviderBody"),
+      confirmLabel: t("common.delete"),
+      cancelLabel: t("common.cancel"),
+      danger: true,
+    });
+    if (!ok) return;
+    keyEpochRef.current += 1;
+    setDraftKeys((prev) => {
+      if (!(provider.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[provider.id];
+      return next;
+    });
+    setRemovingId(provider.id);
+    try {
+      await removeCustomProvider(provider.id);
+    } catch {
+      // The store already toasted the reason.
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  const { plan, api, custom } = useMemo(
     () => partitionProviders(providers),
     [providers],
   );
+  const customError = llm?.custom_catalog?.error ?? null;
 
-  const renderGrid = (group: CatalogProviderDto[], label: string, groupKey: "plan" | "api") => {
-    if (group.length === 0) return null;
+  const renderGrid = (
+    group: CatalogProviderDto[],
+    label: string,
+    groupKey: "plan" | "api" | "custom",
+  ) => {
+    if (group.length === 0 && groupKey !== "custom") return null;
     const headingId = `providers-group-${groupKey}`;
     return (
       <section
@@ -187,8 +270,34 @@ export function ProvidersSection() {
                 setDraftKeys((prev) => ({ ...prev, [provider.id]: key }))
               }
               onRemoveKey={() => void removeKey(provider.id)}
+              onEditProvider={
+                provider.source === "custom"
+                  ? () => setCustomDialog({ kind: "edit", provider })
+                  : undefined
+              }
+              onDeleteProvider={
+                provider.source === "custom"
+                  ? () => void deleteProvider(provider)
+                  : undefined
+              }
             />
           ))}
+          {groupKey === "custom" ? (
+            <button
+              type="button"
+              className="settings-provider-card items-start text-left text-(--_dk-text-muted) hover:text-(--_dk-text-primary)"
+              disabled={saveBlocked}
+              onClick={() => setCustomDialog({ kind: "add" })}
+            >
+              <span className="flex items-center gap-1.5 text-dk-lg">
+                <Plus size={14} />
+                {t("settings.providers.addCustom")}
+              </span>
+              <span className="text-xs text-(--_dk-text-disabled)">
+                {t("settings.providers.addCustomHint")}
+              </span>
+            </button>
+          ) : null}
         </div>
       </section>
     );
@@ -207,7 +316,27 @@ export function ProvidersSection() {
             {renderGrid(api, t("settings.providers.api"), "api")}
           </>
         )}
+        {customError ? (
+          <p
+            role="alert"
+            className="rounded-md border border-(--_dk-ix-danger-border) bg-(--_dk-ix-danger-bg) px-3 py-2 text-xs whitespace-pre-wrap text-(--_dk-ix-danger-fg)"
+          >
+            {t("settings.providers.customLoadError", {
+              path: llm?.custom_catalog.path ?? "",
+              error: customError,
+            })}
+          </p>
+        ) : null}
+        {renderGrid(custom, t("settings.providers.custom"), "custom")}
       </div>
+      {customDialog ? (
+        <CustomProviderDialog
+          existingIds={(llm?.providers ?? []).map((p) => p.id)}
+          editing={customDialog.kind === "edit" ? customDialog.provider : undefined}
+          onClose={() => setCustomDialog(null)}
+        />
+      ) : null}
+      {confirmDialog}
     </SettingsPageShell>
   );
 }

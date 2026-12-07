@@ -997,7 +997,7 @@ pub async fn build_session_list_cold(
         let model_id = row.model_id.filter(|id| !id.is_empty());
         let (api_model_id, label) = match (model_id.as_deref(), catalog) {
             (Some(id), Some(cat)) => match cat.model(id) {
-                Some(m) => (m.id.clone(), m.label.clone()),
+                Some(m) => (m.id.clone(), m.display_label().to_string()),
                 None => (String::new(), String::new()),
             },
             _ => (String::new(), String::new()),

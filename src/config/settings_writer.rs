@@ -21,7 +21,10 @@ use super::path::canon_abs_lossy;
 use super::turn_guard::{TurnGuard, TurnGuardRegistry};
 use super::workspace;
 use crate::optional::EngineManager;
-use crate::provider_catalog::ProviderCatalog;
+use crate::provider_catalog::schema::RawCatalog;
+use crate::provider_catalog::{
+    CustomProviderInput, CustomProviderUpdate, CustomReasoningInput, ProviderCatalog,
+};
 use crate::tool::agent_bindings::normalize_agent_profile;
 use crate::types::{LitecodeError, Result};
 
@@ -97,6 +100,8 @@ pub struct CatalogModelView {
     pub json_output: bool,
     /// `false` keeps the model out of every picker; the catalog still lists it.
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<CustomReasoningInput>,
 }
 
 impl CatalogModelView {
@@ -118,6 +123,11 @@ impl CatalogModelView {
             tool_call: model.tool_call,
             json_output: model.json_output,
             enabled,
+            reasoning: model.reasoning.as_ref().map(|tiers| CustomReasoningInput {
+                low: tiers.low.clone(),
+                medium: tiers.medium.clone(),
+                high: tiers.high.clone(),
+            }),
         }
     }
 }
@@ -127,6 +137,8 @@ impl CatalogModelView {
 pub struct LlmProviderView {
     pub id: String,
     pub name: String,
+    /// `seed` ships with this build; `custom` was added by the user.
+    pub source: String,
     pub visible: bool,
     pub configured: bool,
     pub masked_api_key: Option<String>,
@@ -144,6 +156,23 @@ pub struct LlmSettingsView {
     pub revision: u64,
     pub providers: Vec<LlmProviderView>,
     pub active_models: Vec<CatalogModelView>,
+    pub custom_catalog: CustomCatalogView,
+}
+
+/// Where custom providers are stored, and why the startup load was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomCatalogView {
+    pub path: String,
+    pub error: Option<String>,
+}
+
+impl From<crate::provider_catalog::CustomCatalogStatus> for CustomCatalogView {
+    fn from(status: crate::provider_catalog::CustomCatalogStatus) -> Self {
+        Self {
+            path: status.path.display().to_string(),
+            error: status.error,
+        }
+    }
 }
 
 impl LlmSettingsView {
@@ -152,6 +181,7 @@ impl LlmSettingsView {
         credentials: &HashMap<String, String>,
         disabled: &HashSet<String>,
         revision: u64,
+        custom_catalog: CustomCatalogView,
     ) -> Self {
         let key_for = |provider_id: &str| {
             credentials
@@ -169,6 +199,12 @@ impl LlmSettingsView {
                 LlmProviderView {
                     id: provider.id.clone(),
                     name: provider.name.clone(),
+                    source: if crate::provider_catalog::is_custom_provider_id(&provider.id) {
+                        "custom"
+                    } else {
+                        "seed"
+                    }
+                    .to_string(),
                     visible: provider.visible,
                     configured: key.is_some(),
                     masked_api_key: SettingsWriter::mask_api_key(key),
@@ -196,6 +232,7 @@ impl LlmSettingsView {
             revision,
             providers,
             active_models,
+            custom_catalog,
         }
     }
 }
@@ -413,7 +450,7 @@ impl SettingsWriter {
         &self.db_path
     }
 
-    /// Provider catalog for this database (loaded once per process).
+    /// Seed + custom provider catalog for this database.
     pub fn catalog(&self) -> Result<Arc<ProviderCatalog>> {
         crate::provider_catalog::shared_for_db(&self.db_path)
     }
@@ -478,12 +515,28 @@ impl SettingsWriter {
         F: FnOnce(&mut GlobalSettings) -> Result<bool>,
     {
         let _guard = Self::global_lock();
+        let catalog = self.catalog()?;
+        self.commit_partial_locked(docs, &catalog, mutate, || {})
+    }
+
+    /// Global commit against `catalog`, with the global lock already held.
+    /// `publish` runs after the database write and before the broadcast.
+    fn commit_partial_locked<F, P>(
+        &self,
+        docs: &[DocId],
+        catalog: &Arc<ProviderCatalog>,
+        mutate: F,
+        publish: P,
+    ) -> Result<CommitAck>
+    where
+        F: FnOnce(&mut GlobalSettings) -> Result<bool>,
+        P: FnOnce(),
+    {
         let mut settings = self.load()?;
         let restart_required = mutate(&mut settings)?;
         // Sync agent model refs with runnable models inside the same commit.
-        let catalog = self.catalog()?;
         let mut docs = docs.to_vec();
-        let repaired = crate::config::bridge::repair_agent_models(&mut settings, &catalog);
+        let repaired = crate::config::bridge::repair_agent_models(&mut settings, catalog);
         if !repaired.is_empty() {
             tracing::info!(
                 agents = ?repaired,
@@ -496,9 +549,10 @@ impl SettingsWriter {
         ConfigManager::validate(&settings)?;
         let conn = global_db::open(&self.db_path)?;
         store::replace_all(&conn, &settings)?;
+        publish();
         let generation = self.global_revision.fetch_add(1, Ordering::AcqRel) + 1;
         let revision = self.next_event_revision();
-        let summary = Self::summary_from(&settings, &catalog, generation, restart_required);
+        let summary = Self::summary_from(&settings, catalog, generation, restart_required);
         let _ = self.broadcast.send(SettingsChangedEvent {
             revision,
             global_revision: generation,
@@ -698,6 +752,7 @@ impl SettingsWriter {
             &settings.provider_credentials,
             &settings.disabled_models,
             self.current_revision(),
+            crate::provider_catalog::custom_status(&self.db_path).into(),
         ))
     }
 
@@ -738,6 +793,142 @@ impl SettingsWriter {
             settings.provider_credentials.remove(&provider_id);
             Ok(false)
         })
+    }
+
+    /// Append a custom provider with its models and key.
+    ///
+    /// The file, the key and the agent repair land in one commit; the in-memory
+    /// catalog switches only once the database write succeeded.
+    pub fn add_custom_provider(&self, input: &CustomProviderInput) -> Result<CommitAck> {
+        let api_key = input.api_key.trim().to_string();
+        if api_key.is_empty() {
+            return Err(LitecodeError::Config("api_key must not be empty".into()));
+        }
+        let (provider, models) = input.to_raw()?;
+        let provider_id = provider.id.clone();
+        let prefix = format!("{provider_id}/");
+        self.commit_custom(
+            |custom| {
+                if custom.providers.iter().any(|p| p.id == provider_id) {
+                    return Err(LitecodeError::Config(format!(
+                        "custom provider '{provider_id}' already exists"
+                    )));
+                }
+                custom.providers.push(provider);
+                custom.models.extend(models);
+                Ok(())
+            },
+            |settings| {
+                settings
+                    .provider_credentials
+                    .insert(provider_id.clone(), api_key);
+                settings
+                    .disabled_models
+                    .retain(|reference| !reference.starts_with(&prefix));
+                Ok(false)
+            },
+        )
+    }
+
+    /// Replace an existing custom provider's facts and models; an absent or
+    /// blank `api_key` preserves the stored credential.
+    pub fn update_custom_provider(
+        &self,
+        provider_id: &str,
+        input: &CustomProviderUpdate,
+    ) -> Result<CommitAck> {
+        if !crate::provider_catalog::is_custom_provider_id(provider_id) {
+            return Err(LitecodeError::Config(format!(
+                "custom provider '{provider_id}' does not exist"
+            )));
+        }
+        let (provider, models) = input.to_raw(provider_id)?;
+        let api_key = input
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string);
+        let prefix = format!("{provider_id}/");
+        let kept_refs: HashSet<String> = models
+            .iter()
+            .map(|m| ProviderCatalog::reference_of(provider_id, &m.id))
+            .collect();
+        let provider_id = provider_id.to_string();
+        self.commit_custom(
+            |custom| {
+                let Some(slot) = custom.providers.iter_mut().find(|p| p.id == provider_id) else {
+                    return Err(LitecodeError::Config(format!(
+                        "custom provider '{provider_id}' does not exist"
+                    )));
+                };
+                *slot = provider;
+                let first = custom.models.iter().position(|m| m.provider_id == provider_id);
+                custom.models.retain(|m| m.provider_id != provider_id);
+                let insert_at = first.unwrap_or(custom.models.len()).min(custom.models.len());
+                custom.models.splice(insert_at..insert_at, models);
+                Ok(())
+            },
+            |settings| {
+                if let Some(key) = api_key {
+                    settings
+                        .provider_credentials
+                        .insert(provider_id.clone(), key);
+                }
+                settings.disabled_models.retain(|reference| {
+                    !reference.starts_with(&prefix) || kept_refs.contains(reference)
+                });
+                Ok(false)
+            },
+        )
+    }
+
+    /// Remove a custom provider, its models, key and disabled-model rows.
+    pub fn delete_custom_provider(&self, provider_id: &str) -> Result<CommitAck> {
+        let prefix = format!("{provider_id}/");
+        self.commit_custom(
+            |custom| {
+                if !custom.providers.iter().any(|p| p.id == provider_id) {
+                    return Err(LitecodeError::Config(format!(
+                        "custom provider '{provider_id}' does not exist"
+                    )));
+                }
+                custom.providers.retain(|p| p.id != provider_id);
+                custom.models.retain(|m| m.provider_id != provider_id);
+                Ok(())
+            },
+            |settings| {
+                settings.provider_credentials.remove(provider_id);
+                settings
+                    .disabled_models
+                    .retain(|reference| !reference.starts_with(&prefix));
+                Ok(false)
+            },
+        )
+    }
+
+    fn commit_custom<E, F>(&self, edit: E, mutate: F) -> Result<CommitAck>
+    where
+        E: FnOnce(&mut RawCatalog) -> Result<()>,
+        F: FnOnce(&mut GlobalSettings) -> Result<bool>,
+    {
+        use crate::provider_catalog::store as catalog_store;
+        let _guard = Self::global_lock();
+        let mut custom = catalog_store::custom_catalog(&self.db_path);
+        edit(&mut custom)?;
+        let catalog = catalog_store::compose(&custom)?;
+        let previous = catalog_store::persist_custom(&self.db_path, &custom)?;
+        let db_path = self.db_path.clone();
+        let adopted = Arc::clone(&catalog);
+        let committed = self.commit_partial_locked(&[DocId::Llm], &catalog, mutate, move || {
+            catalog_store::adopt_custom(&db_path, custom, adopted)
+        });
+        if committed.is_err() {
+            if let Err(error) = catalog_store::restore_custom_file(&self.db_path, previous) {
+                tracing::error!(%error, "custom providers: failed to restore the file after a failed commit");
+            }
+        }
+        committed
     }
 
     /// Switch one catalog model on or off (visible equals runnable).
@@ -1394,7 +1585,7 @@ impl SettingsWriter {
         match key {
             "provider.endpoint" | "provider.api_key" | "providers" | "models" => {
                 Err(LitecodeError::Config(
-                    "provider and model facts are part of this build; set a key in Settings → Providers or PUT /api/settings/providers/{provider_id}/key"
+                    "provider and model facts are not settings keys; set a key or add a custom provider in Settings → Providers (PUT /api/settings/providers/{provider_id}/key, POST /api/settings/custom-providers)"
                         .into(),
                 ))
             }
@@ -1834,6 +2025,211 @@ max_output = 1024
         crate::config::global_db::open(&db).unwrap();
         let writer = SettingsWriter::with_path(&db, Arc::new(TurnGuard::new()));
         (dir, db, writer)
+    }
+
+    fn custom_input(suffix: &str, endpoint: &str) -> CustomProviderInput {
+        CustomProviderInput {
+            id_suffix: suffix.into(),
+            name: "Gateway".into(),
+            endpoint: endpoint.into(),
+            endpoint_type: crate::provider_catalog::EndpointKind::ChatCompletions,
+            api_key: "sk-gw".into(),
+            models: vec![
+                crate::provider_catalog::CustomModelInput {
+                    id: "m1".into(),
+                    context_window: 128000,
+                    max_output: 8192,
+                    reasoning: Some(crate::provider_catalog::CustomReasoningInput {
+                        low: "low".into(),
+                        medium: "medium".into(),
+                        high: "high".into(),
+                    }),
+                },
+                crate::provider_catalog::CustomModelInput {
+                    id: "m2".into(),
+                    context_window: 64000,
+                    max_output: 4096,
+                    reasoning: None,
+                },
+            ],
+        }
+    }
+
+    /// Writer on the real seed (no pin), so custom providers compose for real.
+    fn writer_on_seed() -> (TempDir, std::path::PathBuf, SettingsWriter) {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("litecode.db");
+        crate::provider_catalog::store::forget(&db);
+        crate::config::global_db::open(&db).unwrap();
+        let writer = SettingsWriter::with_path(&db, Arc::new(TurnGuard::new()));
+        (dir, db, writer)
+    }
+
+    #[test]
+    fn custom_provider_add_and_delete_round_trip() {
+        let (_dir, db, writer) = writer_on_seed();
+        let file = crate::provider_catalog::store::custom_catalog_path(&db);
+
+        let ack = writer
+            .add_custom_provider(&custom_input("gw", "https://gw.example/v1"))
+            .unwrap();
+        assert!(ack.docs.contains(&DocId::Llm));
+        assert!(!ack.restart_required);
+        let catalog = writer.catalog().unwrap();
+        assert!(catalog.provider("openai").is_some());
+        let m1 = catalog.model("custom-gw/m1").expect("custom model is live");
+        assert_eq!(
+            m1.effort_literal(crate::platform_knobs::ThinkingSpec::Tier(
+                crate::platform_knobs::ThinkingTier::High
+            )),
+            Some("high")
+        );
+        let settings = writer.load_settings().unwrap();
+        assert_eq!(settings.provider_credentials["custom-gw"], "sk-gw");
+        assert_eq!(settings.agents["default"].model_ref, "custom-gw/m1");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("custom-gw"), "{text}");
+        assert!(!text.contains("sk-gw"), "keys never reach the file");
+        let view = writer.llm_view().unwrap();
+        let gw = view.providers.iter().find(|p| p.id == "custom-gw").unwrap();
+        assert_eq!(gw.source, "custom");
+        assert!(view.providers.iter().any(|p| p.source == "seed"));
+
+        // Refused edits leave file and memory alone.
+        let duplicate = writer
+            .add_custom_provider(&custom_input("gw", "https://other.example/v1"))
+            .unwrap_err();
+        assert!(
+            duplicate.to_string().contains("already exists"),
+            "{duplicate}"
+        );
+        let plain = writer
+            .add_custom_provider(&custom_input("plain", "http://gw.example/v1"))
+            .unwrap_err();
+        assert!(plain.to_string().contains("https"), "{plain}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert!(writer.catalog().unwrap().provider("custom-plain").is_none());
+
+        // A restart reads the file back.
+        crate::provider_catalog::store::forget(&db);
+        assert!(writer.catalog().unwrap().model("custom-gw/m2").is_some());
+
+        writer.set_model_enabled("custom-gw/m2", false).unwrap();
+        let edited = writer
+            .update_custom_provider(
+                "custom-gw",
+                &CustomProviderUpdate {
+                    name: "Gateway Two".into(),
+                    endpoint: "https://gw2.example/v1".into(),
+                    endpoint_type: crate::provider_catalog::EndpointKind::Responses,
+                    api_key: None,
+                    models: vec![
+                        crate::provider_catalog::CustomModelInput {
+                            id: "m2".into(),
+                            context_window: 64000,
+                            max_output: 4096,
+                            reasoning: None,
+                        },
+                        crate::provider_catalog::CustomModelInput {
+                            id: "m3".into(),
+                            context_window: 128000,
+                            max_output: 8192,
+                            reasoning: Some(CustomReasoningInput {
+                                low: "low".into(),
+                                medium: "medium".into(),
+                                high: "high".into(),
+                            }),
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        assert!(edited.docs.contains(&DocId::Agents));
+        let catalog = writer.catalog().unwrap();
+        assert_eq!(catalog.provider("custom-gw").unwrap().name, "Gateway Two");
+        assert!(catalog.model("custom-gw/m1").is_none());
+        let m3 = catalog.model("custom-gw/m3").expect("added model");
+        assert_eq!(m3.reasoning_summary.as_deref(), Some("auto"));
+        let settings = writer.load_settings().unwrap();
+        assert_eq!(settings.provider_credentials["custom-gw"], "sk-gw");
+        assert!(settings.disabled_models.contains("custom-gw/m2"));
+        assert_eq!(settings.agents["default"].model_ref, "custom-gw/m3");
+
+        let ack = writer.delete_custom_provider("custom-gw").unwrap();
+        assert!(ack.docs.contains(&DocId::Agents));
+        assert!(writer.catalog().unwrap().provider("custom-gw").is_none());
+        let settings = writer.load_settings().unwrap();
+        assert!(!settings.provider_credentials.contains_key("custom-gw"));
+        assert!(settings.disabled_models.is_empty());
+        assert_eq!(settings.agents["default"].model_ref, "");
+        assert!(
+            !std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("custom-gw")
+        );
+
+        let missing = writer.delete_custom_provider("custom-gw").unwrap_err();
+        assert!(missing.to_string().contains("does not exist"), "{missing}");
+        crate::provider_catalog::store::forget(&db);
+    }
+
+    #[test]
+    fn readding_a_custom_provider_after_file_loss_clears_stale_disabled_models() {
+        let (_dir, db, writer) = writer_on_seed();
+        let file = crate::provider_catalog::store::custom_catalog_path(&db);
+        writer
+            .add_custom_provider(&custom_input("gw", "https://gw.example/v1"))
+            .unwrap();
+        writer.set_model_enabled("custom-gw/m1", false).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        crate::provider_catalog::store::forget(&db);
+
+        writer
+            .add_custom_provider(&custom_input("gw", "https://gw.example/v1"))
+            .unwrap();
+        let settings = writer.load_settings().unwrap();
+        assert!(!settings.disabled_models.contains("custom-gw/m1"));
+        crate::provider_catalog::store::forget(&db);
+    }
+
+    #[test]
+    fn a_failed_custom_commit_restores_the_file_and_keeps_memory() {
+        let (_dir, db, writer) = writer_on_seed();
+        let file = crate::provider_catalog::store::custom_catalog_path(&db);
+        // Break the database after the writer exists: the commit fails after
+        // the custom file was written.
+        std::fs::remove_file(&db).unwrap();
+        std::fs::create_dir(&db).unwrap();
+        assert!(
+            writer
+                .add_custom_provider(&custom_input("gw", "https://gw.example/v1"))
+                .is_err()
+        );
+        assert!(!file.exists(), "the file is rolled back");
+        assert!(writer.catalog().unwrap().provider("custom-gw").is_none());
+        crate::provider_catalog::store::forget(&db);
+    }
+
+    #[test]
+    fn a_custom_file_refused_at_startup_is_kept_as_bak() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("litecode.db");
+        crate::provider_catalog::store::forget(&db);
+        let file = crate::provider_catalog::store::custom_catalog_path(&db);
+        std::fs::write(&file, "not = [valid").unwrap();
+        crate::config::global_db::open(&db).unwrap();
+        let writer = SettingsWriter::with_path(&db, Arc::new(TurnGuard::new()));
+        assert!(writer.llm_view().unwrap().custom_catalog.error.is_some());
+
+        writer
+            .add_custom_provider(&custom_input("gw", "https://gw.example/v1"))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file.with_extension("toml.bak")).unwrap(),
+            "not = [valid"
+        );
+        assert_eq!(writer.llm_view().unwrap().custom_catalog.error, None);
+        crate::provider_catalog::store::forget(&db);
     }
 
     #[test]

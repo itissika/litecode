@@ -44,6 +44,7 @@ const FIELD_TRIGGER = `${SELECT_TRIGGER_CLASS} min-w-0 disabled:cursor-not-allow
 
 interface ProviderModelGroup {
   providerId: string;
+  providerName?: string;
   models: ModelInfo[];
 }
 
@@ -57,6 +58,7 @@ function groupModelsByProvider(models: ModelInfo[]): ProviderModelGroup[] {
   }
   return [...groups.entries()].map(([providerId, list]) => ({
     providerId,
+    providerName: list.find((m) => m.provider_name?.trim())?.provider_name?.trim(),
     models: [...list].sort((a, b) =>
       (a.label?.trim() || a.api_model_id).localeCompare(
         b.label?.trim() || b.api_model_id,
@@ -216,6 +218,7 @@ export function ModelSwitcher({
       scored.sort((a, b) => Number(b.matched) - Number(a.matched));
       return {
         providerId: group.providerId,
+        providerName: group.providerName,
         dim: rank > 0,
         models: scored.map((entry) => ({
           model: entry.model,
@@ -478,7 +481,9 @@ export function ModelSwitcher({
             {groups.map((group) => {
               const selected = selectedProviderId === group.providerId;
               const providerName =
-                providerNames.get(group.providerId) ?? group.providerId;
+                providerNames.get(group.providerId) ??
+                group.providerName ??
+                group.providerId;
               return (
                 <button
                   key={group.providerId}
@@ -520,7 +525,9 @@ export function ModelSwitcher({
                   row.dim ? "opacity-40" : ""
                 }`}
               >
-                {providerNames.get(row.providerId) ?? row.providerId}
+                {providerNames.get(row.providerId) ??
+                  row.providerName ??
+                  row.providerId}
               </p>
               {row.models.map(({ model: m, dim }) => {
                 const isActive = modelId != null && m.id === modelId;

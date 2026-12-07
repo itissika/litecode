@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 
 -- The only LLM state the database owns: one API key per catalog provider.
--- Provider/model facts live in provider-catalog.toml, not here.
+-- Provider/model facts live in the embedded seed and custom-providers.toml.
 CREATE TABLE IF NOT EXISTS provider_credentials (
     provider_id TEXT PRIMARY KEY,
     api_key     TEXT NOT NULL

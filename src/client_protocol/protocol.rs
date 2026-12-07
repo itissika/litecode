@@ -156,6 +156,9 @@ pub struct ModelInfo {
     /// Catalog provider id; the UI groups by it and picks a logo.
     #[serde(default)]
     pub provider_id: String,
+    /// Catalog provider display name.
+    #[serde(default)]
+    pub provider_name: String,
     /// Input modalities the model accepts (`text`, `image`, …).
     #[serde(default)]
     pub modalities: Vec<String>,

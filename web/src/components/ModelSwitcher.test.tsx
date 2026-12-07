@@ -172,4 +172,23 @@ describe("ModelSwitcher filters", () => {
     // The drag is done; the panel keeps the height it was left at.
     expect(body.style.height).toBe("96px");
   });
+
+  it("shows provider_name from the handshake even before settings llm loads", () => {
+    useSessionStore.setState({
+      availableModels: [
+        {
+          id: "custom-gw/m1",
+          api_model_id: "m1",
+          provider_id: "custom-gw",
+          provider_name: "My Gateway",
+          label: "m1",
+          context_window: 128000,
+        },
+      ],
+      byId: new Map(),
+    } as never);
+    render(<ModelSwitcher modelId="custom-gw/m1" />);
+    fireEvent.click(screen.getByRole("button", { name: "m1" }));
+    expect(screen.getByText("My Gateway")).toBeTruthy();
+  });
 });
