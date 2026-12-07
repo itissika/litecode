@@ -78,12 +78,17 @@ impl EditTool {
         if execution.cancel.is_cancelled() {
             return cancelled_edit();
         }
-        match self
-            .engine
-            .apply_one(&execution, &raw_path, &spec)
-            .await
-        {
-            Ok(result) => result::present_edit(result),
+        match self.engine.apply_one_file(&execution, &raw_path, &spec).await {
+            Ok(mut applied) => {
+                if let Some(written) = applied.written {
+                    let path = written.path.clone();
+                    let mut diag_by_path = self.engine.sync_and_diagnose(&[written]).await;
+                    if let Some(diags) = diag_by_path.remove(&path).flatten() {
+                        applied.result.diagnostics = Some(diags);
+                    }
+                }
+                result::present_edit(applied.result)
+            }
             Err(Cancelled) => cancelled_edit(),
         }
     }

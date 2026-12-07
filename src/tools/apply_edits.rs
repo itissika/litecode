@@ -7,13 +7,15 @@
 //! ordinary `Error`. Companion of `edit` (injected when `edit` is bound).
 //! Shares the edit dial for permission / path_mode.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
 use crate::tool::Tool;
 use crate::tool::trait_::ToolExecutionContext;
 use crate::tool::write_lock::ResourceKey;
-use crate::tools::edit::engine::{Cancelled, EditEngine};
+use crate::tools::edit::engine::{Cancelled, EditEngine, WrittenFile};
 use crate::tools::edit::planner::{self, CANCELLED_MESSAGE, EditSpec};
 use crate::tools::edit::result::present_apply_edits;
 use crate::tools::file_path::coded_error;
@@ -85,17 +87,41 @@ impl ApplyEditsTool {
             return cancelled_apply();
         }
         let mut results = Vec::with_capacity(items.len());
+        let mut unique_written: Vec<(usize, WrittenFile)> = Vec::new();
+        let mut written_slot_by_path: HashMap<PathBuf, usize> = HashMap::new();
         for (path, spec) in &items {
             if execution.cancel.is_cancelled() {
                 return cancelled_apply();
             }
-            match self
-                .engine
-                .apply_one(&execution, path, spec)
-                .await
-            {
-                Ok(result) => results.push(result),
+            match self.engine.apply_one_file(&execution, path, spec).await {
+                Ok(applied) => {
+                    let result_index = results.len();
+                    results.push(applied.result);
+                    if let Some(written) = applied.written {
+                        if let Some(&slot) = written_slot_by_path.get(&written.path) {
+                            unique_written[slot] = (result_index, written);
+                        } else {
+                            let slot = unique_written.len();
+                            written_slot_by_path.insert(written.path.clone(), slot);
+                            unique_written.push((result_index, written));
+                        }
+                    }
+                }
                 Err(Cancelled) => return cancelled_apply(),
+            }
+        }
+        if !unique_written.is_empty() {
+            let files: Vec<WrittenFile> = unique_written.iter().map(|(_, f)| WrittenFile {
+                path: f.path.clone(),
+                path_display: f.path_display.clone(),
+                content: f.content.clone(),
+                in_workspace: f.in_workspace,
+            }).collect();
+            let mut diag_by_path = self.engine.sync_and_diagnose(&files).await;
+            for (result_index, written) in unique_written {
+                if let Some(diags) = diag_by_path.remove(&written.path).flatten() {
+                    results[result_index].diagnostics = Some(diags);
+                }
             }
         }
         present_apply_edits(results)

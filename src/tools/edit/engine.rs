@@ -1,7 +1,12 @@
 //! Shared read/plan/write path for `edit` and `apply_edits`.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures_util::future::join_all;
+
+use crate::tool::outcome::Diagnostic;
 use crate::tool::trait_::ToolExecutionContext;
 use crate::tools::edit::matcher;
 use crate::tools::edit::planner::{self, EditSpec, PlanFail};
@@ -14,28 +19,39 @@ pub(crate) struct EditEngine {
 
 pub(crate) struct Cancelled;
 
+pub(crate) struct WrittenFile {
+    pub path: PathBuf,
+    pub path_display: String,
+    pub content: String,
+    pub in_workspace: bool,
+}
+
+pub(crate) struct AppliedEdit {
+    pub result: EditResult,
+    pub written: Option<WrittenFile>,
+}
+
 impl EditEngine {
     pub(crate) fn new(ide: Option<Arc<crate::ide_base::IdeBaseHandle>>) -> Self {
         Self { ide }
     }
 
-    /// Attempt one replacement. Match/IO/path failures become typed failures with
-    /// guidance in `message` (the failure envelope). Only cancellation is `Err`
-    /// so a batch can abort.
-    pub(crate) async fn apply_one(
+    /// Attempt one replacement on disk without waiting on LSP diagnostics.
+    pub(crate) async fn apply_one_file(
         &self,
         execution: &ToolExecutionContext,
         raw_path: &str,
         spec: &EditSpec,
-    ) -> Result<EditResult, Cancelled> {
+    ) -> Result<AppliedEdit, Cancelled> {
+        let fail = |result: EditResult| AppliedEdit {
+            result,
+            written: None,
+        };
         if crate::session::transcript_file::is_virtual_session_path(raw_path) {
-            return Ok(EditResult::failure(
-                raw_path,
-                crate::session::transcript_file::READ_ONLY_MSG,
-            )
-            // `permission_denied` is the key in the soft-failure table; it
-            // projects to the program as `reason: "permission"`.
-            .because("permission_denied"));
+            return Ok(fail(
+                EditResult::failure(raw_path, crate::session::transcript_file::READ_ONLY_MSG)
+                    .because("permission_denied"),
+            ));
         }
         let path = match crate::workspace::resolve_agent(
             &execution.workspace_root,
@@ -44,10 +60,9 @@ impl EditEngine {
         ) {
             Ok(path) => path,
             Err(error) => {
-                // Input-class refusals stay a value: `invalid_input` is in the
-                // soft-failure table, so the program sees `{ok:false}` instead of
-                // the run ending.
-                return Ok(EditResult::failure(raw_path, error.to_string()).because("invalid_input"));
+                return Ok(fail(
+                    EditResult::failure(raw_path, error.to_string()).because("invalid_input"),
+                ));
             }
         };
         if execution.cancel.is_cancelled() {
@@ -63,11 +78,10 @@ impl EditEngine {
                 Ok((_, bytes)) => bytes,
                 Err(error) => {
                     let reason = if path.exists() { "io" } else { "not_found" };
-                    return Ok(EditResult::failure(
-                        raw_path,
-                        format!("read {path_display}: {error}"),
-                    )
-                    .because(reason));
+                    return Ok(fail(
+                        EditResult::failure(raw_path, format!("read {path_display}: {error}"))
+                            .because(reason),
+                    ));
                 }
             },
             _ => match std::fs::read(&path) {
@@ -78,21 +92,20 @@ impl EditEngine {
                     } else {
                         "io"
                     };
-                    return Ok(EditResult::failure(
-                        raw_path,
-                        format!("read {path_display}: {error}"),
-                    )
-                    .because(reason));
+                    return Ok(fail(
+                        EditResult::failure(raw_path, format!("read {path_display}: {error}"))
+                            .because(reason),
+                    ));
                 }
             },
         };
         let decoded = match text_codec::decode_utf8_bytes(&raw_bytes) {
             Ok(decoded) => decoded,
             Err(error) => {
-                return Ok(EditResult::failure(
+                return Ok(fail(EditResult::failure(
                     raw_path,
                     text_codec::decode_error_for_path(error, &path_display),
-                ));
+                )));
             }
         };
         let content = decoded.text;
@@ -100,79 +113,95 @@ impl EditEngine {
             Ok(edited) => edited,
             Err(PlanFail::Cancelled) => return Err(Cancelled),
             Err(PlanFail::EmptyFile) => {
-                return Ok(
-                    EditResult::failure(raw_path, planner::EMPTY_FILE_MESSAGE).because("empty")
-                );
+                return Ok(fail(
+                    EditResult::failure(raw_path, planner::EMPTY_FILE_MESSAGE).because("empty"),
+                ));
             }
             Err(PlanFail::Reject(reason)) => {
                 let code = match reason.code() {
                     "no_match" => "no_match",
-                    // Two matches are their own public reason: the fix is to
-                    // add context, not to hunt for a typo.
                     "multiple_matches" => "ambiguous",
                     _ => "invalid_input",
                 };
-                // A miss names its nearest line and shows the line text so the
-                // model fixes one typo or escape drift without re-reading.
-                // `multiple_matches` already carries exact lines in its text.
                 let nearest = (reason.code() == "no_match")
                     .then(|| matcher::nearest_line_preview(&content, &spec.old_string))
                     .flatten();
-                // One plain sentence for the batch table: the cause plus the
-                // line hint and preview, so a miss is fixable without re-reading.
                 let mut detail = reason.message();
                 if let Some((line, preview)) = nearest {
                     detail.push_str(&format!("; closest match is at line {line}: {preview}"));
                 }
-                return Ok(EditResult::failure(raw_path, detail)
-                    .because(code)
-                    );
+                return Ok(fail(EditResult::failure(raw_path, detail).because(code)));
             }
         };
         if execution.cancel.is_cancelled() {
             return Err(Cancelled);
         }
         if edited == content {
-            return Ok(
+            return Ok(fail(
                 EditResult::failure(raw_path, "replacement does not change the file")
                     .because("invalid_input"),
-            );
+            ));
         }
         let to_write = text_codec::reattach_utf8_bom(decoded.has_bom, &edited);
         match (&self.ide, &workspace_relative) {
             (Some(ide), Some(relative)) => {
                 if let Err(error) = ide.workspace.write_file(relative, &to_write) {
-                    return Ok(EditResult::failure(
+                    return Ok(fail(EditResult::failure(
                         raw_path,
                         format!("write {path_display}: {error}"),
-                    ));
+                    )));
                 }
             }
             _ => {
                 if let Err(error) = crate::workspace::file_ops::atomic_write(&path, &to_write) {
-                    return Ok(EditResult::failure(
+                    return Ok(fail(EditResult::failure(
                         raw_path,
                         format!("write {path_display}: {error}"),
-                    ));
+                    )));
                 }
             }
         }
-        if let (Some(ide), Some(_)) = (&self.ide, &workspace_relative) {
-            ide.apply_document_if_ready(&path, &edited).await;
-        }
-
-        // Same producer and same field as write: post-edit LSP diagnostics are
-        // data, not prose folded into a message.
-        let diagnostics = crate::tools::lsp_feedback::diagnostics_field(
-            crate::tools::lsp_feedback::local_lsp_error_diagnostics(
-                self.ide.as_ref().map(|ide| ide.engines.as_ref()),
-                &path_display,
-            )
-            .await,
-        );
         let risk = crate::tools::file_path::path_risk(&execution.workspace_root, raw_path, &path);
-        Ok(EditResult::success(raw_path)
-            .with_path_risk(risk)
-            .with_diagnostics(diagnostics))
+        Ok(AppliedEdit {
+            result: EditResult::success(raw_path).with_path_risk(risk),
+            written: Some(WrittenFile {
+                path,
+                path_display,
+                content: edited,
+                in_workspace: workspace_relative.is_some(),
+            }),
+        })
+    }
+
+    /// Sync each unique touched file to LSP once and fetch error diagnostics concurrently.
+    pub(crate) async fn sync_and_diagnose(
+        &self,
+        files: &[WrittenFile],
+    ) -> HashMap<PathBuf, Option<Vec<Diagnostic>>> {
+        if files.is_empty() {
+            return HashMap::new();
+        }
+        if let Some(ide) = &self.ide {
+            join_all(
+                files
+                    .iter()
+                    .filter(|file| file.in_workspace)
+                    .map(|file| ide.apply_document_if_ready(&file.path, &file.content)),
+            )
+            .await;
+        }
+        let engines = self.ide.as_ref().map(|ide| ide.engines.as_ref());
+        let fetched = join_all(files.iter().map(|file| async move {
+            let diagnostics = crate::tools::lsp_feedback::diagnostics_field(
+                crate::tools::lsp_feedback::local_lsp_error_diagnostics(
+                    engines,
+                    &file.path_display,
+                )
+                .await,
+            );
+            (file.path.clone(), diagnostics)
+        }))
+        .await;
+        fetched.into_iter().collect()
     }
 }
