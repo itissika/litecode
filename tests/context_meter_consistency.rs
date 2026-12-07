@@ -349,9 +349,11 @@ async fn local_meter_uses_the_padded_and_capability_projected_request() {
     let model = model_with(10_000, 1_024);
     let data_root = fixture.dir.path();
 
+    // Historical media is stripped before capability projection, so the image
+    // has to follow the last model item to reach it.
     let seed = vec![
-        user_message("look", &["https://example.test/a.png".to_string()]),
         common::function_call_item("call-pad", "read", r#"{"path":"x"}"#, "fc-pad"),
+        user_message("look", &["https://example.test/a.png".to_string()]),
     ];
     sessions.insert_detail_rows(&sid, &seed).await.unwrap();
 

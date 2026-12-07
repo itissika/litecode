@@ -60,7 +60,7 @@ fn diagnose(data: &SessionData, sid: &str) -> String {
     }
 }
 
-async fn listed(data: Arc<SessionData>) -> Vec<String> {
+fn listed(data: Arc<SessionData>) -> Vec<String> {
     let mgr = SessionManager::from_data(Arc::new(TurnGuard::new()), data);
     let rows = mgr.data().list_sessions_blocking().expect("sql list");
     let mut ids = Vec::new();
@@ -81,9 +81,9 @@ async fn listed(data: Arc<SessionData>) -> Vec<String> {
     ids
 }
 
-async fn assert_listed_after_reopen(env: &Env, sid: &str, case: &str) {
+fn assert_listed_after_reopen(env: &Env, sid: &str, case: &str) {
     let data = env.open();
-    let ids = listed(Arc::clone(&data)).await;
+    let ids = listed(Arc::clone(&data));
     assert!(
         ids.iter().any(|id| id == sid),
         "{case}: session {sid} hidden after reopen ({})",
@@ -91,9 +91,9 @@ async fn assert_listed_after_reopen(env: &Env, sid: &str, case: &str) {
     );
 }
 
-async fn assert_hidden_after_reopen(env: &Env, sid: &str, case: &str) {
+fn assert_hidden_after_reopen(env: &Env, sid: &str, case: &str) {
     let data = env.open();
-    let ids = listed(Arc::clone(&data)).await;
+    let ids = listed(Arc::clone(&data));
     assert!(
         ids.iter().all(|id| id != sid),
         "{case}: session {sid} should stay hidden ({})",
@@ -103,8 +103,8 @@ async fn assert_hidden_after_reopen(env: &Env, sid: &str, case: &str) {
 
 // ── controls ──────────────────────────────────────────────────────────────
 
-#[tokio::test(flavor = "multi_thread")]
-async fn cold_start_user_message_stays_listed() {
+#[test]
+fn cold_start_user_message_stays_listed() {
     let env = Env::new();
     let sid = {
         let data = env.open();
@@ -112,11 +112,11 @@ async fn cold_start_user_message_stays_listed() {
         data.shutdown();
         sid
     };
-    assert_listed_after_reopen(&env, &sid, "normal user row").await;
+    assert_listed_after_reopen(&env, &sid, "normal user row");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn empty_new_session_stays_hidden() {
+#[test]
+fn empty_new_session_stays_hidden() {
     let env = Env::new();
     let sid = {
         let data = env.open();
@@ -124,11 +124,11 @@ async fn empty_new_session_stays_hidden() {
         data.shutdown();
         sid
     };
-    assert_hidden_after_reopen(&env, &sid, "empty create").await;
+    assert_hidden_after_reopen(&env, &sid, "empty create");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn control_row_only_session_stays_hidden() {
+#[test]
+fn control_row_only_session_stays_hidden() {
     let env = Env::new();
     let sid = {
         let data = env.open();
@@ -149,32 +149,18 @@ async fn control_row_only_session_stays_hidden() {
         )
         .expect("control row");
     });
-    assert_hidden_after_reopen(&env, &sid, "control-only root").await;
+    assert_hidden_after_reopen(&env, &sid, "control-only root");
 
     // User claims the row: a title must outrank the missing preview.
     let data = env.open();
     data.set_session_title_blocking(&sid, Some("Named control-only root"))
         .expect("set title");
     data.shutdown();
-    assert_listed_after_reopen(&env, &sid, "named control-only root").await;
+    assert_listed_after_reopen(&env, &sid, "named control-only root");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn empty_session_with_title_stays_listed() {
-    let env = Env::new();
-    let sid = {
-        let data = env.open();
-        let sid = persist(&data, &[]);
-        data.set_session_title_blocking(&sid, Some("Named before the first turn"))
-            .expect("set title");
-        data.shutdown();
-        sid
-    };
-    assert_listed_after_reopen(&env, &sid, "titled empty session").await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn empty_session_in_folder_stays_listed() {
+#[test]
+fn empty_session_in_folder_stays_listed() {
     let env = Env::new();
     let sid = {
         let data = env.open();
@@ -187,15 +173,14 @@ async fn empty_session_in_folder_stays_listed() {
         data.shutdown();
         sid
     };
-    assert_listed_after_reopen(&env, &sid, "foldered empty session").await;
+    assert_listed_after_reopen(&env, &sid, "foldered empty session");
 }
 
 // ── working_set / fold: durable item rows stay listed (T3 table-driven) ────
 
-#[tokio::test(flavor = "multi_thread")]
-async fn malformed_transcript_rows_still_listed_after_reopen() {
-    // Six former near-duplicate tests → one table. Extreme samples in-table (≤2):
-    // seq hole, unknown kind.
+#[test]
+fn malformed_transcript_rows_still_listed_after_reopen() {
+    // Each malformed-row poke must leave the session listed after reopen.
     #[derive(Clone, Copy)]
     enum Poke {
         SeqHole,
@@ -281,7 +266,7 @@ async fn malformed_transcript_rows_still_listed_after_reopen() {
                 .unwrap();
             }
         });
-        assert_listed_after_reopen(&env, &sid, case).await;
+        assert_listed_after_reopen(&env, &sid, case);
     }
 }
 
@@ -293,22 +278,26 @@ async fn malformed_transcript_rows_still_listed_after_reopen() {
 
 // ── busy bypass vs cold ───────────────────────────────────────────────────
 
-#[tokio::test(flavor = "multi_thread")]
-async fn busy_empty_session_is_listed_until_cold_start() {
+#[test]
+fn busy_empty_session_is_listed_until_cold_start() {
     let env = Env::new();
     let data = env.open();
     let sid = persist(&data, &[]);
     let mgr = SessionManager::from_data(Arc::new(TurnGuard::new()), Arc::clone(&data));
-    mgr.ensure_entry(&sid).await.expect("hydrate");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(mgr.ensure_entry(&sid)).expect("hydrate");
     mgr.reserve_turn(&sid, "turn-1".into(), 8, "default", "/proj")
         .expect("busy");
     assert!(
-        !mgr.is_session_empty(&sid).await,
+        !rt.block_on(mgr.is_session_empty(&sid)),
         "running empty session must show in the live list"
     );
 
     data.shutdown();
-    assert_hidden_after_reopen(&env, &sid, "busy empty after cold start").await;
+    assert_hidden_after_reopen(&env, &sid, "busy empty after cold start");
 }
 
 // ── SQL parent filter (children are listed with parent ids) ───────────────

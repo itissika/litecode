@@ -442,8 +442,8 @@ mod tests {
             ExecCommandTool::resolve_workdir(Some(&outside_raw), root.path(), ToolPathMode::All)
                 .expect("external workdir allowed in ALL");
         assert_eq!(
-            allowed.canonicalize().unwrap(),
-            outside.path().canonicalize().unwrap()
+            crate::config::path::canon_abs(&allowed).unwrap(),
+            crate::config::path::canon_abs(outside.path()).unwrap()
         );
     }
 

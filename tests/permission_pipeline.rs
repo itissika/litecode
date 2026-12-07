@@ -96,24 +96,24 @@ fn safe_run_matrix_readonly_allow_others_deny_floor_hard_deny() {
         "default",
         AgentRole::Primary,
         0,
-        safe_tools(&["run"]),
+        safe_tools(&["exec"]),
     );
 
-    let ls = engine.evaluate_tool("run", &serde_json::json!({"command": "ls"}), dir.path());
+    let ls = engine.evaluate_tool("exec_command", &serde_json::json!({"cmd": "ls"}), dir.path());
     assert_eq!(ls.action, PermissionAction::Allow);
     assert_eq!(ls.rule_id, "readonly_command");
 
     let rm = engine.evaluate_tool(
-        "run",
-        &serde_json::json!({"command": "rm -rf ./node_modules"}),
+        "exec_command",
+        &serde_json::json!({"cmd": "rm -rf ./node_modules"}),
         dir.path(),
     );
     assert_eq!(rm.action, PermissionAction::Deny);
     assert_eq!(rm.rule_id, DEFAULT_RULE_ID);
 
     let root = engine.evaluate_tool(
-        "run",
-        &serde_json::json!({"command": "rm -rf /"}),
+        "exec_command",
+        &serde_json::json!({"cmd": "rm -rf /"}),
         dir.path(),
     );
     assert_eq!(root.action, PermissionAction::Deny);
@@ -184,13 +184,13 @@ fn floor_blocks_sensitive_commands_under_unrestricted_all_preset() {
         "default",
         AgentRole::Primary,
         0,
-        all_tools(&["run"]),
+        all_tools(&["exec"]),
     );
-    assert_eq!(engine.path_mode("run"), BindingPathMode::Unrestricted);
+    assert_eq!(engine.path_mode("exec_command"), BindingPathMode::Unrestricted);
 
     let eval = engine.evaluate_tool(
-        "run",
-        &serde_json::json!({"command": "rm -rf /"}),
+        "exec_command",
+        &serde_json::json!({"cmd": "rm -rf /"}),
         dir.path(),
     );
     assert_eq!(eval.action, PermissionAction::Deny);
@@ -200,13 +200,13 @@ fn floor_blocks_sensitive_commands_under_unrestricted_all_preset() {
     grant_runtime(
         dir.path(),
         "default",
-        "run",
+        "exec_command",
         "floor_preset_switch",
         PermissionAction::Allow,
     );
     let eval2 = engine.evaluate_tool(
-        "run",
-        &serde_json::json!({"command": "rm -rf /"}),
+        "exec_command",
+        &serde_json::json!({"cmd": "rm -rf /"}),
         dir.path(),
     );
     assert_eq!(eval2.action, PermissionAction::Deny);

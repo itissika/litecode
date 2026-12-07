@@ -8,7 +8,8 @@ use std::sync::Arc;
 use litecode::config::eval_profile::{self, AGENT_ID, Applied, EvalProfile, RUN_CODE_ID, WebMode};
 use litecode::config::global_db::{self, EvalSurfaceOverride, store};
 use litecode::config::resolved::{ResolvedConfig, WorkspaceState};
-use litecode::config::schema::{AgentToolBinding, GlobalSettings, ToolPreset};
+use litecode::config::schema::{AgentProfile, AgentToolBinding, GlobalSettings, ToolPreset};
+use litecode::config::workspace::workspace_engine_desired;
 use litecode::config::{ConfigManager, SettingsWriter, TurnGuard};
 use litecode::tool::availability::available_tools_payload;
 use litecode::tool::capability::capability_catalog;
@@ -60,6 +61,28 @@ fn expected_surface(applied: &Applied) -> EvalSurfaceOverride {
             })
             .collect(),
     }
+}
+
+/// What the model sees for a bound agent. LSP and code search are workspace
+/// engines rather than bindings, so the registry shows them only once the
+/// workspace has switched them on; a fresh fixture workspace has not.
+fn model_visible(resolved: &ResolvedConfig, bound: &AgentProfile) -> BTreeSet<String> {
+    let catalog = capability_catalog(resolved);
+    let root = resolved.workspace_root();
+    let lsp = workspace_engine_desired(root, "lsp");
+    let code_search =
+        resolved.global_retrieval_enabled() && workspace_engine_desired(root, "code_search");
+    catalog
+        .selected_for_profile(bound, 0)
+        .iter()
+        .filter(|capability| match capability.id.as_str() {
+            "lsp" => lsp,
+            "code_search" => code_search,
+            _ => true,
+        })
+        .flat_map(|capability| capability.member_ids())
+        .map(str::to_string)
+        .collect()
 }
 
 struct Fixture {
@@ -196,13 +219,7 @@ fn applying_binds_exactly_the_profile_surface() {
 
     let settings = fixture.settings();
     let bound = settings.agents.get(AGENT_ID).expect("default agent");
-    let catalog = capability_catalog(&fixture.resolved());
-    let visible: BTreeSet<String> = catalog
-        .selected_for_profile(bound, 0)
-        .iter()
-        .flat_map(|capability| capability.member_ids())
-        .map(str::to_string)
-        .collect();
+    let visible = model_visible(&fixture.resolved(), bound);
     let expected: BTreeSet<String> = profile
         .tools
         .on
@@ -242,13 +259,7 @@ fn a_networked_container_gets_the_web_group() {
             "'{id}' must be bound when web is on"
         );
     }
-    let catalog = capability_catalog(&fixture.resolved());
-    let visible: BTreeSet<String> = catalog
-        .selected_for_profile(bound, 0)
-        .iter()
-        .flat_map(|capability| capability.member_ids())
-        .map(str::to_string)
-        .collect();
+    let visible = model_visible(&fixture.resolved(), bound);
     let expected: BTreeSet<String> = profile
         .tools
         .on
@@ -411,49 +422,6 @@ fn cli(home: &Path, args: &[&str]) -> std::process::Output {
         .expect("run the litecode binary")
 }
 
-/// The artifact side: the CLI writes the applied profile as one document, with
-/// the web answer resolved and the tier it actually wrote.
-#[test]
-fn the_cli_writes_the_applied_document() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let written = dir.path().join("applied.json");
-    let output = cli(
-        dir.path(),
-        &[
-            "--workspace",
-            dir.path().to_str().expect("utf8 path"),
-            "config",
-            "profile",
-            "apply",
-            repo_profile_path().to_str().expect("utf8 path"),
-            "--web",
-            "on",
-            "--write-applied",
-            written.to_str().expect("utf8 path"),
-        ],
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "stdout: {stdout}");
-    assert!(stdout.contains("applied: "), "{stdout}");
-
-    let text = std::fs::read_to_string(&written).expect("the document exists");
-    let document: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-    assert_eq!(document["name"], "harbor");
-    assert_eq!(document["web"], "on");
-    assert_eq!(document["permissions"]["exec"], "all");
-    let mut expected = repo_profile().tools.on;
-    expected.push("webfetch".to_string());
-    expected.push("websearch".to_string());
-    expected.sort();
-    let tools: Vec<String> = document["tools"]
-        .as_array()
-        .expect("tools is a list")
-        .iter()
-        .map(|value| value.as_str().expect("tool id").to_string())
-        .collect();
-    assert_eq!(tools, expected);
-}
-
 /// The key travels as a file, never as a value: no stdout, no applied document,
 /// and the masked view of the settings shows that it is set.
 #[test]
@@ -584,7 +552,9 @@ read = "all"
     assert!(stderr.contains("'reed'"), "{stderr}");
 }
 
-/// The command also works on the real file, in an isolated home.
+/// The command also works on the real file, in an isolated home. Two runs cover
+/// the two outputs a scored run reads: the stdout lines with web off, and the
+/// applied document with web on.
 #[test]
 fn the_cli_applies_the_repository_profile() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -620,6 +590,44 @@ fn the_cli_applies_the_repository_profile() {
         "the database line points into the isolated HOME: {database_line}"
     );
     assert!(database_line.ends_with("litecode.db"), "{database_line}");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let written = dir.path().join("applied.json");
+    let output = cli(
+        dir.path(),
+        &[
+            "--workspace",
+            dir.path().to_str().expect("utf8 path"),
+            "config",
+            "profile",
+            "apply",
+            repo_profile_path().to_str().expect("utf8 path"),
+            "--web",
+            "on",
+            "--write-applied",
+            written.to_str().expect("utf8 path"),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(stdout.contains("applied: "), "{stdout}");
+
+    let text = std::fs::read_to_string(&written).expect("the document exists");
+    let document: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+    assert_eq!(document["name"], "harbor");
+    assert_eq!(document["web"], "on");
+    assert_eq!(document["permissions"]["exec"], "all");
+    let mut expected = repo_profile().tools.on;
+    expected.push("webfetch".to_string());
+    expected.push("websearch".to_string());
+    expected.sort();
+    let tools: Vec<String> = document["tools"]
+        .as_array()
+        .expect("tools is a list")
+        .iter()
+        .map(|value| value.as_str().expect("tool id").to_string())
+        .collect();
+    assert_eq!(tools, expected);
 }
 
 /// A profile that closes core cards and downgrades the shell. None of that is
@@ -627,7 +635,7 @@ fn the_cli_applies_the_repository_profile() {
 /// evaluator needs its own channel (I6).
 const ABLATED: &str = r#"name = "ablated"
 [tools]
-on = ["read", "grep", "glob", "exec_command", "run_code"]
+on = ["read", "grep", "glob", "exec_command", "stop_command", "run_code"]
 off = [
   "write",
   "apply_edits",
@@ -710,7 +718,7 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
         .cloned()
         .expect("default agent");
     request.tools.insert(
-        "code_search".to_string(),
+        "websearch".to_string(),
         AgentToolBinding {
             enabled: false,
             preset: None,
@@ -727,7 +735,7 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
         "write_agent must not touch meta.eval_surface"
     );
     assert_eq!(
-        fixture.agent_tool_row("code_search"),
+        fixture.agent_tool_row("websearch"),
         Some(false),
         "the user's switch was recorded"
     );
@@ -755,7 +763,7 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
         .cloned()
         .expect("default agent");
     request.tools.insert(
-        "code_search".to_string(),
+        "websearch".to_string(),
         AgentToolBinding {
             enabled: false,
             preset: None,
@@ -795,7 +803,7 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
         "the spec's tier is back"
     );
     assert!(
-        !restored["code_search"].enabled,
+        restored.get("websearch").is_some_and(|binding| !binding.enabled),
         "the user's own off survived the whole round trip"
     );
 

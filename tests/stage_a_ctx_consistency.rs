@@ -830,7 +830,7 @@ async fn compact_reminder_rides_on_checkpoint_not_extra_user_detail() {
     let reminders = litecode::reminder::sync(&ctx, &view, &facts);
     let tasks = reminders
         .iter()
-        .find(|reminder| reminder.kind() == litecode::reminder::ReminderKind::Tasks)
+        .find(|reminder| reminder.text().contains("keep shipping"))
         .expect("restore tasks after compaction");
     let restored = sessions.append_reminder(&sid, tasks).await.unwrap();
     assert!(restored > view.compacted_head.unwrap());
@@ -848,7 +848,7 @@ async fn compact_reminder_rides_on_checkpoint_not_extra_user_detail() {
     let restore_rows: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM transcript_items
-             WHERE session_id = ?1 AND kind = 'reminder/tasks'",
+             WHERE session_id = ?1 AND kind = 'reminder/restore'",
             [&sid],
             |r| r.get(0),
         )

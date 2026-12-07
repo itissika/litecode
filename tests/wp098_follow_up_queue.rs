@@ -389,8 +389,10 @@ async fn stop_and_send_cancels_then_runs_follow_up_without_waking_parent() {
     hub.set_exit_handler(Arc::new(move |c| {
         seen.lock().unwrap().push(c.turn_id.clone());
     }));
+    // The installed flush holds only a weak reference to the runtime handle.
+    let runtime_shared = Arc::new(std::sync::RwLock::new(harness.runtime.clone()));
     litecode::runtime::pending_auto_turn::install_pending_flush(
-        Arc::new(std::sync::RwLock::new(harness.runtime.clone())),
+        Arc::clone(&runtime_shared),
         Arc::clone(&harness.service),
         harness.dir.path().to_path_buf(),
     );

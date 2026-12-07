@@ -594,10 +594,10 @@ modalities = ["text"]
                 if message.content.iter().any(|part| matches!(
                     part,
                     InputContent::InputText(text)
-                        if text.text.contains("omitted image: unsupported by 'p/m'")
+                        if text.text.starts_with("[image #1 omitted")
                 ))
         )),
-        "main projection must replace the unsupported image with a placeholder"
+        "main projection must rewrite the stale image as a text placeholder"
     );
 
     let target_wire_model = target.id.clone();
@@ -681,7 +681,7 @@ modalities = ["text"]
                 if message.content.iter().any(|part| matches!(
                     part,
                     InputContent::InputText(text)
-                        if text.text.contains("omitted image: unsupported by 'p/m'")
+                        if text.text.starts_with("[image #1 omitted")
                 ))
         )),
         "media placeholder must survive into the compaction prefix"

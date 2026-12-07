@@ -166,7 +166,7 @@ async fn code_mode_tool_list_prefix_stays_stable_across_the_turn() {
     assert!(!names.contains(&"read"), "{names:?}");
     assert!(!names.contains(&"edit"), "{names:?}");
     assert!(!names.contains(&"write"), "{names:?}");
-    assert!(names.contains(&"todo"), "{names:?}");
+    assert_eq!(names, ["run_code"], "{names:?}");
     let descriptions: Vec<&str> = captured
         .iter()
         .map(|request| {
@@ -181,16 +181,12 @@ async fn code_mode_tool_list_prefix_stays_stable_across_the_turn() {
         .collect();
     let sdk = descriptions[0];
     assert!(sdk.contains("declare const tools"), "{sdk}");
-    assert!(sdk.contains("declare class ToolError"), "{sdk}");
-    assert!(
-        sdk.contains("type ToolResult<T> = ToolSuccess<T> | ToolFailure;"),
-        "{sdk}"
-    );
+    assert!(sdk.contains("interface Tools {"), "{sdk}");
     assert!(!sdk.contains("status: \"partial\""), "{sdk}");
     assert!(!sdk.contains("retryable: boolean"), "{sdk}");
-    assert!(sdk.contains("edit(args: EditInput)"), "{sdk}");
-    assert!(sdk.contains("write(args: WriteInput)"), "{sdk}");
-    assert!(sdk.contains("read(args: ReadInput)"), "{sdk}");
+    assert!(sdk.contains("apply_edits(args:"), "{sdk}");
+    assert!(sdk.contains("write(args:"), "{sdk}");
+    assert!(sdk.contains("read(args:"), "{sdk}");
     assert!(sdk.contains("path:"), "{sdk}");
     assert!(!sdk.contains("file_path"), "{sdk}");
     assert_eq!(descriptions[0], descriptions[1]);
@@ -750,7 +746,7 @@ async fn restore_row_lands_after_compacted_and_prefix_stays() {
     };
     let restored = litecode::reminder::sync(&seam, &view, &facts)
         .into_iter()
-        .find(|reminder| reminder.kind() == litecode::reminder::ReminderKind::Tasks)
+        .find(|reminder| reminder.text().contains("keep shipping"))
         .expect("restore tasks");
     let seq = sessions.append_reminder(&sid, &restored).await.unwrap();
     assert!(seq > head, "restore row follows the compacted head");

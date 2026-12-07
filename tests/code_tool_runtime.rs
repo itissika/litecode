@@ -14,13 +14,10 @@ use litecode::tools::read::ReadTool;
 use litecode::types::{FunctionToolCall, ToolErrorKind, ToolSignalLevel};
 use serde_json::{Value, json};
 
+/// The returned value is the last line; anything above it is the inspect stream.
 fn run_code_result(content: &str) -> Value {
-    let rest = content
-        .split_once("\n\n")
-        .unwrap_or_else(|| panic!("missing stream section in {content}"))
-        .1;
-    let last = rest.lines().last().unwrap_or("").trim();
-    serde_json::from_str(last).unwrap_or_else(|_| Value::String(rest.trim().to_string()))
+    let last = content.lines().last().unwrap_or("").trim();
+    serde_json::from_str(last).unwrap_or_else(|_| Value::String(last.to_string()))
 }
 
 #[tokio::test(flavor = "current_thread")]

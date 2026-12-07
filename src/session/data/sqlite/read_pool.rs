@@ -7,8 +7,8 @@ use rusqlite::Connection;
 
 use crate::types::{LitecodeError, Result};
 
-use super::command::{ReadValue, SessionRead};
-use super::sqlite::{conn, read as sql_read};
+use super::{conn, read as sql_read};
+use crate::session::data::command::{ReadValue, SessionRead};
 
 /// How many idle read connections one workspace keeps warm.
 ///

@@ -363,19 +363,23 @@ async fn a_dead_pipe_mid_call_is_retried_once() {
     clear_mock_ls_env();
 }
 #[test]
-fn engines_json_off_keeps_lsp_tools() {
+fn engines_json_gates_lsp_functions_in_run_code() {
     let _guard = LSP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_mock_ls_env();
     let dir = TempDir::new().unwrap();
     let root = dir.path();
     init_workspace(root).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"t\"\n").unwrap();
     std::fs::write(root.join("lib.rs"), "fn main() {}\n").unwrap();
 
     let mut global = litecode::config::schema::GlobalSettings::default();
     global.agents.insert(
         "default".into(),
         AgentProfile {
-            tools: std::collections::HashMap::from([("lsp".into(), binding_all_for("lsp"))]),
+            tools: std::collections::HashMap::from([
+                ("lsp".into(), binding_all_for("lsp")),
+                ("read".into(), binding_all_for("read")),
+            ]),
             ..Default::default()
         },
     );
@@ -422,27 +426,52 @@ fn engines_json_off_keeps_lsp_tools() {
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
         root.join("global.db"),
     );
-    let tools = rt
-        .block_on(build_tool_list(
-            &runtime,
-            "default",
-            0,
-            tokio_util::sync::CancellationToken::new(),
-            "test-parent-session",
-            Arc::new(SessionManager::new_for_test(
-                Arc::new(TurnGuard::new()),
-                String::new(),
-            )),
-            Some(host),
-        ))
-        .expect("build tool list");
-    let transport = tools
-        .iter()
-        .find(|tool| tool.name() == "run_code")
-        .expect("LSP card must bundle into run_code even when the engine is off");
-    let bindings = transport.code_bindings().expect("code bindings");
-    assert!(bindings.iter().any(|name| name == "go_to_definition"));
-    assert!(bindings.iter().any(|name| name == "hover"));
+    let code_bindings = || -> Vec<String> {
+        let tools = rt
+            .block_on(build_tool_list(
+                &runtime,
+                "default",
+                0,
+                tokio_util::sync::CancellationToken::new(),
+                "test-parent-session",
+                Arc::new(SessionManager::new_for_test(
+                    Arc::new(TurnGuard::new()),
+                    String::new(),
+                )),
+                Some(Arc::clone(&host)),
+            ))
+            .expect("build tool list");
+        let transport = tools
+            .iter()
+            .find(|tool| tool.name() == "run_code")
+            .expect("the read card is bound, so run_code exists");
+        transport
+            .code_bindings()
+            .expect("code bindings")
+            .iter()
+            .cloned()
+            .collect()
+    };
+
+    let off = code_bindings();
+    assert!(off.iter().any(|name| name == "read"), "{off:?}");
+    for name in ["go_to_definition", "hover"] {
+        assert!(
+            !off.iter().any(|bound| bound == name),
+            "'{name}' must stay hidden while the engine is off: {off:?}"
+        );
+    }
+
+    set_mock_ls_env();
+    seed_lsp_engines(root);
+    let on = code_bindings();
+    for name in ["go_to_definition", "hover"] {
+        assert!(
+            on.iter().any(|bound| bound == name),
+            "'{name}' must be bound once the engine is on: {on:?}"
+        );
+    }
+    clear_mock_ls_env();
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -683,11 +712,34 @@ fn edit_tool_with_ide(root: &std::path::Path, engines: WorkspaceEngines) -> Edit
     EditTool::with_ide(ide)
 }
 
+/// Runs a write or edit through the boundary production uses, so the workspace
+/// root and the LSP feedback are wired as they are in a turn.
+fn run_tool(
+    root: &std::path::Path,
+    tool: &dyn litecode::tool::Tool,
+    input: serde_json::Value,
+) -> litecode::types::ToolCallResult {
+    use litecode::tool::trait_::ToolExecutionContext;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(tool.execute(
+        input,
+        ToolExecutionContext {
+            path_mode: litecode::workspace::ToolPathMode::All,
+            workspace_root: root.to_path_buf(),
+            call_id: String::new(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            output_limit: tool.max_result_size(),
+            session_id: String::new(),
+            session: None,
+        },
+    ))
+}
+
 #[test]
 fn write_without_lsp_warm_never_appends_diagnostics() {
-    use litecode::tool::Tool;
-    use litecode::tools::write::WriteTool;
-
     let _guard = LSP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_mock_ls_env();
     let dir = TempDir::new().unwrap();
@@ -696,19 +748,16 @@ fn write_without_lsp_warm_never_appends_diagnostics() {
     assert!(!engines.is_warmed("lsp"));
 
     let tool = write_tool_with_ide(dir.path(), engines);
-    let result = tool.call(serde_json::json!({
+    let result = run_tool(dir.path(), &tool, serde_json::json!({
         "path": path.to_str().unwrap(),
         "content": "fn main() {}\n"
     }));
     assert!(result.error.is_none(), "{}", result.content);
-    assert!(result.data.as_ref().unwrap()["file"]["hash"].is_string());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "fn main() {}\n");
     assert!(
-        result
-            .diagnostics
-            .iter()
-            .all(|item| item.code != "lsp_error"),
+        lsp_error_text(&result).is_empty(),
         "cold LSP must not emit lsp_error: {:?}",
-        result.diagnostics
+        result.data
     );
     assert!(
         !result.content.contains("LSP"),
@@ -719,9 +768,6 @@ fn write_without_lsp_warm_never_appends_diagnostics() {
 
 #[test]
 fn write_with_warm_lsp_but_no_errors_stays_clean() {
-    use litecode::tool::Tool;
-    use litecode::tools::write::WriteTool;
-
     let _guard = LSP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_mock_ls_env();
     // Explicit none —mock must not publish diagnostics.
@@ -741,19 +787,16 @@ fn write_with_warm_lsp_but_no_errors_stays_clean() {
     wait_lsp_warm_blocking(&engines);
 
     let tool = write_tool_with_ide(root, engines.clone());
-    let result = tool.call(serde_json::json!({
+    let result = run_tool(root, &tool, serde_json::json!({
         "path": lib.to_str().unwrap(),
         "content": "fn ok() { let _x = 1; }\n"
     }));
     assert!(result.error.is_none(), "{}", result.content);
-    assert!(result.data.as_ref().unwrap()["created"].is_boolean());
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), "fn ok() { let _x = 1; }\n");
     assert!(
-        result
-            .diagnostics
-            .iter()
-            .all(|item| item.code != "lsp_error"),
+        lsp_error_text(&result).is_empty(),
         "empty/no-error diagnostics must not emit lsp_error: {:?}",
-        result.diagnostics
+        result.data
     );
 
     engines.stop_all();
@@ -762,9 +805,6 @@ fn write_with_warm_lsp_but_no_errors_stays_clean() {
 
 #[test]
 fn write_with_warm_lsp_appends_only_when_errors_arrive() {
-    use litecode::tool::Tool;
-    use litecode::tools::write::WriteTool;
-
     let _guard = LSP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_mock_ls_env();
     unsafe {
@@ -784,12 +824,12 @@ fn write_with_warm_lsp_appends_only_when_errors_arrive() {
     wait_lsp_warm_blocking(&engines);
 
     let tool = write_tool_with_ide(root, engines.clone());
-    let result = tool.call(serde_json::json!({
+    let result = run_tool(root, &tool, serde_json::json!({
         "path": lib.to_str().unwrap(),
         "content": "fn broken( {}\n"
     }));
     assert!(result.error.is_none(), "{}", result.content);
-    assert!(result.data.as_ref().unwrap()["created"].is_boolean());
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), "fn broken( {}\n");
     let lsp = lsp_error_text(&result);
     assert!(
         !lsp.is_empty(),
@@ -810,9 +850,6 @@ fn write_with_warm_lsp_appends_only_when_errors_arrive() {
 
 #[test]
 fn write_ignores_slow_diagnostics_past_budget() {
-    use litecode::tool::Tool;
-    use litecode::tools::write::WriteTool;
-
     let _guard = LSP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_mock_ls_env();
     // Diagnostics arrive after feedback budget (750ms) —must stay silent.
@@ -833,19 +870,16 @@ fn write_ignores_slow_diagnostics_past_budget() {
     wait_lsp_warm_blocking(&engines);
 
     let tool = write_tool_with_ide(root, engines.clone());
-    let result = tool.call(serde_json::json!({
+    let result = run_tool(root, &tool, serde_json::json!({
         "path": lib.to_str().unwrap(),
         "content": "fn later() {}\n"
     }));
     assert!(result.error.is_none(), "{}", result.content);
-    assert!(result.data.as_ref().unwrap()["created"].is_boolean());
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), "fn later() {}\n");
     assert!(
-        result
-            .diagnostics
-            .iter()
-            .all(|item| item.code != "lsp_error"),
+        lsp_error_text(&result).is_empty(),
         "late diagnostics must not emit lsp_error: {:?}",
-        result.diagnostics
+        result.data
     );
 
     engines.stop_all();
@@ -854,9 +888,6 @@ fn write_ignores_slow_diagnostics_past_budget() {
 
 #[test]
 fn write_ignores_warn_only_diagnostics() {
-    use litecode::tool::Tool;
-    use litecode::tools::write::WriteTool;
-
     let _guard = LSP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_mock_ls_env();
     unsafe {
@@ -875,10 +906,17 @@ fn write_ignores_warn_only_diagnostics() {
     wait_lsp_warm_blocking(&engines);
 
     let tool = write_tool_with_ide(root, engines.clone());
-    let result = tool.call(serde_json::json!({
+    let result = run_tool(root, &tool, serde_json::json!({
         "path": lib.to_str().unwrap(),
         "content": "fn warn() {}\n"
     }));
+    assert!(result.error.is_none(), "{}", result.content);
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), "fn warn() {}\n");
+    assert!(
+        lsp_error_text(&result).is_empty(),
+        "warnings-only must not surface as lsp_error: {:?}",
+        result.data
+    );
     assert!(
         !result.content.contains("LSP errors"),
         "warnings-only must not pollute write: {}",
@@ -893,8 +931,6 @@ fn write_ignores_warn_only_diagnostics() {
 /// must not append the previous round's diagnostic. Prefer silence over stale.
 #[test]
 fn edit_fix_must_not_echo_previous_lsp_error() {
-    use litecode::tool::Tool;
-
     let _guard = LSP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_mock_ls_env();
     unsafe {
@@ -914,11 +950,12 @@ fn edit_fix_must_not_echo_previous_lsp_error() {
     wait_lsp_warm_blocking(&engines);
 
     let tool = edit_tool_with_ide(root, engines.clone());
-    let broken = tool.call(serde_json::json!({
+    let broken = run_tool(root, &tool, serde_json::json!({
         "path": lib.to_str().unwrap(),
         "old_string": "fn ok() {}",
         "new_string": "fn BROKEN() {}"
     }));
+    assert!(broken.error.is_none(), "{}", broken.content);
     // The diagnostics field is the only carrier: no message tail, no side channel.
     let broken_lsp = lsp_error_text(&broken);
     assert!(
@@ -937,11 +974,12 @@ fn edit_fix_must_not_echo_previous_lsp_error() {
     unsafe {
         std::env::set_var("MOCK_LSP_DIAG_DELAY_MS", "2000");
     }
-    let fixed = tool.call(serde_json::json!({
+    let fixed = run_tool(root, &tool, serde_json::json!({
         "path": lib.to_str().unwrap(),
         "old_string": "fn BROKEN() {}",
         "new_string": "fn ok() {}"
     }));
+    assert!(fixed.error.is_none(), "{}", fixed.content);
     let fixed_lsp = lsp_error_text(&fixed);
     assert!(
         !fixed_lsp.contains("mock broken marker"),

@@ -457,9 +457,11 @@ async fn child_exit_triggers_parent_auto_turn_reminder() {
     let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
     runtime.subagent_hub.attach_service(Arc::clone(&service));
     let hub = Arc::clone(&runtime.subagent_hub);
+    // The installed hooks hold only weak references, so this handle has to outlive them.
+    let runtime_shared = Arc::new(RwLock::new(runtime.clone()));
     install_subagent_auto_turn(
         hub,
-        Arc::new(RwLock::new(runtime.clone())),
+        Arc::clone(&runtime_shared),
         Arc::clone(&service),
         cwd.to_path_buf(),
     );

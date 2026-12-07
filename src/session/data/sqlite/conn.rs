@@ -111,7 +111,7 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
     conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|e| LitecodeError::SessionStorage(format!("read busy_timeout: {e}")))?;
     // Configured once per opened connection. Read connections are pooled
-    // (`reader::SessionReadPool`), so these are paid once per pool slot rather
+    // (`read_pool::SessionReadPool`), so these are paid once per pool slot rather
     // than once per query:
     //   * `cache_size=-8000` = an 8 MiB page cache. The default 2 MiB is too
     //     small for a transcript fold and would re-read the same pages.

@@ -3,7 +3,7 @@ import {
   CaretDown,
   CaretRight,
   Cloud,
-  FolderSimple,
+  Cube,
   Plus,
   Robot,
   SidebarSimple,
@@ -283,7 +283,7 @@ export const WorkspaceList = memo(function WorkspaceList({
             {isRemote ? (
               <Cloud size={13} className="shrink-0 text-(--_dk-text-muted)" />
             ) : (
-              <FolderSimple size={13} className="shrink-0 text-(--_dk-text-muted)" />
+              <Cube size={13} className="shrink-0 text-(--_dk-text-muted)" />
             )}
             <span className="min-w-0 truncate text-[11px]">{titleOf(ws)}</span>
           </button>
