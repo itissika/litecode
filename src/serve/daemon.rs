@@ -370,8 +370,11 @@ impl DaemonState {
     /// every mounted workspace's code-search worker + language servers, taken
     /// with one OS process-table snapshot.
     pub fn memory_sample(&self) -> crate::telemetry::MemorySample {
-        let instances = self.instances.read().unwrap_or_else(|e| e.into_inner());
-        sample_daemon_memory(&self.engine_manager, &instances)
+        let (embed_pids, lsp_pids) = {
+            let instances = self.instances.read().unwrap_or_else(|e| e.into_inner());
+            collect_daemon_pids(&self.engine_manager, &instances)
+        };
+        crate::telemetry::sample_memory(&embed_pids, &lsp_pids)
     }
 
     /// Subscribe to the daemon-wide memory telemetry stream.
@@ -381,7 +384,7 @@ impl DaemonState {
         rx
     }
 
-    /// One sampler per process: 2s ticks on the blocking pool, only while a WS
+    /// One sampler per process: 5s ticks on the blocking pool, only while a WS
     /// subscriber is connected. It dies with the daemon, never with a mount.
     pub fn ensure_stats_sampler(&self) {
         if self
@@ -396,12 +399,10 @@ impl DaemonState {
             return;
         };
         let weak_tx = Arc::downgrade(&self.stats_tx);
-        // Weak on purpose: holding the instance table strongly would keep every
-        // mount alive for as long as the loop runs.
         let weak_instances = Arc::downgrade(&self.instances);
         let engine_manager = Arc::clone(&self.engine_manager);
         handle.spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(2));
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 interval.tick().await;
@@ -414,11 +415,13 @@ impl DaemonState {
                 let Some(instances) = weak_instances.upgrade() else {
                     break;
                 };
-                let engines = Arc::clone(&engine_manager);
+                let (embed_pids, lsp_pids) = {
+                    let guard = instances.read().unwrap_or_else(|e| e.into_inner());
+                    collect_daemon_pids(&engine_manager, &guard)
+                };
                 let started = Instant::now();
                 let Ok(sample) = tokio::task::spawn_blocking(move || {
-                    let instances = instances.read().unwrap_or_else(|e| e.into_inner());
-                    sample_daemon_memory(&engines, &instances)
+                    crate::telemetry::sample_memory(&embed_pids, &lsp_pids)
                 })
                 .await
                 else {
@@ -882,14 +885,11 @@ impl DaemonState {
     }
 }
 
-/// One process-table snapshot for the whole daemon tree: the shared embed
-/// worker plus every mount's code-search worker and language servers.
-/// Read-only: sampling never creates the broker, and duplicate pids (pid reuse,
-/// one worker reported twice) are summed once.
-fn sample_daemon_memory(
+/// Collect unique tracked worker/LSP PIDs so OS sampling runs without holding the instances lock.
+fn collect_daemon_pids(
     engine_manager: &EngineManager,
     instances: &HashMap<String, Arc<MountedWorkspace>>,
-) -> crate::telemetry::MemorySample {
+) -> (Vec<u32>, Vec<u32>) {
     let mut embed_pids: Vec<u32> = engine_manager.embed_worker_pid().into_iter().collect();
     let mut lsp_pids: Vec<u32> = Vec::new();
     for mounted in instances.values() {
@@ -901,7 +901,7 @@ fn sample_daemon_memory(
     embed_pids.dedup();
     lsp_pids.sort_unstable();
     lsp_pids.dedup();
-    crate::telemetry::sample_memory(&embed_pids, &lsp_pids)
+    (embed_pids, lsp_pids)
 }
 
 /// Canonical root without the Windows verbatim prefix, so mounted roots compare
