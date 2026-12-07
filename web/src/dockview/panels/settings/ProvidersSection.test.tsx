@@ -503,6 +503,13 @@ describe("ProvidersSection — Plan / API groups (WP-114)", () => {
     expect(idsInSection("providers-group-plan")).not.toContain("Brand New Co");
   });
 
+  it("5b commandcode (Command Code Goat) → Plan", () => {
+    seed([commandCodeProvider]);
+    render(<ProvidersSection />);
+    expect(idsInSection("providers-group-plan")).toContain("Command Code Goat");
+    expect(idsInSection("providers-group-api")).not.toContain("Command Code Goat");
+  });
+
   it("6 regression: key draft/autosave, configured grey, visible:false hidden", async () => {
     const providers = [
       ...planFour,
@@ -558,9 +565,9 @@ describe("partitionProviders (WP-114)", () => {
     expect(api.map((p) => p.id)).toEqual(["openai", "opencode", "unknown-x"]);
   });
 
-  it("WP-113: opencode-go → Plan; opencode + commandcode → API", () => {
+  it("opencode-go and commandcode are Plan; opencode is API", () => {
     expect(providerBillingGroup("opencode-go")).toBe("plan");
+    expect(providerBillingGroup("commandcode")).toBe("plan");
     expect(providerBillingGroup("opencode")).toBe("api");
-    expect(providerBillingGroup("commandcode")).toBe("api");
   });
 });

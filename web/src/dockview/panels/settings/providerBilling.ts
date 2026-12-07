@@ -1,13 +1,6 @@
 import type { CatalogProviderDto } from "../../../api/settings";
 
-/**
- * WP-114: single billing partition for Settings → Providers.
- * Only this table — no dual-format / billing_kind fallback.
- *
- * WP-113 mid final (2026-10-13): replaced moonshot-plan/payg & minimax-plan/payg
- * placeholders with moonshot-coding / moonshot / minimax-token / minimax;
- * opencode-go → Plan; opencode + commandcode → API.
- */
+/** Plan ids are listed here; every other provider is API. */
 const PLAN_PROVIDER_IDS: ReadonlySet<string> = new Set([
   "ark-coding",
   "ark-agent",
@@ -17,10 +10,10 @@ const PLAN_PROVIDER_IDS: ReadonlySet<string> = new Set([
   "minimax-token", // M Plan
   "opencode-go", // monthly subscription
   "cline", // ClinePass subscription
+  "commandcode",
 ]);
 
-// Everything not in PLAN_PROVIDER_IDS is API (openai, deepseek, mimo, zhipu,
-// moonshot, minimax, opencode, commandcode, and any unknown id).
+// Unknown ids fall through to API.
 type ProviderBillingGroup = "plan" | "api";
 
 export function providerBillingGroup(id: string): ProviderBillingGroup {
