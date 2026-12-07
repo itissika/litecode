@@ -131,6 +131,85 @@ pub fn lexical_search_for_agent_cancellable(
     lexical_search_ripgrep(query, preset, true, Some(workspace), cancel)
 }
 
+/// Compiled regex + ripgrep searcher reusable across multiple candidate files.
+pub struct CompiledFileSearcher {
+    matcher: grep::regex::RegexMatcher,
+    searcher: Searcher,
+}
+
+impl CompiledFileSearcher {
+    pub fn new(
+        pattern: &str,
+        is_regex: bool,
+        case_sensitive: bool,
+        whole_word: bool,
+        multiline: bool,
+        before_context: usize,
+        after_context: usize,
+    ) -> Result<Self> {
+        let compiled_pattern = if is_regex {
+            pattern.to_string()
+        } else {
+            regex::escape(pattern)
+        };
+        let matcher = RegexMatcherBuilder::new()
+            .case_insensitive(!case_sensitive)
+            .word(whole_word)
+            .multi_line(multiline)
+            .dot_matches_new_line(multiline)
+            .build(&compiled_pattern)
+            .map_err(|e| LitecodeError::ToolExecution(format!("invalid search pattern: {e}")))?;
+        let searcher = SearcherBuilder::new()
+            .line_number(true)
+            .multi_line(multiline)
+            .before_context(before_context)
+            .after_context(after_context)
+            .binary_detection(BinaryDetection::quit(b'\0'))
+            .build();
+        Ok(Self { matcher, searcher })
+    }
+
+    pub fn search_file(
+        &mut self,
+        path: &Path,
+        display: &str,
+        max_matches: usize,
+        min_line: u32,
+        cancel: Option<&CancellationToken>,
+        out: &mut Vec<LexicalMatch>,
+    ) -> Result<bool> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(LitecodeError::Canceled);
+        }
+        if out.len() >= max_matches {
+            return Ok(false);
+        }
+        let mut sink = MatchSink {
+            path: display.to_string(),
+            out,
+            max_matches,
+            min_line,
+            cancel,
+            cancelled: false,
+            pending_before: Vec::new(),
+            current: None,
+        };
+        if let Err(e) = self.searcher.search_path(&self.matcher, path, &mut sink) {
+            tracing::debug!(
+                path = %path.display(),
+                error = %e,
+                "skip unreadable file during lexical search"
+            );
+            return Ok(false);
+        }
+        if sink.cancelled || cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(LitecodeError::Canceled);
+        }
+        sink.flush_current();
+        Ok(true)
+    }
+}
+
 fn lexical_search_ripgrep(
     query: &LexicalQuery,
     preset: FilterPreset,
@@ -139,7 +218,7 @@ fn lexical_search_ripgrep(
     cancel: Option<&CancellationToken>,
 ) -> Result<LexicalSearchOutcome> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
-        return Err(LitecodeError::ToolExecution("search cancelled".into()));
+        return Err(LitecodeError::Canceled);
     }
     let search_root = query
         .path
@@ -153,28 +232,15 @@ fn lexical_search_ripgrep(
         })
         .unwrap_or_else(|| query.root.clone());
 
-    let pattern = if query.is_regex {
-        query.pattern.clone()
-    } else {
-        regex::escape(&query.pattern)
-    };
-
-    let matcher = RegexMatcherBuilder::new()
-        .case_insensitive(!query.case_sensitive)
-        .word(query.whole_word)
-        .multi_line(query.multiline)
-        .dot_matches_new_line(query.multiline)
-        .build(&pattern)
-        .map_err(|e| LitecodeError::ToolExecution(format!("invalid search pattern: {e}")))?;
-
-    let mut searcher = SearcherBuilder::new()
-        .line_number(true)
-        .multi_line(query.multiline)
-        .before_context(query.before_context)
-        .after_context(query.after_context)
-        // Same default as ripgrep CLI: quit a file when a NUL is observed.
-        .binary_detection(BinaryDetection::quit(b'\0'))
-        .build();
+    let mut compiled = CompiledFileSearcher::new(
+        &query.pattern,
+        query.is_regex,
+        query.case_sensitive,
+        query.whole_word,
+        query.multiline,
+        query.before_context,
+        query.after_context,
+    )?;
 
     let include = compile_include_globs(query.include.as_deref())?;
     let exclude = compile_exclude_globs(query.exclude.as_deref())?;
@@ -186,17 +252,17 @@ fn lexical_search_ripgrep(
 
     if search_root.is_file() {
         let searched = search_one_file(
-            &mut searcher,
-            &matcher,
+            &mut compiled,
             &rel_ctx,
             &search_root,
             &include,
             &exclude,
-            /* include_via_walk */ false,
+            false,
             query.max_matches,
             query.min_line,
+            cancel,
             &mut matches,
-        );
+        )?;
         return Ok(LexicalSearchOutcome {
             matches,
             files_searched: usize::from(searched),
@@ -212,7 +278,6 @@ fn lexical_search_ripgrep(
     let search_ctx =
         RelPathCtx::new(&search_root).unwrap_or_else(|_| RelPathCtx::new_lossy(&search_root));
     let mut walker = WalkBuilder::new(search_ctx.root_lap());
-    // Exclude/include matching uses workspace-relative paths (query.root).
     configure_walk_with(&mut walker, rel_ctx.root_lap(), preset, walk_opts.clone());
     let knowledge = workspace.map(|root| root.join(".litecode").join("knowledge"));
     let inside_private = knowledge
@@ -228,17 +293,16 @@ fn lexical_search_ripgrep(
 
     let include_via_walk = !include.is_empty();
     let mut seen = HashSet::new();
-    let mut search_entry = |path: &Path| -> bool {
+    let mut search_entry = |path: &Path| -> Result<bool> {
         if matches.len() >= query.max_matches {
-            return false;
+            return Ok(false);
         }
         let key = cheap_rel_under(&query.root, path).unwrap_or_else(|| path.display().to_string());
         if !seen.insert(key) {
-            return true;
+            return Ok(true);
         }
         if search_one_file(
-            &mut searcher,
-            &matcher,
+            &mut compiled,
             &rel_ctx,
             path,
             &include,
@@ -246,15 +310,16 @@ fn lexical_search_ripgrep(
             include_via_walk,
             query.max_matches,
             query.min_line,
+            cancel,
             &mut matches,
-        ) {
+        )? {
             files_searched += 1;
         }
-        matches.len() < query.max_matches
+        Ok(matches.len() < query.max_matches)
     };
     for entry in walker.build() {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
-            return Err(LitecodeError::ToolExecution("search cancelled".into()));
+            return Err(LitecodeError::Canceled);
         }
         let Ok(entry) = entry else {
             continue;
@@ -262,7 +327,7 @@ fn lexical_search_ripgrep(
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
-        if !search_entry(entry.path()) {
+        if !search_entry(entry.path())? {
             break;
         }
     }
@@ -277,12 +342,12 @@ fn lexical_search_ripgrep(
     {
         for entry in extra.build().flatten() {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
-                return Err(LitecodeError::ToolExecution("search cancelled".into()));
+                return Err(LitecodeError::Canceled);
             }
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 continue;
             }
-            if !search_entry(entry.path()) {
+            if !search_entry(entry.path())? {
                 break;
             }
         }
@@ -294,9 +359,9 @@ fn lexical_search_ripgrep(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_one_file(
-    searcher: &mut Searcher,
-    matcher: &grep::regex::RegexMatcher,
+    compiled: &mut CompiledFileSearcher,
     rel_ctx: &RelPathCtx,
     path: &Path,
     include: &[PathGlobMatcher],
@@ -304,41 +369,19 @@ fn search_one_file(
     include_via_walk: bool,
     max_matches: usize,
     min_line: u32,
+    cancel: Option<&CancellationToken>,
     out: &mut Vec<LexicalMatch>,
-) -> bool {
+) -> Result<bool> {
     if out.len() >= max_matches {
-        return false;
+        return Ok(false);
     }
     let Some(rel) = rel_ctx.rel(path) else {
-        return false;
+        return Ok(false);
     };
     if !path_allowed(&rel, include, exclude, include_via_walk) {
-        return false;
+        return Ok(false);
     }
-    // Binary skip: walk `skip_binary` layer and/or Searcher BinaryDetection::quit.
-
-    let mut sink = MatchSink {
-        path: rel,
-        out,
-        max_matches,
-        min_line,
-        pending_before: Vec::new(),
-        current: None,
-    };
-    // Same as ripgrep: an unreadable file must not abort the walk. On Windows
-    // this process holds an exclusive lock on `.litecode/workspace.lock`.
-    if let Err(e) = searcher.search_path(matcher, path, &mut sink) {
-        tracing::debug!(
-            path = %path.display(),
-            error = %e,
-            "skip unreadable file during lexical search"
-        );
-        return false;
-    }
-    // `finish` already flushes; keep an explicit flush for safety if search
-    // short-circuits without calling finish.
-    sink.flush_current();
-    true
+    compiled.search_file(path, &rel, max_matches, min_line, cancel, out)
 }
 
 fn path_allowed(
@@ -397,6 +440,8 @@ struct MatchSink<'a> {
     out: &'a mut Vec<LexicalMatch>,
     max_matches: usize,
     min_line: u32,
+    cancel: Option<&'a CancellationToken>,
+    cancelled: bool,
     pending_before: Vec<String>,
     current: Option<LexicalMatch>,
 }
@@ -420,6 +465,10 @@ impl Sink for MatchSink<'_> {
         _searcher: &Searcher,
         mat: &SinkMatch<'_>,
     ) -> std::result::Result<bool, Self::Error> {
+        if self.cancel.is_some_and(CancellationToken::is_cancelled) {
+            self.cancelled = true;
+            return Ok(false);
+        }
         if self.out.len() >= self.max_matches {
             return Ok(false);
         }

@@ -56,6 +56,13 @@ pub fn workspace_error(error: crate::workspace::WorkspaceError) -> ToolCallResul
 
 pub fn litecode_error(error: crate::types::LitecodeError) -> ToolCallResult {
     use crate::types::LitecodeError as Kind;
+    if matches!(error, Kind::Canceled) {
+        return ToolCallResult::error_with_kind(
+            crate::types::ToolErrorKind::Cancelled,
+            "cancelled",
+            false,
+        );
+    }
     let code = match &error {
         Kind::Io(_) => "io",
         Kind::SessionNotFound(_) => "not_found",

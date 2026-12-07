@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::engines::code_search::{LexicalQuery, lexical_search_for_agent_cancellable};
+use crate::engines::code_search::CompiledFileSearcher;
 use crate::tool::Tool;
 use crate::tool::file_identity;
 use crate::tool::trait_::ToolExecutionContext;
@@ -145,6 +145,11 @@ fn dispatch(input: Value, execution: ToolExecutionContext, examine_cap: usize) -
     };
     match search(&input, &options, &execution, examine_cap) {
         Ok(result) => result,
+        Err(LitecodeError::Canceled) => ToolCallResult::error_with_kind(
+            crate::types::ToolErrorKind::Cancelled,
+            "search cancelled",
+            false,
+        ),
         Err(error) => crate::tools::file_path::litecode_error(error),
     }
 }
@@ -382,15 +387,7 @@ fn search(
         ));
     }
 
-    let scan = collect_matches(
-        workspace,
-        outside,
-        &candidates,
-        options,
-        preset,
-        examine_cap,
-        &execution.cancel,
-    )?;
+    let scan = collect_matches(&candidates, options, examine_cap, &execution.cancel)?;
     if scan.hits.is_empty() && !scan.truncated {
         if file_scoped && !scan.opened {
             return Ok(finish_hits(
@@ -441,37 +438,65 @@ struct Scan {
 }
 
 fn collect_matches(
-    workspace: &Path,
-    outside: bool,
     candidates: &[Candidate],
     options: &GrepOptions,
-    preset: FilterPreset,
     examine_cap: usize,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<Scan> {
     let limit = options.limit;
     let target = (limit + 1).min(examine_cap.max(1));
+    let mut searcher = CompiledFileSearcher::new(
+        &options.pattern,
+        !options.literal,
+        !options.ignore_case,
+        false,
+        false,
+        options.before,
+        options.after,
+    )?;
     let mut kept = Vec::new();
     let mut opened = false;
     let mut last_file_full = false;
     let mut files_left = false;
+    let mut raw_hits = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
         if cancel.is_cancelled() {
-            return Err(LitecodeError::ToolExecution("search cancelled".into()));
+            return Err(LitecodeError::Canceled);
         }
         if kept.len() >= target {
             files_left = true;
             break;
         }
-        let fetch = target - kept.len();
-        let (hits, file_opened) = search_file(
-            workspace, outside, candidate, options, preset, 0, fetch, cancel,
+        let fetch = (target - kept.len()).max(1);
+        raw_hits.clear();
+        let file_opened = searcher.search_file(
+            &candidate.abs,
+            &candidate.display,
+            fetch,
+            0,
+            Some(cancel),
+            &mut raw_hits,
         )?;
-        if file_opened {
+        if file_opened || !raw_hits.is_empty() {
             opened = true;
         }
-        last_file_full = hits.len() == fetch;
-        kept.extend(hits);
+        last_file_full = raw_hits.len() == fetch;
+        for hit in raw_hits.drain(..) {
+            let text = cap_match_line(&hit.line_text);
+            let before_start = hit
+                .start_line
+                .saturating_sub(hit.context_before.len() as u32)
+                .max(1);
+            let before = context_lines(hit.context_before, before_start);
+            let after = context_lines(hit.context_after, hit.end_line.saturating_add(1));
+            kept.push(GrepHit {
+                path: candidate.display.clone(),
+                line: hit.start_line,
+                text,
+                before,
+                after,
+            });
+        }
         if kept.len() >= target && index + 1 < candidates.len() {
             files_left = true;
         }
@@ -487,65 +512,6 @@ fn collect_matches(
         truncated,
         opened,
     })
-}
-
-fn search_file(
-    workspace: &Path,
-    outside: bool,
-    candidate: &Candidate,
-    options: &GrepOptions,
-    preset: FilterPreset,
-    min_line: u64,
-    fetch: usize,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> Result<(Vec<GrepHit>, bool)> {
-    let root = if outside {
-        candidate
-            .abs
-            .parent()
-            .unwrap_or(candidate.abs.as_path())
-            .to_path_buf()
-    } else {
-        workspace.to_path_buf()
-    };
-    let query = LexicalQuery {
-        pattern: options.pattern.clone(),
-        root,
-        path: Some(candidate.abs.clone()),
-        case_sensitive: !options.ignore_case,
-        whole_word: false,
-        is_regex: !options.literal,
-        include: None,
-        exclude: None,
-        multiline: false,
-        max_matches: fetch.max(1),
-        before_context: options.before,
-        after_context: options.after,
-        min_line: u32::try_from(min_line).unwrap_or(u32::MAX),
-    };
-    let outcome = lexical_search_for_agent_cancellable(&query, preset, workspace, Some(cancel))?;
-    let opened = outcome.files_searched > 0 || !outcome.matches.is_empty();
-    let hits = outcome
-        .matches
-        .into_iter()
-        .map(|hit| {
-            let text = cap_match_line(&hit.line_text);
-            let before_start = hit
-                .start_line
-                .saturating_sub(hit.context_before.len() as u32)
-                .max(1);
-            let before = context_lines(hit.context_before, before_start);
-            let after = context_lines(hit.context_after, hit.end_line.saturating_add(1));
-            GrepHit {
-                path: candidate.display.clone(),
-                line: hit.start_line,
-                text,
-                before,
-                after,
-            }
-        })
-        .collect();
-    Ok((hits, opened))
 }
 fn list_candidates(
     workspace: &Path,
@@ -593,7 +559,7 @@ fn list_candidates(
     }
     for entry in builder.build() {
         if cancel.is_cancelled() {
-            return Err(LitecodeError::ToolExecution("search cancelled".into()));
+            return Err(LitecodeError::Canceled);
         }
         let Ok(entry) = entry else {
             continue;
@@ -621,7 +587,7 @@ fn list_candidates(
     {
         for entry in extra.build().flatten() {
             if cancel.is_cancelled() {
-                return Err(LitecodeError::ToolExecution("search cancelled".into()));
+                return Err(LitecodeError::Canceled);
             }
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 continue;
@@ -1762,6 +1728,58 @@ mod message_contract_tests {
             json!({"pattern": "a", "path": "blob.bin"}),
         );
         assert_eq!(reason(&result), "binary", "{result:?}");
+    }
+
+    #[test]
+    fn grep_cancelled_returns_cancelled_error_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "needle\n").unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+        let execution = ToolExecutionContext {
+            path_mode: crate::workspace::ToolPathMode::Safe,
+            workspace_root: dir.path().to_path_buf(),
+            call_id: String::new(),
+            cancel,
+            output_limit: GrepTool.max_result_size(),
+            session_id: String::new(),
+            session: None,
+        };
+        let result = super::dispatch(
+            json!({"pattern": "needle"}),
+            execution,
+            super::GREP_EXAMINE_CAP,
+        );
+        assert_eq!(
+            result.error.as_ref().map(|e| e.kind),
+            Some(crate::types::ToolErrorKind::Cancelled),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn grep_reuses_compiled_matcher_across_many_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..80 {
+            let body = if i == 79 {
+                "fn remove_provider_key() {}\n"
+            } else {
+                "fn unrelated() {}\n"
+            };
+            std::fs::write(dir.path().join(format!("f{i:03}.rs")), body).unwrap();
+        }
+        let result = safe(
+            &GrepTool,
+            dir.path(),
+            json!({
+                "pattern": "delete.*provider|provider.*delete|remove.*key|key.*remove",
+                "ignore_case": true
+            }),
+        );
+        assert!(result.error.is_none(), "{result:?}");
+        let hits = result.data.as_ref().unwrap()["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["path"], "f079.rs");
     }
 
     fn with_excluded_dir<R>(root: &std::path::Path, f: impl FnOnce() -> R) -> R {
