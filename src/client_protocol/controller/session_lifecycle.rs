@@ -651,17 +651,7 @@ impl SessionController {
             return Ok(());
         }
         self.runtime.apply_non_engine()?;
-        let selectable = self
-            .runtime
-            .resolved
-            .catalog()
-            .model(model_id)
-            .is_some_and(|model| {
-                self.runtime
-                    .resolved
-                    .provider_api_key(&model.provider_id)
-                    .is_some()
-            });
+        let selectable = self.runtime.resolved.is_model_runnable(model_id);
         if !selectable {
             let binding = self.session_binding(session_id);
             if let Some(proj) = self.projection_mut(session_id) {

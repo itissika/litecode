@@ -480,11 +480,7 @@ impl SettingsWriter {
         let _guard = Self::global_lock();
         let mut settings = self.load()?;
         let restart_required = mutate(&mut settings)?;
-        // Auto-heal agent model refs in the same commit: adding or removing a
-        // provider key, and switching a model off, can strand an agent on a ref
-        // that can no longer run. Repaired in place, no shadow field — the
-        // catalog (plus the credential map) is the source of truth and the
-        // stored ref is derived state.
+        // Sync agent model refs with runnable models inside the same commit.
         let catalog = self.catalog()?;
         let mut docs = docs.to_vec();
         let repaired = crate::config::bridge::repair_agent_models(&mut settings, &catalog);
@@ -744,11 +740,7 @@ impl SettingsWriter {
         })
     }
 
-    /// Switch one catalog model on or off for every picker.
-    ///
-    /// Enablement belongs to the user, not to the catalog: a switched-off model
-    /// keeps existing and keeps its row under its provider, it only leaves
-    /// `active_models`.
+    /// Switch one catalog model on or off (visible equals runnable).
     pub fn set_model_enabled(&self, model_ref: &str, enabled: bool) -> Result<CommitAck> {
         let catalog = self.catalog()?;
         if catalog.model(model_ref).is_none() {
@@ -1851,6 +1843,45 @@ max_output = 1024
         assert!(unknown.to_string().contains("main/ghost"), "{unknown}");
     }
 
+    #[test]
+    fn disabling_or_removing_provider_reconciles_and_clears_agent_models() {
+        let (_dir, _db, writer) = writer_with_catalog();
+        writer.write_provider_key("main", "sk-main").unwrap();
+        writer.write_provider_key("other", "sk-other").unwrap();
+        let mut settings = writer.load_settings().unwrap();
+        assert_eq!(settings.agents["default"].model_ref, "main/default");
+
+        // Disabling the agent's model switches it to the next runnable model and emits DocId::Agents.
+        let ack = writer.set_model_enabled("main/default", false).unwrap();
+        assert!(ack.docs.contains(&DocId::Agents));
+        settings = writer.load_settings().unwrap();
+        assert_eq!(settings.agents["default"].model_ref, "main/compact");
+
+        // Removing the key for `main` moves the agent to `other/small`.
+        let ack = writer.delete_provider_key("main").unwrap();
+        assert!(ack.docs.contains(&DocId::Agents));
+        settings = writer.load_settings().unwrap();
+        assert_eq!(settings.agents["default"].model_ref, "other/small");
+
+        // Removing the last key clears agent model_ref to empty (no stale model left behind).
+        let ack = writer.delete_provider_key("other").unwrap();
+        assert!(ack.docs.contains(&DocId::Agents));
+        settings = writer.load_settings().unwrap();
+        assert_eq!(settings.agents["default"].model_ref, "");
+
+        // Adding a key back assigns the runnable fallback again.
+        let ack = writer.write_provider_key("other", "sk-other-2").unwrap();
+        assert!(ack.docs.contains(&DocId::Agents));
+        settings = writer.load_settings().unwrap();
+        assert_eq!(settings.agents["default"].model_ref, "other/small");
+
+        // Disabling the last enabled model also clears agent model_ref.
+        let ack = writer.set_model_enabled("other/small", false).unwrap();
+        assert!(ack.docs.contains(&DocId::Agents));
+        settings = writer.load_settings().unwrap();
+        assert_eq!(settings.agents["default"].model_ref, "");
+    }
+
     fn declared_rules() -> Vec<crate::permission::PolicyRule> {
         use crate::permission::{ArgMatcher, PermissionAction, PolicyRule};
         vec![PolicyRule {
@@ -2176,6 +2207,9 @@ max_output = 1024
     #[test]
     fn write_agent_keeps_the_locked_spec_fields_and_the_users_non_core_intent() {
         let (_dir, db, writer) = writer_with_catalog();
+        writer
+            .write_provider_key("main", "sk-test")
+            .expect("provider key");
         let spec = crate::config::global_db::builtin_agent("default").expect("spec");
         let binding = |enabled: bool, preset: Option<ToolPreset>| AgentToolBinding {
             enabled,

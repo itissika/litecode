@@ -75,18 +75,7 @@ pub fn seed_model_ref(resolved: &ResolvedConfig, agent_id: &str) -> Option<Strin
         .or_else(|| resolved.fallback_model_ref())
 }
 
-/// Keep a session runnable before its next turn reads it.
-///
-/// A session's `model_id` is the only model fact a turn resolves (see
-/// [`resolve_session_llm`]), so an empty one (agent had none when the session
-/// was opened), a lost one (model dropped from the catalog) or an unusable one
-/// (provider key removed) is replaced in place — the catalog is the source of
-/// truth and the stored ref is derived state. The agent's declared model wins
-/// over the generic fallback when it is usable.
-///
-/// This writes `sessions.db`, which is not turn-guarded: unlike settings writes
-/// (global DB), it succeeds while another session is running. Returns the model
-/// the session should run with, or `None` when nothing is selectable.
+/// Sync a session's stored `model_id` with runnable models, clearing it when none can run.
 pub async fn ensure_session_model(
     resolved: &ResolvedConfig,
     sessions: &SessionManager,
@@ -96,30 +85,30 @@ pub async fn ensure_session_model(
     let current = sessions.session_model_id(session_id);
     if current
         .as_deref()
-        .is_some_and(|reference| resolved.model_for_agent_ref(reference).is_some())
+        .is_some_and(|reference| resolved.is_model_runnable(reference))
     {
         return current;
     }
-    let model_ref = seed_model_ref(resolved, agent_id)?;
-    if current.as_deref() != Some(model_ref.as_str()) {
+    let target = seed_model_ref(resolved, agent_id);
+    if current != target {
         match sessions
-            .set_session_model_id(session_id, Some(model_ref.clone()))
+            .set_session_model_id(session_id, target.clone())
             .await
         {
             Ok(_) => tracing::info!(
                 session_id,
-                model_ref = %model_ref,
-                "auto-assigned a runnable model to a session whose model could not run"
+                model_ref = target.as_deref().unwrap_or(""),
+                "synced session model with runnable models"
             ),
             Err(error) => tracing::warn!(
                 session_id,
-                model_ref = %model_ref,
+                model_ref = target.as_deref().unwrap_or(""),
                 %error,
-                "could not persist the auto-assigned session model"
+                "could not persist synced session model"
             ),
         }
     }
-    Some(model_ref)
+    target
 }
 
 /// Resolve the LLM binding for a session turn — primary and child alike.
@@ -165,6 +154,11 @@ fn binding_from_ref(
             "model '{model_ref}' is not in this build's provider catalog. {MISSING_MODEL_HINT}"
         ))
     })?;
+    if resolved.global().disabled_models.contains(&model.reference) {
+        return Err(LitecodeError::Config(format!(
+            "model '{model_ref}' is disabled in Settings → Models. {MISSING_MODEL_HINT}"
+        )));
+    }
     let api_key = provider_api_key(resolved, &model.provider_id)?;
     let provider = registry.get(&model)?;
 
@@ -593,5 +587,97 @@ max_output = 128000
         let long_data = format!("data:image/png;base64,{}", "中".repeat(80));
         let out2 = truncate_loc(&long_data);
         assert!(out2.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn ensure_session_model_syncs_and_clears_and_resolver_rejects_disabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let catalog = Arc::new(
+            ProviderCatalog::parse(
+                r#"version = 1
+
+[[providers]]
+id = "p1"
+name = "P1"
+endpoint = "https://p1.invalid/v1"
+endpoint_type = "responses"
+
+[[providers]]
+id = "p2"
+name = "P2"
+endpoint = "https://p2.invalid/v1"
+endpoint_type = "responses"
+
+[[models]]
+id = "m1"
+provider_id = "p1"
+context_window = 128000
+max_output = 4096
+
+[[models]]
+id = "m2"
+provider_id = "p2"
+context_window = 128000
+max_output = 4096
+"#,
+                Path::new("<ensure-model-test>"),
+            )
+            .expect("catalog"),
+        );
+
+        let build_resolved = |keys: &[(&str, &str)], disabled: &[&str], agent_model: &str| {
+            let mut global = crate::config::schema::GlobalSettings::default();
+            for (p, k) in keys {
+                global
+                    .provider_credentials
+                    .insert((*p).to_string(), (*k).to_string());
+            }
+            for m in disabled {
+                global.disabled_models.insert((*m).to_string());
+            }
+            if let Some(agent) = global.agents.get_mut("default") {
+                agent.model_ref = agent_model.to_string();
+            }
+            ResolvedConfig::new(
+                global,
+                crate::config::resolved::WorkspaceState::new(dir.path()),
+                Arc::clone(&catalog),
+            )
+        };
+
+        let db_path = dir.path().join("sessions.db");
+        let sessions = SessionManager::new_for_test(
+            Arc::new(crate::config::turn_guard::TurnGuard::new()),
+            db_path.to_string_lossy().into_owned(),
+        );
+        let sid = sessions
+            .open_session("/proj", "default", Some("p1/m1"))
+            .await
+            .expect("open session");
+
+        // Disabled model cannot resolve directly.
+        let disabled_m1 = build_resolved(&[("p1", "k1"), ("p2", "k2")], &["p1/m1"], "p2/m2");
+        let mut registry = ProviderRegistry::new();
+        let err = resolve_session_llm(&disabled_m1, &mut registry, &sessions, &sid)
+            .err()
+            .expect("disabled model must fail resolution");
+        assert!(err.to_string().contains("disabled"), "{err}");
+
+        // ensure_session_model switches away from disabled model to agent's runnable model.
+        let synced = ensure_session_model(&disabled_m1, &sessions, &sid, "default").await;
+        assert_eq!(synced.as_deref(), Some("p2/m2"));
+        assert_eq!(sessions.session_model_id(&sid).as_deref(), Some("p2/m2"));
+
+        // Deleting the last key clears session model_id to None.
+        let no_keys = build_resolved(&[], &[], "");
+        let cleared = ensure_session_model(&no_keys, &sessions, &sid, "default").await;
+        assert_eq!(cleared, None);
+        assert_eq!(sessions.session_model_id(&sid), None);
+
+        // Adding a key back fills empty model_id with the runnable model.
+        let restored = build_resolved(&[("p1", "k1")], &[], "p1/m1");
+        let refilled = ensure_session_model(&restored, &sessions, &sid, "default").await;
+        assert_eq!(refilled.as_deref(), Some("p1/m1"));
+        assert_eq!(sessions.session_model_id(&sid).as_deref(), Some("p1/m1"));
     }
 }

@@ -198,16 +198,22 @@ impl ResolvedConfig {
             .collect()
     }
 
-    /// Models that are selectable right now: their provider has a key and the
-    /// user has not switched the model off. A reference that is already in use
-    /// (an agent's `model_ref` or a stored session) keeps working — the switch
-    /// governs the pickers, not the resolver.
+    /// Whether a catalog model can run right now: declared, keyed, and enabled.
+    pub fn is_model_runnable(&self, reference: &str) -> bool {
+        crate::config::bridge::model_runnable(
+            self.catalog.as_ref(),
+            &self.global.provider_credentials,
+            &self.global.disabled_models,
+            reference,
+        )
+    }
+
+    /// Runnable models in catalog order (declared, keyed, and enabled).
     pub fn active_models(&self) -> Vec<Arc<crate::provider_catalog::ResolvedModel>> {
         self.catalog
             .models()
             .iter()
-            .filter(|model| self.provider_api_key(&model.provider_id).is_some())
-            .filter(|model| !self.global.disabled_models.contains(&model.reference))
+            .filter(|model| self.is_model_runnable(&model.reference))
             .cloned()
             .collect()
     }
@@ -216,11 +222,7 @@ impl ResolvedConfig {
         &self.global.agents
     }
 
-    /// First model a user can actually run right now (catalog order, keyed
-    /// provider, not switched off; tool-calling models first).
-    ///
-    /// This is the auto-assign source for agents and sessions whose stored
-    /// model was never set or can no longer run.
+    /// First runnable model in catalog order, preferring tool-calling models.
     pub fn fallback_model_ref(&self) -> Option<String> {
         crate::config::bridge::fallback_model_ref(
             self.catalog.as_ref(),
@@ -229,14 +231,14 @@ impl ResolvedConfig {
         )
     }
 
-    /// Catalog model for a reference that is selectable right now.
+    /// Catalog model for a reference that is runnable right now.
     pub fn model_for_agent_ref(
         &self,
         reference: &str,
     ) -> Option<Arc<crate::provider_catalog::ResolvedModel>> {
         let model = self.catalog.model(reference.trim())?;
-        self.provider_api_key(&model.provider_id)?;
-        Some(Arc::clone(model))
+        self.is_model_runnable(&model.reference)
+            .then(|| Arc::clone(model))
     }
 
     /// Catalog model an agent points at, whether or not its provider has a key.
@@ -251,14 +253,13 @@ impl ResolvedConfig {
         self.catalog.model(&reference).cloned()
     }
 
-    /// Agent model that is usable right now: declared and keyed.
+    /// Agent model that is runnable right now: declared, keyed, and enabled.
     pub fn model_for_agent(
         &self,
         agent_name: &str,
     ) -> Option<Arc<crate::provider_catalog::ResolvedModel>> {
         let model = self.declared_model_for_agent(agent_name)?;
-        self.provider_api_key(&model.provider_id)?;
-        Some(model)
+        self.is_model_runnable(&model.reference).then_some(model)
     }
 
     pub fn global_custom_tools(&self) -> &[CustomToolDefinition] {
