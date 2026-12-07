@@ -659,6 +659,7 @@ impl CodeTool {
         ledger: Arc<CallLedger>,
         reminders: Arc<std::sync::Mutex<Vec<render::CallReminder>>>,
         read_paging: Arc<std::sync::Mutex<Vec<render::ReadPaging>>>,
+        bg_job_ids: Arc<std::sync::Mutex<Vec<String>>>,
         media: Arc<Mutex<MediaRegistry>>,
         execution: &ToolExecutionContext,
     ) -> Vec<HostBinding> {
@@ -677,6 +678,7 @@ impl CodeTool {
                 let runtime_name = runtime_name.clone();
                 let reminders = Arc::clone(&reminders);
                 let read_paging = Arc::clone(&read_paging);
+                let bg_job_ids = Arc::clone(&bg_job_ids);
                 let media = Arc::clone(&media);
                 // Result fields come from this tool's output schema, and the
                 // failure fields from the envelope the program is handed.
@@ -717,6 +719,7 @@ impl CodeTool {
                         let ledger = Arc::clone(&ledger);
                         let reminders = Arc::clone(&reminders);
                         let read_paging = Arc::clone(&read_paging);
+                        let bg_job_ids = Arc::clone(&bg_job_ids);
                         let media = Arc::clone(&media);
                         let session_id = session_id.clone();
                         let parent_call_id = parent_call_id.clone();
@@ -727,6 +730,7 @@ impl CodeTool {
                                 sdk_path,
                                 reminders,
                                 read_paging,
+                                bg_job_ids,
                                 media,
                                 seq,
                                 args,
@@ -773,6 +777,8 @@ impl CodeTool {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let read_paging: Arc<std::sync::Mutex<Vec<render::ReadPaging>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bg_job_ids: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let media = Arc::new(Mutex::new(MediaRegistry::default()));
         let fs_allow_outside_workspace = self
             .host
@@ -789,6 +795,7 @@ impl CodeTool {
                     Arc::clone(&ledger),
                     Arc::clone(&reminders),
                     Arc::clone(&read_paging),
+                    Arc::clone(&bg_job_ids),
                     Arc::clone(&media),
                     &execution,
                 ),
@@ -819,6 +826,7 @@ impl CodeTool {
         let mut collected = reminders.lock().expect("reminder buffer").split_off(0);
         collected.sort_by_key(|reminder| reminder.seq);
         let collected_paging = read_paging.lock().expect("read paging buffer").split_off(0);
+        let collected_bg_jobs = bg_job_ids.lock().expect("bg_job_ids buffer").split_off(0);
         let (returned_parts, invalid_media) = media
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -837,6 +845,7 @@ impl CodeTool {
             &code,
             collected,
             collected_paging,
+            collected_bg_jobs,
             returned_parts,
             Some(&execution.workspace_root),
         )
@@ -849,6 +858,7 @@ async fn invoke_binding(
     sdk_name: String,
     reminders: Arc<std::sync::Mutex<Vec<render::CallReminder>>>,
     read_paging: Arc<std::sync::Mutex<Vec<render::ReadPaging>>>,
+    bg_job_ids: Arc<std::sync::Mutex<Vec<String>>>,
     media: Arc<Mutex<MediaRegistry>>,
     seq: u64,
     args: Json,
@@ -1066,6 +1076,20 @@ async fn invoke_binding(
                     first_text: first_text.to_string(),
                     last_text: last_text.to_string(),
                 });
+        }
+    }
+    if sdk_name == "exec_command"
+        && let Some(job_id) = result
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("job_id"))
+            .or_else(|| value.get("job_id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    {
+        let mut ids = bg_job_ids.lock().expect("bg_job_ids buffer");
+        if !ids.iter().any(|existing| existing == job_id) {
+            ids.push(job_id.to_string());
         }
     }
     if !media_handles.is_empty() {
@@ -1344,6 +1368,7 @@ fn render_run_output(
         reminders,
         Vec::new(),
         Vec::new(),
+        Vec::new(),
         None,
     )
 }
@@ -1357,6 +1382,7 @@ fn render_run_output_in(
     source: &str,
     reminders: Vec<render::CallReminder>,
     read_paging: Vec<render::ReadPaging>,
+    background_job_ids: Vec<String>,
     media_parts: Vec<crate::types::ToolOutputPart>,
     workspace_root: Option<&std::path::Path>,
 ) -> ToolCallResult {
@@ -1402,6 +1428,7 @@ fn render_run_output_in(
         entries,
         read_paging,
         reminders,
+        background_job_ids,
         failure_text,
         failure_kind,
         resource,
@@ -1478,6 +1505,7 @@ fn run_report(
     entries: Vec<render::EntryView>,
     read_paging: Vec<render::ReadPaging>,
     reminders: Vec<render::CallReminder>,
+    background_job_ids: Vec<String>,
     failure_text: Option<String>,
     failure_kind: Option<FailureKind>,
     resource: Option<crate::ptc::ResourceKind>,
@@ -1501,6 +1529,7 @@ fn run_report(
     }
     render::RunReport {
         reminders,
+        background_job_ids,
         warnings: outcome.warnings.clone(),
         dropped_undefined: outcome.dropped_undefined.head_line(),
         entries,

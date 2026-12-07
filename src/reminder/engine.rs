@@ -24,52 +24,43 @@ pub enum SpineNode {
     Other,
 }
 
-/// Extract background bash `job_id`s already visible in a tool output item.
-pub fn spine_node_from_item(item: &crate::types::Item) -> SpineNode {
-    use crate::authority::responses::{FunctionCallOutput, InputContent};
-    let crate::types::Item::FunctionCallOutput(out) = item else {
-        return SpineNode::Other;
+/// Extract structured background bash `job_id`s from a tool row's `result_data`.
+pub fn background_job_ids_from_result_data(result_data: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(obj) = result_data.and_then(serde_json::Value::as_object) else {
+        return Vec::new();
     };
     let mut ids = Vec::new();
-    match &out.output {
-        FunctionCallOutput::Text(text) => extract_background_job_ids(text, &mut ids),
-        FunctionCallOutput::Content(parts) => {
-            for part in parts {
-                if let InputContent::InputText(text) = part {
-                    extract_background_job_ids(&text.text, &mut ids);
-                }
+    if let Some(arr) = obj
+        .get("background_job_ids")
+        .and_then(serde_json::Value::as_array)
+    {
+        for entry in arr {
+            if let Some(id) = entry.as_str().map(str::trim).filter(|s| !s.is_empty())
+                && !ids.iter().any(|existing| existing == id)
+            {
+                ids.push(id.to_string());
             }
         }
     }
+    if let Some(id) = obj
+        .get("job_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !ids.iter().any(|existing| existing == id)
+    {
+        ids.push(id.to_string());
+    }
+    ids
+}
+
+/// Build a spine node from a tool output's structured `result_data`.
+pub fn spine_node_from_result_data(result_data: Option<&serde_json::Value>) -> SpineNode {
+    let ids = background_job_ids_from_result_data(result_data);
     if ids.is_empty() {
         SpineNode::Other
     } else {
         SpineNode::ToolOutput(ids)
-    }
-}
-
-fn extract_background_job_ids(text: &str, out: &mut Vec<String>) {
-    const PREFIX: &str = "background (job_id: ";
-    for (idx, _) in text.match_indices(PREFIX) {
-        let rest = &text[idx + PREFIX.len()..];
-        if let Some(end) = rest.find(')') {
-            let id = rest[..end].trim();
-            if !id.is_empty() && !out.iter().any(|existing| existing == id) {
-                out.push(id.to_string());
-            }
-        }
-    }
-    const JSON_KEY: &str = "\"job_id\":";
-    for (idx, _) in text.match_indices(JSON_KEY) {
-        let rest = text[idx + JSON_KEY.len()..].trim_start();
-        if let Some(after_quote) = rest.strip_prefix('"') {
-            if let Some(end) = after_quote.find('"') {
-                let id = after_quote[..end].trim();
-                if !id.is_empty() && !out.iter().any(|existing| existing == id) {
-                    out.push(id.to_string());
-                }
-            }
-        }
     }
 }
 
@@ -479,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn background_re_injects_only_missing_alive_jobs_after_compaction() {
+    fn background_re_injects_full_running_set_when_any_job_missing_after_compaction() {
         let view = view_from_spine(&[
             (1, SpineNode::Compacted),
             (2, SpineNode::ToolOutput(vec!["bg_kept".into()])),
@@ -506,8 +497,26 @@ mod tests {
         let out = sync(&ctx(), &view, &facts);
         assert!(has_component(&out, ReminderKind::Background), "{out:?}");
         let joined = out.iter().map(Reminder::text).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("Running bash: 2"), "{joined}");
         assert!(joined.contains("bg_lost"), "{joined}");
-        assert!(!joined.contains("bg_kept"), "{joined}");
+        assert!(joined.contains("bg_kept"), "{joined}");
+    }
+
+    #[test]
+    fn spine_node_from_result_data_reads_structured_ids_only() {
+        let run_code_data = serde_json::json!({
+            "background_job_ids": ["bg_a", "bg_b", "bg_a"]
+        });
+        assert_eq!(
+            spine_node_from_result_data(Some(&run_code_data)),
+            SpineNode::ToolOutput(vec!["bg_a".into(), "bg_b".into()])
+        );
+        let direct_data = serde_json::json!({ "job_id": "bg_direct" });
+        assert_eq!(
+            spine_node_from_result_data(Some(&direct_data)),
+            SpineNode::ToolOutput(vec!["bg_direct".into()])
+        );
+        assert_eq!(spine_node_from_result_data(None), SpineNode::Other);
     }
 
     #[test]

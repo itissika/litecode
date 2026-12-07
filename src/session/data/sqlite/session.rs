@@ -381,6 +381,7 @@ struct LogProjection {
     active_max_seq: i64,
     payloads_by_seq: HashMap<Seq, WorkingPayload>,
     reminders_by_seq: HashMap<Seq, crate::reminder::Reminder>,
+    bg_job_ids_by_seq: HashMap<Seq, Vec<String>>,
     compacted_seqs: HashSet<Seq>,
     in_progress: HashSet<Seq>,
 }
@@ -393,6 +394,7 @@ impl Default for LogProjection {
             active_max_seq: -1,
             payloads_by_seq: HashMap::new(),
             reminders_by_seq: HashMap::new(),
+            bg_job_ids_by_seq: HashMap::new(),
             compacted_seqs: HashSet::new(),
             in_progress: HashSet::new(),
         }
@@ -412,6 +414,7 @@ impl LogProjection {
                 for seq in shadowed {
                     self.payloads_by_seq.remove(&seq);
                     self.reminders_by_seq.remove(&seq);
+                    self.bg_job_ids_by_seq.remove(&seq);
                     self.compacted_seqs.remove(&seq);
                 }
             }
@@ -437,6 +440,7 @@ impl LogProjection {
             if let Some(payload) = payload {
                 self.payloads_by_seq.insert(event.seq, payload);
             }
+            self.record_result_data(event.seq, event.result_data.as_ref());
             match &event.event_type {
                 EventType::Reminder(_) => {
                     if let Ok(reminder) = serde_json::from_value(event.data.clone()) {
@@ -450,6 +454,29 @@ impl LogProjection {
             }
         }
         Ok(())
+    }
+
+    fn record_result_data(&mut self, seq: Seq, result_data: Option<&serde_json::Value>) {
+        if !self.surface.nodes.contains(&seq) {
+            return;
+        }
+        let ids = crate::reminder::background_job_ids_from_result_data(result_data);
+        if !ids.is_empty() {
+            self.bg_job_ids_by_seq.insert(seq, ids);
+        }
+    }
+
+    fn record_item_result_data(
+        &mut self,
+        seq: Seq,
+        item: &Item,
+        ui_data_by_call_id: &HashMap<&str, &serde_json::Value>,
+    ) {
+        if let Item::FunctionCallOutput(out) = item
+            && let Some(data) = ui_data_by_call_id.get(out.call_id.as_str())
+        {
+            self.record_result_data(seq, Some(*data));
+        }
     }
 
     fn seal_item(&mut self, seq: Seq, item: &Item) {
@@ -2421,6 +2448,7 @@ impl Session {
         let node_set: HashSet<Seq> = surface.nodes.iter().copied().collect();
         let mut payloads_by_seq = HashMap::new();
         let mut reminders_by_seq = HashMap::new();
+        let mut bg_job_ids_by_seq = HashMap::new();
         let mut compacted_seqs = HashSet::new();
         let mut in_progress = HashSet::new();
         for event in &events {
@@ -2439,6 +2467,11 @@ impl Session {
                     }
                     _ => {}
                 }
+                let bg_ids =
+                    crate::reminder::background_job_ids_from_result_data(event.result_data.as_ref());
+                if !bg_ids.is_empty() {
+                    bg_job_ids_by_seq.insert(event.seq, bg_ids);
+                }
                 if let Ok(payload) = spine_working_payload(event) {
                     payloads_by_seq.insert(event.seq, payload);
                 }
@@ -2453,6 +2486,7 @@ impl Session {
             active_max_seq,
             payloads_by_seq,
             reminders_by_seq,
+            bg_job_ids_by_seq,
             compacted_seqs,
             in_progress,
         };
@@ -2929,12 +2963,8 @@ impl Session {
                     crate::reminder::SpineNode::Compacted
                 } else if let Some(reminder) = projection.reminders_by_seq.get(seq) {
                     crate::reminder::SpineNode::Reminder(reminder.clone())
-                } else if let Some(item) = projection
-                    .payloads_by_seq
-                    .get(seq)
-                    .and_then(WorkingPayload::as_item)
-                {
-                    crate::reminder::spine_node_from_item(item)
+                } else if let Some(ids) = projection.bg_job_ids_by_seq.get(seq) {
+                    crate::reminder::SpineNode::ToolOutput(ids.clone())
                 } else {
                     crate::reminder::SpineNode::Other
                 };
@@ -3110,11 +3140,13 @@ impl Session {
                     // `in_progress`.
                     if row_is_settled(&tx, &self.id, seq)? {
                         set_item_result_data(&tx, &self.id, seq, &msg, &ui_data_by_call_id)?;
+                        projection.record_item_result_data(seq, &msg, &ui_data_by_call_id);
                         continue;
                     }
                     seal_event_row(&tx, &self.id, &self.data_root, seq, &msg)?;
                     set_item_result_data(&tx, &self.id, seq, &msg, &ui_data_by_call_id)?;
                     projection.seal_item(seq, &msg);
+                    projection.record_item_result_data(seq, &msg, &ui_data_by_call_id);
                     sealed_seqs.push(seq);
                     sealed_items.push(msg.clone());
                     mutated = true;
@@ -3133,6 +3165,7 @@ impl Session {
                     seal_event_row(&tx, &self.id, &self.data_root, seq, &msg)?;
                     set_item_result_data(&tx, &self.id, seq, &msg, &ui_data_by_call_id)?;
                     projection.seal_item(seq, &msg);
+                    projection.record_item_result_data(seq, &msg, &ui_data_by_call_id);
                     sealed_seqs.push(seq);
                     sealed_items.push(msg.clone());
                     mutated = true;
@@ -3146,6 +3179,7 @@ impl Session {
             let (seq, _) =
                 self.admit_draft_in_tx(&tx, draft, &tid, next_turn_seq, &kind, 0, &mut projection)?;
             set_item_result_data(&tx, &self.id, seq, &msg, &ui_data_by_call_id)?;
+            projection.record_item_result_data(seq, &msg, &ui_data_by_call_id);
             row.log_seq = Some(seq);
             next_turn_seq += 1;
             mutated = true;

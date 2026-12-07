@@ -120,6 +120,8 @@ pub(super) struct RunReport {
     /// One-line summaries, one per call that has facts; see [`CallReminder`].
     /// Sorted by call sequence when the run report is built.
     pub reminders: Vec<CallReminder>,
+    /// Background bash job IDs started/promoted during this run.
+    pub background_job_ids: Vec<String>,
     /// Contract and runtime warnings the run survived, in first-seen order.
     /// Rendered with the same `↳` shape as reminders, without a call prefix.
     pub warnings: Vec<String>,
@@ -1510,6 +1512,19 @@ pub(super) fn human_data(report: &RunReport) -> Option<Value> {
     if unsettled > 0 {
         map.insert("unsettled".into(), Value::from(unsettled as u64));
     }
+    if !report.background_job_ids.is_empty() {
+        map.insert(
+            "background_job_ids".into(),
+            Value::Array(
+                report
+                    .background_job_ids
+                    .iter()
+                    .cloned()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+    }
     Some(Value::Object(map))
 }
 
@@ -1866,6 +1881,7 @@ mod tests {
             entries: Vec::new(),
             read_paging: Vec::new(),
             reminders: Vec::new(),
+            background_job_ids: Vec::new(),
             warnings: Vec::new(),
             failure_text: None,
             failure_kind: None,
@@ -3768,6 +3784,7 @@ mod metadata_reminder_tests {
                 last_text: "beta".to_string(),
             }],
             reminders: Vec::new(),
+            background_job_ids: Vec::new(),
             warnings: Vec::new(),
             failure_text: None,
             failure_kind: None,

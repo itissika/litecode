@@ -9,21 +9,21 @@ pub(crate) fn background(
     if view.compacted_head.is_none() {
         return None;
     }
-    let missing_bash: Vec<RunningBash> = if bash_exit_covers_running {
-        Vec::new()
-    } else {
-        facts
+    let has_missing_bash = !bash_exit_covers_running
+        && facts
             .running_bash
             .iter()
-            .filter(|job| !view.visible_bash_job_ids.contains(&job.job_id))
-            .cloned()
-            .collect()
+            .any(|job| !view.visible_bash_job_ids.contains(&job.job_id));
+    let running_bash: Vec<RunningBash> = if has_missing_bash {
+        facts.running_bash.clone()
+    } else {
+        Vec::new()
     };
     let include_children = !view
         .kinds_after_compacted
         .contains(&ReminderKind::Background)
         && (facts.children_running > 0 || facts.children_idle > 0);
-    if missing_bash.is_empty() && !include_children {
+    if running_bash.is_empty() && !include_children {
         return None;
     }
     let (children_running, children_idle) = if include_children {
@@ -31,9 +31,9 @@ pub(crate) fn background(
     } else {
         (0, 0)
     };
-    let text = render(&missing_bash, children_running, children_idle);
+    let text = render(&running_bash, children_running, children_idle);
     Some(Reminder::Background(BackgroundBody {
-        running_bash: missing_bash,
+        running_bash,
         children: ChildCountsBody {
             running: children_running,
             idle: children_idle,

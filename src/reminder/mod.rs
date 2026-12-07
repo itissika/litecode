@@ -11,7 +11,7 @@ mod sources;
 
 pub use engine::{
     BackgroundFacts, Facts, MemoryFacts, SeamCtx, SpineNode, SpineReminderView, TaskFacts,
-    spine_node_from_item, sync, view_from_spine,
+    background_job_ids_from_result_data, spine_node_from_result_data, sync, view_from_spine,
 };
 pub use file_tracker::FileTracker;
 pub use kinds::{

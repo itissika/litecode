@@ -463,9 +463,7 @@ pub fn spine_reminder_view(events: &[SessionEvent]) -> Result<crate::reminder::S
                 crate::reminder::SpineNode::Reminder(reminder)
             }
             _ if event.event_type.enters_spine() => {
-                serde_json::from_value::<Item>(event.data.clone())
-                    .map(|item| crate::reminder::spine_node_from_item(&item))
-                    .unwrap_or(crate::reminder::SpineNode::Other)
+                crate::reminder::spine_node_from_result_data(event.result_data.as_ref())
             }
             _ => crate::reminder::SpineNode::Other,
         };
