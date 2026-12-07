@@ -649,6 +649,7 @@ pub async fn execute_tool_call(
                     duration_ms: Some(audit_duration_ms(audit_started)),
                     output_bytes: msg.len(),
                     output_content: &msg,
+                    output_spilled: false,
                     read_range: None,
                     written_paths: Vec::new(),
                 },
@@ -725,6 +726,7 @@ pub async fn execute_tool_call(
                         duration_ms: Some(audit_duration_ms(audit_started)),
                         output_bytes: msg.len(),
                         output_content: &msg,
+                        output_spilled: false,
                         read_range: None,
                         written_paths: Vec::new(),
                     },
@@ -979,6 +981,12 @@ pub async fn execute_tool_call(
                 duration_ms: Some(audit_duration_ms(audit_started)),
                 output_bytes: output.content.len(),
                 output_content: &output.content,
+                output_spilled: output
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("spilled"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
                 read_range,
                 written_paths,
             },

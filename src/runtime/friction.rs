@@ -110,6 +110,7 @@ pub struct ToolOutcomeRecord<'a> {
     pub duration_ms: Option<u64>,
     pub output_bytes: usize,
     pub output_content: &'a str,
+    pub output_spilled: bool,
     pub read_range: Option<ReadRange>,
     pub written_paths: Vec<String>,
 }
@@ -377,6 +378,8 @@ struct SessionState {
     recent_calls: VecDeque<RecentCall>,
     /// Merged inclusive `(start_line, end_line)` intervals per normalized path.
     read_ranges: HashMap<String, Vec<(usize, usize)>>,
+    /// Nested `tools.read` ranges buffered until the enclosing `run_code` settles cleanly.
+    pending_code_reads: Vec<ReadRange>,
     /// Highest observed compaction checkpoint seq.
     last_checkpoint_seq: Option<u64>,
     /// Normalized paths read prior to the latest compaction.
@@ -599,8 +602,8 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
 
         // Rule 4: fat_output_or_empty_inspect (for run_code)
         if record.tool == crate::tools::code::CODE_TOOL_NAME {
-            let is_fat = record.output_bytes > FAT_OUTPUT_BYTES_THRESHOLD
-                || record.output_content.contains(".litecode/run/");
+            let is_fat =
+                record.output_bytes > FAT_OUTPUT_BYTES_THRESHOLD || record.output_spilled;
             let is_empty_inspect = record.ok
                 && (record.output_content.trim().is_empty()
                     || record
@@ -637,6 +640,13 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
                     prev_call: prev_call.clone(),
                 });
             }
+            if record.ok && !record.output_spilled {
+                for pending in std::mem::take(&mut state.pending_code_reads) {
+                    state.record_read_range(pending.path, pending.start_line, pending.end_line);
+                }
+            } else {
+                state.pending_code_reads.clear();
+            }
         }
 
         // Invalidate read ranges when a file is written/edited.
@@ -644,6 +654,7 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
             for path in &record.written_paths {
                 let norm = normalize_path(path);
                 state.read_ranges.remove(&norm);
+                state.pending_code_reads.retain(|r| r.path != norm);
             }
         }
 
@@ -719,7 +730,15 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
                 });
             }
 
-            state.record_read_range(norm_path, range.start_line, range.end_line);
+            if record.caller == Some("code") {
+                state.pending_code_reads.push(ReadRange {
+                    path: norm_path,
+                    start_line: range.start_line,
+                    end_line: range.end_line,
+                });
+            } else {
+                state.record_read_range(norm_path, range.start_line, range.end_line);
+            }
         }
 
         // Update sliding call history & prev_call.
@@ -758,6 +777,7 @@ pub fn record_compaction(
     state.last_checkpoint_seq = Some(checkpoint_seq);
     state.pre_compact_reads = state.read_ranges.keys().cloned().collect();
     state.read_ranges.clear();
+    state.pending_code_reads.clear();
     state.reads_since_compact = 0;
     state.last_view_tokens = None;
 }
@@ -1054,6 +1074,7 @@ mod tests {
             duration_ms: Some(50),
             output_bytes: 14,
             output_content: "command failed",
+            output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
         });
@@ -1074,6 +1095,7 @@ mod tests {
             duration_ms: Some(10),
             output_bytes: 20,
             output_content: "hits",
+            output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
         });
@@ -1094,6 +1116,7 @@ mod tests {
             duration_ms: Some(5000),
             output_bytes: 9,
             output_content: "timed out",
+            output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
         });
@@ -1117,7 +1140,7 @@ mod tests {
         let ws = setup_workspace();
         let sid = "s-runcode";
 
-        // Spill signal in run_code output
+        // Structured spill signal on run_code
         record_tool_outcome(ToolOutcomeRecord {
             workspace_root: ws.path(),
             session_id: sid,
@@ -1132,7 +1155,29 @@ mod tests {
             error_brief: None,
             duration_ms: Some(100),
             output_bytes: 120,
-            output_content: "truncated; full log at .litecode/run/run_code_1.txt",
+            output_content: "truncated; full output: .litecode/run/run_code_1.txt",
+            output_spilled: true,
+            read_range: None,
+            written_paths: Vec::new(),
+        });
+
+        // Background log path in small run_code output must NOT trigger fat_output
+        record_tool_outcome(ToolOutcomeRecord {
+            workspace_root: ws.path(),
+            session_id: sid,
+            agent: None,
+            model: None,
+            caller: Some("transport"),
+            tool: crate::tools::code::CODE_TOOL_NAME,
+            is_custom_tool: false,
+            input_keys: vec!["code".into()],
+            ok: true,
+            error_code: None,
+            error_brief: None,
+            duration_ms: Some(40),
+            output_bytes: 135,
+            output_content: "↳ #1 tools.exec_command: bg job_id=bg_1; log: .litecode/run/bg_1.stdout",
+            output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
         });
@@ -1153,6 +1198,7 @@ mod tests {
             duration_ms: Some(80),
             output_bytes: 20,
             output_content: "no inspect() output",
+            output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
         });
@@ -1175,6 +1221,28 @@ mod tests {
         let ws = setup_workspace();
         let sid = "s-read";
 
+        let settle_code = |ok: bool, output_spilled: bool| {
+            record_tool_outcome(ToolOutcomeRecord {
+                workspace_root: ws.path(),
+                session_id: sid,
+                agent: None,
+                model: None,
+                caller: Some("transport"),
+                tool: crate::tools::code::CODE_TOOL_NAME,
+                is_custom_tool: false,
+                input_keys: vec!["code".into()],
+                ok,
+                error_code: (!ok).then(|| "exception".into()),
+                error_brief: None,
+                duration_ms: Some(10),
+                output_bytes: 64,
+                output_content: "ok",
+                output_spilled,
+                read_range: None,
+                written_paths: Vec::new(),
+            });
+        };
+
         let do_read = |path: &str, start: usize, end: usize| {
             record_tool_outcome(ToolOutcomeRecord {
                 workspace_root: ws.path(),
@@ -1191,6 +1259,7 @@ mod tests {
                 duration_ms: Some(5),
                 output_bytes: 100,
                 output_content: "ok",
+                output_spilled: false,
                 read_range: Some(ReadRange {
                     path: path.into(),
                     start_line: start,
@@ -1198,6 +1267,7 @@ mod tests {
                 }),
                 written_paths: Vec::new(),
             });
+            settle_code(true, false);
         };
 
         // 1. Initial read 1..=100 -> no friction
@@ -1220,9 +1290,37 @@ mod tests {
             duration_ms: Some(5),
             output_bytes: 10,
             output_content: "written",
+            output_spilled: false,
             read_range: None,
             written_paths: vec!["src/main.rs".into()],
         });
+        settle_code(true, false);
+        // 3b. Read inside a spilled run_code is NOT committed -> follow-up read is not a reread
+        record_tool_outcome(ToolOutcomeRecord {
+            workspace_root: ws.path(),
+            session_id: sid,
+            agent: None,
+            model: None,
+            caller: Some("code"),
+            tool: "read",
+            is_custom_tool: false,
+            input_keys: vec!["path".into()],
+            ok: true,
+            error_code: None,
+            error_brief: None,
+            duration_ms: Some(5),
+            output_bytes: 100,
+            output_content: "ok",
+            output_spilled: false,
+            read_range: Some(ReadRange {
+                path: "src/spilled.rs".into(),
+                start_line: 1,
+                end_line: 500,
+            }),
+            written_paths: Vec::new(),
+        });
+        settle_code(true, true);
+        do_read("src/spilled.rs", 200, 260);
         // 4. Read after write -> no friction
         do_read("src/main.rs", 1, 100);
 
@@ -1247,10 +1345,14 @@ mod tests {
             .collect();
         assert_eq!(
             rules,
-            vec![RULE_CTX_REREAD_SAME_RANGE, RULE_CTX_POST_COMPACT_REREAD]
+            vec![
+                RULE_CTX_REREAD_SAME_RANGE,
+                RULE_FAT_OUTPUT_OR_EMPTY_INSPECT,
+                RULE_CTX_POST_COMPACT_REREAD,
+            ]
         );
         assert_eq!(events[0]["tool_origin"], "ctx");
-        assert_eq!(events[1]["model"], "claude-sonnet");
+        assert_eq!(events[2]["model"], "claude-sonnet");
     }
 
     #[test]

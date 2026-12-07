@@ -147,15 +147,28 @@ pub(super) struct RunReport {
     pub dropped_undefined: Option<String>,
 }
 
+pub(super) struct RenderedModelView {
+    pub content: String,
+    pub spilled: bool,
+}
+
 #[cfg(test)]
 pub(super) fn render_model_view(report: &RunReport) -> String {
     render_model_view_in(report, None)
 }
 
+#[cfg(test)]
 pub(super) fn render_model_view_in(
     report: &RunReport,
     workspace_root: Option<&std::path::Path>,
 ) -> String {
+    render_model_view_with_meta(report, workspace_root).content
+}
+
+pub(super) fn render_model_view_with_meta(
+    report: &RunReport,
+    workspace_root: Option<&std::path::Path>,
+) -> RenderedModelView {
     let header = render_header_block(report);
     let manifest = render_completed_calls(report);
     let after_head = RUN_CODE_VIEW_MAX_BYTES
@@ -190,7 +203,10 @@ pub(super) fn render_model_view_in(
                 prefix.push_str(&hint);
             }
         }
-        return prefix;
+        return RenderedModelView {
+            content: prefix,
+            spilled: false,
+        };
     }
     let mut blocks: Vec<String> = report
         .entries
@@ -205,11 +221,12 @@ pub(super) fn render_model_view_in(
     let base_prefix = assemble_prefix(&upfloat);
     let base_sep = if base_prefix.is_empty() { 0 } else { 2 };
     if base_prefix.len() + base_sep + full_stream.len() <= RUN_CODE_VIEW_MAX_BYTES {
-        return join_prefix_stream(&base_prefix, &full_stream);
+        return RenderedModelView {
+            content: join_prefix_stream(&base_prefix, &full_stream),
+            spilled: false,
+        };
     }
 
-    // Reserve space for the spilled upfloat line (path + exact omitted line range)
-    // so the complete output strictly stays within RUN_CODE_VIEW_MAX_BYTES.
     const SPILL_UPFLOAT_RESERVE: usize = 220;
     let stream_budget = RUN_CODE_VIEW_MAX_BYTES
         .saturating_sub(base_prefix.len() + base_sep + SPILL_UPFLOAT_RESERVE);
@@ -219,6 +236,7 @@ pub(super) fn render_model_view_in(
         workspace_root,
         "run_code",
     );
+    let spilled = cut.spilled_path.is_some() || cut.upfloat_notice.is_some();
     if let Some(notice) = cut.upfloat_notice {
         let line = warning_line(&notice);
         if upfloat.is_empty() {
@@ -237,7 +255,10 @@ pub(super) fn render_model_view_in(
         } else {
             cut.text
         };
-    join_prefix_stream(&final_prefix, &shown_stream)
+    RenderedModelView {
+        content: join_prefix_stream(&final_prefix, &shown_stream),
+        spilled,
+    }
 }
 
 /// Join an optional fact prefix to the stream. A clean run has no prefix at all,
@@ -1480,7 +1501,7 @@ fn cell_text(text: &str) -> String {
 /// - Program started: full `{succeeded,failed,duration_ms,by_tool}` (+ optional ok /
 ///   failure_kind / unsettled). Counts match the head (settled only).
 /// - Won't-start (syntax / setup): ultra-minimal `{ok:false, failure_kind}` only.
-pub(super) fn human_data(report: &RunReport) -> Option<Value> {
+pub(super) fn human_data(report: &RunReport, spilled: bool) -> Option<Value> {
     if did_not_start(report) {
         let mut map = serde_json::Map::new();
         map.insert("ok".into(), Value::Bool(false));
@@ -1489,6 +1510,9 @@ pub(super) fn human_data(report: &RunReport) -> Option<Value> {
                 "failure_kind".into(),
                 Value::String(failure_kind_slug(kind).into()),
             );
+        }
+        if spilled {
+            map.insert("spilled".into(), Value::Bool(true));
         }
         return Some(Value::Object(map));
     }
@@ -1524,6 +1548,9 @@ pub(super) fn human_data(report: &RunReport) -> Option<Value> {
                     .collect(),
             ),
         );
+    }
+    if spilled {
+        map.insert("spilled".into(), Value::Bool(true));
     }
     Some(Value::Object(map))
 }
@@ -3253,7 +3280,7 @@ mod tests {
         report.calls = vec![settled(1, "write", "path=a.txt", "ok", "a.txt")];
         report.call_total = Some(1);
         report.by_tool.insert("write".into(), (1, 0));
-        let data = human_data(&report).expect("data");
+        let data = human_data(&report, false).expect("data");
         assert_eq!(data["ok"], true);
         assert_eq!(data["succeeded"], 1);
         assert_eq!(data["failed"], 0);

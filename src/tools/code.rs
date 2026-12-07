@@ -1483,8 +1483,9 @@ fn finish_run_result(
     parts: Vec<crate::types::ToolOutputPart>,
     workspace_root: Option<&std::path::Path>,
 ) -> ToolCallResult {
-    let content = render::render_model_view_in(report, workspace_root);
-    let data = render::human_data(report);
+    let rendered = render::render_model_view_with_meta(report, workspace_root);
+    let data = render::human_data(report, rendered.spilled);
+    let content = rendered.content;
     let mut result = if let Some((kind, retryable, code)) = error {
         let mut result = ToolCallResult::error_with_kind(kind, content, retryable);
         result.error_code = code;
