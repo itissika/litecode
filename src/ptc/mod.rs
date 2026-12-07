@@ -489,6 +489,9 @@ pub struct Outcome {
     /// Contract and runtime warnings the run survived: reported once in the
     /// upfloat block above the stream, never a reason to stop.
     pub warnings: Vec<String>,
+    /// Runtime proxy missing-field reads; surfaced only when the run fails or
+    /// produces empty/undefined output, so normal JS duck-typing stays quiet.
+    pub field_miss_warnings: Vec<String>,
     pub calls: Vec<CallRecord>,
     /// Active program time when the run settled (excludes approval pauses).
     pub duration_ms: u64,
@@ -502,6 +505,7 @@ impl Outcome {
             entries: Vec::new(),
             failure: Some(failure),
             warnings: Vec::new(),
+            field_miss_warnings: Vec::new(),
             calls: Vec::new(),
             duration_ms: 0,
             dropped_undefined: Default::default(),

@@ -125,6 +125,8 @@ pub(super) struct RunReport {
     /// Contract and runtime warnings the run survived, in first-seen order.
     /// Rendered with the same `↳` shape as reminders, without a call prefix.
     pub warnings: Vec<String>,
+    /// Runtime proxy missing-field reads; surfaced only on failure or empty/undefined output.
+    pub field_miss_warnings: Vec<String>,
     pub failure_text: Option<String>,
     pub failure_kind: Option<FailureKind>,
     pub resource: Option<ResourceKind>,
@@ -517,7 +519,7 @@ fn exec_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>
             .map(|p| format!("; log: {p}"))
             .unwrap_or_default();
         out.push(format!(
-            "bg job_id={job_id}{log_part}; stop with stop_command or wait for exit notice"
+            "bg job_id={job_id}{log_part}; exit notice wakes next turn, or stop with stop_command"
         ));
     }
     out.extend(clamp_reminders(object));
@@ -873,8 +875,16 @@ fn render_upfloat(report: &RunReport, budget: usize, manifest: Option<&str>) -> 
         .map(|reminder| (reminder, failure_line(reminder)))
         .collect();
     let mut lines: Vec<String> = Vec::new();
-    // A warning the failure text already states verbatim adds a line, not a fact.
-    for warning in &report.warnings {
+    let show_field_miss = report.failure_kind.is_some()
+        || report.entries.is_empty()
+        || report.dropped_undefined.is_some();
+    let upfloat_warnings = report.warnings.iter().chain(
+        show_field_miss
+            .then_some(report.field_miss_warnings.as_slice())
+            .into_iter()
+            .flatten(),
+    );
+    for warning in upfloat_warnings {
         if report
             .failure_text
             .as_deref()
@@ -1910,6 +1920,7 @@ mod tests {
             reminders: Vec::new(),
             background_job_ids: Vec::new(),
             warnings: Vec::new(),
+            field_miss_warnings: Vec::new(),
             failure_text: None,
             failure_kind: None,
             resource: None,
@@ -3610,7 +3621,7 @@ mod metadata_reminder_tests {
         assert_eq!(
             lines,
             vec![
-                "bg job_id=bg_1; log: .litecode/run/bg_1.stdout; stop with stop_command or wait for exit notice",
+                "bg job_id=bg_1; log: .litecode/run/bg_1.stdout; exit notice wakes next turn, or stop with stop_command",
                 "timeout_ms 300000 used instead of 600000",
             ]
         );
@@ -3813,6 +3824,7 @@ mod metadata_reminder_tests {
             reminders: Vec::new(),
             background_job_ids: Vec::new(),
             warnings: Vec::new(),
+            field_miss_warnings: Vec::new(),
             failure_text: None,
             failure_kind: None,
             resource: None,

@@ -813,14 +813,15 @@ impl CodeTool {
         };
         let mut outcome = ptc::execute(request).await;
         if !precheck.is_empty() {
-            // The same typo can be reported twice — once from the source, once
-            // when the read actually happens. One line is enough.
             let mut merged = precheck;
             for warning in outcome.warnings.drain(..) {
                 if !merged.contains(&warning) {
                     merged.push(warning);
                 }
             }
+            outcome
+                .field_miss_warnings
+                .retain(|warning| !merged.contains(warning));
             outcome.warnings = merged;
         }
         let mut collected = reminders.lock().expect("reminder buffer").split_off(0);
@@ -1532,6 +1533,7 @@ fn run_report(
         reminders,
         background_job_ids,
         warnings: outcome.warnings.clone(),
+        field_miss_warnings: outcome.field_miss_warnings.clone(),
         dropped_undefined: outcome.dropped_undefined.head_line(),
         entries,
         read_paging,
@@ -1730,6 +1732,7 @@ mod outcome_tests {
         Outcome {
             entries: Vec::new(),
             warnings: Vec::new(),
+            field_miss_warnings: Vec::new(),
             dropped_undefined: Default::default(),
             failure: Some(Failure::cancelled()),
             duration_ms: 0,
@@ -1786,6 +1789,7 @@ mod outcome_tests {
         let completed = Outcome {
             entries: Vec::new(),
             warnings: Vec::new(),
+            field_miss_warnings: Vec::new(),
             dropped_undefined: Default::default(),
             failure: None,
             duration_ms: 0,
@@ -1846,6 +1850,7 @@ mod outcome_tests {
         );
         let outcome = Outcome {
             warnings: Vec::new(),
+            field_miss_warnings: Vec::new(),
             entries: vec![crate::ptc::Entry {
                 order: 1,
                 values: vec![Json::new(json!("done"))],
@@ -1899,6 +1904,7 @@ mod outcome_tests {
         let ledger = CallLedger::new();
         let outcome = Outcome {
             warnings: vec!["unhandled promise rejection (1): boom".into()],
+            field_miss_warnings: Vec::new(),
             entries: vec![crate::ptc::Entry {
                 order: 1,
                 values: vec![Json::new(json!("done"))],

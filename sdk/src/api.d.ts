@@ -429,7 +429,7 @@ interface Tools {
     semantic: boolean; // False when the semantic leg was unavailable: the hits are lexical only.
   }>;
 
-  /** Run a non-interactive shell command (stdin closed). Waits up to timeout_ms; commands still running auto-promote to background and deliver an exit notice with log path when done. @tool exec_command @suite process */
+  /** Run a non-interactive shell command (stdin closed). Waits up to timeout_ms; commands still running auto-promote to background and wake the next turn with an exit notice and log path when done (no sleep polling needed). @tool exec_command @suite process */
   exec_command(args: {
     cmd: string; // Shell command to execute.
     workdir?: string; // Working directory; defaults to the workspace root (follows active exec permission mode).

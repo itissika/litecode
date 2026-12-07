@@ -74,12 +74,10 @@ struct Faults {
     /// A contract failure latched. Separate from `interrupt` because another
     /// fault recorded later must not un-latch it.
     contract_latched: AtomicBool,
-    /// Contract violations the run survives, deduped and capped. A wrong field
-    /// name or a rejected argument is a fact the program can act on, so the run
-    /// keeps going and the report lists them once at the end.
     warnings: Mutex<Vec<String>>,
-    /// Distinct warnings past the cap, folded into one trailing line.
     warnings_dropped: AtomicUsize,
+    field_miss_warnings: Mutex<Vec<String>>,
+    field_miss_dropped: AtomicUsize,
 }
 
 /// One contract violation: the call does not hold under the tool's contract.
@@ -116,6 +114,8 @@ impl Faults {
             contract_latched: AtomicBool::new(false),
             warnings: Mutex::new(Vec::new()),
             warnings_dropped: AtomicUsize::new(0),
+            field_miss_warnings: Mutex::new(Vec::new()),
+            field_miss_dropped: AtomicUsize::new(0),
         })
     }
 
@@ -166,32 +166,43 @@ impl Faults {
         }
     }
 
-    /// Record a contract violation the run survives, once per distinct message.
+    /// Record a runtime warning, once per distinct message.
     fn warn(&self, message: String) {
-        let mut slot = self
-            .warnings
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        Self::push_capped(&self.warnings, &self.warnings_dropped, message);
+    }
+
+    fn warn_field_miss(&self, message: String) {
+        Self::push_capped(&self.field_miss_warnings, &self.field_miss_dropped, message);
+    }
+
+    fn push_capped(slot: &Mutex<Vec<String>>, dropped: &AtomicUsize, message: String) {
+        let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
         if slot.iter().any(|seen| seen == &message) {
             return;
         }
         if slot.len() >= Self::MAX_WARNINGS {
-            self.warnings_dropped.fetch_add(1, Ordering::Relaxed);
+            dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
         slot.push(message);
     }
 
-    /// Warnings in first-seen order; a dropped tail becomes one last line.
     fn warnings(&self) -> Vec<String> {
-        let mut lines = self
-            .warnings
+        Self::drain_capped(&self.warnings, &self.warnings_dropped)
+    }
+
+    fn field_miss_warnings(&self) -> Vec<String> {
+        Self::drain_capped(&self.field_miss_warnings, &self.field_miss_dropped)
+    }
+
+    fn drain_capped(slot: &Mutex<Vec<String>>, dropped: &AtomicUsize) -> Vec<String> {
+        let mut lines = slot
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
-        let dropped = self.warnings_dropped.load(Ordering::Acquire);
-        if dropped > 0 {
-            lines.push(format!("{dropped} more contract warnings"));
+        let count = dropped.load(Ordering::Acquire);
+        if count > 0 {
+            lines.push(format!("{count} more contract warnings"));
         }
         lines
     }
@@ -553,6 +564,7 @@ async fn drive(request: ExecuteRequest, handle: Handle) -> Outcome {
     let entries = output.borrow().entries().to_vec();
     let dropped_undefined = output.borrow().dropped_undefined().clone();
     let warnings = faults.warnings();
+    let field_miss_warnings = faults.field_miss_warnings();
     let calls = calls.snapshot();
     let duration_ms = clock.wall_elapsed().as_millis() as u64;
     match end {
@@ -560,6 +572,7 @@ async fn drive(request: ExecuteRequest, handle: Handle) -> Outcome {
             entries,
             failure: None,
             warnings,
+            field_miss_warnings,
             calls,
             duration_ms,
             dropped_undefined,
@@ -568,6 +581,7 @@ async fn drive(request: ExecuteRequest, handle: Handle) -> Outcome {
             entries,
             failure: Some(Failure::cancelled()),
             warnings,
+            field_miss_warnings,
             calls,
             duration_ms,
             dropped_undefined,
@@ -576,6 +590,7 @@ async fn drive(request: ExecuteRequest, handle: Handle) -> Outcome {
             entries,
             failure: Some(failure),
             warnings,
+            field_miss_warnings,
             calls,
             duration_ms,
             dropped_undefined,
@@ -1020,7 +1035,7 @@ fn contract_warn_native<'js>(
     Function::new(
         ctx.clone(),
         move |_ctx: Ctx<'_>, _code: String, _name: String, message: String| {
-            faults.warn(message);
+            faults.warn_field_miss(message);
         },
     )
     .map_err(|error| Failure::internal(error.to_string()))

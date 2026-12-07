@@ -517,6 +517,48 @@ async fn a_static_typo_is_reported_once_and_the_run_still_happens() {
     assert_eq!(runs.load(Ordering::SeqCst), 1, "{}", result.content);
 }
 
+#[tokio::test]
+async fn proxy_field_probe_stays_quiet_on_successful_duck_typing_and_surfaces_on_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let quiet = run_program(
+        dir.path(),
+        vec![Arc::new(CountingRead {
+            runs: Arc::new(AtomicUsize::new(0)),
+        })],
+        r#"
+        const unwrap = (s) => (s.status === "fulfilled" ? s.value : { error: String(s.reason) });
+        const [r] = (await Promise.allSettled([tools.read({ path: "a.txt" })])).map(unwrap);
+        inspect(r.error ? r.error : r.lines.length);
+        "#,
+    )
+    .await;
+    assert!(quiet.error.is_none(), "{}", quiet.content);
+    assert!(
+        !quiet.content.contains("has no field 'error'"),
+        "duck-typing probe must not warn on clean output: {}",
+        quiet.content
+    );
+
+    let crashed = run_program(
+        dir.path(),
+        vec![Arc::new(CountingRead {
+            runs: Arc::new(AtomicUsize::new(0)),
+        })],
+        r#"
+        const unwrap = (s) => s.value;
+        const [r] = (await Promise.allSettled([tools.read({ path: "a.txt" })])).map(unwrap);
+        inspect(r.content.map((x) => x));
+        "#,
+    )
+    .await;
+    assert!(crashed.error.is_some(), "{}", crashed.content);
+    assert!(
+        crashed.content.contains("has no field 'content'"),
+        "missing-field hint must still surface on crash: {}",
+        crashed.content
+    );
+}
+
 /// A tool result reaches the model as fields plus exactly one reminder line.
 ///
 /// Unit tests cover the renderer in isolation; this probe proves the wiring:
