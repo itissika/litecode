@@ -340,20 +340,17 @@ impl SessionController {
     }
 
     pub async fn delete_session(&mut self, id: &str) -> anyhow::Result<()> {
-        // WP-091 K4/R6: shared delete entry (precheck descendant_running,
-        // lease, remove_session, purge/forget every removed id).
+        let child_agent = self.service.agent_id(id);
         let deleted = self
             .service
             .delete_session_tree(&self.runtime.subagent_hub, id)
             .await?;
-        // K5: user deleted a child → note the surviving parent, never wake it.
         if let Some(parent) = deleted.parent_session_id.as_deref() {
-            self.runtime.subagent_hub.notify_parent_no_wake(
+            self.runtime.subagent_hub.notify_child_deleted(
                 parent,
-                crate::tools::subagent::ParentNotice::ChildDeleted {
-                    child_session_id: id.to_string(),
-                    by: crate::types::StopOrigin::User,
-                },
+                id,
+                child_agent.as_deref(),
+                crate::types::StopOrigin::User,
             );
         }
         for removed in &deleted.removed {

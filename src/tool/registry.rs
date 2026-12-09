@@ -350,7 +350,10 @@ fn subagent_tools(
                 )
                 .with_profile(parent_profile.clone()),
             )),
-            "subagent.wait" => tools.push(Arc::new(SubagentWaitTool::new(Arc::clone(&service)))),
+            "subagent.wait" => tools.push(Arc::new(
+                SubagentWaitTool::new(Arc::clone(&service))
+                    .with_hub(Arc::clone(&runtime.subagent_hub)),
+            )),
             "subagent.stop" => tools.push(Arc::new(SubagentStopTool::new(Arc::clone(&service)))),
             "subagent.send" => tools.push(Arc::new(SubagentSendTool::new(
                 runtime.clone(),

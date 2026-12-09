@@ -1,16 +1,15 @@
-pub mod bash_auto_turn;
 pub mod context;
+pub mod context_providers;
+pub mod context_wake;
 pub(crate) mod diagnostics;
 pub mod exec;
 pub mod friction;
-pub(crate) mod idle_auto_turn;
 pub mod llm_resolve;
 pub mod observer;
 pub mod pending_auto_turn;
 pub(crate) mod phase;
 pub mod provider_registry;
 mod stream_projection;
-pub mod subagent_auto_turn;
 
 pub use context::RuntimeContext;
 pub use llm_resolve::{
@@ -578,6 +577,7 @@ pub struct AgentRuntime {
     /// Used only to stop a same-turn retry after a terminal failure.
     pub(crate) compaction_episode: Mutex<Option<String>>,
     pub(crate) compaction_failed_this_turn: AtomicBool,
+    pub(crate) context_providers: Vec<Arc<dyn context_providers::ContextStateProvider>>,
 }
 
 /// Parameters needed to call build_tool_list lazily on first turn.
@@ -693,6 +693,8 @@ impl AgentRuntime {
             bot,
         });
 
+        let context_providers =
+            context_providers::default_state_providers(Arc::clone(&sessions));
         let runtime = Self {
             resolved,
             session_id,
@@ -716,6 +718,7 @@ impl AgentRuntime {
             latency_turn_start: None,
             compaction_episode: Mutex::new(None),
             compaction_failed_this_turn: AtomicBool::new(false),
+            context_providers,
         };
         Ok(runtime)
     }
@@ -989,11 +992,6 @@ impl AgentRuntime {
         let spill_threshold = output::DEFAULT_SPILL_THRESHOLD;
         let write_lock = crate::tool::write_lock::process_write_lock();
         let session_reader = self.sessions.reader();
-        let note_sessions = Arc::clone(&self.sessions);
-        let note_sid = self.session_id.clone();
-        let file_note: Arc<dyn Fn(&[std::path::PathBuf]) + Send + Sync> = Arc::new(move |paths| {
-            note_sessions.note_touched_files(&note_sid, paths);
-        });
         let plan_sessions = Arc::clone(&self.sessions);
         let plan_sid = self.session_id.clone();
         let plan_touch: crate::tool::executor::PlanTouch = Arc::new(move |call| {
@@ -1009,7 +1007,6 @@ impl AgentRuntime {
                 Arc::clone(&write_lock),
                 Some(session_reader.clone()),
             )
-            .with_file_note(Arc::clone(&file_note))
             .with_plan_touch(Arc::clone(&plan_touch)),
         ));
 
@@ -1050,7 +1047,6 @@ impl AgentRuntime {
         ));
         let mut tool_pipeline = ToolPipeline::new(Arc::clone(&runtime_ctx));
         tool_pipeline.bind_session(self.session_id.clone());
-        tool_pipeline.set_file_note(file_note);
         tool_pipeline.set_plan_touch(plan_touch);
         self.runtime_ctx = Some(runtime_ctx);
         self.tool_pipeline = Some(tool_pipeline);
@@ -1189,14 +1185,6 @@ impl AgentRuntime {
             }
             if commit_outcome.committed {
                 self.emit_internal(crate::runtime::observer::InternalEvent::StepCommitted);
-            }
-            if !wake && commit_outcome.committed {
-                self.sessions
-                    .append_knowledge_status_for(
-                        &self.session_id,
-                        self.runtime_handle.workspace_root(),
-                    )
-                    .await;
             }
             if !commit_outcome.sealed_seqs.is_empty() {
                 self.emit_internal(crate::runtime::observer::InternalEvent::BufferRestamp {

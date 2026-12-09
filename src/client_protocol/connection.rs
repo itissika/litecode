@@ -494,20 +494,19 @@ pub async fn handle_jsonrpc(
             // B: Stop invalidates this session's asks immediately; no card may
             // survive a turn that is being cancelled.
             // WP-091 R1 / P2: report truthfully; children are allowed.
+            let active_turn_id = session.service.cached_progress(&sid).map(|p| p.turn_id);
             let outcome = session
                 .service
                 .stop_turn_async(&sid, crate::types::StopOrigin::User)
                 .await;
-            // K5 / Q5: only a real stop of a child notes its parent (no wake).
             if outcome.cancelled()
                 && let Some(parent) = session.service.parent_session_id_of(&sid)
             {
-                session.runtime.subagent_hub.notify_parent_no_wake(
+                session.runtime.subagent_hub.notify_child_stopped(
                     &parent,
-                    crate::tools::subagent::ParentNotice::ChildStopped {
-                        child_session_id: sid.clone(),
-                        by: crate::types::StopOrigin::User,
-                    },
+                    &sid,
+                    active_turn_id.as_deref(),
+                    crate::types::StopOrigin::User,
                 );
             }
             emit(
@@ -3731,7 +3730,7 @@ mod ask_loop_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wp091_agent_cancel_reports_false_when_idle() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut c, _s, parent, child) = wp091_parent_child(dir.path()).await;
+        let (mut c, s, parent, child) = wp091_parent_child(dir.path()).await;
         let reply = wp091_rpc(
             &mut c,
             "agent/cancel",
@@ -3740,8 +3739,8 @@ mod ask_loop_tests {
         .await;
         assert_eq!(reply["result"]["cancelled"], false, "{reply}");
         assert!(
-            !c.runtime.subagent_hub.has_notices(&parent),
-            "Q5: no ChildStopped when nothing ran"
+            s.peek_context_box(&parent).1.is_empty(),
+            "Q5: no stopped event when nothing ran"
         );
     }
 
@@ -3766,16 +3765,19 @@ mod ask_loop_tests {
         )
         .await;
         assert_eq!(reply["result"]["cancelled"], true, "{reply}");
-        let hub = &c.runtime.subagent_hub;
-        assert!(hub.has_notices(&parent));
-        assert!(!hub.has_pending(&parent), "notice must not wake the parent");
-        assert_eq!(
-            hub.take_notices(&parent),
-            vec![crate::tools::subagent::ParentNotice::ChildStopped {
-                child_session_id: child.clone(),
-                by: crate::types::StopOrigin::User,
-            }]
+        assert!(
+            !s.has_waking_context(&parent),
+            "stopped event must not wake the parent"
         );
+        let (_, staged) = s.peek_context_box(&parent);
+        assert_eq!(staged.len(), 1, "{staged:?}");
+        let crate::session::ContextCommitEntry::Event(body) = &staged[0] else {
+            panic!("expected ContextEvent: {staged:?}");
+        };
+        assert_eq!(body.source, "subagent");
+        assert!(body.text.contains("status: stopped"), "{}", body.text);
+        assert!(body.text.contains("stopped by user"), "{}", body.text);
+        assert!(body.text.contains(&child), "{}", body.text);
         assert!(s.finish_turn(&child, "t-run").is_some());
     }
 
@@ -3902,7 +3904,7 @@ mod ask_loop_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wp091_delete_child_tombstone_and_notice() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut c, _s, parent, child) = wp091_parent_child(dir.path()).await;
+        let (mut c, s, parent, child) = wp091_parent_child(dir.path()).await;
         let reply = wp091_rpc(&mut c, "session/delete", serde_json::json!({"id": child})).await;
         assert!(reply.get("error").is_none(), "{reply}");
         let (bindings, states) = c.subagent_bindings_and_states(&parent);
@@ -3914,15 +3916,16 @@ mod ask_loop_tests {
         let st = states.get("call_wp091").expect("tombstone");
         assert_eq!(st.child_session_id, child);
         assert!(st.deleted);
-        let hub = &c.runtime.subagent_hub;
-        assert!(!hub.has_pending(&parent));
-        assert_eq!(
-            hub.take_notices(&parent),
-            vec![crate::tools::subagent::ParentNotice::ChildDeleted {
-                child_session_id: child.clone(),
-                by: crate::types::StopOrigin::User,
-            }]
-        );
+        assert!(!s.has_waking_context(&parent));
+        let (_, staged) = s.peek_context_box(&parent);
+        assert_eq!(staged.len(), 1, "{staged:?}");
+        let crate::session::ContextCommitEntry::Event(body) = &staged[0] else {
+            panic!("expected ContextEvent: {staged:?}");
+        };
+        assert_eq!(body.source, "subagent");
+        assert!(body.text.contains("status: deleted"), "{}", body.text);
+        assert!(body.text.contains("deleted by user"), "{}", body.text);
+        assert!(body.text.contains(&child), "{}", body.text);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4225,18 +4228,17 @@ mod ask_loop_tests {
         )
         .await;
         assert_eq!(reply["result"]["cancelled"], true, "{reply}");
-        let hub = &c.runtime.subagent_hub;
         assert!(
-            !hub.has_pending(&parent),
+            !s.has_waking_context(&parent),
             "user stop must not wake the parent"
         );
-        assert_eq!(
-            hub.take_notices(&parent),
-            vec![crate::tools::subagent::ParentNotice::ChildStopped {
-                child_session_id: child.clone(),
-                by: crate::types::StopOrigin::User,
-            }]
-        );
+        let (_, staged) = s.peek_context_box(&parent);
+        assert_eq!(staged.len(), 1, "{staged:?}");
+        let crate::session::ContextCommitEntry::Event(body) = &staged[0] else {
+            panic!("expected ContextEvent: {staged:?}");
+        };
+        assert!(body.text.contains("stopped by user"), "{}", body.text);
+        assert!(body.text.contains(&child), "{}", body.text);
         assert!(s.finish_turn(&child, "t-run").is_some());
     }
 

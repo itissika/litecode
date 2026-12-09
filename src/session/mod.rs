@@ -6,6 +6,7 @@
 //! **Schema policy:** delete-and-rebuild only. Half-old `sessions.db` shapes fail closed;
 //! delete `.litecode/sessions.db` to recreate. Empty leftover `messages` may be DROP'd.
 
+pub mod context_box;
 pub mod data;
 pub mod delete;
 pub mod estimate;
@@ -26,6 +27,11 @@ pub mod view;
 pub mod working;
 pub mod workspace_lock;
 
+pub use context_box::{
+    ContextBox, ContextCommitEntry, ContextDelivery, ContextDisplay, ContextEventBody,
+    ContextSpineView, ContextStateBody, ContextStateEntry, ContextStateUpdate,
+    SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN, Visibility, WakePolicy,
+};
 pub use crate::types::StopOrigin;
 pub use data::{
     CommitReceipt, FaultKind, MutationId, ReadValue, SessionData, SessionDataReader,

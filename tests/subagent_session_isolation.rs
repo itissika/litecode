@@ -21,8 +21,8 @@ use litecode::config::TurnGuard;
 use litecode::engines::WorkspaceEngines;
 use litecode::optional::EngineManager;
 use litecode::runtime::RuntimeHandle;
+use litecode::runtime::context_wake::install_context_wake;
 use litecode::runtime::observer::InternalEvent;
-use litecode::runtime::subagent_auto_turn::install_subagent_auto_turn;
 use litecode::session::SessionService;
 use litecode::session::event::EventType;
 use litecode::session::manager::SessionManager;
@@ -456,11 +456,9 @@ async fn child_exit_triggers_parent_auto_turn_reminder() {
     .with_test_llm_override(Arc::new(ScriptedProvider::with_text("done")));
     let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
     runtime.subagent_hub.attach_service(Arc::clone(&service));
-    let hub = Arc::clone(&runtime.subagent_hub);
     // The installed hooks hold only weak references, so this handle has to outlive them.
     let runtime_shared = Arc::new(RwLock::new(runtime.clone()));
-    install_subagent_auto_turn(
-        hub,
+    install_context_wake(
         Arc::clone(&runtime_shared),
         Arc::clone(&service),
         cwd.to_path_buf(),
@@ -496,10 +494,8 @@ async fn child_exit_triggers_parent_auto_turn_reminder() {
             .events_blocking(&parent)
             .expect("parent events");
         if events.iter().any(|event| {
-            matches!(
-                event.event_type,
-                EventType::Reminder(litecode::reminder::ReminderKind::SubagentSettled)
-            )
+            matches!(event.event_type, EventType::ContextEvent)
+                && event.data.get("source").and_then(|v| v.as_str()) == Some("subagent")
         }) {
             break;
         }

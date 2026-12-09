@@ -7,7 +7,11 @@ import {
 } from "../api/adapter";
 import { openSubagentPanel } from "../lib/sessionPanelNav";
 import { useDockWorkspaceId } from "../lib/panelVisibility";
-import { jobExitDetail, subagentExitDetail } from "../lib/transcriptProjection";
+import {
+  contextMarkDetail,
+  jobExitDetail,
+  subagentExitDetail,
+} from "../lib/transcriptProjection";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { WaveText } from "./WaveText";
 import { Popover } from "./ui/Popover";
@@ -175,7 +179,41 @@ function SubagentExitMark({
   );
 }
 
-export { jobExitDetail, subagentExitDetail };
+function ContextMark({
+  detail,
+  targetSessionId,
+}: {
+  detail?: string;
+  targetSessionId?: string;
+}) {
+  const dockWsId = useDockWorkspaceId();
+  const label = detail || "context update";
+  if (!targetSessionId) {
+    return (
+      <MarkLine role="status" label={label} testId="context-mark">
+        <span className="text-dk-2xs text-(--_dk-text-disabled)">{label}</span>
+      </MarkLine>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-testid="context-mark"
+      aria-label={label}
+      onClick={() =>
+        openSubagentPanel(targetSessionId, undefined, dockWsId || undefined)
+      }
+      className="group flex w-full cursor-pointer select-none items-center gap-1.5 rounded py-1 text-left transition-colors hover:bg-(--_dk-ix-bg-hover)"
+    >
+      <span className="h-1 w-1 shrink-0 rounded-full bg-(--_dk-text-disabled)" />
+      <span className="text-dk-2xs text-(--_dk-text-disabled) group-hover:text-(--_dk-text-secondary)">
+        {label}
+      </span>
+    </button>
+  );
+}
+
+export { contextMarkDetail, jobExitDetail, subagentExitDetail };
 
 /** Transient line while a compaction runs; replaced by CompactCutMark when the row lands. */
 export function CompactingMark() {
@@ -207,6 +245,8 @@ export function TranscriptMark({
   switch (kind) {
     case "compact_cut":
       return <CompactCutMark summary={summary} />;
+    case "context_mark":
+      return <ContextMark detail={detail} targetSessionId={childId} />;
     case "job_exit":
       return <JobExitMark detail={detail} />;
     case "subagent_exit":
@@ -225,6 +265,10 @@ export function TranscriptMarkForRow({
 }) {
   const kind = transcriptMarkKind(row);
   if (!kind) return null;
+  const ctx =
+    row.kind === "ctx/state" || row.kind === "ctx/event"
+      ? contextMarkDetail(row.body)
+      : undefined;
   const sub =
     row.kind === "reminder/subagent_settled"
       ? subagentExitDetail(row.body.settled)
@@ -238,13 +282,15 @@ export function TranscriptMarkForRow({
           : undefined
       }
       detail={
-        row.kind === "reminder/bash_exit"
-          ? jobExitDetail(row.body)
-          : kind === "subagent_exit"
-            ? sub?.detail
-            : undefined
+        ctx
+          ? ctx.detail
+          : row.kind === "reminder/bash_exit"
+            ? jobExitDetail(row.body)
+            : kind === "subagent_exit"
+              ? sub?.detail
+              : undefined
       }
-      childId={sub?.childId}
+      childId={ctx ? ctx.targetSessionId : sub?.childId}
       planPath={planPath}
     />
   );

@@ -740,7 +740,7 @@ impl Projection {
                 .map(|item| output::encode_client_item(item, &data_root))
                 .transpose()?;
             let child_session_id = self.child_session_id_for_encoded(encoded.as_ref());
-            let hidden = crate::reminder::hidden_kind(event.event_type.as_str());
+            let hidden = project::is_hidden_event(&event);
             let mut body = event.data;
             let sources = crate::types::take_message_sources(&mut body);
             out.push(crate::client_protocol::protocol::WireBufferEvent {
@@ -983,6 +983,7 @@ impl SessionController {
         runtime: RuntimeHandle,
         service: Arc<SessionService>,
     ) -> anyhow::Result<Self> {
+        runtime.subagent_hub.attach_service(Arc::clone(&service));
         let project = runtime
             .workspace
             .workspace_root

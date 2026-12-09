@@ -444,32 +444,45 @@ pub fn project_working_pairs(
             .collect(),
     )
 }
-/// Diff/Restore baseline folded from the current spine.
-pub fn spine_reminder_view(events: &[SessionEvent]) -> Result<crate::reminder::SpineReminderView> {
+/// Read-only context state view folded purely from the active spine.
+pub fn context_spine_view(
+    events: &[SessionEvent],
+) -> Result<super::context_box::ContextSpineView> {
     let surface = fold_surface(events)?;
     let by_seq: std::collections::HashMap<Seq, &SessionEvent> =
         events.iter().map(|event| (event.seq, event)).collect();
-    let mut nodes = Vec::with_capacity(surface.nodes.len());
+    let mut view = super::context_box::ContextSpineView::default();
+    if let Some(first_seq) = surface.nodes.first()
+        && let Some(first_event) = by_seq.get(first_seq)
+        && matches!(first_event.event_type, EventType::Compacted)
+    {
+        view.set_has_checkpoint(true);
+    }
     for seq in surface.nodes {
         let event = by_seq.get(&seq).ok_or_else(|| {
             LitecodeError::InvalidSessionEvent(format!("surface seq {seq} missing from log"))
         })?;
-        let node = match &event.event_type {
-            EventType::Compacted => crate::reminder::SpineNode::Compacted,
-            EventType::Reminder(_) => {
-                let reminder = serde_json::from_value(event.data.clone()).map_err(|e| {
-                    LitecodeError::InvalidSessionEvent(format!("reminder body at {seq}: {e}"))
-                })?;
-                crate::reminder::SpineNode::Reminder(reminder)
+        match &event.event_type {
+            EventType::ContextState => {
+                let body: super::context_box::ContextStateBody =
+                    serde_json::from_value(event.data.clone()).map_err(|e| {
+                        LitecodeError::InvalidSessionEvent(format!("ctx/state body at {seq}: {e}"))
+                    })?;
+                for entry in body.entries {
+                    view.record_state(entry.key, entry.version);
+                }
             }
-            _ if event.event_type.enters_spine() => {
-                crate::reminder::spine_node_from_result_data(event.result_data.as_ref())
+            EventType::ContextEvent => {
+                let body: super::context_box::ContextEventBody =
+                    serde_json::from_value(event.data.clone()).map_err(|e| {
+                        LitecodeError::InvalidSessionEvent(format!("ctx/event body at {seq}: {e}"))
+                    })?;
+                view.record_event(body.event_id);
             }
-            _ => crate::reminder::SpineNode::Other,
-        };
-        nodes.push((seq, node));
+            _ => {}
+        }
     }
-    Ok(crate::reminder::view_from_spine(&nodes))
+    Ok(view)
 }
 
 /// Human transcript: append-origin surface events only, seq ascending. Replace copies omitted.
@@ -483,7 +496,10 @@ pub fn derive_transcript_items(events: &[SessionEvent]) -> Result<Vec<Item>> {
     for event in origin {
         if matches!(
             event.event_type,
-            EventType::Reminder(_) | EventType::PlanExecute
+            EventType::ContextState
+                | EventType::ContextEvent
+                | EventType::LegacyReminder(_)
+                | EventType::PlanExecute
         ) {
             continue;
         }

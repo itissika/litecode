@@ -213,6 +213,44 @@ describe("kind-based HumanView rows", () => {
     ).toBeNull();
   });
 
+  it("classifies visible ctx/event and ctx/state as context_mark and hides invisible ones", () => {
+    const visibleEvent: HumanRow = {
+      seq: 10,
+      kind: "ctx/event",
+      state: "final",
+      body: {
+        source: "subagent",
+        event_id: "subagent:settled:c1:t1",
+        text: "subagent settled",
+        visible: true,
+        display: {
+          summary: "subagent settled · reviewer · completed",
+          target_session_id: "c1",
+        },
+      },
+    };
+    expect(isHumanViewKind(visibleEvent.kind)).toBe(true);
+    expect(isHiddenHumanRow(visibleEvent)).toBe(false);
+    expect(isTranscriptMarkRow(visibleEvent)).toBe(true);
+    expect(transcriptMarkKind(visibleEvent)).toBe("context_mark");
+
+    const hiddenState: HumanRow = {
+      seq: 11,
+      kind: "ctx/state",
+      state: "final",
+      hidden: true,
+      body: {
+        entries: [{ key: "env", version: "v1" }],
+        text: "Environment: cwd /tmp",
+        visible: false,
+      },
+    };
+    expect(isHumanViewKind(hiddenState.kind)).toBe(true);
+    expect(isHiddenHumanRow(hiddenState)).toBe(true);
+    expect(isTranscriptMarkRow(hiddenState)).toBe(false);
+    expect(transcriptMarkKind(hiddenState)).toBeNull();
+  });
+
 });
 
 describe("latestAssistantText", () => {

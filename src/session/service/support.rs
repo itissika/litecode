@@ -294,6 +294,31 @@ impl SessionService {
         self.sessions.set_turn_status_hook(hook);
     }
 
+    pub(crate) fn set_context_wake_hook(&self, hook: crate::session::manager::ContextWakeHook) {
+        self.sessions.set_context_wake_hook(hook);
+    }
+
+    pub fn deliver_context(
+        &self,
+        session_id: &str,
+        delivery: crate::session::context_box::ContextDelivery,
+    ) {
+        self.sessions.deliver_context(session_id, delivery);
+    }
+
+    pub fn retract_pending_context_event(&self, session_id: &str, event_id: &str) -> bool {
+        self.sessions
+            .retract_pending_context_event(session_id, event_id)
+    }
+
+    pub fn has_waking_context(&self, session_id: &str) -> bool {
+        self.sessions.has_waking_context(session_id)
+    }
+
+    pub fn clear_context_box(&self, session_id: &str) {
+        self.sessions.clear_context_box(session_id);
+    }
+
     pub(crate) fn try_begin_compaction_episode(
         &self,
         session_id: &str,
@@ -357,18 +382,11 @@ impl SessionService {
         )
     }
 
-    /// Persist the user row plus its knowledge-status reminder.
-    ///
-    /// The underlying manager call is async, but every caller of this adapter
-    /// is a synchronous auto-turn helper (they already own a dedicated thread
-    /// and runtime). Bridging here keeps that signature without parking a Tokio
-    /// worker on the shared serve runtime — the same shape as
-    /// `WriterHandle::submit_blocking`.
-    pub(crate) fn append_user_message_with_knowledge_status(
+    /// Persist a queued/follow-up user message row on a dedicated sync bridge thread.
+    pub(crate) fn append_user_message_blocking(
         &self,
         session_id: &str,
         input: impl Into<UserInput>,
-        workspace: &Path,
     ) -> anyhow::Result<Seq> {
         let input = input.into();
         std::thread::scope(|scope| {
@@ -378,11 +396,7 @@ impl SessionService {
                         .enable_all()
                         .build()
                         .map_err(|error| anyhow::anyhow!("user row runtime: {error}"))?;
-                    rt.block_on(self.sessions.append_user_message_with_knowledge_status(
-                        session_id,
-                        input,
-                        workspace,
-                    ))
+                    rt.block_on(self.sessions.append_user_message(session_id, input))
                 })
                 .join()
                 .map_err(|_| anyhow::anyhow!("user row append thread panicked"))?

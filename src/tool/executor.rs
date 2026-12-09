@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -413,7 +413,6 @@ pub struct ToolCallOrigin {
     pub caller: ToolCaller,
     /// Admitted code-surface names, used only to route a direct call.
     pub code_names: Arc<[String]>,
-    pub file_note: Option<Arc<dyn Fn(&[PathBuf]) + Send + Sync>>,
     pub permission_sink: Option<Arc<dyn PermissionSink>>,
     /// Fired once when a callable tool settles, for both callers.
     pub plan_touch: Option<PlanTouch>,
@@ -426,7 +425,6 @@ impl ToolCallOrigin {
         Self {
             caller: ToolCaller::Transport,
             code_names: Arc::from([]),
-            file_note: None,
             permission_sink: None,
             plan_touch: None,
             deadline: None,
@@ -1069,39 +1067,13 @@ fn is_js_identifier(name: &str) -> bool {
 
 fn note_settled_call(
     origin: &ToolCallOrigin,
-    tool: &dyn Tool,
+    _tool: &dyn Tool,
     call: &FunctionToolCall,
-    permission: &PermissionEngine,
-    cwd: &Path,
+    _permission: &PermissionEngine,
+    _cwd: &Path,
 ) {
-    note_tool_paths(origin, tool, call, permission, cwd);
     if let Some(hook) = &origin.plan_touch {
         hook(call);
-    }
-}
-
-fn note_tool_paths(
-    origin: &ToolCallOrigin,
-    tool: &dyn Tool,
-    call: &FunctionToolCall,
-    permission: &PermissionEngine,
-    cwd: &Path,
-) {
-    let Some(hook) = &origin.file_note else {
-        return;
-    };
-    let input = serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
-    let mode = permission.path_mode(call.name.as_str()).to_tool_path_mode();
-    let paths = tool
-        .resource_keys(&input, mode, cwd)
-        .into_iter()
-        .filter_map(|key| match key {
-            ResourceKey::File(path) => Some(PathBuf::from(path)),
-            ResourceKey::Workspace => None,
-        })
-        .collect::<Vec<_>>();
-    if !paths.is_empty() {
-        hook(&paths);
     }
 }
 
@@ -1688,7 +1660,6 @@ mod code_caller_contract_tests {
                 parent_call_id: "p1".into(),
             },
             code_names: Arc::from([]),
-            file_note: None,
             permission_sink: None,
             plan_touch: None,
             deadline: None,

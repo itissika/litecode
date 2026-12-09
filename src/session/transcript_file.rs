@@ -266,7 +266,7 @@ fn row_item(row: &SearchableRow, data_root: &Path) -> Result<Option<Item>> {
     } else {
         return Ok(None);
     };
-    if row.kind.starts_with("reminder/") {
+    if row.kind.starts_with("reminder/") || row.kind.starts_with("ctx/") {
         return Ok(None);
     }
     if let Ok(item) = serde_json::from_str::<Item>(&json) {

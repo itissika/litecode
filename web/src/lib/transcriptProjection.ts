@@ -15,6 +15,8 @@ import {
 } from "../api/adapter";
 import type {
   BashExitReminderLogRow,
+  ContextEventLogRow,
+  ContextStateLogRow,
   FunctionCallItem,
   FunctionCallOutputItem,
   HumanRow,
@@ -60,6 +62,21 @@ export function subagentExitDetail(
   return { detail: parts.join(" · "), childId: first?.child_session_id };
 }
 
+export function contextMarkDetail(
+  body: (ContextStateLogRow | ContextEventLogRow)["body"] | undefined,
+): {
+  detail?: string;
+  targetSessionId?: string;
+} {
+  if (!body) return {};
+  const summary = body.display?.summary?.trim();
+  const fallback = body.text?.trim();
+  return {
+    detail: summary || fallback || undefined,
+    targetSessionId: body.display?.target_session_id || undefined,
+  };
+}
+
 export type RenderNode =
   | {
       kind: "text";
@@ -87,6 +104,14 @@ export type RenderNode =
   | {
       kind: "compact_cut";
       summary?: string;
+      key: string;
+      streaming: boolean;
+      live: false;
+    }
+  | {
+      kind: "context_mark";
+      detail?: string;
+      targetSessionId?: string;
       key: string;
       streaming: boolean;
       live: false;
@@ -170,6 +195,21 @@ export function rowsToNodes(rows: HumanRow[]): RenderNode[] {
     const key = projectionRowKey(row);
     const mark = transcriptMarkKind(row);
     if (mark) {
+      if (
+        mark === "context_mark" &&
+        (row.kind === "ctx/state" || row.kind === "ctx/event")
+      ) {
+        const parsed = contextMarkDetail(row.body);
+        nodes.push({
+          kind: "context_mark",
+          key,
+          streaming: false,
+          live: false,
+          detail: parsed.detail,
+          targetSessionId: parsed.targetSessionId,
+        });
+        continue;
+      }
       if (mark === "subagent_exit" && row.kind === "reminder/subagent_settled") {
         const parsed = subagentExitDetail(row.body.settled);
         nodes.push({
@@ -289,6 +329,7 @@ export function groupNodes(nodes: RenderNode[]): NodeGroup[] {
   for (const node of nodes) {
     if (
       node.kind === "compact_cut" ||
+      node.kind === "context_mark" ||
       node.kind === "job_exit" ||
       node.kind === "subagent_exit" ||
       node.kind === "plan_execute"

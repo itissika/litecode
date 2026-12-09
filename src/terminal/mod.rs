@@ -24,7 +24,8 @@ use uuid::Uuid;
 pub use agent_jobs::{
     AgentJobRecord, AgentJobRegistry, BashJobWire, BashJobsSnapshot, BashTailView, BashWaitWire,
     ExitNotice, OutputDelta, PipeDecision, PipeDetach, PipeRequest, RUN_FOREGROUND_WINDOW,
-    RunningJob, WaitOutcome, command_preview, supervise_pipe,
+    RunningJob, WaitOutcome, bash_exit_event_id, command_preview, format_bash_exit_delivery,
+    install_bash_context_provider, supervise_pipe,
 };
 
 pub use error::{TerminalError, TerminalResult};

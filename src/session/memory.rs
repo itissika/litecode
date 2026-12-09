@@ -278,17 +278,6 @@ impl SessionMemory {
         }
         result
     }
-
-    /// Frozen text for the post-compaction reminder.
-    pub fn render_reminder_text(&self) -> String {
-        let mut out = String::from(
-            "Session memory (survives compaction; update with memory.upsert, remove stale with memory.delete):",
-        );
-        for entry in &self.entries {
-            out.push_str(&format!("\n- {} ({})", entry.text, entry.id));
-        }
-        out
-    }
 }
 
 #[cfg(test)]
@@ -473,20 +462,5 @@ mod tests {
         assert_eq!(memory.next_id, 8);
         let result = memory.apply_upsert(&[upsert("y")], 2);
         assert_eq!(result.added, ["m8"]);
-    }
-
-    #[test]
-    fn reminder_text_lists_current_entries() {
-        let mut memory = SessionMemory::default();
-        memory.apply_upsert(
-            &[MemoryUpsertRequest {
-                id: None,
-                text: "keep the API stable".into(),
-            }],
-            1,
-        );
-        let text = memory.render_reminder_text();
-        assert!(text.contains("Session memory"));
-        assert!(text.contains("keep the API stable (m1)"));
     }
 }

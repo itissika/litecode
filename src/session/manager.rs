@@ -15,6 +15,9 @@ use crate::runtime::observer::{
     CompactionFailKind, CompactionPhase, CompactionStage, CompactionTelemetry, CompactionTrigger,
     InternalEnvelope, InternalEvent, TurnEndReason, TurnPhase,
 };
+use crate::session::context_box::{
+    ContextBox, ContextCommitEntry, ContextDelivery, ContextSpineView,
+};
 use crate::session::data::command::{MutationId, ReadValue, SessionMutation, SessionRead};
 use crate::session::data::{SessionData, SessionDataReader};
 use crate::session::event::{EventDraft, EventType};
@@ -182,15 +185,8 @@ impl SessionStatus {
     }
 }
 
-/// Live child-session counts for the post-compaction reminder.
-///
-/// Counts only — ids, responsibilities, and results stay behind
-/// `subagent_list`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChildCounts {
-    pub total: usize,
-    pub running: usize,
-}
+/// Callback fired whenever a session receives a waking context delivery.
+pub type ContextWakeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// One session's live activity, read from the process registry.
 ///
@@ -522,8 +518,6 @@ pub struct SessionRecord {
     pub parent_call_id: Option<String>,
     pub project: Option<String>,
     last_permission_sink: Option<Arc<dyn crate::permission::PermissionSink>>,
-    /// Files this process has seen the session touch. Not durable.
-    file_tracker: crate::reminder::FileTracker,
     /// Last reconnect bubble that should survive a refresh. Not a log row.
     llm_reconnect: Option<LlmReconnect>,
     /// Process-lifetime compaction state; the lifecycle emitter is the single
@@ -562,7 +556,6 @@ impl SessionRecord {
             parent_call_id: meta.parent_call_id.clone(),
             project: Some(meta.project.clone()),
             last_permission_sink: None,
-            file_tracker: crate::reminder::FileTracker::default(),
             llm_reconnect: None,
             compaction_revision: 0,
             episode: None,
@@ -620,6 +613,10 @@ pub struct SessionManager {
     lifecycle_tx: broadcast::Sender<LifecycleEvent>,
     /// WP-090: optional turn status hook (default none = no-op). Session installs.
     turn_status_hook: std::sync::RwLock<Option<TurnStatusHook>>,
+    /// Business-agnostic per-session staged context delivery boxes.
+    context_boxes: std::sync::Mutex<HashMap<String, ContextBox>>,
+    /// Optional idle-wake hook notified when a `WakeIfWatched` delivery arrives.
+    context_wake_hook: std::sync::RwLock<Option<ContextWakeHook>>,
     /// Derived session -> bot identity. Shared by every `SessionService` built
     /// on this manager; the bot directory remains the authority.
     bot_owners: std::sync::RwLock<HashMap<String, super::SessionBotOwner>>,
@@ -703,6 +700,8 @@ impl SessionManager {
             _test_lease: test_lease,
             lifecycle_tx,
             turn_status_hook: std::sync::RwLock::new(None),
+            context_boxes: std::sync::Mutex::new(HashMap::new()),
+            context_wake_hook: std::sync::RwLock::new(None),
             bot_owners: std::sync::RwLock::new(HashMap::new()),
             startup_settled: tokio::sync::watch::Sender::new(false),
             #[cfg(test)]
@@ -722,6 +721,8 @@ impl SessionManager {
             _test_lease: None,
             lifecycle_tx,
             turn_status_hook: std::sync::RwLock::new(None),
+            context_boxes: std::sync::Mutex::new(HashMap::new()),
+            context_wake_hook: std::sync::RwLock::new(None),
             bot_owners: std::sync::RwLock::new(HashMap::new()),
             startup_settled: tokio::sync::watch::Sender::new(false),
             #[cfg(test)]
@@ -1251,6 +1252,11 @@ impl SessionManager {
             op: SessionApply::Truncate { anchor_seq: seq },
         })
         .await?;
+        if let Ok(mut boxes) = self.context_boxes.lock()
+            && let Some(bx) = boxes.get_mut(session_id)
+        {
+            bx.clear_states();
+        }
         Ok(())
     }
 
@@ -1402,33 +1408,16 @@ impl SessionManager {
         let Some(revision) = crate::session::task_state::plan_file_revision(&path) else {
             return;
         };
-        // This runs inside the sync `PlanTouch` callback the tool executor
-        // invokes from a Tokio worker, so it must not write here. Hand the
-        // durable revision bump to the runtime. The tool call already holds the
-        // workspace write lock, so a lossy touch only costs a later re-touch.
-        let manager = Arc::clone(self);
-        let session_id = session_id.to_string();
-        let slug = plan.slug.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    if let Err(error) = manager
-                        .update_active_plan_revision(&session_id, &slug, &revision)
-                        .await
-                    {
-                        tracing::warn!(
-                            session_id,
-                            error = %error,
-                            "failed to persist active plan revision"
-                        );
-                    }
-                });
+        // Update in-memory plan revision only; avoid spawning a racy background
+        // SaveTaskState CAS write concurrently with CommitTurnDelta.
+        let _ = self.with_entry_task_state_mut(session_id, |state| {
+            if let Some(active) = state.active_plan.as_mut()
+                && active.slug == plan.slug
+            {
+                active.revision = Some(revision.clone());
             }
-            Err(_) => tracing::warn!(
-                session_id,
-                "plan touch outside a runtime; revision not persisted"
-            ),
-        }
+            Ok(())
+        });
     }
 
     /// Update the content hash the session last saw for its active plan.
@@ -1596,6 +1585,18 @@ impl SessionManager {
     /// Install the turn status hook (Session, WP-091 R8). Replaces any previous.
     pub fn set_turn_status_hook(&self, hook: TurnStatusHook) {
         *self.turn_status_hook.write().unwrap() = Some(hook);
+    }
+
+    /// Install the unified idle-wake hook notified on `WakeIfWatched` context deliveries.
+    pub fn set_context_wake_hook(&self, hook: ContextWakeHook) {
+        *self.context_wake_hook.write().unwrap() = Some(hook);
+    }
+
+    fn fire_context_wake(&self, session_id: &str) {
+        let hook = self.context_wake_hook.read().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(session_id);
+        }
     }
 
     /// Call the hook outside `records`. Never call while holding the lock.
@@ -2588,77 +2589,72 @@ impl SessionManager {
         self.collect_child_ids_blocking(session_id)
     }
 
-    /// Remember files a tool in this session just touched.
-    pub fn note_touched_files(&self, session_id: &str, paths: &[std::path::PathBuf]) {
-        let Ok(mut records) = self.records.lock() else {
+    /// Stage a generic context delivery in `session_id`'s box and trigger wake if requested.
+    pub fn deliver_context(&self, session_id: &str, delivery: ContextDelivery) {
+        if session_id.is_empty() {
             return;
+        }
+        let should_wake = {
+            let mut boxes = self.context_boxes.lock().unwrap_or_else(|e| e.into_inner());
+            let (_, wake) = boxes
+                .entry(session_id.to_string())
+                .or_default()
+                .enqueue(delivery);
+            wake
         };
-        if let Some(record) = records.get_mut(session_id) {
-            record.file_tracker.record_paths(paths);
+        if should_wake {
+            self.fire_context_wake(session_id);
         }
     }
 
-    /// Re-snapshot tracked files after this session's own tool batch.
-    pub fn absorb_touched_files(&self, session_id: &str) {
-        let Ok(mut records) = self.records.lock() else {
-            return;
+    /// Retract an uncommitted one-shot event from `session_id`'s box.
+    pub fn retract_pending_context_event(&self, session_id: &str, event_id: &str) -> bool {
+        let mut boxes = self.context_boxes.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(bx) = boxes.get_mut(session_id) else {
+            return false;
         };
-        if let Some(record) = records.get_mut(session_id) {
-            record.file_tracker.absorb();
+        let removed = bx.retract_event(event_id);
+        if bx.is_empty() {
+            boxes.remove(session_id);
         }
+        removed
     }
 
-    /// External changes since the last snapshot. Updates the snapshots.
-    pub fn take_changed_files(&self, session_id: &str) -> Vec<std::path::PathBuf> {
-        let Ok(mut records) = self.records.lock() else {
-            return Vec::new();
-        };
-        records
-            .get_mut(session_id)
-            .map(|record| record.file_tracker.take_changes())
+    /// Whether `session_id`'s context box has any item requesting an idle wake.
+    pub fn has_waking_context(&self, session_id: &str) -> bool {
+        let boxes = self.context_boxes.lock().unwrap_or_else(|e| e.into_inner());
+        boxes
+            .get(session_id)
+            .is_some_and(ContextBox::has_waking)
+    }
+
+    /// Non-destructively snapshot all currently staged context items.
+    pub fn peek_context_box(&self, session_id: &str) -> (Vec<u64>, Vec<ContextCommitEntry>) {
+        let boxes = self.context_boxes.lock().unwrap_or_else(|e| e.into_inner());
+        boxes
+            .get(session_id)
+            .map(ContextBox::peek_all)
             .unwrap_or_default()
     }
 
-    /// Undo a prior [`take_changed_files`] consumption so the next take can
-    /// re-report `paths` (ISSUE-032). Thin wrap over `FileTracker::mark_dirty`.
-    pub fn restore_changed_files(&self, session_id: &str, paths: &[std::path::PathBuf]) {
-        if paths.is_empty() {
+    /// Acknowledge and remove committed context box items after SQLite commit succeeds.
+    pub fn ack_context_box(&self, session_id: &str, committed_ids: &[u64]) {
+        if committed_ids.is_empty() {
             return;
         }
-        let Ok(mut records) = self.records.lock() else {
-            return;
-        };
-        if let Some(record) = records.get_mut(session_id) {
-            record.file_tracker.mark_dirty(paths);
+        let mut boxes = self.context_boxes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bx) = boxes.get_mut(session_id) {
+            bx.ack(committed_ids);
+            if bx.is_empty() {
+                boxes.remove(session_id);
+            }
         }
     }
 
-    /// Live child-session counts for the whole subtree: total and non-idle.
-    ///
-    /// Cheap read used by the post-compaction reminder so a window reset does
-    /// not erase the fact that child sessions exist. Details stay behind
-    /// `subagent_list`; this never spawns work.
-    pub fn child_counts(&self, session_id: &str) -> ChildCounts {
-        let ids = self.descendant_session_ids(session_id);
-        if ids.is_empty() {
-            return ChildCounts {
-                total: 0,
-                running: 0,
-            };
-        }
-        let records = self.records.lock().unwrap();
-        let running = ids
-            .iter()
-            .filter(|id| {
-                records
-                    .get(id.as_str())
-                    .is_some_and(|record| record.activity.status() != SessionStatus::Idle)
-            })
-            .count();
-        ChildCounts {
-            total: ids.len(),
-            running,
-        }
+    /// Drop all staged context items for `session_id` (used on session removal).
+    pub fn clear_context_box(&self, session_id: &str) {
+        let mut boxes = self.context_boxes.lock().unwrap_or_else(|e| e.into_inner());
+        boxes.remove(session_id);
     }
 
     /// Signal cancel to every descendant running turn. Revert uses this before
@@ -3480,6 +3476,12 @@ impl SessionManager {
             records.remove(id);
         }
         drop(records);
+        {
+            let mut boxes = self.context_boxes.lock().unwrap_or_else(|e| e.into_inner());
+            for id in &remove_ids {
+                boxes.remove(id);
+            }
+        }
 
         for _ in 0..pending_turn_ends {
             self.turn_guard.end_turn();
@@ -4219,42 +4221,48 @@ impl SessionManager {
         Ok(())
     }
 
-    pub async fn append_reminder(
+    /// Atomically commit one batch of context states/events in a single SQLite transaction.
+    pub async fn commit_context_batch(
         &self,
         session_id: &str,
-        reminder: &crate::reminder::Reminder,
-    ) -> anyhow::Result<crate::session::event::Seq> {
+        entries: Vec<ContextCommitEntry>,
+    ) -> crate::types::Result<Vec<crate::session::event::Seq>> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
         let expected = self.expected_revision_async(session_id).await;
         let receipt = self
-            .mutate(SessionMutation::AppendReminder {
+            .mutate(SessionMutation::CommitContextBatch {
                 session_id: session_id.to_string(),
                 expected_revision: expected,
                 operation_id: MutationId::new(),
-                reminder: reminder.clone(),
+                entries,
             })
             .await?;
         match receipt.outcome {
-            crate::session::data::command::CommitKind::Appended { seq } => Ok(seq),
-            other => Err(anyhow::anyhow!(
-                "append_reminder: unexpected outcome {other:?}"
-            )),
+            crate::session::data::command::CommitKind::AppendedBatch { seqs } => Ok(seqs),
+            crate::session::data::command::CommitKind::Idempotent => Ok(Vec::new()),
+            other => Err(crate::types::LitecodeError::SessionStorage(format!(
+                "commit_context_batch: unexpected outcome {other:?}"
+            ))),
         }
     }
 
-    pub async fn spine_reminder_view(
+    /// Read-only view of live context state versions currently on the active spine.
+    pub async fn context_spine_view(
         &self,
         session_id: &str,
-    ) -> crate::types::Result<crate::reminder::SpineReminderView> {
+    ) -> crate::types::Result<ContextSpineView> {
         match self
             .data
-            .read(SessionRead::SpineReminderView {
+            .read(SessionRead::ContextSpineView {
                 session_id: session_id.to_string(),
             })
             .await?
         {
-            crate::session::data::command::ReadValue::SpineReminders(view) => Ok(view),
+            crate::session::data::command::ReadValue::ContextSpineView(view) => Ok(view),
             _ => Err(crate::types::LitecodeError::SessionStorage(
-                "unexpected spine reminder view".into(),
+                "unexpected context spine view".into(),
             )),
         }
     }
@@ -4459,50 +4467,6 @@ impl SessionManager {
                 "append_user_message: unexpected outcome {other:?}"
             )),
         }
-    }
-
-    /// Persist a user message, then the hidden knowledge-status attachment.
-    ///
-    /// The user's own citation text is the pointer to what they referenced;
-    /// mentions are not expanded into the transcript. A failed attachment is
-    /// logged and does not undo the user row.
-    pub async fn append_user_message_with_knowledge_status(
-        &self,
-        session_id: &str,
-        input: impl Into<crate::types::UserInput>,
-        workspace: &std::path::Path,
-    ) -> anyhow::Result<crate::session::event::Seq> {
-        let seq = self.append_user_message(session_id, input).await?;
-        self.append_knowledge_status_for(session_id, workspace).await;
-        Ok(seq)
-    }
-
-    /// Write `reminder/knowledge_status` after a human message.
-    ///
-    /// A library with no enabled node writes nothing. The same class still on
-    /// the live surface is left as it is. A failed write does not undo the user row.
-    pub async fn append_knowledge_status_for(&self, session_id: &str, workspace: &std::path::Path) {
-        // `build` only reads the resident knowledge snapshot; its parts
-        // (lookup / wait_fresh / snapshot_read) are on the
-        // `knowledge_status.note` line.
-        let mut stages = crate::telemetry::latency::Stages::new("knowledge_status", None);
-        let built = crate::reminder::knowledge_status::build(workspace);
-        stages.mark("build");
-        let Some(reminder) = built else {
-            return;
-        };
-        let view = self.spine_reminder_view(session_id).await;
-        stages.mark("spine_view");
-        if let Ok(view) = view
-            && let Some(previous) = view.latest(crate::reminder::ReminderKind::KnowledgeStatus)
-            && previous.same_snapshot(&reminder)
-        {
-            return;
-        }
-        if let Err(error) = self.append_reminder(session_id, &reminder).await {
-            tracing::warn!(%error, "knowledge status reminder was not saved");
-        }
-        stages.mark("append");
     }
 
     /// Persist the plan-execution trigger as a dedicated `plan/execute` spine Item.

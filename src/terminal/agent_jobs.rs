@@ -1,14 +1,14 @@
-//! Session-scoped agent pipe jobs: running list, async wait, and exit mailbox.
+//! Session-scoped agent pipe jobs: running list, async wait, and direct exit delivery.
 //!
 //! A live command is owned by [`supervise_pipe`]. That task is the only code
 //! that flips `detached`, and it does so in the same step as the oneshot it
 //! sends to the tool. Stdout and stderr readers take no cancel token and read
 //! until EOF, so a nested or turn cancel cannot stop them after detach.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -292,15 +292,18 @@ pub struct KilledJob {
 
 struct JobState {
     jobs: HashMap<String, AgentJobRecord>,
-    mailbox: HashMap<String, VecDeque<ExitNotice>>,
     waiters: HashMap<String, Waiter>,
     generation: u64,
 }
 
+type ExitHandler = Arc<dyn Fn(ExitNotice) + Send + Sync>;
+type RetractHandler = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 pub struct AgentJobRegistry {
     inner: Mutex<JobState>,
     notify: tokio::sync::Notify,
-    exit_handler: Mutex<Option<Arc<dyn Fn(ExitNotice) + Send + Sync>>>,
+    exit_handler: Mutex<Option<ExitHandler>>,
+    retract_handler: Mutex<Option<RetractHandler>>,
     jobs_changed: Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>,
 }
 
@@ -315,18 +318,22 @@ impl AgentJobRegistry {
         Self {
             inner: Mutex::new(JobState {
                 jobs: HashMap::new(),
-                mailbox: HashMap::new(),
                 waiters: HashMap::new(),
                 generation: 0,
             }),
             notify: tokio::sync::Notify::new(),
             exit_handler: Mutex::new(None),
+            retract_handler: Mutex::new(None),
             jobs_changed: Mutex::new(None),
         }
     }
 
-    pub fn set_exit_handler(&self, handler: Arc<dyn Fn(ExitNotice) + Send + Sync>) {
+    pub fn set_exit_handler(&self, handler: ExitHandler) {
         *self.exit_handler.lock().expect("exit handler lock") = Some(handler);
+    }
+
+    pub fn set_retract_handler(&self, handler: RetractHandler) {
+        *self.retract_handler.lock().expect("retract handler lock") = Some(handler);
     }
 
     pub fn set_jobs_changed_handler(&self, handler: Arc<dyn Fn(String) + Send + Sync>) {
@@ -336,6 +343,7 @@ impl AgentJobRegistry {
     /// Clear callbacks and terminate every running background job owned by this workspace.
     pub fn shutdown_all(&self) {
         *self.exit_handler.lock().expect("exit handler lock") = None;
+        *self.retract_handler.lock().expect("retract handler lock") = None;
         *self.jobs_changed.lock().expect("jobs changed lock") = None;
         let ids: Vec<String> = {
             let g = self.inner.lock().expect("jobs lock");
@@ -346,8 +354,30 @@ impl AgentJobRegistry {
         }
         let mut g = self.inner.lock().expect("jobs lock");
         g.jobs.clear();
-        g.mailbox.clear();
         self.wake();
+    }
+
+    fn emit_exit(&self, notice: ExitNotice) {
+        if notice.tool_killed || notice.session_id.is_empty() || notice.session_id == "_" {
+            return;
+        }
+        if let Some(handler) = self.exit_handler.lock().expect("exit handler lock").clone() {
+            handler(notice);
+        }
+    }
+
+    fn emit_retract(&self, session_id: &str, job_id: &str) {
+        if session_id.is_empty() || session_id == "_" {
+            return;
+        }
+        if let Some(handler) = self
+            .retract_handler
+            .lock()
+            .expect("retract handler lock")
+            .clone()
+        {
+            handler(session_id, job_id);
+        }
     }
 
     fn emit_jobs_changed(&self, session_id: &str) {
@@ -401,18 +431,10 @@ impl AgentJobRegistry {
                 return false;
             };
             let session_id = rec.session_id;
-            if let Some(queue) = g.mailbox.get_mut(&session_id) {
-                queue.retain(|notice| notice.bash_id != id);
-            }
-            if g.mailbox
-                .get(&session_id)
-                .is_some_and(|queue| queue.is_empty())
-            {
-                g.mailbox.remove(&session_id);
-            }
             g.generation += 1;
             session_id
         };
+        self.emit_retract(&session_id, id);
         self.wake();
         self.emit_jobs_changed(&session_id);
         true
@@ -460,18 +482,10 @@ impl AgentJobRegistry {
                 return false;
             };
             let session_id = rec.session_id;
-            if let Some(queue) = g.mailbox.get_mut(&session_id) {
-                queue.retain(|notice| notice.bash_id != id);
-            }
-            if g.mailbox
-                .get(&session_id)
-                .is_some_and(|queue| queue.is_empty())
-            {
-                g.mailbox.remove(&session_id);
-            }
             g.generation += 1;
             session_id
         };
+        self.emit_retract(&session_id, id);
         self.wake();
         self.emit_jobs_changed(&session_id);
         true
@@ -611,43 +625,33 @@ impl AgentJobRegistry {
     }
 
     /// Latch UI Kill before the process is signalled so a racing reaper still
-    /// records `user_killed` on the mailbox notice.
+    /// records `user_killed` on the exit notice.
     pub fn mark_user_kill(&self, id: &str) {
-        let mut g = self.inner.lock().expect("jobs lock");
-        let session_id = {
+        let updated = {
+            let mut g = self.inner.lock().expect("jobs lock");
             let Some(rec) = g.jobs.get_mut(id) else {
                 return;
             };
             rec.user_killed = true;
-            rec.session_id.clone()
+            (!rec.alive && rec.detached && !rec.tool_killed).then(|| rec.to_notice(id))
         };
-        if let Some(q) = g.mailbox.get_mut(&session_id) {
-            for n in q.iter_mut() {
-                if n.bash_id == id {
-                    n.user_killed = true;
-                }
-            }
+        if let Some(notice) = updated {
+            self.emit_exit(notice);
         }
     }
 
     /// Latch an internal hard stop so wait can distinguish it from a
-    /// natural exit without setting `user_killed` (no human reminder).
+    /// natural exit without setting `user_killed`.
     pub fn mark_tool_kill(&self, id: &str) {
-        let mut g = self.inner.lock().expect("jobs lock");
-        let session_id = {
+        let retract = {
+            let mut g = self.inner.lock().expect("jobs lock");
             let Some(rec) = g.jobs.get_mut(id) else {
                 return;
             };
             rec.tool_killed = true;
             rec.session_id.clone()
         };
-        if let Some(q) = g.mailbox.get_mut(&session_id) {
-            for n in q.iter_mut() {
-                if n.bash_id == id {
-                    n.tool_killed = true;
-                }
-            }
-        }
+        self.emit_retract(&retract, id);
     }
 
     /// Supervisor only. Same step as sending `background` or `promoted`.
@@ -675,32 +679,20 @@ impl AgentJobRegistry {
                 return;
             };
             if !rec.alive {
+                let prev_user_killed = rec.user_killed;
                 rec.exit_code = rec.exit_code.or(exit_code);
                 rec.user_killed = rec.user_killed || user_killed;
-                let session_id = rec.session_id.clone();
-                let patch = rec.user_killed;
-                let code = rec.exit_code;
-                if patch && let Some(q) = g.mailbox.get_mut(&session_id) {
-                    for n in q.iter_mut() {
-                        if n.bash_id == id {
-                            n.user_killed = true;
-                            n.exit_code = code;
-                        }
-                    }
+                if !prev_user_killed && rec.user_killed && rec.detached && !rec.tool_killed {
+                    Some((rec.to_notice(id), true))
+                } else {
+                    None
                 }
-                None
             } else {
                 rec.alive = false;
                 rec.exit_code = exit_code;
                 rec.user_killed = rec.user_killed || user_killed;
                 let notice = rec.to_notice(id);
                 let detached = rec.detached;
-                if detached {
-                    g.mailbox
-                        .entry(notice.session_id.clone())
-                        .or_default()
-                        .push_back(notice.clone());
-                }
                 g.generation += 1;
                 Some((notice, detached))
             }
@@ -710,10 +702,8 @@ impl AgentJobRegistry {
             return;
         };
         self.emit_jobs_changed(&notice.session_id);
-        if detached
-            && let Some(handler) = self.exit_handler.lock().expect("exit handler lock").clone()
-        {
-            handler(notice);
+        if detached {
+            self.emit_exit(notice);
         }
     }
 
@@ -830,49 +820,7 @@ impl AgentJobRegistry {
     }
 
     pub fn take_notice(&self, session_id: &str, bash_id: &str) {
-        let mut g = self.inner.lock().expect("jobs lock");
-        Self::take_notice_from_mailbox(&mut g, session_id, bash_id);
-    }
-
-    /// Put notices back after a seam failed to persist them. Newer arrivals stay behind.
-    pub fn restore_mailbox(&self, session_id: &str, notices: Vec<ExitNotice>) {
-        if notices.is_empty() {
-            return;
-        }
-        let mut g = self.inner.lock().expect("jobs lock");
-        let queue = g.mailbox.entry(session_id.to_string()).or_default();
-        for notice in notices.into_iter().rev() {
-            if queue
-                .iter()
-                .any(|existing| existing.bash_id == notice.bash_id)
-            {
-                continue;
-            }
-            queue.push_front(notice);
-        }
-    }
-
-    /// Drain unconsumed exits for `session_id` (next request-seam reminder).
-    pub fn take_mailbox(&self, session_id: &str) -> Vec<ExitNotice> {
-        let mut g = self.inner.lock().expect("jobs lock");
-        g.mailbox
-            .remove(session_id)
-            .map(|d| d.into_iter().collect())
-            .unwrap_or_default()
-    }
-
-    pub fn mailbox_pending(&self, session_id: &str) -> bool {
-        let g = self.inner.lock().expect("jobs lock");
-        g.mailbox.get(session_id).is_some_and(|q| !q.is_empty())
-    }
-
-    fn take_notice_from_mailbox(g: &mut JobState, session_id: &str, bash_id: &str) {
-        if let Some(q) = g.mailbox.get_mut(session_id) {
-            q.retain(|n| n.bash_id != bash_id);
-            if q.is_empty() {
-                g.mailbox.remove(session_id);
-            }
-        }
+        self.emit_retract(session_id, bash_id);
     }
 
     /// Async wait for one job. Does not block a runtime worker.
@@ -926,8 +874,7 @@ impl AgentJobRegistry {
                 Some(rec) if !rec.alive => {
                     let notice = rec.to_notice(job_id);
                     drop(g);
-                    let mut g = self.inner.lock().expect("jobs lock");
-                    Self::take_notice_from_mailbox(&mut g, session_id, job_id);
+                    self.emit_retract(session_id, job_id);
                     return Some(WaitOutcome::Exited(notice));
                 }
                 Some(_) => {}
@@ -1181,12 +1128,25 @@ pub struct PipeRequest {
 /// stop them and fill the pipe. `detached` is set only in this task, in the
 /// same step as `Background` or `Promoted`. An exit before that step is
 /// `Exited`: no detach, no mailbox, no exit handler.
+/// Dedicated background runtime so pipe supervisors outlive per-turn Tokio runtimes.
+fn pipe_supervisor_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("bash-supervisor")
+            .enable_all()
+            .build()
+            .expect("bash supervisor tokio runtime")
+    })
+}
+
 pub fn supervise_pipe(
     jobs: Arc<AgentJobRegistry>,
     request: PipeRequest,
 ) -> tokio::sync::oneshot::Receiver<PipeDecision> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
+    pipe_supervisor_runtime().spawn(async move {
         run_pipe_supervisor(jobs, request, tx).await;
     });
     rx
@@ -1694,11 +1654,89 @@ pub fn command_preview(command: &str) -> String {
     }
 }
 
+/// Deterministic one-shot `event_id` for a background bash job exit.
+pub fn bash_exit_event_id(job_id: &str) -> String {
+    format!("bash:exit:{job_id}")
+}
+
+/// Format a background bash exit as a pure one-shot [`ContextDelivery::Event`].
+/// Reports only the exit itself and never piggybacks other running jobs.
+pub fn format_bash_exit_delivery(
+    notice: &ExitNotice,
+    workspace_root: &Path,
+) -> crate::session::context_box::ContextDelivery {
+    use crate::session::context_box::{
+        ContextDelivery, ContextDisplay, ContextEventBody, WakePolicy,
+    };
+    let exit_code = notice.exit_code.map(|code| code as i32).unwrap_or(-1);
+    let output_file = super::display_output_path(&notice.output_path, workspace_root);
+    let text = if notice.user_killed {
+        format!(
+            "The user stopped background bash {} (Kill).\nexit_code: {}\noutput_file: {}\ncommand: {}",
+            notice.bash_id, exit_code, output_file, notice.command_preview
+        )
+    } else {
+        format!(
+            "Background bash {} exited with code {}.\noutput_file: {}\ncommand: {}",
+            notice.bash_id, exit_code, output_file, notice.command_preview
+        )
+    };
+    let summary = if notice.user_killed {
+        format!(
+            "background terminal exited · {} · stopped by user (Kill)",
+            notice.bash_id
+        )
+    } else {
+        format!(
+            "background terminal exited · {} · exit code {}",
+            notice.bash_id, exit_code
+        )
+    };
+    let event_id = bash_exit_event_id(&notice.bash_id);
+    ContextDelivery::Event {
+        body: ContextEventBody {
+            source: "bash".into(),
+            event_id: event_id.clone(),
+            text,
+            visible: true,
+            display: Some(ContextDisplay {
+                summary,
+                target_session_id: None,
+            }),
+        },
+        replace_key: Some(event_id),
+        wake: WakePolicy::WakeIfWatched,
+    }
+}
+
+/// Wire `AgentJobRegistry` exit/retract callbacks directly into `SessionService`'s generic context box.
+pub fn install_bash_context_provider(
+    jobs: &AgentJobRegistry,
+    service: Arc<crate::session::SessionService>,
+    workspace_root: PathBuf,
+) {
+    let svc_exit = Arc::downgrade(&service);
+    let root_exit = workspace_root;
+    jobs.set_exit_handler(Arc::new(move |notice| {
+        let Some(service) = svc_exit.upgrade() else {
+            return;
+        };
+        let delivery = format_bash_exit_delivery(&notice, &root_exit);
+        service.deliver_context(&notice.session_id, delivery);
+    }));
+
+    let svc_retract = Arc::downgrade(&service);
+    jobs.set_retract_handler(Arc::new(move |session_id, job_id| {
+        let Some(service) = svc_retract.upgrade() else {
+            return;
+        };
+        service.retract_pending_context_event(session_id, &bash_exit_event_id(job_id));
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn rec(
         session: &str,
@@ -1839,15 +1877,15 @@ mod tests {
     }
 
     #[test]
-    fn undetached_finish_skips_mailbox_and_exit_handler() {
+    fn undetached_finish_skips_exit_handler() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("j.output");
         let tee = BoundedTee::create(path.clone()).unwrap();
         let reg = AgentJobRegistry::new();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let hits_cb = Arc::clone(&hits);
-        reg.set_exit_handler(Arc::new(move |_| {
-            hits_cb.fetch_add(1, Ordering::SeqCst);
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        reg.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
         }));
         reg.insert(
             "bg_attached".into(),
@@ -1855,8 +1893,7 @@ mod tests {
         );
         reg.finish("bg_attached", Some(0));
         assert!(!reg.is_detached("bg_attached"));
-        assert!(reg.take_mailbox("s1").is_empty());
-        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert!(exits.lock().unwrap().is_empty());
 
         let path2 = dir.path().join("k.output");
         let tee2 = BoundedTee::create(path2.clone()).unwrap();
@@ -1864,8 +1901,7 @@ mod tests {
         returned.detached = true;
         reg.insert("bg_returned".into(), returned);
         reg.finish("bg_returned", Some(0));
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
-        let mail = reg.take_mailbox("s1");
+        let mail = exits.lock().unwrap().clone();
         assert_eq!(mail.len(), 1);
         assert_eq!(mail[0].bash_id, "bg_returned");
     }
@@ -1874,6 +1910,11 @@ mod tests {
     async fn foreground_timeout_promotes_without_killing() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Arc::new(AgentJobRegistry::new());
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        jobs.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
+        }));
         let rx = supervise_pipe(
             Arc::clone(&jobs),
             pipe_request(
@@ -1893,24 +1934,25 @@ mod tests {
         let pid = jobs.job_pid(&job_id).expect("pid");
         assert!(pid_alive(pid), "promote must leave the process running");
         assert!(jobs.is_detached(&job_id));
-        assert!(!jobs.mailbox_pending("s1"));
+        assert!(exits.lock().unwrap().is_empty());
         let deadline = std::time::Instant::now() + Duration::from_secs(12);
-        while !jobs.mailbox_pending("s1") && std::time::Instant::now() < deadline {
+        while exits.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        assert!(
-            jobs.mailbox_pending("s1"),
-            "promoted exit must reach the mailbox"
-        );
-        let mail = jobs.take_mailbox("s1");
-        assert_eq!(mail.len(), 1);
+        let mail = exits.lock().unwrap().clone();
+        assert_eq!(mail.len(), 1, "promoted exit must fire exit handler");
         assert!(!mail[0].user_killed);
     }
 
     #[tokio::test]
-    async fn foreground_cancel_kills_and_skips_mailbox() {
+    async fn foreground_cancel_kills_and_skips_exit_handler() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Arc::new(AgentJobRegistry::new());
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        jobs.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
+        }));
         let cancel = CancellationToken::new();
         let cancel2 = cancel.clone();
         let rx = supervise_pipe(
@@ -1932,7 +1974,7 @@ mod tests {
             panic!("expected cancelled, got {decision:?}");
         };
         assert!(!job_id.is_empty());
-        assert!(jobs.take_mailbox("s1").is_empty());
+        assert!(exits.lock().unwrap().is_empty());
         if let Some(pid) = jobs.job_pid(&job_id) {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while pid_alive(pid) && std::time::Instant::now() < deadline {
@@ -1946,6 +1988,11 @@ mod tests {
     async fn detached_read_continues_after_nested_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Arc::new(AgentJobRegistry::new());
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        jobs.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
+        }));
         let cancel = CancellationToken::new();
         let cancel2 = cancel.clone();
         let rx = supervise_pipe(
@@ -1973,15 +2020,13 @@ mod tests {
             early.len()
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        while !jobs.mailbox_pending("s1") && std::time::Instant::now() < deadline {
+        while exits.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         assert!(
-            jobs.mailbox_pending("s1"),
+            !exits.lock().unwrap().is_empty(),
             "readers must keep draining after nested cancel"
         );
-        // The notice now fires at process exit, before EOF: the log is only
-        // complete once the readers are done.
         while !jobs.readers_eof(&job_id) && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1999,6 +2044,11 @@ mod tests {
     async fn kill_registered_kills_pid_and_marks_user_killed() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Arc::new(AgentJobRegistry::new());
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        jobs.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
+        }));
         let rx = supervise_pipe(
             Arc::clone(&jobs),
             pipe_request(
@@ -2017,9 +2067,6 @@ mod tests {
         };
         let pid = jobs.job_pid(&job_id).expect("pid");
         assert!(pid_alive(pid), "the job must be running before the signal");
-        // Signalling does not seal the record: the supervisor still owns the
-        // exit, so the notice cannot say "killed" before the process is gone.
-        // The registry state, not a recycled pid, is the oracle for that.
         let _killed = jobs.kill_registered(&job_id, true).expect("registered job");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while jobs.get(&job_id).is_some_and(|(alive, ..)| alive)
@@ -2032,19 +2079,11 @@ mod tests {
             "the supervisor must reap the killed job"
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !jobs.mailbox_pending("s1") && std::time::Instant::now() < deadline {
+        while exits.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(
-            jobs.mailbox_pending("s1"),
-            "a killed detached job must still reach the mailbox"
-        );
-        assert!(
-            !jobs.get(&job_id).expect("record").0,
-            "the supervisor must record the exit"
-        );
-        let mail = jobs.take_mailbox("s1");
-        assert_eq!(mail.len(), 1);
+        let mail = exits.lock().unwrap().clone();
+        assert_eq!(mail.len(), 1, "a killed detached job must fire exit handler");
         assert!(mail[0].user_killed);
         assert_eq!(mail[0].bash_id, job_id);
         assert!(jobs.kill_registered("term_not-a-pipe-job", true).is_none());
@@ -2056,8 +2095,12 @@ mod tests {
         let path = dir.path().join("j.output");
         let tee = BoundedTee::create(path.clone()).unwrap();
         let reg = AgentJobRegistry::new();
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        reg.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
+        }));
         let mut record = rec("s1", "call_a", dir.path(), path, tee);
-        // A live supervisor owns the readers: they have not hit EOF yet.
         record.reader_eof = false;
         reg.insert("bg_drain1".into(), record);
 
@@ -2073,7 +2116,7 @@ mod tests {
             !reg.discard_attached("bg_drain1"),
             "a draining job keeps its record and logs"
         );
-        assert!(!reg.mailbox_pending("s1"), "attached exits are not mailed");
+        assert!(exits.lock().unwrap().is_empty(), "attached exits do not fire");
 
         let cancel = CancellationToken::new();
         match reg
@@ -2087,22 +2130,27 @@ mod tests {
         reg.finish_readers("bg_drain1");
         assert!(reg.readers_eof("bg_drain1"));
         assert!(reg.discard_attached("bg_drain1"));
-        assert!(!reg.mailbox_pending("s1"));
+        assert!(exits.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn second_finish_does_not_mail_twice() {
+    fn second_finish_does_not_fire_twice() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("j.output");
         let tee = BoundedTee::create(path.clone()).unwrap();
         let reg = AgentJobRegistry::new();
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        reg.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
+        }));
         let mut record = rec("s1", "call_a", dir.path(), path, tee);
         record.detached = true;
         reg.insert("bg_twice".into(), record);
 
         reg.finish("bg_twice", Some(3));
         reg.finish("bg_twice", Some(3));
-        let mail = reg.take_mailbox("s1");
+        let mail = exits.lock().unwrap().clone();
         assert_eq!(mail.len(), 1, "one exit, one notice");
         assert_eq!(mail[0].exit_code, Some(3));
     }

@@ -143,10 +143,10 @@ pub fn execute(
         SessionRead::DirtySessionsSince { last_change_id } => Ok(ReadValue::DirtySessions(
             dirty_sessions_since(conn, last_change_id)?,
         )),
-        SessionRead::SpineReminderView { session_id } => {
+        SessionRead::ContextSpineView { session_id } => {
             let events = load_events(conn, &session_id, data_root)?;
-            Ok(ReadValue::SpineReminders(
-                crate::session::surface::spine_reminder_view(&events)?,
+            Ok(ReadValue::ContextSpineView(
+                crate::session::surface::context_spine_view(&events)?,
             ))
         }
         SessionRead::RequestOrigins {

@@ -383,11 +383,13 @@ async fn stop_and_send_cancels_then_runs_follow_up_without_waking_parent() {
     let harness = SubagentHarness::new(Arc::new(provider.clone()));
     let sessions = Arc::clone(&harness.sessions);
     let parent = harness.parent_id.clone();
-    let hub = Arc::clone(&harness.runtime.subagent_hub);
     let wakes = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = Arc::clone(&wakes);
-    hub.set_exit_handler(Arc::new(move |c| {
-        seen.lock().unwrap().push(c.turn_id.clone());
+    let parent_for_hook = parent.clone();
+    sessions.set_context_wake_hook(Arc::new(move |sid| {
+        if sid == parent_for_hook {
+            seen.lock().unwrap().push(sid.to_string());
+        }
     }));
     // The installed flush holds only a weak reference to the runtime handle.
     let runtime_shared = Arc::new(std::sync::RwLock::new(harness.runtime.clone()));
@@ -472,15 +474,15 @@ async fn stop_and_send_cancels_then_runs_follow_up_without_waking_parent() {
     assert!(in_request(&inputs[1], "urgent"));
     assert_eq!(sessions.follow_ups_len(&child), 0);
 
-    // Only the normal completion woke the parent; no notice; one result.
-    assert_eq!(*wakes.lock().unwrap(), vec![new_turn.clone()]);
-    assert!(
-        !hub.has_notices(&parent),
-        "stop_and_send writes no ParentNotice"
-    );
-    let inbox = hub.take_completions(&parent);
-    assert_eq!(inbox.len(), 1, "{inbox:?}");
-    assert_eq!(inbox[0].child_session_id, child);
-    assert_eq!(inbox[0].turn_id, new_turn);
-    assert!(!inbox[0].cancelled);
+    // Only the normal completion woke the parent; no stop notice; one settled event.
+    assert_eq!(wakes.lock().unwrap().len(), 1);
+    let (_, staged) = sessions.peek_context_box(&parent);
+    assert_eq!(staged.len(), 1, "{staged:?}");
+    let litecode::session::ContextCommitEntry::Event(body) = &staged[0] else {
+        panic!("expected ContextEvent: {staged:?}");
+    };
+    assert_eq!(body.source, "subagent");
+    assert_eq!(body.event_id, format!("subagent:settled:{child}:{new_turn}"));
+    assert!(body.text.contains("reason: completed"), "{}", body.text);
+    assert!(!body.text.contains("status: stopped"), "{}", body.text);
 }

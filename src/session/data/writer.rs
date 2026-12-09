@@ -1562,23 +1562,22 @@ fn dispatch(state: &mut WriterRuntime, mutation: SessionMutation) -> Result<Comm
                 CommitKind::Sealed { seqs: vec![seq] },
             )
         }
-        SessionMutation::AppendReminder {
+        SessionMutation::CommitContextBatch {
             session_id,
             expected_revision,
             operation_id,
-            reminder,
+            entries,
         } => {
-            let seq = {
+            let seqs = {
                 let session = ensure_live(state, &session_id)?;
-                session.append_reminder(&reminder)?
+                session.commit_context_batch(&entries)?
             };
-            bump_receipt(
-                state,
-                &session_id,
-                &operation_id.0,
-                expected_revision,
-                CommitKind::Appended { seq },
-            )
+            let kind = if seqs.is_empty() {
+                CommitKind::Idempotent
+            } else {
+                CommitKind::AppendedBatch { seqs }
+            };
+            bump_receipt(state, &session_id, &operation_id.0, expected_revision, kind)
         }
         SessionMutation::AppendPlanExecute {
             session_id,

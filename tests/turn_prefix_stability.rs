@@ -432,22 +432,19 @@ async fn job_exit_mid_turn_does_not_rewrite_already_sent_prefix() {
 
     let after_tools = prepare_snapshot(&pipeline, &sessions, &sid, &mut turn, 2).await;
 
-    let reminder = litecode::reminder::Reminder::BashExit(litecode::reminder::BashExitBody {
-        exits: vec![litecode::reminder::BashExitEntry {
-            job_id: "bg-1".into(),
-            command: "echo hi".into(),
-            exit_code: 0,
-            killed: false,
-            output_file: ".litecode/bash/bg-1.output".into(),
-        }],
-        running: Vec::new(),
+    let exit = litecode::session::ContextCommitEntry::Event(litecode::session::ContextEventBody {
+        source: "bash".into(),
+        event_id: "bash:exit:bg-1".into(),
         text: "Background bash bg-1 exited with code 0.\noutput_file: .litecode/bash/bg-1.output\ncommand: echo hi".into(),
+        visible: true,
+        display: None,
     });
-    let seq = sessions
-        .append_reminder(&sid, &reminder)
+    let seqs = sessions
+        .commit_context_batch(&sid, vec![exit])
         .await
-        .expect("append bash exit while turn pipeline is live");
-    assert!(seq > 0, "a reminder allocates its own seq");
+        .expect("commit bash exit while turn pipeline is live");
+    assert_eq!(seqs.len(), 1);
+    assert!(seqs[0] > 0, "a ctx/event allocates its own seq");
 
     let after_exit = prepare_snapshot(&pipeline, &sessions, &sid, &mut turn, 3).await;
     assert_json_prefix(
@@ -609,11 +606,11 @@ fn assert_seqs_strict_and_unsealed(sessions: &SessionManager, sid: &str) {
             assert!(event.seq > prev, "seq must strictly increase");
         }
         prev = Some(event.seq);
-        if event.event_type.as_str().starts_with("reminder/") {
+        if event.event_type.as_str().starts_with("ctx/") {
             assert_eq!(
                 event.state,
                 litecode::session::LogState::Final,
-                "a reminder row is written final and never sealed"
+                "a ctx row is written final and never sealed"
             );
         }
     }
@@ -634,28 +631,31 @@ async fn state_reminders_only_append_across_steps() {
         .unwrap();
     let first = prepare_snapshot(&pipeline, &sessions, &sid, &mut turn, 1).await;
 
-    let seam = litecode::reminder::SeamCtx {
-        cwd: dir.path().to_path_buf(),
+    let env_update = || {
+        litecode::session::ContextCommitEntry::State(litecode::session::ContextStateUpdate {
+            key: "env".into(),
+            version: "v1".into(),
+            text: format!("Environment: cwd {};", dir.path().display()),
+            visible: false,
+            display: None,
+        })
     };
-    let view = sessions.spine_reminder_view(&sid).await.unwrap();
-    let written: Vec<_> =
-        litecode::reminder::sync(&seam, &view, &litecode::reminder::Facts::default());
-    assert!(written.len() >= 1, "first seam writes env");
-    for reminder in &written {
-        sessions.append_reminder(&sid, reminder).await.unwrap();
-    }
+    let seqs = sessions
+        .commit_context_batch(&sid, vec![env_update()])
+        .await
+        .unwrap();
+    assert_eq!(seqs.len(), 1, "first seam writes env");
     let second = prepare_snapshot(&pipeline, &sessions, &sid, &mut turn, 2).await;
-    assert_json_prefix(&first, &second, "state reminders append");
+    assert_json_prefix(&first, &second, "state rows append");
     assert!(second.len() > first.len());
 
-    let view = sessions.spine_reminder_view(&sid).await.unwrap();
-    let again = litecode::reminder::sync(&seam, &view, &litecode::reminder::Facts::default());
-    assert!(
-        again
-            .iter()
-            .all(|reminder| { !matches!(reminder.kind(), litecode::reminder::ReminderKind::Env) }),
-        "an unchanged env must not be rewritten"
-    );
+    let view = sessions.context_spine_view(&sid).await.unwrap();
+    assert_eq!(view.state_version("env"), Some("v1"));
+    let again = sessions
+        .commit_context_batch(&sid, vec![env_update()])
+        .await
+        .unwrap();
+    assert!(again.is_empty(), "an unchanged env must not be rewritten");
     let third = prepare_snapshot(&pipeline, &sessions, &sid, &mut turn, 3).await;
     assert_eq!(
         second, third,
@@ -727,29 +727,32 @@ async fn restore_row_lands_after_compacted_and_prefix_stays() {
     turn = pipeline.working_set();
     let after_compact = items_json(&pipeline.prepared_view().expect("view").items);
 
-    let view = sessions.spine_reminder_view(&sid).await.unwrap();
-    let head = view.compacted_head.expect("compacted head");
-    let facts = litecode::reminder::Facts {
-        tasks: litecode::reminder::TaskFacts {
-            todos: vec![litecode::reminder::TodoSnap {
-                id: "t1".into(),
-                content: "keep shipping".into(),
-                status: "in_progress".into(),
-                priority: None,
-            }],
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let seam = litecode::reminder::SeamCtx {
-        cwd: dir.path().to_path_buf(),
-    };
-    let restored = litecode::reminder::sync(&seam, &view, &facts)
-        .into_iter()
-        .find(|reminder| reminder.text().contains("keep shipping"))
-        .expect("restore tasks");
-    let seq = sessions.append_reminder(&sid, &restored).await.unwrap();
-    assert!(seq > head, "restore row follows the compacted head");
+    let head = turn
+        .first()
+        .and_then(|row| row.log_seq)
+        .expect("compacted head seq");
+    let view = sessions.context_spine_view(&sid).await.unwrap();
+    assert!(
+        view.state_version("tasks").is_none(),
+        "post-compaction spine has no tasks state yet"
+    );
+    let seqs = sessions
+        .commit_context_batch(
+            &sid,
+            vec![litecode::session::ContextCommitEntry::State(
+                litecode::session::ContextStateUpdate {
+                    key: "tasks".into(),
+                    version: "v1".into(),
+                    text: "Active tasks:\n- [in_progress] keep shipping".into(),
+                    visible: false,
+                    display: None,
+                },
+            )],
+        )
+        .await
+        .unwrap();
+    let seq = seqs[0];
+    assert!(seq > head, "re-delivered state follows the compacted head");
 
     let after_restore = prepare_snapshot(&pipeline, &sessions, &sid, &mut turn, 2).await;
     assert_json_prefix(

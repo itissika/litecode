@@ -151,15 +151,22 @@ async fn second_compaction_reuses_one_checkpoint_prefix() {
         prepared.rebased
     );
 
-    // Append-only seam: reminder and queued user rows must not rewrite the
+    // Append-only seam: context state and queued user rows must not rewrite the
     // checkpoint/kept prefix.
-    let reminder = litecode::reminder::Reminder::Env(litecode::reminder::EnvBody {
-        cwd: "/proj".into(),
-        os: "test".into(),
-        date: "2026-01-01".into(),
-        text: "Environment: cwd /proj; os test; date 2026-01-01.".into(),
-    });
-    let reminder_seq = sessions.append_reminder(&sid, &reminder).await.unwrap();
+    let state = litecode::session::ContextCommitEntry::State(
+        litecode::session::ContextStateUpdate {
+            key: "env".into(),
+            version: "v1".into(),
+            text: "Environment: cwd /proj; os test; date 2026-01-01.".into(),
+            visible: false,
+            display: None,
+        },
+    );
+    let seqs = sessions
+        .commit_context_batch(&sid, vec![state])
+        .await
+        .unwrap();
+    let reminder_seq = seqs[0];
     assert!(reminder_seq > first_checkpoint_seq);
     let second_anchor = "second-source-anchor";
     let mut appended_seed: Vec<Item> = (0..8)

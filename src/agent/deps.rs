@@ -20,11 +20,10 @@ pub trait AgentDeps {
 
     async fn should_stop(&self, output: &[Item]) -> Result<bool>;
 
-    /// Compact when the budget says so. `Ok(true)` means a compaction ran and
-    /// the caller must sync the request seam again before building the view.
+    /// Compact when the budget says so, before the single per-step context seam sync.
     async fn compact_if_needed(&self, step: u64) -> Result<bool>;
 
-    /// Append harness reminders and queued user messages before the view is built.
+    /// Atomically commit staged context states/events and queued user messages once per step.
     async fn sync_request_seam(&mut self, _step: u64) -> Result<()> {
         Ok(())
     }

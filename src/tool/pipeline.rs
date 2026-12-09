@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::runtime::context::RuntimeContext;
@@ -14,9 +13,6 @@ use crate::runtime::diagnostics::{AuditEvent, emit_tool_audit};
 pub struct ToolPipeline {
     runtime: Arc<RuntimeContext>,
     session_id: String,
-    /// Told which files a finished tool declared, so the reminder engine can
-    /// tell this session's writes from later external edits.
-    file_note: Option<Arc<dyn Fn(&[PathBuf]) + Send + Sync>>,
     plan_touch: Option<PlanTouch>,
 }
 
@@ -25,13 +21,8 @@ impl ToolPipeline {
         Self {
             runtime,
             session_id: String::new(),
-            file_note: None,
             plan_touch: None,
         }
-    }
-
-    pub fn set_file_note(&mut self, hook: Arc<dyn Fn(&[PathBuf]) + Send + Sync>) {
-        self.file_note = Some(hook);
     }
 
     pub fn set_plan_touch(&mut self, hook: PlanTouch) {
@@ -56,7 +47,6 @@ impl ToolPipeline {
         ToolCallOrigin {
             caller: ToolCaller::Transport,
             code_names,
-            file_note: self.file_note.clone(),
             permission_sink: Some(Arc::clone(&self.runtime.permission_sink)),
             plan_touch: self.plan_touch.clone(),
             deadline: None,

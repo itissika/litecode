@@ -49,7 +49,11 @@ async fn send_to_busy_child_queues_without_starting_a_turn() {
         "a queued send must not stop the first running turn"
     );
     assert!(
-        !harness.runtime.subagent_hub.has_pending(&harness.parent_id),
+        harness
+            .sessions
+            .peek_context_box(&harness.parent_id)
+            .1
+            .is_empty(),
         "a queued send must not settle the first turn's exit"
     );
 }

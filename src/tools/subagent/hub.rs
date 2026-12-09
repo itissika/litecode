@@ -1,4 +1,5 @@
-//! Completion routing client for child Session turns.
+//! Autonomous subagent event provider: translates child lifecycle events directly
+//! into `SessionService::deliver_context` one-shot events (zero memory mailbox).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -6,18 +7,16 @@ use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::broadcast;
 
 use crate::session::SessionService;
+use crate::session::context_box::{ContextDelivery, ContextDisplay, ContextEventBody, WakePolicy};
 use crate::session::live::LifecycleEvent;
+use crate::types::StopOrigin;
 
-use super::jobs::{CompletionInbox, CompletionRef, NoticeInbox, ParentNotice};
-
-type ExitHandler = Arc<dyn Fn(CompletionRef) + Send + Sync>;
+use super::jobs::CompletionRef;
+use super::status;
 
 pub struct SubagentHub {
-    pub completions: Arc<CompletionInbox>,
-    /// WP-090 K5: non-waking parent notices (separate from completions).
-    notices: Arc<NoticeInbox>,
     service: Mutex<Option<Weak<SessionService>>>,
-    exit_handler: Arc<Mutex<Option<ExitHandler>>>,
+    consumed: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Default for SubagentHub {
@@ -29,132 +28,293 @@ impl Default for SubagentHub {
 impl SubagentHub {
     pub fn new() -> Self {
         Self {
-            completions: Arc::new(CompletionInbox::default()),
-            notices: Arc::new(NoticeInbox::default()),
             service: Mutex::new(None),
-            exit_handler: Arc::new(Mutex::new(None)),
+            consumed: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub fn attach_service(&self, service: Arc<SessionService>) {
         let weak = Arc::downgrade(&service);
         let mut slot = self.service.lock().expect("hub service lock");
-        let first = slot.is_none();
+        if slot.as_ref().and_then(Weak::upgrade).is_some() {
+            return;
+        }
         *slot = Some(weak.clone());
         drop(slot);
-        if first {
-            let mut router = Router::new(
-                Arc::clone(&self.completions),
-                Arc::clone(&self.notices),
-                weak,
-                Arc::clone(&self.exit_handler),
-            );
-            service.on_lifecycle(move |event| router.handle(event));
-        }
-    }
-
-    pub fn set_exit_handler(&self, handler: ExitHandler) {
-        *self.exit_handler.lock().expect("exit handler lock") = Some(handler);
+        let mut router = Router::new(weak, Arc::clone(&self.consumed));
+        service.on_lifecycle(move |event| router.handle(event));
     }
 
     pub fn clear_exit_handler(&self) {
-        *self.exit_handler.lock().expect("exit handler lock") = None;
         *self.service.lock().expect("hub service lock") = None;
     }
 
-    pub fn purge_parent(&self, parent_session_id: &str) {
-        self.completions.purge_parent(parent_session_id);
-        self.notices.purge_parent(parent_session_id);
-    }
+    /// Clean up hub state when a session is removed. Context boxes are cleared by SessionManager.
+    pub fn purge_parent(&self, _parent_session_id: &str) {}
 
-    /// Drops completions for `child_id`. Notices *about* the child are kept so
-    /// a ChildDeleted written by the delete flow is not eaten by that flow.
+    /// Clean up hub state when a child is removed.
     pub fn forget_child(&self, child_id: &str) {
-        self.completions.forget_child(child_id);
+        self.consumed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(child_id);
     }
 
-    pub fn has_pending(&self, parent_session_id: &str) -> bool {
-        self.completions.pending(parent_session_id)
-    }
-
-    pub fn take_completions(&self, parent_session_id: &str) -> Vec<CompletionRef> {
-        self.completions.take_all(parent_session_id)
-    }
-
-    pub fn restore_completions(&self, parent_session_id: &str, completions: Vec<CompletionRef>) {
-        self.completions
-            .restore_front(parent_session_id, completions);
-    }
-
-    /// Write a notice into the parent's notice mailbox. NEVER wakes the parent:
-    /// no exit handler, no CompletionInbox, no `has_pending`, no auto-turn.
-    /// Identical queued notices are not duplicated. Empty parent id → no-op.
-    pub fn notify_parent_no_wake(&self, parent_session_id: &str, notice: ParentNotice) {
-        if parent_session_id.is_empty() || notice.child_session_id().is_empty() {
+    /// Mark a child turn as consumed by `subagent.wait` and retract any pending `ctx/event`.
+    pub fn consume_child_turn(
+        &self,
+        parent_session_id: &str,
+        child_session_id: &str,
+        turn_id: &str,
+    ) {
+        if child_session_id.is_empty() || turn_id.is_empty() {
             return;
         }
-        self.notices.push(parent_session_id, notice);
+        self.consumed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(child_session_id.to_string(), turn_id.to_string());
+        if let Some(service) = self.service() {
+            retract_child_turn_events(&service, parent_session_id, child_session_id, turn_id);
+        }
     }
 
-    /// Step-seam consumption (Runtime exec only).
-    pub fn take_notices(&self, parent_session_id: &str) -> Vec<ParentNotice> {
-        self.notices.take_all(parent_session_id)
+    fn service(&self) -> Option<Arc<SessionService>> {
+        self.service
+            .lock()
+            .expect("hub service lock")
+            .as_ref()
+            .and_then(Weak::upgrade)
     }
 
-    pub fn restore_notices(&self, parent_session_id: &str, notices: Vec<ParentNotice>) {
-        self.notices.restore_front(parent_session_id, notices);
+    /// Directly deliver a child-stopped one-shot event to `parent_session_id` (no wake).
+    pub fn notify_child_stopped(
+        &self,
+        parent_session_id: &str,
+        child_session_id: &str,
+        turn_id: Option<&str>,
+        by: StopOrigin,
+    ) {
+        if parent_session_id.is_empty() || child_session_id.is_empty() {
+            return;
+        }
+        let Some(service) = self.service() else {
+            return;
+        };
+        let (agent, _) = status::session_labels(&service, child_session_id);
+        let delivery = format_child_stopped_delivery(
+            child_session_id,
+            agent.as_deref(),
+            turn_id,
+            by,
+        );
+        service.deliver_context(parent_session_id, delivery);
     }
 
-    /// Observation/tests only; never part of wake decisions.
-    pub fn has_notices(&self, parent_session_id: &str) -> bool {
-        self.notices.pending(parent_session_id)
+    /// Directly deliver a child-deleted one-shot event to `parent_session_id` (no wake).
+    pub fn notify_child_deleted(
+        &self,
+        parent_session_id: &str,
+        child_session_id: &str,
+        agent: Option<&str>,
+        by: StopOrigin,
+    ) {
+        if parent_session_id.is_empty() || child_session_id.is_empty() {
+            return;
+        }
+        let Some(service) = self.service() else {
+            return;
+        };
+        let delivery = format_child_deleted_delivery(child_session_id, agent, by);
+        service.deliver_context(parent_session_id, delivery);
     }
 }
 
-/// Router state. `delivered` remembers the last routed turn per child so a
-/// `Lagged` rescan (R11) redelivers only what was missed.
+pub fn settled_event_id(child_session_id: &str, turn_id: &str) -> String {
+    format!("subagent:settled:{child_session_id}:{turn_id}")
+}
+
+pub fn stopped_event_id(child_session_id: &str, turn_id: &str) -> String {
+    format!("subagent:stopped:{child_session_id}:{turn_id}")
+}
+
+pub fn retract_child_turn_events(
+    service: &SessionService,
+    parent_session_id: &str,
+    child_session_id: &str,
+    turn_id: &str,
+) {
+    if parent_session_id.is_empty() || child_session_id.is_empty() || turn_id.is_empty() {
+        return;
+    }
+    service.retract_pending_context_event(
+        parent_session_id,
+        &settled_event_id(child_session_id, turn_id),
+    );
+    service.retract_pending_context_event(
+        parent_session_id,
+        &stopped_event_id(child_session_id, turn_id),
+    );
+}
+
+fn child_replace_key(child_session_id: &str) -> String {
+    format!("subagent:child:{child_session_id}")
+}
+
+fn child_who(child_session_id: &str, agent: Option<&str>) -> String {
+    agent
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| child_session_id.chars().take(8).collect())
+}
+
+pub fn format_child_settled_delivery(
+    service: &SessionService,
+    completion: &CompletionRef,
+) -> ContextDelivery {
+    let (agent, _) = status::session_labels(service, &completion.child_session_id);
+    if completion.cancelled {
+        let by = completion.cancelled_by.unwrap_or(StopOrigin::User);
+        return format_child_stopped_delivery(
+            &completion.child_session_id,
+            agent.as_deref(),
+            Some(&completion.turn_id),
+            by,
+        );
+    }
+
+    let reason = service
+        .turn_result(&completion.child_session_id, &completion.turn_id)
+        .map(|result| result.reason)
+        .unwrap_or_else(|_| "unknown".into());
+    let detail = status::format_batch_results(service, std::slice::from_ref(completion));
+    let text = format!("source: subagent\n{}", detail.trim());
+    let who = child_who(&completion.child_session_id, agent.as_deref());
+    let summary = format!("subagent settled · {who} · {reason}");
+
+    ContextDelivery::Event {
+        body: ContextEventBody {
+            source: "subagent".into(),
+            event_id: format!(
+                "subagent:settled:{}:{}",
+                completion.child_session_id, completion.turn_id
+            ),
+            text,
+            visible: true,
+            display: Some(ContextDisplay {
+                summary,
+                target_session_id: Some(completion.child_session_id.clone()),
+            }),
+        },
+        replace_key: Some(child_replace_key(&completion.child_session_id)),
+        wake: WakePolicy::WakeIfWatched,
+    }
+}
+
+pub fn format_child_stopped_delivery(
+    child_session_id: &str,
+    agent: Option<&str>,
+    turn_id: Option<&str>,
+    by: StopOrigin,
+) -> ContextDelivery {
+    let reason = format!("stopped by {}", by.as_str());
+    let mut text = format!(
+        "source: subagent\nstatus: stopped\nchild_session_id: {child_session_id}\nreason: {reason}\n"
+    );
+    if let Some(turn_id) = turn_id.filter(|value| !value.is_empty()) {
+        text.push_str(&format!("turn_id: {turn_id}\n"));
+    }
+    if let Some(agent) = agent.filter(|value| !value.is_empty()) {
+        text.push_str(&format!("agent: {agent}\n"));
+    }
+    let who = child_who(child_session_id, agent);
+    let event_id = match turn_id.filter(|value| !value.is_empty()) {
+        Some(tid) => format!("subagent:stopped:{child_session_id}:{tid}"),
+        None => format!("subagent:stopped:{child_session_id}:{}", by.as_str()),
+    };
+    ContextDelivery::Event {
+        body: ContextEventBody {
+            source: "subagent".into(),
+            event_id,
+            text: text.trim_end().to_string(),
+            visible: true,
+            display: Some(ContextDisplay {
+                summary: format!("subagent stopped · {who} · {reason}"),
+                target_session_id: Some(child_session_id.to_string()),
+            }),
+        },
+        replace_key: Some(child_replace_key(child_session_id)),
+        wake: WakePolicy::NoWake,
+    }
+}
+
+pub fn format_child_deleted_delivery(
+    child_session_id: &str,
+    agent: Option<&str>,
+    by: StopOrigin,
+) -> ContextDelivery {
+    let reason = format!("deleted by {}", by.as_str());
+    let mut text = format!(
+        "source: subagent\nstatus: deleted\nchild_session_id: {child_session_id}\nreason: {reason}\n"
+    );
+    if let Some(agent) = agent.filter(|value| !value.is_empty()) {
+        text.push_str(&format!("agent: {agent}\n"));
+    }
+    let who = child_who(child_session_id, agent);
+    ContextDelivery::Event {
+        body: ContextEventBody {
+            source: "subagent".into(),
+            event_id: format!("subagent:deleted:{child_session_id}"),
+            text: text.trim_end().to_string(),
+            visible: true,
+            display: Some(ContextDisplay {
+                summary: format!("subagent deleted · {who} · {reason}"),
+                target_session_id: None,
+            }),
+        },
+        replace_key: Some(child_replace_key(child_session_id)),
+        wake: WakePolicy::NoWake,
+    }
+}
+
+/// Router state. `delivered` tracks the last routed turn per child so `Lagged`
+/// rescans redeliver only what was missed.
 struct Router {
-    completions: Arc<CompletionInbox>,
-    notices: Arc<NoticeInbox>,
     service: Weak<SessionService>,
-    exit_handler: Arc<Mutex<Option<ExitHandler>>>,
     delivered: HashMap<String, String>,
+    consumed: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Router {
-    fn new(
-        completions: Arc<CompletionInbox>,
-        notices: Arc<NoticeInbox>,
-        service: Weak<SessionService>,
-        exit_handler: Arc<Mutex<Option<ExitHandler>>>,
-    ) -> Self {
+    fn new(service: Weak<SessionService>, consumed: Arc<Mutex<HashMap<String, String>>>) -> Self {
         Self {
-            completions,
-            notices,
             service,
-            exit_handler,
             delivered: HashMap::new(),
+            consumed,
         }
     }
 
-    /// WP-098 R-W: a cancelled turn lands in the mailbox (overwriting any
-    /// unread older result) but never runs the exit handler / wakes the parent.
-    fn deliver(&mut self, completion: CompletionRef) {
+    fn deliver(&mut self, service: &SessionService, completion: CompletionRef) {
+        if self
+            .consumed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&completion.child_session_id)
+            == Some(&completion.turn_id)
+        {
+            return;
+        }
+        if self.delivered.get(&completion.child_session_id) == Some(&completion.turn_id) {
+            return;
+        }
         self.delivered.insert(
             completion.child_session_id.clone(),
             completion.turn_id.clone(),
         );
-        let cancelled = completion.cancelled;
-        self.completions.push(completion.clone());
-        if cancelled {
-            return;
-        }
-        if let Some(handler) = self.exit_handler.lock().expect("exit handler lock").clone() {
-            handler(completion);
-        }
+        let delivery = format_child_settled_delivery(service, &completion);
+        service.deliver_context(&completion.parent_session_id, delivery);
     }
 
-    /// Returns false when the channel is closed.
     fn handle(&mut self, received: Result<LifecycleEvent, broadcast::error::RecvError>) -> bool {
         match received {
             Ok(LifecycleEvent::TurnFinished {
@@ -172,18 +332,18 @@ impl Router {
                 let Some(parent_session_id) = meta.parent_session_id else {
                     return true;
                 };
-                self.deliver(CompletionRef {
-                    parent_session_id,
-                    child_session_id: session_id,
-                    turn_id: progress.turn_id,
-                    cancelled: reason.as_deref() == Some("cancelled"),
-                    cancelled_by,
-                });
+                self.deliver(
+                    &service,
+                    CompletionRef {
+                        parent_session_id,
+                        child_session_id: session_id,
+                        turn_id: progress.turn_id,
+                        cancelled: reason.as_deref() == Some("cancelled"),
+                        cancelled_by,
+                    },
+                );
             }
             Ok(LifecycleEvent::SessionRemoved { session_id, .. }) => {
-                self.completions.purge_parent(&session_id);
-                self.completions.forget_child(&session_id);
-                self.notices.purge_parent(&session_id);
                 self.delivered.remove(&session_id);
             }
             Ok(_) => {}
@@ -196,9 +356,6 @@ impl Router {
         true
     }
 
-    /// R11: redeliver the latest durable turn of every idle in-memory child
-    /// whose turn id differs from the last routed one. CompletionInbox dedups
-    /// (child, turn), and `delivered` prevents repeat wakes.
     fn rescan(&mut self) {
         let Some(service) = self.service.upgrade() else {
             return;
@@ -206,20 +363,22 @@ impl Router {
         let mut children = service.idle_child_session_ids();
         children.sort();
         for (child, parent) in children {
-            let Ok(Some((turn_id, reason, cancelled_by))) = service.latest_turn_end(&child)
-            else {
+            let Ok(Some((turn_id, reason, cancelled_by))) = service.latest_turn_end(&child) else {
                 continue;
             };
             if self.delivered.get(&child) == Some(&turn_id) {
                 continue;
             }
-            self.deliver(CompletionRef {
-                parent_session_id: parent,
-                child_session_id: child,
-                turn_id,
-                cancelled: reason == "cancelled",
-                cancelled_by,
-            });
+            self.deliver(
+                &service,
+                CompletionRef {
+                    parent_session_id: parent,
+                    child_session_id: child,
+                    turn_id,
+                    cancelled: reason == "cancelled",
+                    cancelled_by,
+                },
+            );
         }
     }
 }
@@ -229,8 +388,6 @@ mod tests {
     use super::*;
     use crate::config::TurnGuard;
     use crate::session::SessionManager;
-
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     async fn fixture() -> (tempfile::TempDir, Arc<SessionManager>, String, String) {
         let dir = tempfile::tempdir().unwrap();
@@ -247,21 +404,6 @@ mod tests {
             .await
             .unwrap();
         (dir, sessions, parent, child)
-    }
-
-    fn counting_router(service: Arc<SessionService>) -> (Router, Arc<AtomicUsize>) {
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&wakes);
-        let handler: ExitHandler = Arc::new(move |_| {
-            counter.fetch_add(1, Ordering::SeqCst);
-        });
-        let router = Router::new(
-            Arc::new(CompletionInbox::default()),
-            Arc::new(NoticeInbox::default()),
-            Arc::downgrade(&service),
-            Arc::new(Mutex::new(Some(handler))),
-        );
-        (router, wakes)
     }
 
     async fn append_turn_end(sessions: &SessionManager, sid: &str, turn: &str) {
@@ -283,27 +425,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hub_lagged_rescan_dedups_per_child() {
+    async fn hub_lagged_rescan_delivers_idempotently_to_context_box() {
         let (_dir, sessions, parent, child) = fixture().await;
         let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
-        let (mut router, wakes) = counting_router(Arc::clone(&service));
+        let mut router = Router::new(
+            Arc::downgrade(&service),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
         append_turn_end(&sessions, &child, "t1").await;
         let router = tokio::task::spawn_blocking(move || {
             assert!(router.handle(Err(broadcast::error::RecvError::Lagged(1))));
-            // Simulate a restart that lost `delivered` while the result is unread.
             router.delivered.clear();
             assert!(router.handle(Err(broadcast::error::RecvError::Lagged(1))));
             router
         })
         .await
         .unwrap();
+        drop(router);
         drop(service);
-        assert_eq!(
-            router.completions.take_all(&parent).len(),
-            1,
-            "unread same turn is not duplicated"
-        );
-        // Wake count still rises on the replay (ISSUE-054 remains partial).
-        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        let (_, staged) = sessions.peek_context_box(&parent);
+        assert_eq!(staged.len(), 1, "same child turn must dedup in context box");
+        assert!(sessions.has_waking_context(&parent));
     }
 }

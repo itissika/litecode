@@ -256,6 +256,37 @@ interface CompactedLogRow extends LogRowEnvelope {
   body: { summary: string; from: number; to: number; at?: number };
 }
 
+export interface ContextDisplay {
+  summary?: string;
+  target_session_id?: string;
+}
+
+export interface ContextStateEntry {
+  key: string;
+  version: string;
+}
+
+export interface ContextStateLogRow extends LogRowEnvelope {
+  kind: "ctx/state";
+  body: {
+    entries: ContextStateEntry[];
+    text: string;
+    visible: boolean;
+    display?: ContextDisplay;
+  };
+}
+
+export interface ContextEventLogRow extends LogRowEnvelope {
+  kind: "ctx/event";
+  body: {
+    source: string;
+    event_id: string;
+    text: string;
+    visible: boolean;
+    display?: ContextDisplay;
+  };
+}
+
 interface BashExitEntry {
   job_id: string;
   command: string;
@@ -317,6 +348,8 @@ interface ControlLogRow extends LogRowEnvelope {
 export type WireBufferEvent =
   | ItemLogRow
   | CompactedLogRow
+  | ContextStateLogRow
+  | ContextEventLogRow
   | BashExitReminderLogRow
   | SubagentSettledLogRow
   | PlanChangedLogRow

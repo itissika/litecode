@@ -20,8 +20,6 @@ use std::time::{Duration, Instant};
 use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
 
-use crate::reminder::ReminderKind;
-
 /// Maximum size of `events.jsonl` before rotating to `events.1.jsonl` (4 MB).
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -386,8 +384,8 @@ struct SessionState {
     pre_compact_reads: HashSet<String>,
     /// Number of `read` calls observed since the latest compaction.
     reads_since_compact: usize,
-    /// Per-reminder-kind timestamps within the short churn window.
-    reminder_hits: HashMap<&'static str, VecDeque<Instant>>,
+    /// Per-source timestamps within the short churn window.
+    reminder_hits: HashMap<String, VecDeque<Instant>>,
     /// Last observed prompt token count from `build_view`.
     last_view_tokens: Option<usize>,
 }
@@ -782,26 +780,25 @@ pub fn record_compaction(
     state.last_view_tokens = None;
 }
 
-/// Rule 7 (`ctx_reminder_churn`): same non-`Env` `ReminderKind` triggered >=3 times
+/// Rule 7 (`ctx_reminder_churn`): same non-`env` source key triggered >=3 times
 /// in a short window (emits on 3rd, 6th, 9th... hit to avoid log spam).
-pub fn record_reminder(workspace_root: &Path, session_id: &str, kind: ReminderKind) {
-    record_reminder_at(workspace_root, session_id, kind, Instant::now());
+pub fn record_context_delivery(workspace_root: &Path, session_id: &str, source_key: &str) {
+    record_context_delivery_at(workspace_root, session_id, source_key, Instant::now());
 }
 
-fn record_reminder_at(
+fn record_context_delivery_at(
     workspace_root: &Path,
     session_id: &str,
-    kind: ReminderKind,
+    source_key: &str,
     now: Instant,
 ) {
-    if matches!(kind, ReminderKind::Env | ReminderKind::Restore) {
+    if source_key == "env" {
         return;
     }
-    let kind_name = kind.name();
     let event = {
         let mut guard = tracker().lock().unwrap_or_else(|e| e.into_inner());
         let state = guard.get_or_insert(workspace_root, session_id);
-        let hits = state.reminder_hits.entry(kind_name).or_default();
+        let hits = state.reminder_hits.entry(source_key.to_string()).or_default();
         while let Some(&front) = hits.front() {
             if now.saturating_duration_since(front) > REMINDER_CHURN_WINDOW {
                 hits.pop_front();
@@ -826,7 +823,7 @@ fn record_reminder_at(
                 error_code: None,
                 error_brief: None,
                 detail: Some(truncate_utf8(
-                    &format!("reminder_kind={kind_name} hits_in_window={count}"),
+                    &format!("context_source={source_key} hits_in_window={count}"),
                     MAX_TEXT_CHARS,
                 )),
                 duration_ms: None,
@@ -1363,23 +1360,13 @@ mod tests {
 
         // Env never triggers churn
         for i in 0..6 {
-            record_reminder_at(
-                ws.path(),
-                sid,
-                ReminderKind::Env,
-                base + Duration::from_secs(i),
-            );
+            record_context_delivery_at(ws.path(), sid, "env", base + Duration::from_secs(i));
         }
         assert!(read_events(ws.path()).is_empty());
 
-        // FilesChanged triggers on 3rd and 6th only (not 1,2,4,5)
+        // Non-env sources trigger on 3rd and 6th only (not 1,2,4,5)
         for i in 1..=6 {
-            record_reminder_at(
-                ws.path(),
-                sid,
-                ReminderKind::FilesChanged,
-                base + Duration::from_secs(i),
-            );
+            record_context_delivery_at(ws.path(), sid, "tasks", base + Duration::from_secs(i));
         }
         let events = read_events(ws.path());
         assert_eq!(events.len(), 2);

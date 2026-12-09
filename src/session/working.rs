@@ -34,7 +34,7 @@ impl CompactionCheckpoint {
         } else {
             format!("{preamble}\n\n{body}")
         };
-        user_text(crate::reminder::render_text(&framed))
+        user_text(super::context_box::render_system_reminder_text(&framed))
     }
 
     /// The raw summary shown to UI/reader consumers that need the body rather

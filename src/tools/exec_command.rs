@@ -511,6 +511,11 @@ mod tests {
     async fn background_true_detaches_and_delivers_exit_notice() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Arc::new(AgentJobRegistry::new());
+        let exits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        jobs.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
+        }));
         let exec = ExecCommandTool::new(Arc::clone(&jobs));
         let execution = test_execution(dir.path(), "s_bg");
 
@@ -530,10 +535,10 @@ mod tests {
         assert!(started.output_file.is_some(), "background log path expected");
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !jobs.mailbox_pending("s_bg") && tokio::time::Instant::now() < deadline {
+        while exits.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let notices = jobs.take_mailbox("s_bg");
+        let notices = exits.lock().unwrap().clone();
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert_eq!(notices[0].bash_id, session_id);
         assert_eq!(notices[0].exit_code, Some(0));
@@ -544,6 +549,11 @@ mod tests {
     async fn foreground_timeout_auto_promotes_to_background_without_killing() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Arc::new(AgentJobRegistry::new());
+        let exits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let exits_cb = Arc::clone(&exits);
+        jobs.set_exit_handler(Arc::new(move |notice| {
+            exits_cb.lock().unwrap().push(notice);
+        }));
         let exec = ExecCommandTool::new(Arc::clone(&jobs));
         let execution = test_execution(dir.path(), "s_promo");
 
@@ -563,10 +573,10 @@ mod tests {
         assert!(promoted.output.contains("step1"), "{promoted:?}");
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !jobs.mailbox_pending("s_promo") && tokio::time::Instant::now() < deadline {
+        while exits.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let notices = jobs.take_mailbox("s_promo");
+        let notices = exits.lock().unwrap().clone();
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert_eq!(notices[0].bash_id, session_id);
         assert_eq!(notices[0].exit_code, Some(0));

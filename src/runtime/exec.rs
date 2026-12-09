@@ -530,8 +530,7 @@ impl AgentDeps for AgentRuntime {
         let _tools_lap = latency::lap_step("execute_tools", step);
 
         let cancel = self.cancel.clone();
-        let result = self
-            .tool_pipeline
+        self.tool_pipeline
             .as_ref()
             .expect("tool_pipeline not initialized")
             .execute_batch_cancellable(
@@ -540,9 +539,7 @@ impl AgentDeps for AgentRuntime {
                 move || cancel.is_cancelled(),
                 result_data,
             )
-            .await;
-        self.sessions.absorb_touched_files(&self.session_id);
-        result
+            .await
     }
 
     async fn should_stop(&self, output: &[Item]) -> Result<bool> {
@@ -555,15 +552,6 @@ impl AgentDeps for AgentRuntime {
         }
 
         let compaction_request = self.compaction_request_context()?;
-
-        // Fail-open: a stale-plan settlement error must not abort the turn.
-        if let Err(error) = self.sessions.settle_stale_plan(&self.session_id).await {
-            tracing::warn!(
-                session_id = %self.session_id,
-                error = %error,
-                "settle_stale_plan failed; continuing with current reminders"
-            );
-        }
 
         let _lap = latency::lap_step("compaction", step);
         let (mut meter, _rows) = self.context_pipeline.measure_working_set(
@@ -765,7 +753,7 @@ impl AgentDeps for AgentRuntime {
 
     async fn sync_request_seam(&mut self, step: u64) -> Result<()> {
         let _lap = latency::lap_step("seam", step);
-        let mut appended = self.append_seam_reminders(step).await?;
+        let mut appended = self.commit_context_seam(step).await?;
 
         // Queued user messages are drained last: they are the freshest input
         // and must sit closest to the next request. The claim is atomic with
@@ -780,11 +768,7 @@ impl AgentDeps for AgentRuntime {
             let merged = crate::session::manager::merge_pending(&claimed);
             if let Err(error) = self
                 .sessions
-                .append_user_message_with_knowledge_status(
-                    &self.session_id,
-                    merged,
-                    self.runtime_handle.workspace_root(),
-                )
+                .append_user_message(&self.session_id, merged)
                 .await
             {
                 self.sessions
@@ -962,282 +946,60 @@ impl AgentRuntime {
         outcome
     }
 
-    /// Sense the seam and append one row per reminder. Subagent delivery is
-    /// fail-closed: a write error puts the completions back and stops the turn.
-    /// Other reminder writes are fail-open so a decoration cannot abort the turn.
-    async fn append_seam_reminders(&mut self, step: u64) -> Result<bool> {
-        use crate::reminder::{BashExitEntry, PlanPointer, RunningBash, SettledChild, TodoSnap};
-        use crate::reminder::{
-            Facts, MemoryFacts, MemorySnap, ReminderKind, SeamCtx, TaskFacts, sync,
-        };
-        use crate::terminal::display_output_path;
+    /// Atomically commit live states collected from registered providers together
+    /// with any staged items in the session's generic [`ContextBox`].
+    ///
+    /// Uses non-destructive peek -> single-transaction commit -> post-commit ack
+    /// so a persistence failure never loses pending deliveries.
+    async fn commit_context_seam(&mut self, step: u64) -> Result<bool> {
+        use crate::session::context_box::ContextCommitEntry;
 
-        let mut stages = latency::Stages::new("seam.sources", Some(step));
-        let cwd = self.base_ctx.cwd.clone();
-        let ctx = SeamCtx { cwd: cwd.clone() };
+        let mut stages = latency::Stages::new("seam.context", Some(step));
+        let view = self.sessions.context_spine_view(&self.session_id).await?;
+        stages.mark("spine_view");
 
-        let jobs = &self.runtime_handle.ide.terminal.jobs;
-        let bash_notices = jobs.take_mailbox(&self.session_id);
-        let bash_running = jobs.running(&self.session_id);
-        stages.mark("bash");
-        let completions = self
-            .runtime_handle
-            .subagent_hub
-            .take_completions(&self.session_id);
-        // WP-090 K5: non-waking ChildStopped/ChildDeleted notices ride the
-        // same subagent_settled reminder and restore on the same terms.
-        let parent_notices = self
-            .runtime_handle
-            .subagent_hub
-            .take_notices(&self.session_id);
-        stages.mark("subagent_mailbox");
+        let mut entries: Vec<ContextCommitEntry> = Vec::new();
+        for provider in &self.context_providers {
+            if let Some(update) = provider
+                .collect(&self.session_id, &self.base_ctx.cwd, &view)
+                .await
+            {
+                entries.push(ContextCommitEntry::State(update));
+            }
+        }
+        stages.mark("providers");
 
-        let changed = self.sessions.take_changed_files(&self.session_id);
-        let changed_paths = changed
+        let (box_ids, staged) = self.sessions.peek_context_box(&self.session_id);
+        entries.extend(staged);
+        stages.note("entries", entries.len());
+
+        if entries.is_empty() {
+            return Ok(false);
+        }
+
+        let telemetry_keys: Vec<String> = entries
             .iter()
-            .map(|path| display_output_path(path, &cwd))
-            .collect::<Vec<_>>();
-        stages.mark("changed_files");
-
-        let task_state = self
+            .map(|entry| entry.telemetry_key().to_string())
+            .collect();
+        let seqs = self
             .sessions
-            .with_entry_task_state(&self.session_id, |state| Ok(state.clone()))
-            .unwrap_or_default();
-        stages.mark("task_state_and_plan");
-        let counts = self.sessions.child_counts(&self.session_id);
-        stages.mark("child_counts");
-        let running_bash = bash_running
-            .iter()
-            .map(|job| RunningBash {
-                job_id: job.id.clone(),
-                command: job.command_preview.clone(),
-                output_file: display_output_path(&job.output_path, &cwd),
-            })
-            .collect::<Vec<_>>();
-        let bash_exits = bash_notices
-            .iter()
-            .map(|notice| BashExitEntry {
-                job_id: notice.bash_id.clone(),
-                command: notice.command_preview.clone(),
-                exit_code: notice.exit_code.map(|code| code as i32).unwrap_or(-1),
-                killed: notice.user_killed,
-                output_file: display_output_path(&notice.output_path, &cwd),
-            })
-            .collect::<Vec<_>>();
-        let service = crate::session::SessionService::new(Arc::clone(&self.sessions));
-        let settled = completions
-            .iter()
-            .map(|completion| {
-                let (agent, _) = crate::tools::subagent::status::session_labels(
-                    &service,
-                    &completion.child_session_id,
+            .commit_context_batch(&self.session_id, entries)
+            .await?;
+        self.sessions.ack_context_box(&self.session_id, &box_ids);
+        stages.mark("commit_batch");
+
+        if !seqs.is_empty()
+            && let Some(diag) = crate::runtime::diagnostics::DiagContext::snapshot()
+        {
+            for key in &telemetry_keys {
+                crate::runtime::friction::record_context_delivery(
+                    &self.base_ctx.cwd,
+                    &diag.session_id,
+                    key,
                 );
-                let reason = self
-                    .sessions
-                    .data()
-                    .turn_result_blocking(&completion.child_session_id, &completion.turn_id)
-                    .map(|result| result.reason)
-                    .unwrap_or_else(|_| "unknown".into());
-                SettledChild {
-                    child_session_id: completion.child_session_id.clone(),
-                    turn_id: completion.turn_id.clone(),
-                    agent: agent.unwrap_or_default(),
-                    reason,
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut settled = settled;
-        for notice in &parent_notices {
-            let (agent, _) =
-                crate::tools::subagent::status::session_labels(&service, notice.child_session_id());
-            settled.push(SettledChild {
-                child_session_id: notice.child_session_id().to_string(),
-                turn_id: String::new(),
-                agent: agent.unwrap_or_default(),
-                reason: parent_notice_reason(notice).to_string(),
-            });
-        }
-        let settled_detail = if completions.is_empty() {
-            String::new()
-        } else {
-            let mut detail =
-                crate::tools::subagent::status::format_batch_results(&service, &completions);
-            for notice in &parent_notices {
-                detail.push_str(&format!(
-                    "\nchild_session_id: {} · {}\n",
-                    notice.child_session_id(),
-                    parent_notice_reason(notice)
-                ));
-            }
-            detail
-        };
-        stages.mark("settled_format");
-
-        let memory = match self.sessions.load_memory(&self.session_id) {
-            Ok(memory) => memory,
-            Err(error) => {
-                tracing::warn!(
-                    session_id = %self.session_id,
-                    error = %error,
-                    "failed to load session memory for reminder"
-                );
-                Default::default()
-            }
-        };
-        stages.mark("session_memory");
-
-        let view = match self.sessions.spine_reminder_view(&self.session_id).await {
-            Ok(view) => view,
-            Err(error) => {
-                self.restore_seam_sources(&bash_notices, completions);
-                self.restore_parent_notices(&parent_notices);
-                // ISSUE-032: take_changed_files already advanced snaps; undo so
-                // the next seam can still report these paths.
-                if !changed.is_empty() {
-                    self.sessions
-                        .restore_changed_files(&self.session_id, &changed);
-                }
-                return Err(error);
-            }
-        };
-        let facts = Facts {
-            tasks: TaskFacts {
-                todos: task_state
-                    .todos
-                    .iter()
-                    .map(|todo| TodoSnap {
-                        id: todo.id.clone(),
-                        content: todo.content.clone(),
-                        status: match todo.status {
-                            crate::session::task_state::TodoStatus::Pending => "pending",
-                            crate::session::task_state::TodoStatus::InProgress => "in_progress",
-                            crate::session::task_state::TodoStatus::Completed => "completed",
-                        }
-                        .to_string(),
-                        priority: todo.priority.clone(),
-                    })
-                    .collect(),
-                active_plan: task_state.active_plan.as_ref().map(|plan| PlanPointer {
-                    relative_path: plan.relative_path.clone(),
-                    slug: plan.slug.clone(),
-                }),
-            },
-            memory: MemoryFacts {
-                entries: memory
-                    .entries
-                    .iter()
-                    .map(|entry| MemorySnap {
-                        id: entry.id.clone(),
-                        text: entry.text.clone(),
-                    })
-                    .collect(),
-            },
-            background: crate::reminder::BackgroundFacts {
-                running_bash: running_bash.clone(),
-                children_running: counts.running,
-                children_idle: counts.total.saturating_sub(counts.running),
-            },
-            bash_exits,
-            bash_running: running_bash,
-            settled,
-            settled_detail,
-            changed_paths,
-        };
-        stages.mark("spine_reminder_view");
-        let reminders = sync(&ctx, &view, &facts);
-        stages.mark("sync");
-        stages.note("reminders", reminders.len());
-        let mut bash_written = false;
-        let mut subagent_written = false;
-        let mut files_changed_written = false;
-        let mut appended = false;
-        for reminder in &reminders {
-            match self.sessions.append_reminder(&self.session_id, reminder).await {
-                Ok(_) => {
-                    appended = true;
-                    match reminder.kind() {
-                        ReminderKind::BashExit => bash_written = true,
-                        ReminderKind::SubagentSettled => subagent_written = true,
-                        ReminderKind::FilesChanged => files_changed_written = true,
-                        _ => {}
-                    }
-                }
-                Err(error) => {
-                    if reminder.kind() == ReminderKind::SubagentSettled {
-                        if !bash_written {
-                            self.restore_bash_mailbox(&bash_notices);
-                        }
-                        if !changed.is_empty() && !files_changed_written {
-                            self.sessions
-                                .restore_changed_files(&self.session_id, &changed);
-                        }
-                        self.runtime_handle
-                            .subagent_hub
-                            .restore_completions(&self.session_id, completions.clone());
-                        self.restore_parent_notices(&parent_notices);
-                        return Err(crate::types::LitecodeError::Anyhow(error));
-                    }
-                    tracing::warn!(
-                        session_id = %self.session_id,
-                        kind = reminder.kind().wire(),
-                        error = %error,
-                        "failed to persist reminder"
-                    );
-                }
             }
         }
-        if !bash_written {
-            self.restore_bash_mailbox(&bash_notices);
-        }
-        if !subagent_written && !completions.is_empty() {
-            self.runtime_handle
-                .subagent_hub
-                .restore_completions(&self.session_id, completions);
-        }
-        if !subagent_written {
-            self.restore_parent_notices(&parent_notices);
-        }
-        // ISSUE-032: soft restore like bash when FilesChanged was not
-        // persisted (append warn path or sync omitted the kind).
-        if !changed.is_empty() && !files_changed_written {
-            self.sessions
-                .restore_changed_files(&self.session_id, &changed);
-        }
-        stages.mark("append_reminders");
-        Ok(appended)
-    }
-
-    fn restore_seam_sources(
-        &self,
-        notices: &[crate::terminal::ExitNotice],
-        completions: Vec<crate::tools::subagent::CompletionRef>,
-    ) {
-        self.restore_bash_mailbox(notices);
-        if !completions.is_empty() {
-            self.runtime_handle
-                .subagent_hub
-                .restore_completions(&self.session_id, completions);
-        }
-    }
-
-    fn restore_parent_notices(&self, notices: &[crate::tools::subagent::ParentNotice]) {
-        if notices.is_empty() {
-            return;
-        }
-        self.runtime_handle
-            .subagent_hub
-            .restore_notices(&self.session_id, notices.to_vec());
-    }
-
-    fn restore_bash_mailbox(&self, notices: &[crate::terminal::ExitNotice]) {
-        if notices.is_empty() {
-            return;
-        }
-        self.runtime_handle
-            .ide
-            .terminal
-            .jobs
-            .restore_mailbox(&self.session_id, notices.to_vec());
+        Ok(!seqs.is_empty())
     }
 
     fn emit_llm_request_built(
@@ -1823,11 +1585,6 @@ mod estimate_body_bytes_tests {
         with_sys.instructions = "system prompt ".repeat(10_000);
         assert!(estimate_request_body_bytes(&with_sys) > base);
     }
-}
-
-/// WP-090 K5: reason text for a non-waking parent notice in subagent_settled.
-fn parent_notice_reason(notice: &crate::tools::subagent::ParentNotice) -> String {
-    notice.reason_text()
 }
 
 #[cfg(test)]

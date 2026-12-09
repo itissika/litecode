@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::session::context_box::{ContextCommitEntry, ContextSpineView};
 use crate::session::data::sqlite::session::{
     ProviderUsageSeries, SessionApply, SessionContextMeter,
 };
@@ -126,6 +127,9 @@ pub enum CommitKind {
     Appended {
         seq: Seq,
     },
+    AppendedBatch {
+        seqs: Vec<Seq>,
+    },
     Sealed {
         seqs: Vec<Seq>,
     },
@@ -229,11 +233,11 @@ pub enum SessionMutation {
         seq: Seq,
         item: Item,
     },
-    AppendReminder {
+    CommitContextBatch {
         session_id: String,
         expected_revision: u64,
         operation_id: MutationId,
-        reminder: crate::reminder::Reminder,
+        entries: Vec<ContextCommitEntry>,
     },
     AppendPlanExecute {
         session_id: String,
@@ -398,7 +402,7 @@ impl SessionMutation {
             | Self::UpdateStreamItem { operation_id, .. }
             | Self::UpdateStreamItems { operation_id, .. }
             | Self::SealStreamItem { operation_id, .. }
-            | Self::AppendReminder { operation_id, .. }
+            | Self::CommitContextBatch { operation_id, .. }
             | Self::AppendPlanExecute { operation_id, .. }
             | Self::SealInProgress { operation_id, .. }
             | Self::CommitTurnDelta { operation_id, .. }
@@ -437,7 +441,7 @@ impl SessionMutation {
             | Self::UpdateStreamItem { session_id, .. }
             | Self::UpdateStreamItems { session_id, .. }
             | Self::SealStreamItem { session_id, .. }
-            | Self::AppendReminder { session_id, .. }
+            | Self::CommitContextBatch { session_id, .. }
             | Self::AppendPlanExecute { session_id, .. }
             | Self::SealInProgress { session_id, .. }
             | Self::CommitTurnDelta { session_id, .. }
@@ -491,7 +495,7 @@ impl SessionMutation {
             | Self::SealStreamItem {
                 expected_revision, ..
             }
-            | Self::AppendReminder {
+            | Self::CommitContextBatch {
                 expected_revision, ..
             }
             | Self::AppendPlanExecute {
@@ -680,8 +684,8 @@ pub enum SessionRead {
     /// Authoritative workspace spend: per natural day, per session, plus totals.
     /// No session filter — this is the one read that spans the whole workspace.
     WorkspaceUsage,
-    /// Diff/Restore baseline for the reminder engine, folded from the live spine.
-    SpineReminderView {
+    /// Read-only context state view folded from the active spine.
+    ContextSpineView {
         session_id: String,
     },
     /// Bodies for exactly these rows, so an incremental refresh decodes only what
@@ -760,7 +764,7 @@ pub enum ReadValue {
     RequestEnvelope(Option<serde_json::Value>),
     ProviderUsageSeries(ProviderUsageSeries),
     WorkspaceUsage(crate::session::store::WorkspaceUsage),
-    SpineReminders(crate::reminder::SpineReminderView),
+    ContextSpineView(ContextSpineView),
     DirtySessions(Vec<DirtySession>),
     /// WP-186 durable pending user-gate asks.
     PendingPermissions(Vec<crate::session::pending::PendingPermissionRecord>),

@@ -26,19 +26,15 @@ use litecode::context_pipeline::{BudgetPolicy, CompactPolicy, build_system_promp
 use litecode::engines::WorkspaceEngines;
 use litecode::ide_base::IdeBaseHandle;
 use litecode::optional::EngineManager;
-use litecode::runtime::bash_auto_turn::{
-    IdleAutoTurn as BashDecision, try_begin_idle_auto_turn as try_begin_bash_auto_turn,
-};
-use litecode::runtime::subagent_auto_turn::{
-    IdleAutoTurn as SubagentDecision, try_begin_idle_auto_turn as try_begin_subagent_auto_turn,
-};
+use litecode::runtime::context_wake::{ContextWakeDecision, try_begin_context_wake};
 use litecode::runtime::RuntimeHandle;
 use litecode::session::manager::SessionManager;
 use litecode::session::project_items;
 use litecode::session::working::WorkingRow;
-use litecode::session::{Seq, SessionService};
-use litecode::terminal::TerminalHub;
-use litecode::tools::subagent::{CompletionRef, SubagentHub};
+use litecode::session::{
+    ContextDelivery, ContextEventBody, Seq, SessionService, WakePolicy,
+};
+use litecode::terminal::{TerminalHub, install_bash_context_provider};
 use litecode::workspace::WorkspaceService;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -63,7 +59,6 @@ struct Fixture {
     sessions: Arc<SessionManager>,
     service: Arc<SessionService>,
     terminal: Arc<TerminalHub>,
-    subagents: Arc<SubagentHub>,
     sid: String,
 }
 
@@ -95,7 +90,7 @@ impl Fixture {
             root.join("sessions.db").to_string_lossy().to_string(),
         ));
         let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
-        let subagents = Arc::new(SubagentHub::new());
+        install_bash_context_provider(&terminal.jobs, Arc::clone(&service), root.clone());
         let sid = sessions
             .open_session_sync(&root.display().to_string(), "default", None)
             .expect("open session");
@@ -107,7 +102,6 @@ impl Fixture {
             sessions,
             service,
             terminal,
-            subagents,
             sid,
         }
     }
@@ -148,33 +142,24 @@ impl Fixture {
     }
 
     fn seed_subagent_completion(&self) {
-        self.subagents.completions.push(CompletionRef {
-            parent_session_id: self.sid.clone(),
-            child_session_id: "child-v2".into(),
-            turn_id: "turn-child".into(),
-            cancelled: false,
-            cancelled_by: None,
-        });
+        self.service.deliver_context(
+            &self.sid,
+            ContextDelivery::Event {
+                body: ContextEventBody {
+                    source: "subagent".into(),
+                    event_id: "subagent:settled:child-v2:turn-child".into(),
+                    text: "subagent settled:\n- id: child-v2\n  status: completed".into(),
+                    visible: true,
+                    display: None,
+                },
+                replace_key: Some("subagent:child:child-v2".into()),
+                wake: WakePolicy::WakeIfWatched,
+            },
+        );
     }
 
-    fn bash_decision(&self) -> BashDecision {
-        try_begin_bash_auto_turn(
-            &self.terminal,
-            &self.runtime,
-            &self.service,
-            &self.root,
-            &self.sid,
-        )
-    }
-
-    fn subagent_decision(&self) -> SubagentDecision {
-        try_begin_subagent_auto_turn(
-            &self.subagents,
-            &self.runtime,
-            &self.service,
-            &self.root,
-            &self.sid,
-        )
+    fn wake_decision(&self) -> ContextWakeDecision {
+        try_begin_context_wake(&self.runtime, &self.service, &self.root, &self.sid)
     }
 }
 
@@ -183,27 +168,17 @@ enum Tag {
     Prepared,
     SkippedBusy,
     SkippedNoUi,
-    SkippedEmptyMailbox,
+    SkippedNoPending,
     SkippedSessionGone,
 }
 
-fn bash_tag(decision: &BashDecision) -> Tag {
+fn wake_tag(decision: &ContextWakeDecision) -> Tag {
     match decision {
-        BashDecision::Prepared { .. } => Tag::Prepared,
-        BashDecision::SkippedBusy => Tag::SkippedBusy,
-        BashDecision::SkippedNoUi => Tag::SkippedNoUi,
-        BashDecision::SkippedEmptyMailbox => Tag::SkippedEmptyMailbox,
-        BashDecision::SkippedSessionGone => Tag::SkippedSessionGone,
-    }
-}
-
-fn subagent_tag(decision: &SubagentDecision) -> Tag {
-    match decision {
-        SubagentDecision::Prepared { .. } => Tag::Prepared,
-        SubagentDecision::SkippedBusy => Tag::SkippedBusy,
-        SubagentDecision::SkippedNoUi => Tag::SkippedNoUi,
-        SubagentDecision::SkippedEmptyMailbox => Tag::SkippedEmptyMailbox,
-        SubagentDecision::SkippedSessionGone => Tag::SkippedSessionGone,
+        ContextWakeDecision::Prepared { .. } => Tag::Prepared,
+        ContextWakeDecision::SkippedBusy => Tag::SkippedBusy,
+        ContextWakeDecision::SkippedNoUi => Tag::SkippedNoUi,
+        ContextWakeDecision::SkippedNoPending => Tag::SkippedNoPending,
+        ContextWakeDecision::SkippedSessionGone => Tag::SkippedSessionGone,
     }
 }
 
@@ -325,11 +300,11 @@ fn bash_prepared_holds_one_reservation_and_keeps_mailbox_pending() {
     fixture.attach_viewer();
     fixture.seed_bash_exit();
 
-    let turn_id = match fixture.bash_decision() {
-        BashDecision::Prepared { turn_id, .. } => turn_id,
+    let turn_id = match fixture.wake_decision() {
+        ContextWakeDecision::Prepared { turn_id, .. } => turn_id,
         other => panic!(
             "expected Prepared on an idle, watched session with a pending bash exit, got {:?}",
-            bash_tag(&other)
+            wake_tag(&other)
         ),
     };
     assert!(
@@ -337,18 +312,18 @@ fn bash_prepared_holds_one_reservation_and_keeps_mailbox_pending() {
         "Prepared must hold the turn reservation before the spawn happens"
     );
     assert!(
-        fixture.terminal.jobs.mailbox_pending(&fixture.sid),
-        "the decision must not drain the mailbox; the request seam writes the reminder"
+        fixture.service.has_waking_context(&fixture.sid),
+        "the decision must not drain the context box; the request seam commits it"
     );
 
     assert_eq!(
-        bash_tag(&fixture.bash_decision()),
+        wake_tag(&fixture.wake_decision()),
         Tag::SkippedBusy,
         "a second decision must not prepare a second turn for the same session"
     );
     assert!(
-        fixture.terminal.jobs.mailbox_pending(&fixture.sid),
-        "a losing decision must leave the mailbox untouched"
+        fixture.service.has_waking_context(&fixture.sid),
+        "a losing decision must leave the context box untouched"
     );
 
     assert!(
@@ -358,18 +333,15 @@ fn bash_prepared_holds_one_reservation_and_keeps_mailbox_pending() {
     assert!(!fixture.sessions.is_session_busy_blocking(&fixture.sid));
 }
 
-/// Guards the bash decision's *ordering*: mailbox emptiness is answered before
-/// the UI gate, so an idle session with nothing to report never reserves a turn
-/// even when a viewer is attached.
 #[test]
 fn bash_empty_mailbox_skips_before_ui_gate() {
     let fixture = Fixture::new();
     fixture.attach_viewer();
 
     assert_eq!(
-        bash_tag(&fixture.bash_decision()),
-        Tag::SkippedEmptyMailbox,
-        "no pending exit ⇒ SkippedEmptyMailbox, regardless of subscribers"
+        wake_tag(&fixture.wake_decision()),
+        Tag::SkippedNoPending,
+        "no pending exit ⇒ SkippedNoPending, regardless of subscribers"
     );
     assert!(
         !fixture.sessions.is_session_busy_blocking(&fixture.sid),
@@ -377,133 +349,109 @@ fn bash_empty_mailbox_skips_before_ui_gate() {
     );
 }
 
-/// Guards the subagent idle auto-turn contract, which today has *no* behavioural
-/// coverage beyond the deny-sink check: neither a missing viewer nor a busy
-/// session may consume or drop a settled child completion.
 #[test]
 fn subagent_skips_never_drain_completions() {
     let fixture = Fixture::new();
     fixture.seed_subagent_completion();
 
     assert_eq!(
-        subagent_tag(&fixture.subagent_decision()),
+        wake_tag(&fixture.wake_decision()),
         Tag::SkippedNoUi,
         "no subscriber ⇒ SkippedNoUi"
     );
     assert!(
-        fixture.subagents.has_pending(&fixture.sid),
-        "a no-UI skip must leave the settled child completion for a later wake"
+        fixture.service.has_waking_context(&fixture.sid),
+        "a no-UI skip must leave the settled child event for a later wake"
     );
     assert!(!fixture.sessions.is_session_busy_blocking(&fixture.sid));
 
     fixture.attach_viewer();
     fixture.reserve_foreign_turn();
     assert_eq!(
-        subagent_tag(&fixture.subagent_decision()),
+        wake_tag(&fixture.wake_decision()),
         Tag::SkippedBusy,
         "a busy session ⇒ SkippedBusy"
     );
     assert!(
-        fixture.subagents.has_pending(&fixture.sid),
-        "a busy skip must leave the completion queued"
+        fixture.service.has_waking_context(&fixture.sid),
+        "a busy skip must leave the event queued"
     );
     fixture.release_foreign_turn();
 }
 
-/// Mirror of the bash reservation test for the subagent listener. Written
-/// separately on purpose: after a 2-in-1 dedup this assertion must still hold
-/// for *both* mailboxes, so it may not be expressed once for the merged helper.
 #[test]
 fn subagent_prepared_holds_one_reservation_and_keeps_completions_pending() {
     let fixture = Fixture::new();
     fixture.attach_viewer();
     fixture.seed_subagent_completion();
 
-    let turn_id = match fixture.subagent_decision() {
-        SubagentDecision::Prepared { turn_id, .. } => turn_id,
+    let turn_id = match fixture.wake_decision() {
+        ContextWakeDecision::Prepared { turn_id, .. } => turn_id,
         other => panic!(
             "expected Prepared on an idle, watched session with a settled child, got {:?}",
-            subagent_tag(&other)
+            wake_tag(&other)
         ),
     };
     assert!(fixture.sessions.is_session_busy_blocking(&fixture.sid));
     assert!(
-        fixture.subagents.has_pending(&fixture.sid),
-        "the decision must not take completions; the seam writes `reminder/subagent_settled`"
+        fixture.service.has_waking_context(&fixture.sid),
+        "the decision must not consume context_box; the seam commits `ctx/event`"
     );
     assert_eq!(
-        subagent_tag(&fixture.subagent_decision()),
+        wake_tag(&fixture.wake_decision()),
         Tag::SkippedBusy,
         "a second decision must not prepare a second turn"
     );
-    assert!(fixture.subagents.has_pending(&fixture.sid));
+    assert!(fixture.service.has_waking_context(&fixture.sid));
     assert!(
         fixture.sessions.release_turn_reservation(&fixture.sid, &turn_id),
         "the Prepared turn id must own the reservation"
     );
 }
 
-/// The direct refactor guard for merging `bash_auto_turn` and
-/// `subagent_auto_turn`: for the same session state the two listeners must keep
-/// producing the *same* decision shape, and the same precedence
-/// (mailbox → UI gate → busy).
 #[test]
 fn bash_and_subagent_decisions_stay_symmetric() {
-    // 1. Nothing pending: both answer the mailbox question first.
     let idle = Fixture::new();
     idle.attach_viewer();
-    assert_eq!(bash_tag(&idle.bash_decision()), Tag::SkippedEmptyMailbox);
-    assert_eq!(
-        subagent_tag(&idle.subagent_decision()),
-        Tag::SkippedEmptyMailbox
-    );
+    assert_eq!(wake_tag(&idle.wake_decision()), Tag::SkippedNoPending);
 
-    // 2. Pending, no viewer: both refuse without touching the mailboxes.
     let unwatched = Fixture::new();
     unwatched.seed_bash_exit();
     unwatched.seed_subagent_completion();
-    let bash = bash_tag(&unwatched.bash_decision());
-    let subagent = subagent_tag(&unwatched.subagent_decision());
-    assert_eq!(bash, Tag::SkippedNoUi);
-    assert_eq!(bash, subagent, "no-UI decision must be symmetric");
-    assert!(unwatched.terminal.jobs.mailbox_pending(&unwatched.sid));
-    assert!(unwatched.subagents.has_pending(&unwatched.sid));
+    assert_eq!(wake_tag(&unwatched.wake_decision()), Tag::SkippedNoUi);
+    assert!(unwatched.service.has_waking_context(&unwatched.sid));
 
-    // 3. Pending, watched, busy: both refuse and leave their mailbox alone.
     let busy = Fixture::new();
     busy.attach_viewer();
     busy.reserve_foreign_turn();
     busy.seed_bash_exit();
     busy.seed_subagent_completion();
-    let bash = bash_tag(&busy.bash_decision());
-    let subagent = subagent_tag(&busy.subagent_decision());
-    assert_eq!(bash, Tag::SkippedBusy);
-    assert_eq!(bash, subagent, "busy decision must be symmetric");
-    assert!(busy.terminal.jobs.mailbox_pending(&busy.sid));
-    assert!(busy.subagents.has_pending(&busy.sid));
+    assert_eq!(wake_tag(&busy.wake_decision()), Tag::SkippedBusy);
+    assert!(busy.service.has_waking_context(&busy.sid));
     busy.release_foreign_turn();
 
-    // 4. Pending, watched, idle: both prepare exactly one turn each.
-    let idle = Fixture::new();
-    idle.attach_viewer();
-    idle.seed_bash_exit();
-    let bash_turn = match idle.bash_decision() {
-        BashDecision::Prepared { turn_id, .. } => turn_id,
-        other => panic!("expected Prepared, got {:?}", bash_tag(&other)),
+    let ready = Fixture::new();
+    ready.attach_viewer();
+    ready.seed_bash_exit();
+    let bash_turn = match ready.wake_decision() {
+        ContextWakeDecision::Prepared { turn_id, .. } => turn_id,
+        other => panic!("expected Prepared, got {:?}", wake_tag(&other)),
     };
     assert!(
-        idle.sessions
-            .release_turn_reservation(&idle.sid, &bash_turn),
+        ready
+            .sessions
+            .release_turn_reservation(&ready.sid, &bash_turn),
         "bash Prepared must be releasable"
     );
-    idle.seed_subagent_completion();
-    let child_turn = match idle.subagent_decision() {
-        SubagentDecision::Prepared { turn_id, .. } => turn_id,
-        other => panic!("expected Prepared, got {:?}", subagent_tag(&other)),
+    ready.seed_subagent_completion();
+    let child_turn = match ready.wake_decision() {
+        ContextWakeDecision::Prepared { turn_id, .. } => turn_id,
+        other => panic!("expected Prepared, got {:?}", wake_tag(&other)),
     };
     assert!(
-        idle.sessions
-            .release_turn_reservation(&idle.sid, &child_turn),
+        ready
+            .sessions
+            .release_turn_reservation(&ready.sid, &child_turn),
         "subagent Prepared must be releasable"
     );
 }

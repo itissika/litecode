@@ -12,11 +12,13 @@ use crate::tool::Tool;
 use crate::tool::trait_::ToolExecutionContext;
 use crate::types::ToolCallResult;
 
+use super::hub::{SubagentHub, retract_child_turn_events};
 use super::jobs::CompletionRef;
 use super::status;
 
 pub struct SubagentWaitTool {
     service: Option<Arc<SessionService>>,
+    hub: Option<Arc<SubagentHub>>,
     cancel: CancellationToken,
     session_id: Mutex<String>,
 }
@@ -25,14 +27,21 @@ impl SubagentWaitTool {
     pub fn new(service: Arc<SessionService>) -> Self {
         Self {
             service: Some(service),
+            hub: None,
             cancel: CancellationToken::new(),
             session_id: Mutex::new(String::new()),
         }
     }
 
+    pub fn with_hub(mut self, hub: Arc<SubagentHub>) -> Self {
+        self.hub = Some(hub);
+        self
+    }
+
     pub fn cold() -> Self {
         Self {
             service: None,
+            hub: None,
             cancel: CancellationToken::new(),
             session_id: Mutex::new(String::new()),
         }
@@ -130,6 +139,18 @@ impl SubagentWaitTool {
         loop {
             if completed.len() >= target {
                 completed.truncate(target);
+                for item in &completed {
+                    if let Some(hub) = &self.hub {
+                        hub.consume_child_turn(&parent, &item.child_session_id, &item.turn_id);
+                    } else {
+                        retract_child_turn_events(
+                            service,
+                            &parent,
+                            &item.child_session_id,
+                            &item.turn_id,
+                        );
+                    }
+                }
                 let text = status::format_wait_outcome(service, &completed, &skipped);
                 let (data, metadata) =
                     status::format_wait_outcome_data(service, &completed, &skipped);
@@ -205,6 +226,7 @@ impl Tool for SubagentWaitTool {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolCallResult> + Send + '_>> {
         let tool = SubagentWaitTool {
             service: self.service.clone(),
+            hub: self.hub.clone(),
             cancel: execution.cancel,
             session_id: Mutex::new(execution.session_id),
         };

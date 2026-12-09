@@ -14,7 +14,13 @@ use crate::authority::responses::{
     AssistantRole, InputMessage, InputRole, MessageItem, OutputStatus,
 };
 use crate::platform_knobs::{ContextMode, ThinkingTier};
-use crate::session::data::command::{SessionListPreview, StreamItemUpdate, UserAnchorWindow};
+use crate::session::context_box::{
+    ContextCommitEntry, ContextEventBody, ContextSpineView, ContextStateBody, ContextStateEntry,
+    ContextStateUpdate, merge_hidden_states, render_context_item,
+};
+use crate::session::data::command::{
+    CommitKind, CommitReceipt, SessionListPreview, StreamItemUpdate, UserAnchorWindow,
+};
 use crate::session::estimate::compute_token_estimate;
 use crate::session::event::{
     EventDraft, EventType, Seq, SessionEvent, finalize_draft, item_from_event,
@@ -380,9 +386,8 @@ struct LogProjection {
     next_seq: Seq,
     active_max_seq: i64,
     payloads_by_seq: HashMap<Seq, WorkingPayload>,
-    reminders_by_seq: HashMap<Seq, crate::reminder::Reminder>,
-    bg_job_ids_by_seq: HashMap<Seq, Vec<String>>,
-    compacted_seqs: HashSet<Seq>,
+    context_states_by_seq: HashMap<Seq, Vec<(String, String)>>,
+    context_events_by_seq: HashMap<Seq, String>,
     in_progress: HashSet<Seq>,
 }
 
@@ -393,9 +398,8 @@ impl Default for LogProjection {
             next_seq: 0,
             active_max_seq: -1,
             payloads_by_seq: HashMap::new(),
-            reminders_by_seq: HashMap::new(),
-            bg_job_ids_by_seq: HashMap::new(),
-            compacted_seqs: HashSet::new(),
+            context_states_by_seq: HashMap::new(),
+            context_events_by_seq: HashMap::new(),
             in_progress: HashSet::new(),
         }
     }
@@ -413,9 +417,8 @@ impl LogProjection {
                 let shadowed: Vec<Seq> = self.surface.nodes[*start_idx..*start_idx + *len].to_vec();
                 for seq in shadowed {
                     self.payloads_by_seq.remove(&seq);
-                    self.reminders_by_seq.remove(&seq);
-                    self.bg_job_ids_by_seq.remove(&seq);
-                    self.compacted_seqs.remove(&seq);
+                    self.context_states_by_seq.remove(&seq);
+                    self.context_events_by_seq.remove(&seq);
                 }
             }
             apply_plan(&mut self.surface, plan);
@@ -440,15 +443,23 @@ impl LogProjection {
             if let Some(payload) = payload {
                 self.payloads_by_seq.insert(event.seq, payload);
             }
-            self.record_result_data(event.seq, event.result_data.as_ref());
             match &event.event_type {
-                EventType::Reminder(_) => {
-                    if let Ok(reminder) = serde_json::from_value(event.data.clone()) {
-                        self.reminders_by_seq.insert(event.seq, reminder);
+                EventType::ContextState => {
+                    if let Ok(body) = serde_json::from_value::<ContextStateBody>(event.data.clone())
+                    {
+                        let pairs = body
+                            .entries
+                            .into_iter()
+                            .map(|entry| (entry.key, entry.version))
+                            .collect();
+                        self.context_states_by_seq.insert(event.seq, pairs);
                     }
                 }
-                EventType::Compacted => {
-                    self.compacted_seqs.insert(event.seq);
+                EventType::ContextEvent => {
+                    if let Ok(body) = serde_json::from_value::<ContextEventBody>(event.data.clone())
+                    {
+                        self.context_events_by_seq.insert(event.seq, body.event_id);
+                    }
                 }
                 _ => {}
             }
@@ -456,27 +467,26 @@ impl LogProjection {
         Ok(())
     }
 
-    fn record_result_data(&mut self, seq: Seq, result_data: Option<&serde_json::Value>) {
-        if !self.surface.nodes.contains(&seq) {
-            return;
+    fn context_spine_view(&self) -> ContextSpineView {
+        let mut view = ContextSpineView::default();
+        view.set_has_checkpoint(
+            self.surface
+                .nodes
+                .first()
+                .and_then(|seq| self.payloads_by_seq.get(seq))
+                .is_some_and(|payload| payload.checkpoint().is_some()),
+        );
+        for seq in &self.surface.nodes {
+            if let Some(entries) = self.context_states_by_seq.get(seq) {
+                for (key, version) in entries {
+                    view.record_state(key.clone(), version.clone());
+                }
+            }
+            if let Some(event_id) = self.context_events_by_seq.get(seq) {
+                view.record_event(event_id.clone());
+            }
         }
-        let ids = crate::reminder::background_job_ids_from_result_data(result_data);
-        if !ids.is_empty() {
-            self.bg_job_ids_by_seq.insert(seq, ids);
-        }
-    }
-
-    fn record_item_result_data(
-        &mut self,
-        seq: Seq,
-        item: &Item,
-        ui_data_by_call_id: &HashMap<&str, &serde_json::Value>,
-    ) {
-        if let Item::FunctionCallOutput(out) = item
-            && let Some(data) = ui_data_by_call_id.get(out.call_id.as_str())
-        {
-            self.record_result_data(seq, Some(*data));
-        }
+        view
     }
 
     fn seal_item(&mut self, seq: Seq, item: &Item) {
@@ -656,7 +666,10 @@ fn insert_event_row(
     } else {
         encoded_tokens
     };
-    let item_type = if matches!(event.event_type, EventType::Reminder(_)) {
+    let item_type = if matches!(
+        event.event_type,
+        EventType::ContextState | EventType::ContextEvent | EventType::LegacyReminder(_)
+    ) {
         "message".to_string()
     } else if let Some(item) = item {
         item_type_of(item)
@@ -1012,7 +1025,7 @@ fn refresh_compact_pointers_from_log(tx: &Connection, session_id: &str) -> Resul
            AND (
              kind IN (
                'item/user', 'item/assistant', 'item/tool_call', 'item/tool_result',
-               'plan/execute'
+               'plan/execute', 'ctx/state', 'ctx/event'
              )
              OR kind LIKE 'reminder/%'
            )",
@@ -1060,10 +1073,26 @@ fn row_body_text(row: &TranscriptRow, data_root: &Path) -> Result<String> {
 }
 
 fn row_to_item(row: &TranscriptRow, data_root: &Path) -> Result<Item> {
-    if crate::reminder::ReminderKind::is_wire(row.kind.as_str()) {
+    if row.kind == "ctx/state" {
         let raw = row_body_text(row, data_root)?;
-        let reminder: crate::reminder::Reminder = serde_json::from_str(&raw)?;
-        return Ok(crate::reminder::render_item(&reminder));
+        let body: ContextStateBody = serde_json::from_str(&raw)?;
+        return Ok(render_context_item(&body.text));
+    }
+    if row.kind == "ctx/event" {
+        let raw = row_body_text(row, data_root)?;
+        let body: ContextEventBody = serde_json::from_str(&raw)?;
+        return Ok(render_context_item(&body.text));
+    }
+    if row.kind.starts_with("reminder/") {
+        let raw = row_body_text(row, data_root)?;
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        let text = value.get("text").and_then(|v| v.as_str()).ok_or_else(|| {
+            LitecodeError::InvalidSessionEvent(format!(
+                "legacy reminder row {} is missing frozen text",
+                row.seq
+            ))
+        })?;
+        return Ok(render_context_item(text));
     }
     match row.kind.as_str() {
         // During the storage cut-over compact still carries a serialized Item.
@@ -1178,13 +1207,16 @@ fn event_from_disk_row(
             state,
         });
     }
-    if matches!(event_type, EventType::Reminder(_)) || crate::reminder::ReminderKind::is_wire(&kind)
+    if matches!(
+        event_type,
+        EventType::ContextState | EventType::ContextEvent | EventType::LegacyReminder(_)
+    ) || kind.starts_with("reminder/")
     {
         let data = match body.as_deref() {
             Some(raw) if !raw.is_empty() => serde_json::from_str(raw)?,
             _ => {
                 return Err(LitecodeError::InvalidSessionEvent(format!(
-                    "reminder row {seq} has no body"
+                    "context row {seq} has no body"
                 )));
             }
         };
@@ -2447,9 +2479,8 @@ impl Session {
         let surface = fold_surface(&events)?;
         let node_set: HashSet<Seq> = surface.nodes.iter().copied().collect();
         let mut payloads_by_seq = HashMap::new();
-        let mut reminders_by_seq = HashMap::new();
-        let mut bg_job_ids_by_seq = HashMap::new();
-        let mut compacted_seqs = HashSet::new();
+        let mut context_states_by_seq = HashMap::new();
+        let mut context_events_by_seq = HashMap::new();
         let mut in_progress = HashSet::new();
         for event in &events {
             if event.state == LogState::InProgress {
@@ -2457,20 +2488,26 @@ impl Session {
             }
             if node_set.contains(&event.seq) {
                 match &event.event_type {
-                    EventType::Reminder(_) => {
-                        if let Ok(reminder) = serde_json::from_value(event.data.clone()) {
-                            reminders_by_seq.insert(event.seq, reminder);
+                    EventType::ContextState => {
+                        if let Ok(body) =
+                            serde_json::from_value::<ContextStateBody>(event.data.clone())
+                        {
+                            let pairs = body
+                                .entries
+                                .into_iter()
+                                .map(|entry| (entry.key, entry.version))
+                                .collect();
+                            context_states_by_seq.insert(event.seq, pairs);
                         }
                     }
-                    EventType::Compacted => {
-                        compacted_seqs.insert(event.seq);
+                    EventType::ContextEvent => {
+                        if let Ok(body) =
+                            serde_json::from_value::<ContextEventBody>(event.data.clone())
+                        {
+                            context_events_by_seq.insert(event.seq, body.event_id);
+                        }
                     }
                     _ => {}
-                }
-                let bg_ids =
-                    crate::reminder::background_job_ids_from_result_data(event.result_data.as_ref());
-                if !bg_ids.is_empty() {
-                    bg_job_ids_by_seq.insert(event.seq, bg_ids);
                 }
                 if let Ok(payload) = spine_working_payload(event) {
                     payloads_by_seq.insert(event.seq, payload);
@@ -2485,9 +2522,8 @@ impl Session {
             next_seq,
             active_max_seq,
             payloads_by_seq,
-            reminders_by_seq,
-            bg_job_ids_by_seq,
-            compacted_seqs,
+            context_states_by_seq,
+            context_events_by_seq,
             in_progress,
         };
         self.persisted_max_seq.set(projection.active_max_seq());
@@ -2531,10 +2567,16 @@ impl Session {
             draft.time = chrono::Utc::now().timestamp_millis();
         }
         let (stored_item, cache_item, reminder_tokens) =
-            if matches!(draft.event_type, EventType::Reminder(_)) {
-                let reminder: crate::reminder::Reminder =
-                    serde_json::from_value(draft.data.clone())?;
-                let rendered = crate::reminder::render_item(&reminder);
+            if matches!(
+                draft.event_type,
+                EventType::ContextState | EventType::ContextEvent
+            ) {
+                let text = draft
+                    .data
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("ctx row missing data.text"))?;
+                let rendered = crate::session::context_box::render_context_item(text);
                 let tokens = crate::session::estimate::compute_token_estimate(std::slice::from_ref(
                     &rendered,
                 )) as i64;
@@ -2941,37 +2983,126 @@ impl Session {
         Ok(())
     }
 
-    /// Append one reminder. The row owns a new seq; the body is the reminder itself.
-    pub fn append_reminder(&self, reminder: &crate::reminder::Reminder) -> Result<Seq> {
-        let mut draft = EventDraft::reminder(reminder)?;
-        draft.time = chrono::Utc::now().timestamp_millis();
-        match self.apply(SessionApply::Append(draft))? {
-            ApplyOutcome::Appended(seq) => Ok(seq),
-            _ => unreachable!("append operation must append"),
+    /// Atomically commit one seam batch of live states and one-shot events.
+    ///
+    /// Hidden live states in the batch are merged into a single `ctx/state` row
+    /// (business-agnostic flood guard). Duplicate `(key, version)` states and
+    /// already-committed `event_id` events are idempotently skipped.
+    pub fn commit_context_batch(&self, entries: &[ContextCommitEntry]) -> Result<Vec<Seq>> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
         }
+        let _gate = self.lock_write();
+        let tx = self.conn();
+        let mut projection = self.projection.borrow().clone();
+        let spine_view = projection.context_spine_view();
+        let now = chrono::Utc::now().timestamp_millis();
+
+        // Deduplicate same-key states within this batch (latest wins, preserving order).
+        let mut state_order: Vec<String> = Vec::new();
+        let mut states_by_key: HashMap<String, ContextStateUpdate> = HashMap::new();
+        let mut events: Vec<ContextEventBody> = Vec::new();
+        let mut seen_event_ids: HashSet<String> = HashSet::new();
+
+        for entry in entries {
+            match entry {
+                ContextCommitEntry::State(update) => {
+                    if !states_by_key.contains_key(&update.key) {
+                        state_order.push(update.key.clone());
+                    }
+                    states_by_key.insert(update.key.clone(), update.clone());
+                }
+                ContextCommitEntry::Event(body) => {
+                    if seen_event_ids.insert(body.event_id.clone()) {
+                        events.push(body.clone());
+                    }
+                }
+            }
+        }
+
+        let mut hidden_entries: Vec<ContextStateEntry> = Vec::new();
+        let mut visible_states: Vec<ContextStateUpdate> = Vec::new();
+        for key in state_order {
+            let Some(update) = states_by_key.remove(&key) else {
+                continue;
+            };
+            if spine_view.has_state(&update.key, &update.version) {
+                continue;
+            }
+            if update.visible {
+                visible_states.push(update);
+            } else {
+                hidden_entries.push(ContextStateEntry {
+                    key: update.key,
+                    version: update.version,
+                    text: update.text,
+                });
+            }
+        }
+
+        let mut appended_seqs = Vec::new();
+
+        if let Some(merged) = merge_hidden_states(hidden_entries) {
+            let mut draft = EventDraft::context_state(&merged)?;
+            draft.time = now;
+            let kind = draft.event_type.as_str().to_owned();
+            let (seq, _) = self.admit_draft_in_tx(&tx, draft, "", 0, &kind, 0, &mut projection)?;
+            appended_seqs.push(seq);
+        }
+
+        for update in visible_states {
+            let body = ContextStateBody {
+                entries: vec![ContextStateEntry {
+                    key: update.key,
+                    version: update.version,
+                    text: update.text.clone(),
+                }],
+                text: update.text,
+                visible: true,
+                display: update.display,
+            };
+            let mut draft = EventDraft::context_state(&body)?;
+            draft.time = now;
+            let kind = draft.event_type.as_str().to_owned();
+            let (seq, _) = self.admit_draft_in_tx(&tx, draft, "", 0, &kind, 0, &mut projection)?;
+            appended_seqs.push(seq);
+        }
+
+        for body in events {
+            let op_key = format!("ctx_event:{}", body.event_id);
+            if super::ops::load_operation(&tx, &self.id, &op_key)?.is_some() {
+                continue;
+            }
+            let mut draft = EventDraft::context_event(&body)?;
+            draft.time = now;
+            let kind = draft.event_type.as_str().to_owned();
+            let (seq, _) = self.admit_draft_in_tx(&tx, draft, "", 0, &kind, 0, &mut projection)?;
+            let marker = CommitReceipt {
+                session_id: self.id.clone(),
+                operation_id: op_key.clone(),
+                revision: 0,
+                outcome: CommitKind::Appended { seq },
+                preview: None,
+                assistant_preview: None,
+                working_set: None,
+            };
+            tx.execute(
+                "INSERT OR IGNORE INTO session_operations (session_id, operation_id, receipt_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![self.id, op_key, serde_json::to_string(&marker)?, now],
+            )?;
+            appended_seqs.push(seq);
+        }
+
+        if !appended_seqs.is_empty() {
+            self.commit_projection(projection);
+        }
+        Ok(appended_seqs)
     }
 
-    /// Diff/Restore baseline from the live projection.
-    pub fn spine_reminder_view(&self) -> crate::reminder::SpineReminderView {
-        let projection = self.projection.borrow();
-        let nodes = projection
-            .surface
-            .nodes
-            .iter()
-            .map(|seq| {
-                let node = if projection.compacted_seqs.contains(seq) {
-                    crate::reminder::SpineNode::Compacted
-                } else if let Some(reminder) = projection.reminders_by_seq.get(seq) {
-                    crate::reminder::SpineNode::Reminder(reminder.clone())
-                } else if let Some(ids) = projection.bg_job_ids_by_seq.get(seq) {
-                    crate::reminder::SpineNode::ToolOutput(ids.clone())
-                } else {
-                    crate::reminder::SpineNode::Other
-                };
-                (*seq, node)
-            })
-            .collect::<Vec<_>>();
-        crate::reminder::view_from_spine(&nodes)
+    /// Read-only context state view from the live projection.
+    pub fn context_spine_view(&self) -> ContextSpineView {
+        self.projection.borrow().context_spine_view()
     }
 
     /// Append the plan-execution trigger message with kind `plan/execute`.
@@ -3140,13 +3271,11 @@ impl Session {
                     // `in_progress`.
                     if row_is_settled(&tx, &self.id, seq)? {
                         set_item_result_data(&tx, &self.id, seq, &msg, &ui_data_by_call_id)?;
-                        projection.record_item_result_data(seq, &msg, &ui_data_by_call_id);
                         continue;
                     }
                     seal_event_row(&tx, &self.id, &self.data_root, seq, &msg)?;
                     set_item_result_data(&tx, &self.id, seq, &msg, &ui_data_by_call_id)?;
                     projection.seal_item(seq, &msg);
-                    projection.record_item_result_data(seq, &msg, &ui_data_by_call_id);
                     sealed_seqs.push(seq);
                     sealed_items.push(msg.clone());
                     mutated = true;
@@ -3165,7 +3294,6 @@ impl Session {
                     seal_event_row(&tx, &self.id, &self.data_root, seq, &msg)?;
                     set_item_result_data(&tx, &self.id, seq, &msg, &ui_data_by_call_id)?;
                     projection.seal_item(seq, &msg);
-                    projection.record_item_result_data(seq, &msg, &ui_data_by_call_id);
                     sealed_seqs.push(seq);
                     sealed_items.push(msg.clone());
                     mutated = true;
@@ -3179,7 +3307,6 @@ impl Session {
             let (seq, _) =
                 self.admit_draft_in_tx(&tx, draft, &tid, next_turn_seq, &kind, 0, &mut projection)?;
             set_item_result_data(&tx, &self.id, seq, &msg, &ui_data_by_call_id)?;
-            projection.record_item_result_data(seq, &msg, &ui_data_by_call_id);
             row.log_seq = Some(seq);
             next_turn_seq += 1;
             mutated = true;

@@ -250,8 +250,7 @@ fn production_ui_and_subagent_entrypoints_use_the_service() {
         "tools/subagent/launch.rs",
         "tools/subagent/send.rs",
         "tools/subagent/stop.rs",
-        "runtime/subagent_auto_turn.rs",
-        "runtime/bash_auto_turn.rs",
+        "runtime/context_wake.rs",
         "runtime/pending_auto_turn.rs",
     ] {
         let source = fs::read_to_string(src_root().join(path)).unwrap();
@@ -273,4 +272,71 @@ fn tool_core_does_not_own_subagent_completion_delivery() {
     assert_absent(&executor, "session::jobs", "tool/executor.rs");
     assert_absent(&executor, "agent_subagents", "tool/executor.rs");
     assert_absent(&trait_, "agent_subagents", "tool/trait_.rs");
+}
+
+#[test]
+fn legacy_centralized_reminder_engine_is_physically_deleted() {
+    let src = src_root();
+    assert!(
+        !src.join("reminder").exists(),
+        "src/reminder/ must be physically deleted"
+    );
+    for removed in [
+        "runtime/bash_auto_turn.rs",
+        "runtime/subagent_auto_turn.rs",
+        "runtime/idle_auto_turn.rs",
+    ] {
+        assert!(
+            !src.join(removed).exists(),
+            "{removed} must be physically deleted"
+        );
+    }
+
+    let mut all_rs = Vec::new();
+    rust_files(&src, &mut all_rs);
+    for file in all_rs {
+        let content = fs::read_to_string(&file).unwrap_or_default();
+        let rel = file
+            .strip_prefix(&src)
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        assert_absent(&content, "crate::reminder", &rel);
+    }
+}
+
+#[test]
+fn session_and_agent_cores_are_business_agnostic() {
+    let src = src_root();
+    let forbidden = [
+        "ReminderKind",
+        "background_job_ids",
+        "FileTracker",
+        "file_tracker",
+        "knowledge_status",
+        "bash_exit",
+        "subagent_settled",
+        "bash_exit_covers_running",
+        "fold_restore",
+        "compacted_head",
+        "append_reminder",
+        "append_user_message_with_knowledge_status",
+        "spine_reminder_view",
+    ];
+    for dir in ["session", "agent"] {
+        let mut files = Vec::new();
+        rust_files(&src.join(dir), &mut files);
+        for file in files {
+            let source = fs::read_to_string(&file).unwrap_or_default();
+            let prod = production_part(&source);
+            let rel = file
+                .strip_prefix(&src)
+                .unwrap_or(&file)
+                .display()
+                .to_string();
+            for needle in forbidden {
+                assert_absent(&prod, needle, &rel);
+            }
+        }
+    }
 }

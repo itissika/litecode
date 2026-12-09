@@ -14,6 +14,26 @@ use super::protocol::{
     SessionSnapshot, StructuredError, TurnSnapshot, TurnTokenStats, WireEvent, WireTurnPhase,
 };
 
+/// Whether HumanView hides this row on the wire.
+///
+/// `ctx/state` and `ctx/event` rows self-describe visibility via `data.visible`.
+/// Historical `reminder/*` rows preserve their original read-only visibility.
+pub fn is_hidden_event(event: &crate::session::event::SessionEvent) -> bool {
+    match &event.event_type {
+        crate::session::event::EventType::ContextState
+        | crate::session::event::EventType::ContextEvent => !event
+            .data
+            .get("visible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        crate::session::event::EventType::LegacyReminder(kind) => !matches!(
+            kind.as_str(),
+            "reminder/bash_exit" | "reminder/subagent_settled"
+        ),
+        _ => false,
+    }
+}
+
 /// Project one durable SessionEvent row for `buffer/item`.
 pub fn buffer_log_row(
     session_id: &str,
@@ -42,7 +62,7 @@ pub fn buffer_log_row(
     if let Some(child_id) = child_session_id {
         params["child_session_id"] = Value::String(child_id);
     }
-    if crate::reminder::hidden_kind(event.event_type.as_str()) {
+    if is_hidden_event(event) {
         params["hidden"] = Value::Bool(true);
     }
     notification(super::protocol::methods::BUFFER_ITEM, params)

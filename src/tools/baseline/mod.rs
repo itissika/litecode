@@ -321,7 +321,6 @@ fn code_origin() -> ToolCallOrigin {
             parent_call_id: "p0".into(),
         },
         code_names: Arc::from([]),
-        file_note: None,
         permission_sink: None,
         plan_touch: None,
         deadline: None,

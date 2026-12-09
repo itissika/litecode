@@ -243,7 +243,6 @@ mod projection {
                     parent_call_id: "outer".into(),
                 },
                 code_names: Arc::from([]),
-                file_note: None,
                 permission_sink: None,
                 plan_touch: None,
                 deadline: None,
@@ -287,7 +286,6 @@ mod projection {
                     parent_call_id: "outer-1".into(),
                 },
                 code_names: Arc::from([]),
-                file_note: None,
                 permission_sink: None,
                 plan_touch: None,
                 deadline: None,
@@ -445,7 +443,6 @@ mod projection {
                     parent_call_id: "outer".into(),
                 },
                 code_names: Arc::from([]),
-                file_note: None,
                 permission_sink: None,
                 plan_touch: None,
                 deadline: None,
@@ -552,7 +549,6 @@ mod run_code_only {
         ToolCallOrigin {
             caller: ToolCaller::Transport,
             code_names,
-            file_note: None,
             permission_sink: None,
             plan_touch: None,
             deadline: None,
@@ -1322,17 +1318,14 @@ mod edit_write {
         code_names: Arc<[String]>,
     }
 
-    type FileNote = Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
-
     fn hosted(root: &Path, policy: PermissionAction, sink: Arc<dyn PermissionSink>) -> Hosted {
-        hosted_with(root, policy, sink, None, None)
+        hosted_with(root, policy, sink, None)
     }
 
     fn hosted_with(
         root: &Path,
         policy: PermissionAction,
         sink: Arc<dyn PermissionSink>,
-        file_note: Option<FileNote>,
         plan_touch: Option<litecode::tool::executor::PlanTouch>,
     ) -> Hosted {
         let permission = engine(root, policy);
@@ -1348,9 +1341,6 @@ mod edit_write {
             process_write_lock(),
             None,
         );
-        if let Some(file_note) = file_note {
-            host = host.with_file_note(file_note);
-        }
         if let Some(plan_touch) = plan_touch {
             host = host.with_plan_touch(plan_touch);
         }
@@ -1395,7 +1385,6 @@ mod edit_write {
             ToolCallOrigin {
                 caller: ToolCaller::Transport,
                 code_names: Arc::clone(&hosted.code_names),
-                file_note: None,
                 permission_sink: None,
                 plan_touch: None,
                 deadline: None,
@@ -1775,7 +1764,6 @@ mod approval_locks {
             ToolCallOrigin {
                 caller: ToolCaller::Transport,
                 code_names: Arc::from([]),
-                file_note: None,
                 permission_sink: None,
                 plan_touch: None,
                 deadline: None,
@@ -2184,7 +2172,6 @@ mod approval_concurrency {
             ToolCallOrigin {
                 caller: ToolCaller::Transport,
                 code_names: Arc::from([]),
-                file_note: None,
                 permission_sink: None,
                 plan_touch: None,
                 deadline: None,

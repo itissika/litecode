@@ -1,4 +1,6 @@
 import type {
+  ContextEventLogRow,
+  ContextStateLogRow,
   FunctionCallItem,
   FunctionCallOutputItem,
   HumanRow,
@@ -47,6 +49,12 @@ function isSubagentSettledRow(
   return row.kind === "reminder/subagent_settled";
 }
 
+function isContextRow(
+  row: HumanRow,
+): row is ContextStateLogRow | ContextEventLogRow {
+  return row.kind === "ctx/state" || row.kind === "ctx/event";
+}
+
 /** The system-issued plan-execution trigger: a system mark, never a chat bubble. */
 function isPlanExecuteRow(row: HumanRow): row is PlanExecuteLogRow {
   return row.kind === "plan/execute";
@@ -55,11 +63,13 @@ function isPlanExecuteRow(row: HumanRow): row is PlanExecuteLogRow {
 /** HumanView kinds that are marks, not user/assistant bubbles. */
 export type TranscriptMarkKind =
   | "compact_cut"
+  | "context_mark"
   | "job_exit"
   | "subagent_exit"
   | "plan_execute";
 
 export function isTranscriptMarkRow(row: HumanRow): boolean {
+  if (isContextRow(row)) return !isHiddenHumanRow(row);
   return (
     isCompactCutRow(row) ||
     isBashExitReminderRow(row) ||
@@ -71,6 +81,7 @@ export function isTranscriptMarkRow(row: HumanRow): boolean {
 export function transcriptMarkKind(row: HumanRow): TranscriptMarkKind | null {
   if (isCompactCutRow(row)) return "compact_cut";
   if (isPlanExecuteRow(row)) return "plan_execute";
+  if (isContextRow(row)) return isHiddenHumanRow(row) ? null : "context_mark";
   if (isSubagentSettledRow(row)) return "subagent_exit";
   if (isBashExitReminderRow(row)) return "job_exit";
   return null;
@@ -99,6 +110,7 @@ export function optimisticUserSealText(row: HumanRow): string | null {
 export function isHiddenHumanRow(row: HumanRow): boolean {
   return (
     row.hidden === true ||
+    (isContextRow(row) && row.body.visible !== true) ||
     row.kind.startsWith("turn/") ||
     row.kind.startsWith("request/")
   );
@@ -110,6 +122,8 @@ const HUMAN_VIEW_KINDS = new Set([
   "item/tool_call",
   "item/tool_result",
   "compacted",
+  "ctx/state",
+  "ctx/event",
   "reminder/bash_exit",
   "reminder/subagent_settled",
   "plan/execute",

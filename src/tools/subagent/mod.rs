@@ -18,8 +18,11 @@ mod stop;
 mod turn;
 mod wait;
 
-pub use hub::SubagentHub;
-pub use jobs::{CompletionInbox, CompletionRef, NoticeInbox, ParentNotice};
+pub use hub::{
+    SubagentHub, format_child_deleted_delivery, format_child_settled_delivery,
+    format_child_stopped_delivery,
+};
+pub use jobs::CompletionRef;
 pub use launch::{LaunchSpec, SpawnDeps, SubagentLaunchTool, spawn_child_job};
 pub use list::SubagentListTool;
 pub use send::SubagentSendTool;

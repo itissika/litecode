@@ -182,14 +182,12 @@ impl ServeState {
         crate::client_protocol::status_track::install_parent_status_hook(&service);
         workspace_engines.set_session_reader(sessions.reader());
         subagent_hub.attach_service(Arc::clone(&service));
-        crate::runtime::bash_auto_turn::install_idle_auto_turn(
-            Arc::clone(&terminal_hub),
-            Arc::clone(&runtime),
+        crate::terminal::install_bash_context_provider(
+            &terminal_hub.jobs,
             Arc::clone(&service),
             project.clone(),
         );
-        crate::runtime::subagent_auto_turn::install_subagent_auto_turn(
-            Arc::clone(&subagent_hub),
+        crate::runtime::context_wake::install_context_wake(
             Arc::clone(&runtime),
             Arc::clone(&service),
             project.clone(),
