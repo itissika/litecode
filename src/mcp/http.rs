@@ -1,13 +1,17 @@
 //! Native Streamable HTTP MCP client supporting remote URLs and in-process local apps.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
-use super::McpToolSchema;
+use super::{
+    MCP_PROTOCOL_VERSION, McpResource, McpResourceContent, McpToolSchema, parse_resource_contents,
+    parse_resources, parse_tool_schemas,
+};
 use crate::types::{LitecodeError, Result};
 
 pub type AppInstanceResolver = Arc<dyn Fn(&str) -> Option<(u32, u16)> + Send + Sync>;
@@ -21,15 +25,20 @@ enum HttpEndpoint {
     },
 }
 
+#[derive(Default)]
+struct HttpSessionState {
+    session_id: Option<String>,
+    last_instance: Option<(u32, u16)>,
+    initialized: bool,
+}
+
 pub struct McpHttpClient {
     endpoint: HttpEndpoint,
     headers: HashMap<String, String>,
     client: reqwest::Client,
-    timeout: Duration,
+    timeout_ms: AtomicU64,
     next_id: AtomicU64,
-    session_id: Option<String>,
-    last_instance: Option<(u32, u16)>,
-    initialized: bool,
+    session: Mutex<HttpSessionState>,
 }
 
 impl McpHttpClient {
@@ -71,20 +80,29 @@ impl McpHttpClient {
             endpoint,
             headers,
             client,
-            timeout,
+            timeout_ms: AtomicU64::new(timeout.as_millis().max(1) as u64),
             next_id: AtomicU64::new(1),
-            session_id: None,
-            last_instance: None,
-            initialized: false,
+            session: Mutex::new(HttpSessionState::default()),
         })
     }
 
     pub fn needs_initialize(&self) -> bool {
-        !self.initialized
+        !self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .initialized
     }
 
-    pub fn set_request_timeout(&mut self, timeout: Duration) {
-        self.timeout = timeout;
+    pub fn set_request_timeout(&self, timeout: Duration) {
+        if !timeout.is_zero() {
+            self.timeout_ms
+                .store(timeout.as_millis().max(1) as u64, Ordering::Relaxed);
+        }
+    }
+
+    fn default_timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_ms.load(Ordering::Relaxed))
     }
 
     pub fn is_alive(&self) -> bool {
@@ -96,7 +114,7 @@ impl McpHttpClient {
         }
     }
 
-    fn resolve_url(&mut self) -> Result<(String, bool)> {
+    fn resolve_url(&self) -> Result<(String, bool)> {
         match &self.endpoint {
             HttpEndpoint::Static(url) => Ok((url.clone(), false)),
             HttpEndpoint::App {
@@ -109,18 +127,25 @@ impl McpHttpClient {
                         "app '{app_id}' is not running; start it in Apps first"
                     ))
                 })?;
-                let restarted = self.last_instance.is_some_and(|prev| prev != inst);
+                let mut state = self.session.lock().unwrap_or_else(|e| e.into_inner());
+                let restarted = state.last_instance.is_some_and(|prev| prev != inst);
                 if restarted {
-                    self.session_id = None;
-                    self.initialized = false;
+                    state.session_id = None;
+                    state.initialized = false;
                 }
-                self.last_instance = Some(inst);
+                state.last_instance = Some(inst);
                 Ok((format!("http://127.0.0.1:{}{path}", inst.1), restarted))
             }
         }
     }
 
-    async fn post_rpc(&mut self, url: &str, method: &str, params: Option<Value>) -> Result<Value> {
+    async fn post_rpc(
+        &self,
+        url: &str,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut payload = json!({
             "jsonrpc": "2.0",
@@ -130,10 +155,17 @@ impl McpHttpClient {
         if let Some(p) = params {
             payload["params"] = p;
         }
+        let session_id = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_id
+            .clone();
+
         let mut req = self
             .client
             .post(url)
-            .timeout(self.timeout)
+            .timeout(timeout)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(
                 reqwest::header::ACCEPT,
@@ -143,7 +175,7 @@ impl McpHttpClient {
         for (k, v) in &self.headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        if let Some(sid) = self.session_id.as_deref() {
+        if let Some(sid) = session_id.as_deref() {
             req = req.header("mcp-session-id", sid);
         }
 
@@ -156,7 +188,10 @@ impl McpHttpClient {
             .get("mcp-session-id")
             .and_then(|v| v.to_str().ok())
         {
-            self.session_id = Some(sid.to_string());
+            self.session
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .session_id = Some(sid.to_string());
         }
         let status = resp.status();
         let content_type = resp
@@ -187,74 +222,123 @@ impl McpHttpClient {
         Ok(msg.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    async fn send_request(&mut self, method: &str, params: Option<Value>) -> Result<Value> {
+    async fn send_request(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Option<Duration>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value> {
         let (url, restarted) = self.resolve_url()?;
         if restarted && method != "initialize" {
             self.initialize_at(&url).await?;
         }
-        self.post_rpc(&url, method, params).await
+        let eff_timeout = timeout.unwrap_or_else(|| self.default_timeout());
+        let fut = self.post_rpc(&url, method, params, eff_timeout);
+        match cancel {
+            Some(tok) => {
+                tokio::select! {
+                    biased;
+                    _ = tok.cancelled() => Err(LitecodeError::ToolExecution(format!("MCP request cancelled ({method})"))),
+                    res = fut => res,
+                }
+            }
+            None => fut.await,
+        }
     }
 
-    async fn initialize_at(&mut self, url: &str) -> Result<Value> {
+    async fn initialize_at(&self, url: &str) -> Result<Value> {
         let params = json!({
-            "protocolVersion": "2025-06-18",
+            "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": {
                 "name": "litecode",
                 "version": env!("CARGO_PKG_VERSION"),
             }
         });
-        let result = self.post_rpc(url, "initialize", Some(params)).await?;
-        self.initialized = true;
+        let result = self
+            .post_rpc(url, "initialize", Some(params), self.default_timeout())
+            .await?;
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .initialized = true;
         Ok(result)
     }
 
-    pub async fn initialize(&mut self) -> Result<Value> {
+    pub async fn initialize(&self) -> Result<Value> {
         let (url, _) = self.resolve_url()?;
         self.initialize_at(&url).await
     }
 
-    pub async fn list_tools(&mut self) -> Result<Value> {
-        self.send_request("tools/list", Some(json!({}))).await
+    pub async fn list_tools(&self) -> Result<Value> {
+        self.send_request("tools/list", Some(json!({})), None, None)
+            .await
     }
 
-    pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value> {
+    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value> {
+        self.call_tool_with_options(name, arguments, None, None)
+            .await
+    }
+
+    pub async fn call_tool_with_options(
+        &self,
+        name: &str,
+        arguments: Value,
+        timeout: Option<Duration>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value> {
         self.send_request(
             "tools/call",
             Some(json!({ "name": name, "arguments": arguments })),
+            timeout,
+            cancel,
         )
         .await
     }
 
-    pub async fn tool_schemas(&mut self) -> Result<Vec<McpToolSchema>> {
+    pub async fn tool_schemas(&self) -> Result<Vec<McpToolSchema>> {
         self.initialize().await?;
         let result = self.list_tools().await?;
-        Ok(result
-            .get("tools")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|tool| {
-                        let name = tool.get("name")?.as_str()?.to_string();
-                        let description = tool
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
-                        let input_schema = tool
-                            .get("inputSchema")
-                            .cloned()
-                            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-                        Some(McpToolSchema {
-                            name,
-                            description,
-                            input_schema,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(parse_tool_schemas(&result))
+    }
+
+    pub async fn list_resources(&self) -> Result<Vec<McpResource>> {
+        let result = self
+            .send_request("resources/list", Some(json!({})), None, None)
+            .await?;
+        Ok(parse_resources(&result))
+    }
+
+    pub async fn read_resource(&self, uri: &str) -> Result<Vec<McpResourceContent>> {
+        let result = self
+            .send_request("resources/read", Some(json!({ "uri": uri })), None, None)
+            .await?;
+        Ok(parse_resource_contents(&result))
+    }
+
+    pub async fn subscribe_resource(&self, uri: &str) -> Result<()> {
+        let _ = self
+            .send_request(
+                "resources/subscribe",
+                Some(json!({ "uri": uri })),
+                None,
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn unsubscribe_resource(&self, uri: &str) -> Result<()> {
+        let _ = self
+            .send_request(
+                "resources/unsubscribe",
+                Some(json!({ "uri": uri })),
+                None,
+                None,
+            )
+            .await?;
+        Ok(())
     }
 }
 
@@ -317,7 +401,15 @@ mod tests {
                             "tools/list" => json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
-                                "result": { "tools": [{ "name": "ping", "description": "ping", "inputSchema": { "type": "object" } }] }
+                                "result": {
+                                    "tools": [{
+                                        "name": "ping",
+                                        "description": "ping",
+                                        "inputSchema": { "type": "object" },
+                                        "outputSchema": { "type": "object", "properties": { "pong": { "type": "boolean" } } },
+                                        "annotations": { "readOnlyHint": true, "destructiveHint": false }
+                                    }]
+                                }
                             }),
                             "tools/call" => json!({
                                 "jsonrpc": "2.0",
@@ -358,10 +450,15 @@ mod tests {
         let port_ref = Arc::clone(&active_port);
         let pid_ref = Arc::clone(&active_pid);
         let resolver: AppInstanceResolver = Arc::new(move |id| {
-            (id == "nocodb").then(|| (pid_ref.load(Ordering::SeqCst) as u32, port_ref.load(Ordering::SeqCst)))
+            (id == "nocodb").then(|| {
+                (
+                    pid_ref.load(Ordering::SeqCst) as u32,
+                    port_ref.load(Ordering::SeqCst),
+                )
+            })
         });
 
-        let mut client = McpHttpClient::app(
+        let client = McpHttpClient::app(
             "nocodb".into(),
             "/mcp/test".into(),
             HashMap::new(),
@@ -372,10 +469,11 @@ mod tests {
 
         let schemas = client.tool_schemas().await.unwrap();
         assert_eq!(schemas.len(), 1);
+        assert!(schemas[0].output_schema.is_some());
+        assert_eq!(schemas[0].annotations.read_only_hint, Some(true));
         let r1 = client.call_tool("ping", json!({})).await.unwrap();
         assert_eq!(r1["content"][0]["text"], "gen1:gen1");
 
-        // Simulate app restart on new pid + port: client must reset session & re-initialize.
         active_pid.store(2002, Ordering::SeqCst);
         active_port.store(p2, Ordering::SeqCst);
         let r2 = client.call_tool("ping", json!({})).await.unwrap();

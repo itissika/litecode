@@ -99,19 +99,19 @@ endpoint_type = "responses"
 [[models]]
 id = "m1"
 provider_id = "p1"
-context_window = 8000
+context_window = 32000
 max_output = 1024
 
 [[models]]
 id = "m2"
 provider_id = "p2"
-context_window = 8000
+context_window = 32000
 max_output = 1024
 
 [[models]]
 id = "m3"
 provider_id = "p2"
-context_window = 8000
+context_window = 32000
 max_output = 1024
 "#
     )

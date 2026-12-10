@@ -58,9 +58,8 @@ const SECTION_PERSIST_DOCS: Partial<Record<SettingsSection, PersistDocKey[]>> = 
   connection: ["llm"],
   models: ["llm"],
   agents: ["agents"],
-  "custom-tools": ["customTools"],
   mcp: ["mcp"],
-  advanced: ["log", "websearch"],
+  advanced: ["log"],
   engines: ["engines"],
 };
 

@@ -261,7 +261,7 @@ mod tests {
     /// exist at runtime and vice versa, so the declaration cannot drift silently.
     #[test]
     fn sdk_declaration_matches_runtime_keys() {
-        let libs = include_str!("../../sdk/src/libs.d.ts");
+        let libs = include_str!("libs.d.ts");
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join("b.txt"), "hi").unwrap();

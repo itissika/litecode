@@ -1967,6 +1967,8 @@ dependencies = [
  "image",
  "jieba-rs",
  "libc",
+ "litecode-lsp",
+ "litecode-retrieval",
  "ndarray",
  "notify",
  "ort",
@@ -2010,6 +2012,69 @@ dependencies = [
  "uuid",
  "windows-sys 0.59.0",
  "zip",
+]
+
+[[package]]
+name = "litecode-lsp"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "futures-util",
+ "glob",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.59.0",
+ "zip",
+]
+
+[[package]]
+name = "litecode-retrieval"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "glob",
+ "grep",
+ "ignore",
+ "jieba-rs",
+ "libc",
+ "ndarray",
+ "ort",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tantivy",
+ "thiserror 2.0.18",
+ "tokenizers",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+ "usearch",
+ "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

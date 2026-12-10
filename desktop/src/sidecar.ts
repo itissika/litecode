@@ -3,7 +3,12 @@ import path from "node:path";
 
 import { app } from "electron";
 
-import { devRepoRoot, resolveBundledModelDir } from "./bundle-paths";
+import {
+  devRepoRoot,
+  prependPathDirs,
+  resolveBundledModelDir,
+  resolveMcpSidecarBinaries,
+} from "./bundle-paths";
 import { normalizeWorkspace } from "./lap-path";
 import { litecodeBinary, sidecarRoot } from "./paths";
 
@@ -118,10 +123,18 @@ export async function startSidecar(opts: {
   // dist/ -> desktop/ -> repo; a packaged app must never fall back into a source tree.
   const repoRoot = devRepoRoot(app.isPackaged, path.resolve(__dirname, ".."));
   const modelDir = resolveBundledModelDir({ sidecarRoot: productRoot, repoRoot });
+  const mcpBins = resolveMcpSidecarBinaries({ sidecarRoot: productRoot, repoRoot });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     LITECODE_TOKEN: opts.token,
   };
+  const extraPathDirs = [
+    path.dirname(bin),
+    ...Object.values(mcpBins).map((file) => path.dirname(file)),
+  ];
+  const pathKey =
+    Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+  env[pathKey] = prependPathDirs(env[pathKey], extraPathDirs);
   if (modelDir && !process.env.LITECODE_MODEL_DIR?.trim()) {
     env.LITECODE_MODEL_DIR = modelDir;
   }

@@ -273,21 +273,31 @@ pub fn apply(
 
     // An id the catalog does not know is the one failure mode worth being loud
     // about: it would otherwise mean a silently smaller tool set.
+    let resolve_card = |id: &str| -> Option<String> {
+        catalog
+            .member_owner
+            .get(id)
+            .cloned()
+            .or_else(|| catalog.get(id).map(|card| card.id.clone()))
+    };
     for id in &wanted {
-        if id != RUN_CODE_ID && !catalog.member_owner.contains_key(id) {
-            let mut known: Vec<&str> = catalog.member_owner.keys().map(String::as_str).collect();
-            known.sort_unstable();
+        if id != RUN_CODE_ID && resolve_card(id).is_none() {
+            let mut known: BTreeSet<&str> = catalog.member_owner.keys().map(String::as_str).collect();
+            for cap in &catalog.capabilities {
+                known.insert(cap.id.as_str());
+            }
+            let known_list: Vec<&str> = known.into_iter().collect();
             return Err(LitecodeError::Config(format!(
                 "eval profile: unknown tool '{id}'. tools: {}",
-                known.join(", ")
+                known_list.join(", ")
             )));
         }
     }
 
     let mut cards: BTreeSet<String> = BTreeSet::new();
     for id in &wanted {
-        if let Some(card) = catalog.member_owner.get(id) {
-            cards.insert(card.clone());
+        if let Some(card) = resolve_card(id) {
+            cards.insert(card);
         }
     }
 

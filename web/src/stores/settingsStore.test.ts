@@ -25,12 +25,9 @@ vi.mock("../api/settings", async (importOriginal) => {
     loadSettingsAgentIds: vi.fn(),
     getGlobalMcpServers: vi.fn(),
     getAvailableTools: vi.fn(),
-    getGlobalCustomTools: vi.fn(),
     getLogSettings: vi.fn(),
-    getWebSearch: vi.fn(),
     getWorkspaceExcludes: vi.fn(),
     getWorkspaceEngines: vi.fn(),
-    getWorkspaceCustomTools: vi.fn(),
     getWorkspaceMcpServers: vi.fn(),
   };
 });
@@ -48,11 +45,9 @@ import {
   deleteProviderKey,
   getAgent,
   getAvailableTools,
-  getGlobalCustomTools,
   getGlobalMcpServers,
   getLlmSettings,
   getSettingsSummary,
-  getWorkspaceCustomTools,
   getWorkspaceEngines,
   getWorkspaceExcludes,
   getWorkspaceMcpServers,
@@ -71,10 +66,8 @@ const mockedPutAgent = vi.mocked(putAgent);
 const mockedAgentIds = vi.mocked(loadSettingsAgentIds);
 const mockedMcp = vi.mocked(getGlobalMcpServers);
 const mockedTools = vi.mocked(getAvailableTools);
-const mockedCustom = vi.mocked(getGlobalCustomTools);
 const mockedWsExcludes = vi.mocked(getWorkspaceExcludes);
 const mockedWsEngines = vi.mocked(getWorkspaceEngines);
-const mockedWsCustom = vi.mocked(getWorkspaceCustomTools);
 const mockedWsMcp = vi.mocked(getWorkspaceMcpServers);
 
 function summary(revision: number) {
@@ -135,13 +128,6 @@ const emptyEngines = {
   retrieval: { desired: false },
 };
 
-const emptyCustomDoc = {
-  tools: [],
-  suites: {},
-  diagnostics: [],
-  code_rejections: [],
-};
-
 function wsRow(
   workspaceId: string,
   patch: Partial<WorkspaceListEntry> = {},
@@ -172,8 +158,6 @@ beforeEach(() => {
     summary: null,
     llm: null,
     availableTools: null,
-    globalCustomTools: null,
-    globalCustomSuites: null,
     globalMcpDefs: [],
     globalMcpRuntime: {},
     loadError: null,
@@ -198,10 +182,8 @@ beforeEach(() => {
   mockedAgentIds.mockReset().mockResolvedValue(["default"]);
   mockedMcp.mockReset().mockResolvedValue([]);
   mockedTools.mockReset().mockResolvedValue([]);
-  mockedCustom.mockReset().mockResolvedValue(emptyCustomDoc);
   mockedWsExcludes.mockReset().mockResolvedValue(emptyExcludes);
   mockedWsEngines.mockReset().mockResolvedValue(emptyEngines);
-  mockedWsCustom.mockReset().mockResolvedValue(emptyCustomDoc);
   mockedWsMcp.mockReset().mockResolvedValue([]);
 });
 
@@ -220,7 +202,6 @@ describe("ensureSectionLoaded", () => {
     expect(mockedLlm).toHaveBeenCalled();
     expect(mockedAgent).not.toHaveBeenCalled();
     expect(mockedMcp).not.toHaveBeenCalled();
-    expect(mockedCustom).not.toHaveBeenCalled();
     expect(mockedWsEngines).not.toHaveBeenCalled();
     expect(useSettingsStore.getState().llm?.catalog_path).toContain(
       "provider-catalog.toml",
@@ -298,7 +279,7 @@ describe("ensureSectionLoaded", () => {
 });
 
 describe("workspace block", () => {
-  it("loads all four workspace documents into that workspace's bucket", async () => {
+  it("loads all three workspace documents into that workspace's bucket", async () => {
     await useSettingsStore.getState().openWorkspaceSettings("ws-a");
 
     const bucket = useSettingsStore.getState().byWorkspace["ws-a"];
@@ -306,12 +287,10 @@ describe("workspace block", () => {
     expect(useSettingsStore.getState().selectedWorkspaceId).toBe("ws-a");
     expect(bucket.engines).toEqual(emptyEngines);
     expect(bucket.excludes).toEqual(emptyExcludes);
-    expect(bucket.customTools).toEqual(emptyCustomDoc);
     expect(bucket.mcpDefs).toEqual([]);
     expect(bucket.loading).toBe(false);
     expect(mockedWsEngines).toHaveBeenCalledWith("ws-a");
     expect(mockedWsExcludes).toHaveBeenCalledWith("ws-a");
-    expect(mockedWsCustom).toHaveBeenCalledWith("ws-a");
     expect(mockedWsMcp).toHaveBeenCalledWith("ws-a");
     // A mounted row never re-mounts.
     expect(mountOnly).not.toHaveBeenCalled();
@@ -367,28 +346,24 @@ describe("workspace block", () => {
       activeWorkspaceId: "ws-a",
       mountOnly,
     } as never);
-    mockedWsCustom.mockImplementation(async (id) => ({
-      ...emptyCustomDoc,
-      tools: [
-        {
-          name: `${id}_tool`,
-          description: "",
-          command: "echo",
-          schema: { type: "object", properties: {} },
-        },
-      ],
-    }));
+    mockedWsMcp.mockImplementation(async (id) => [
+      {
+        id: `${id}_srv`,
+        command: "npx",
+        origin: "workspace",
+      },
+    ]);
 
     await useSettingsStore.getState().openWorkspaceSettings("ws-a");
     await useSettingsStore.getState().openWorkspaceSettings("ws-b");
 
     const state = useSettingsStore.getState();
     expect(
-      state.byWorkspace["ws-a"].customTools?.tools.map((tool) => tool.name),
-    ).toEqual(["ws-a_tool"]);
+      state.byWorkspace["ws-a"].mcpDefs.map((srv) => srv.id),
+    ).toEqual(["ws-a_srv"]);
     expect(
-      state.byWorkspace["ws-b"].customTools?.tools.map((tool) => tool.name),
-    ).toEqual(["ws-b_tool"]);
+      state.byWorkspace["ws-b"].mcpDefs.map((srv) => srv.id),
+    ).toEqual(["ws-b_srv"]);
   });
 
   it("setSection('workspace') follows the active workspace and mounts it", async () => {
@@ -424,40 +399,6 @@ describe("reopen settings rereads gate docs", () => {
     expect(mockedMcp).toHaveBeenCalled();
   });
 
-  it("refetches custom tools when switching to that tab after a closed reopen", async () => {
-    useSettingsStore.setState({
-      open: false,
-      revision: 1,
-      llm: llmDoc,
-      globalCustomTools: emptyCustomDoc,
-      docClock: { llm: 1, customTools: 1, summary: 1 },
-    });
-    mockedCustom.mockResolvedValue({
-      ...emptyCustomDoc,
-      tools: [
-        {
-          name: "global_tool",
-          description: "from disk",
-          schema: { type: "object", properties: {} },
-          command: "echo",
-        },
-      ],
-    });
-    useSettingsStore.getState().openSettings("connection");
-    await waitFor(() => {
-      expect(useSettingsStore.getState().open).toBe(true);
-    });
-    await useSettingsStore.getState().setSection("custom-tools");
-    await waitFor(() => {
-      expect(
-        useSettingsStore
-          .getState()
-          .globalCustomTools?.tools.map((tool) => tool.name),
-      ).toEqual(["global_tool"]);
-    });
-    expect(mockedCustom).toHaveBeenCalled();
-  });
-
   it("does not drop clocks when settings is already open", async () => {
     useSettingsStore.setState({
       open: true,
@@ -484,8 +425,6 @@ describe("watcher events", () => {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
-          customTools: emptyCustomDoc,
-          customSuites: {},
           mcpDefs: [],
           mcpRuntime: {},
           docClock: { excludes: 1 },
@@ -514,8 +453,6 @@ describe("watcher events", () => {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
-          customTools: emptyCustomDoc,
-          customSuites: {},
           mcpDefs: [],
           mcpRuntime: {},
           docClock: { mcp: 1 },
@@ -542,11 +479,9 @@ describe("watcher events", () => {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
-          customTools: emptyCustomDoc,
-          customSuites: {},
           mcpDefs: [{ id: "kept", command: "npx" }],
           mcpRuntime: {},
-          docClock: { mcp: 1, customTools: 1 },
+          docClock: { mcp: 1 },
           loading: false,
           error: null,
         },
@@ -561,11 +496,10 @@ describe("watcher events", () => {
     const bucket = useSettingsStore.getState().byWorkspace["ws-a"];
     expect(bucket.mcpDefs).toEqual([{ id: "kept", command: "npx" }]);
     expect(bucket.docClock.mcp).toBeUndefined();
-    expect(bucket.docClock.customTools).toBeUndefined();
     expect(mockedWsMcp).not.toHaveBeenCalled();
   });
 
-  it("refreshes available tools when custom_tools.json changes on Agents", async () => {
+  it("refreshes available tools when mcp.json changes on Agents", async () => {
     useSettingsStore.setState({
       open: true,
       section: "agents",
@@ -574,8 +508,8 @@ describe("watcher events", () => {
     });
     mockedTools.mockResolvedValue([
       {
-        id: "disk_tool",
-        kind: "custom",
+        id: "mcp_disk",
+        kind: "mcp",
         origin: "workspace",
         permission_surface: "fixed",
       },
@@ -583,12 +517,12 @@ describe("watcher events", () => {
 
     useSettingsStore
       .getState()
-      .handleWorkspaceChange([".litecode/custom_tools.json"], "modified");
+      .handleWorkspaceChange([".litecode/mcp.json"], "modified");
 
     await waitFor(() => {
       expect(mockedTools).toHaveBeenCalled();
       expect(useSettingsStore.getState().availableTools).toEqual([
-        expect.objectContaining({ id: "disk_tool" }),
+        expect.objectContaining({ id: "mcp_disk" }),
       ]);
     });
   });

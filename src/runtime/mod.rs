@@ -66,6 +66,10 @@ pub struct RuntimeHandle {
     apps: Arc<OnceLock<Arc<AppService>>>,
     /// Process-level MCP stdio connections (start / restart / stop).
     pub mcp_pool: Arc<McpConnectionPool>,
+    /// Bidirectional MCP host bridge (`roots/list`, `elicitation/create`).
+    pub mcp_host_bridge: Arc<crate::mcp::RuntimeMcpHostBridge>,
+    /// Daemon-owned loopback IPC endpoints for sharing LSP + Retrieval with `coding-mcp`.
+    engine_ipc: Arc<std::sync::RwLock<Option<crate::serve::engine_ipc::EngineIpcEndpoints>>>,
     /// Process-level subagent workers (launch / wait / stop).
     pub subagent_hub: Arc<crate::tools::subagent::SubagentHub>,
     global_db_path: PathBuf,
@@ -96,6 +100,12 @@ impl RuntimeHandle {
     ) -> Self {
         let loaded = settings_revision.load(Ordering::Acquire);
         let desired_primary_agent = agent_name.clone();
+        let mcp_host_bridge = Arc::new(crate::mcp::RuntimeMcpHostBridge::new(
+            &workspace.workspace_root,
+        ));
+        let mcp_pool = Arc::new(McpConnectionPool::new());
+        let bridge_trait: Arc<dyn crate::mcp::McpHostBridge> = mcp_host_bridge.clone();
+        mcp_pool.set_host_bridge(bridge_trait);
         Self {
             resolved,
             provider_registry: Arc::new(Mutex::new(ProviderRegistry::new())),
@@ -106,7 +116,9 @@ impl RuntimeHandle {
             workspace_engines,
             ide,
             apps: Arc::new(OnceLock::new()),
-            mcp_pool: Arc::new(McpConnectionPool::new()),
+            mcp_pool,
+            mcp_host_bridge,
+            engine_ipc: Arc::new(std::sync::RwLock::new(None)),
             subagent_hub: Arc::new(crate::tools::subagent::SubagentHub::new()),
             global_db_path: global_db_path.into(),
             // A runtime built without an explicit workspace cursor tracks both
@@ -309,6 +321,42 @@ impl RuntimeHandle {
             .into_owned()
     }
 
+    pub fn set_engine_ipc(&self, endpoints: crate::serve::engine_ipc::EngineIpcEndpoints) {
+        *self.engine_ipc.write().unwrap_or_else(|e| e.into_inner()) = Some(endpoints);
+    }
+
+    pub fn builtin_mcp_servers(
+        &self,
+        profile: &crate::config::schema::AgentProfile,
+        session_id: &str,
+    ) -> std::collections::HashMap<String, crate::config::schema::McpServerDefinition> {
+        let ipc = self
+            .engine_ipc
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let embed = self
+            .engine_manager
+            .embed_broker()
+            .map(|broker| broker.endpoint());
+        let coding_policy = profile
+            .tools
+            .get("mcp_coding")
+            .and_then(|binding| binding.preset)
+            .unwrap_or(crate::config::schema::ToolPreset::All);
+        let endpoints = crate::mcp::BuiltinMcpEndpoints {
+            lsp_ipc_addr: ipc.as_ref().map(|e| e.lsp_addr.clone()),
+            retrieval_ipc_addr: ipc.as_ref().map(|e| e.retrieval_addr.clone()),
+            ipc_token: ipc.map(|e| e.token),
+            embed_addr: embed.as_ref().map(|(addr, _)| addr.clone()),
+            embed_token: embed.map(|(_, tok)| tok),
+            sessions_db: Some(self.workspace.paths.sessions_db.clone()),
+            session_id: Some(session_id.to_string()),
+            coding_policy,
+        };
+        crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints)
+    }
+
     pub fn workspace_root(&self) -> &std::path::Path {
         &self.workspace.workspace_root
     }
@@ -361,6 +409,8 @@ impl Clone for RuntimeHandle {
             ide: Arc::clone(&self.ide),
             apps: Arc::clone(&self.apps),
             mcp_pool: Arc::clone(&self.mcp_pool),
+            mcp_host_bridge: Arc::clone(&self.mcp_host_bridge),
+            engine_ipc: Arc::clone(&self.engine_ipc),
             subagent_hub: Arc::clone(&self.subagent_hub),
             global_db_path: self.global_db_path.clone(),
             global_revision: Arc::clone(&self.global_revision),
@@ -693,8 +743,16 @@ impl AgentRuntime {
             bot,
         });
 
-        let context_providers =
-            context_providers::default_state_providers(Arc::clone(&sessions));
+        let context_providers = context_providers::default_state_providers_with_mcp(
+            Arc::clone(&runtime_handle.mcp_pool),
+            crate::mcp::BUILTIN_MIND_SERVER_ID,
+            vec![
+                "mind://todo/current".into(),
+                "mind://plan/active".into(),
+                "mind://memory/current".into(),
+                "mind://knowledge/index".into(),
+            ],
+        );
         let runtime = Self {
             resolved,
             session_id,
@@ -1024,6 +1082,28 @@ impl AgentRuntime {
         .await?;
         tools_lap.done();
 
+        if params
+            .runtime
+            .mcp_pool
+            .snapshot(crate::mcp::BUILTIN_MIND_SERVER_ID)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+        {
+            for uri in [
+                "mind://todo/current",
+                "mind://plan/active",
+                "mind://memory/current",
+                "mind://knowledge/index",
+            ] {
+                let _ = params
+                    .runtime
+                    .mcp_pool
+                    .subscribe_resource(crate::mcp::BUILTIN_MIND_SERVER_ID, uri)
+                    .await;
+            }
+        }
+
         let tool_names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
         tracing::debug!(
             target: "litecode.debug.startup",
@@ -1102,6 +1182,11 @@ impl AgentRuntime {
         diagnostics::note_wire_pointer(&data_root_for_diag, &self.session_id);
         self.latency_turn_start = crate::telemetry::latency::now();
         self.ensure_tooling_initialized().await?;
+        let _elicitation_guard = self.runtime_ctx.as_ref().map(|rctx| {
+            self.runtime_handle
+                .mcp_host_bridge
+                .bind_turn_sink(Arc::clone(&rctx.permission_sink), self.cancel.clone())
+        });
 
         // Compaction is session-owned. A new turn starts with a clean
         // same-turn retry flag; any episode still running belongs to the
@@ -1350,7 +1435,7 @@ mod domain_cursor_tests {
 
         global.fetch_add(1, Ordering::AcqRel);
         runtime
-            .apply(&[DocId::CustomToolsWorkspace])
+            .apply(&[DocId::McpWorkspace])
             .expect("a workspace-only commit is not a global apply");
         assert_eq!(
             runtime.loaded_global_revision.load(Ordering::Acquire),

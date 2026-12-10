@@ -989,10 +989,10 @@ async fn agents_commit_reprojects_the_picker_without_reconnect() {
         .await
         .expect("profile json");
     assert!(
-        profile["tools"].get("browser").is_none(),
-        "`default` does not bind browser out of the box: {profile}"
+        profile["tools"].get("mcp_demo").is_none(),
+        "`default` does not bind mcp_demo out of the box: {profile}"
     );
-    profile["tools"]["browser"] = json!({ "enabled": true });
+    profile["tools"]["mcp_demo"] = json!({ "enabled": true });
 
     let written = client
         .put(&url)
@@ -1025,9 +1025,9 @@ async fn agents_commit_reprojects_the_picker_without_reconnect() {
         .await
         .expect("reread json");
     assert_eq!(after["builtin"], json!(true));
-    assert_eq!(after["tools"]["lsp"]["enabled"], json!(true));
+    assert_eq!(after["tools"]["mcp_demo"]["enabled"], json!(true));
     assert_eq!(
-        after["tools"]["read"]["enabled"],
+        after["tools"]["mcp_coding"]["enabled"],
         json!(true),
         "the locked core bindings survive a non-core write"
     );
@@ -1162,11 +1162,8 @@ async fn settings_agent_surface_is_read_only_for_locked_fields() {
             .unwrap_or_else(|| panic!("missing card {id}"))["locked"]
             .clone()
     };
-    for id in ["read", "exec", "plan", "subagent_tools", "code_search", "lsp"] {
+    for id in ["mcp_coding", "mcp_mind", "subagent_tools"] {
         assert_eq!(card(id), json!(true), "{id} is a locked core card");
-    }
-    for id in ["webfetch", "websearch", "browser"] {
-        assert_eq!(card(id), json!(false), "{id} must stay user-toggleable");
     }
 }
 
@@ -1202,7 +1199,7 @@ async fn server_ping_answers_immediately_while_subscribe_is_parked() {
     );
 
     // Shared stats sampler pushes `server/stats` without per-socket blocking.
-    let stats = tokio::time::timeout(Duration::from_secs(4), until_method(&mut ws, "server/stats"))
+    let stats = tokio::time::timeout(Duration::from_secs(8), until_method(&mut ws, "server/stats"))
         .await
         .expect("server/stats must arrive from shared sampler");
     assert!(

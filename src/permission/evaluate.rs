@@ -60,7 +60,10 @@ mod tests {
             rules: vec![
                 PolicyRule {
                     id: "readonly".into(),
-                    when: ArgMatcher::BashReadonlyCommand,
+                    when: ArgMatcher::ArgEquals {
+                        name: "mode".into(),
+                        value: "read".into(),
+                    },
                     action: PermissionAction::Allow,
                 },
                 PolicyRule {
@@ -74,7 +77,7 @@ mod tests {
             workspace_root: std::path::Path::new("/tmp"),
             path_mode: crate::permission::policy::BindingPathMode::Unrestricted,
         };
-        let r = evaluate(&policy, &serde_json::json!({"command": "ls"}), &ctx);
+        let r = evaluate(&policy, &serde_json::json!({"mode": "read"}), &ctx);
         assert_eq!(r.rule_id, "readonly");
         assert_eq!(r.action, PermissionAction::Allow);
     }

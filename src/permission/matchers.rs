@@ -3,7 +3,6 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::tools::bash_safety::is_readonly_command;
 use crate::workspace::raw_path_outside_workspace;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,11 +35,8 @@ pub fn matches(matcher: &ArgMatcher, args: &Value, ctx: &MatchContext<'_>) -> bo
             .is_some_and(|v| glob_match(pattern, v)),
         ArgMatcher::PathOutsideWorkspace { name } => file_arg(args, name)
             .is_some_and(|path| raw_path_outside_workspace(ctx.workspace_root, path)),
-        ArgMatcher::BashReadonlyCommand => args
-            .get("command")
-            .or_else(|| args.get("cmd"))
-            .and_then(Value::as_str)
-            .is_some_and(is_readonly_command),
+        // Fine-grained shell safety is owned by `coding-mcp --policy safe` via `elicitation/create`.
+        ArgMatcher::BashReadonlyCommand => false,
         ArgMatcher::AllOf { matchers } => matchers.iter().all(|m| matches(m, args, ctx)),
         ArgMatcher::AnyOf { matchers } => matchers.iter().any(|m| matches(m, args, ctx)),
     }

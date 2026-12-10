@@ -1,12 +1,12 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::schema::McpServerDefinition;
-use crate::mcp::McpConnectionPool;
+use crate::mcp::{McpConnectionPool, McpToolAnnotations, McpToolSchema};
 use crate::tool::Tool;
 use crate::types::{MediaSource, ToolCallResult, ToolOutputPart};
 
@@ -22,6 +22,8 @@ pub struct McpTool {
     tool_name: String,
     tool_description: String,
     input_schema: Value,
+    output_schema: Option<Value>,
+    annotations: McpToolAnnotations,
     server_connection: McpServerConnection,
 }
 
@@ -32,14 +34,49 @@ impl McpTool {
         input_schema: Value,
         server_connection: McpServerConnection,
     ) -> Self {
-        // Agent-facing dotted code-mode name: `tools.mcp_<server>.<inner>`.
-        let tool_name = format!("mcp_{server_id}.{}", server_connection.tool_name);
+        let tool_name = format!("{server_id}.{}", server_connection.tool_name);
         Self {
             tool_name,
             tool_description: description,
             input_schema,
+            output_schema: None,
+            annotations: McpToolAnnotations::default(),
             server_connection,
         }
+    }
+
+    pub fn from_schema(
+        server_id: &str,
+        schema: &McpToolSchema,
+        server_connection: McpServerConnection,
+    ) -> Self {
+        let description = if schema.description.is_empty() {
+            format!("MCP tool {} from server '{server_id}'", schema.name)
+        } else {
+            schema.description.clone()
+        };
+        Self::new(
+            server_id,
+            description,
+            schema.input_schema.clone(),
+            server_connection,
+        )
+        .with_output_schema(schema.output_schema.clone())
+        .with_annotations(schema.annotations.clone())
+    }
+
+    pub fn with_output_schema(mut self, output_schema: Option<Value>) -> Self {
+        self.output_schema = output_schema;
+        self
+    }
+
+    pub fn with_annotations(mut self, annotations: McpToolAnnotations) -> Self {
+        self.annotations = annotations;
+        self
+    }
+
+    pub fn annotations(&self) -> &McpToolAnnotations {
+        &self.annotations
     }
 }
 
@@ -52,19 +89,21 @@ impl Tool for McpTool {
         Some(crate::tool::DynamicCodeSpec {
             description: self.tool_description.clone(),
             input_schema: self.input_schema.clone(),
-            output_schema: None,
+            output_schema: self.output_schema.clone(),
         })
+    }
+
+    fn mcp_annotations(&self) -> Option<&crate::mcp::McpToolAnnotations> {
+        Some(&self.annotations)
     }
 
     fn execute(
         &self,
         input: Value,
-        _execution: crate::tool::trait_::ToolExecutionContext,
+        execution: crate::tool::trait_::ToolExecutionContext,
     ) -> Pin<Box<dyn Future<Output = ToolCallResult> + Send + '_>> {
-        // Await the hub. `block_on_hub` would stall this thread before the
-        // executor's timeout can wrap the future.
         let pool = Arc::clone(&self.server_connection.pool);
-        let call = hub_call(&self.server_connection, input);
+        let call = hub_call(&self.server_connection, input, execution.cancel);
         Box::pin(async move {
             match pool.on_hub(call).await {
                 Ok(output) => output,
@@ -75,7 +114,11 @@ impl Tool for McpTool {
 
     fn call_inner(&self, input: Value) -> ToolCallResult {
         let pool = Arc::clone(&self.server_connection.pool);
-        match pool.block_on_hub(hub_call(&self.server_connection, input)) {
+        match pool.block_on_hub(hub_call(
+            &self.server_connection,
+            input,
+            CancellationToken::new(),
+        )) {
             Ok(output) => output,
             Err(e) => ToolCallResult::error(e.to_string()),
         }
@@ -91,13 +134,14 @@ impl Tool for McpTool {
     }
 
     fn is_concurrency_safe(&self, _input: &Value) -> bool {
-        false
+        self.annotations.is_read_only()
     }
 }
 
 fn hub_call(
     conn: &McpServerConnection,
     input: Value,
+    cancel: CancellationToken,
 ) -> impl Future<Output = ToolCallResult> + Send + 'static {
     let pool = Arc::clone(&conn.pool);
     let mcp_tool_name = conn.tool_name.clone();
@@ -106,28 +150,20 @@ fn hub_call(
     let server_key = conn.server_name.clone();
     let timeout_secs = def.call_timeout_secs();
     async move {
-        let timeout_key = server_key.clone();
-        match tokio::time::timeout(
-            Duration::from_secs(timeout_secs),
-            pool.call_on_hub(
+        match pool
+            .call_on_hub(
                 &server_key,
                 &def,
                 server_cwd,
                 &mcp_tool_name,
                 input,
                 timeout_secs,
-            ),
-        )
-        .await
+                cancel,
+            )
+            .await
         {
-            Ok(Ok(value)) => convert_mcp_result(value),
-            Ok(Err(e)) => ToolCallResult::error(e.to_string()),
-            Err(_) => {
-                pool.stop_on_hub(&timeout_key).await;
-                ToolCallResult::error(format!(
-                    "MCP tool call timed out after {timeout_secs} seconds"
-                ))
-            }
+            Ok(value) => convert_mcp_result(value),
+            Err(e) => ToolCallResult::error(e.to_string()),
         }
     }
 }
@@ -186,7 +222,8 @@ fn convert_mcp_result(value: Value) -> ToolCallResult {
         let msg = if !joined_text.is_empty() {
             joined_text
         } else {
-            serde_json::to_string_pretty(&value).unwrap_or_else(|_| "MCP tool returned isError".into())
+            serde_json::to_string_pretty(&value)
+                .unwrap_or_else(|_| "MCP tool returned isError".into())
         };
         return ToolCallResult::error(msg);
     }
@@ -286,7 +323,10 @@ mod tests {
         });
         let result = convert_mcp_result(raw);
         assert!(result.error.is_none());
-        assert_eq!(result.data, Some(serde_json::json!({ "text": "screenshot captured" })));
+        assert_eq!(
+            result.data,
+            Some(serde_json::json!({ "text": "screenshot captured" }))
+        );
         assert_eq!(result.parts.len(), 2);
         match &result.parts[0] {
             ToolOutputPart::Media { artifact } => {
@@ -313,5 +353,61 @@ mod tests {
         let result = convert_mcp_result(raw);
         assert!(result.error.is_some());
         assert_eq!(result.content, "bad query");
+    }
+
+    #[test]
+    fn mcp_tool_forwards_output_schema_and_read_only_annotation() {
+        let pool = Arc::new(McpConnectionPool::new());
+        let schema = McpToolSchema {
+            name: "read".into(),
+            description: "Read file".into(),
+            input_schema: serde_json::json!({ "type": "object", "properties": { "path": { "type": "string" } } }),
+            output_schema: Some(
+                serde_json::json!({ "type": "object", "properties": { "content": { "type": "string" } } }),
+            ),
+            annotations: McpToolAnnotations {
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                ..Default::default()
+            },
+        };
+        let tool = McpTool::from_schema(
+            "coding",
+            &schema,
+            McpServerConnection {
+                tool_name: "read".into(),
+                server_name: "coding".into(),
+                def: McpServerDefinition::default(),
+                cwd: None,
+                pool,
+            },
+        );
+        assert!(tool.is_concurrency_safe(&serde_json::json!({})));
+        let spec = tool.dynamic_code_spec().expect("dynamic spec");
+        assert!(spec.output_schema.is_some());
+
+        let write_schema = McpToolSchema {
+            name: "write".into(),
+            description: "Write file".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            output_schema: None,
+            annotations: McpToolAnnotations {
+                read_only_hint: Some(false),
+                destructive_hint: Some(true),
+                ..Default::default()
+            },
+        };
+        let write_tool = McpTool::from_schema(
+            "coding",
+            &write_schema,
+            McpServerConnection {
+                tool_name: "write".into(),
+                server_name: "coding".into(),
+                def: McpServerDefinition::default(),
+                cwd: None,
+                pool: Arc::new(McpConnectionPool::new()),
+            },
+        );
+        assert!(!write_tool.is_concurrency_safe(&serde_json::json!({})));
     }
 }

@@ -59,8 +59,8 @@ fn code_only(body: &str) -> String {
 }
 
 const SERVE_RUN: &str = include_str!("../src/serve/run.rs");
-const HUB: &str = include_str!("../src/lsp/hub.rs");
-const SWEEP_GATE: &str = include_str!("../src/lsp/sweep_gate.rs");
+const HUB: &str = include_str!("../crates/litecode-lsp/src/hub.rs");
+const SWEEP_GATE: &str = include_str!("../crates/litecode-lsp/src/sweep_gate.rs");
 
 #[test]
 fn serve_run_does_not_sweep_inline() {

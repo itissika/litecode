@@ -1,13 +1,20 @@
 import { cleanup, render } from "@testing-library/react";
 import {
-  GlobeIcon,
+  BracketsCurlyIcon,
+  BrainIcon,
+  FileTextIcon,
+  ListChecksIcon,
   MagnifyingGlassIcon,
+  PencilIcon,
+  PlugsConnectedIcon,
   QuestionMarkIcon,
+  RobotIcon,
+  StrategyIcon,
+  TerminalIcon,
   WrenchIcon,
 } from "@phosphor-icons/react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { LitecodeMark } from "./LitecodeMark";
 import { ToolIcon, glyphFor } from "./ToolIcon";
 
 afterEach(() => {
@@ -15,31 +22,29 @@ afterEach(() => {
 });
 
 describe("tool glyph mapping", () => {
-  it("uses the inline brand mark for the litecode workspace tool", () => {
-    expect(glyphFor("litecode_workspace")).toBe(LitecodeMark);
-    const { container } = render(
-      <ToolIcon name="litecode_workspace" status="ok" />,
-    );
-    // Path data only — no webfont dependency in a 12px row.
-    expect(
-      container.querySelector("svg.tool-icon-glyph path")?.getAttribute("d"),
-    ).toBeTruthy();
+  it("recognizes dotted coding-mcp and mind-mcp tool names", () => {
+    expect(glyphFor("coding.read")).toBe(FileTextIcon);
+    expect(glyphFor("coding.apply_edits")).toBe(PencilIcon);
+    expect(glyphFor("coding.exec")).toBe(TerminalIcon);
+    expect(glyphFor("coding.go_to_definition")).toBe(BracketsCurlyIcon);
+    expect(glyphFor("mind.todo_write")).toBe(ListChecksIcon);
+    expect(glyphFor("mind.plan_create")).toBe(StrategyIcon);
+    expect(glyphFor("mind.memory_upsert")).toBe(BrainIcon);
+    expect(glyphFor("mind.ask_user")).toBe(QuestionMarkIcon);
+    expect(glyphFor("mind.session_search")).toBe(MagnifyingGlassIcon);
+    expect(glyphFor("bot.create")).toBe(RobotIcon);
   });
 
-  it("covers the search and network tools", () => {
+  it("covers bare search and legacy tool names", () => {
     expect(glyphFor("grep")).toBe(MagnifyingGlassIcon);
     expect(glyphFor("session_search")).toBe(MagnifyingGlassIcon);
-    expect(glyphFor("webfetch")).toBe(GlobeIcon);
-    expect(glyphFor("websearch")).toBe(GlobeIcon);
-  });
-
-  it("reserves the generic wrench for unknown tools", () => {
-    expect(glyphFor("mystery_tool")).toBe(WrenchIcon);
-    expect(glyphFor("mcp_github")).not.toBe(WrenchIcon);
-  });
-
-  it("gives the question tool a glyph of its own", () => {
     expect(glyphFor("ask_user")).toBe(QuestionMarkIcon);
+  });
+
+  it("uses PlugsConnected for third-party MCP servers and wrench for unknown bare tools", () => {
+    expect(glyphFor("github.create_issue")).toBe(PlugsConnectedIcon);
+    expect(glyphFor("mcp_github")).toBe(PlugsConnectedIcon);
+    expect(glyphFor("mystery_tool")).toBe(WrenchIcon);
   });
 });
 

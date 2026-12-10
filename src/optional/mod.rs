@@ -2,8 +2,6 @@
 //!
 //! Workspace infrastructure engines (LSP, retrieval) live in [`crate::engines`].
 
-pub mod exa_mcp;
-
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 

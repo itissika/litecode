@@ -10,8 +10,29 @@ use litecode::tool::Tool;
 use litecode::tool::executor::run_tool;
 use litecode::tool::write_lock::process_write_lock;
 use litecode::tools::code::{CodeTool, CodeToolHost};
-use litecode::tools::read::ReadTool;
 use litecode::types::{FunctionToolCall, ToolErrorKind, ToolSignalLevel};
+
+#[derive(Default)]
+struct MockReadTool;
+
+impl Tool for MockReadTool {
+    fn name(&self) -> &str {
+        "coding.read"
+    }
+
+    fn dynamic_code_spec(&self) -> Option<litecode::tool::DynamicCodeSpec> {
+        Some(litecode::tool::DynamicCodeSpec {
+            description: "mock read".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            output_schema: None,
+        })
+    }
+}
 use serde_json::{Value, json};
 
 /// The returned value is the last line; anything above it is the inspect stream.
@@ -38,7 +59,7 @@ async fn code_tool_captures_logs_and_enforces_output_ledger() {
     let data_root = root.join(".litecode");
     std::fs::create_dir_all(&data_root).unwrap();
 
-    let bundle: Vec<Arc<dyn Tool>> = vec![Arc::new(ReadTool::default())];
+    let bundle: Vec<Arc<dyn Tool>> = vec![Arc::new(MockReadTool::default())];
     let host = Arc::new(CodeToolHost::new(
         permission.clone(),
         ctx.clone(),
@@ -201,7 +222,7 @@ async fn code_tool_has_no_process_filesystem_or_module_surface() {
         process_write_lock(),
         None,
     ));
-    let code: Arc<dyn Tool> = Arc::new(CodeTool::new(vec![Arc::new(ReadTool::default())], host));
+    let code: Arc<dyn Tool> = Arc::new(CodeTool::new(vec![Arc::new(MockReadTool::default())], host));
     let tools = vec![Arc::clone(&code)];
 
     let script = r#"
@@ -280,7 +301,7 @@ async fn fixed_run_timeout_keeps_the_log_tail() {
         None,
     ));
     let code: Arc<dyn Tool> = Arc::new(
-        CodeTool::new(vec![Arc::new(ReadTool::default())], host)
+        CodeTool::new(vec![Arc::new(MockReadTool::default())], host)
             .with_run_timeout(Duration::from_millis(300)),
     );
     let tools = vec![Arc::clone(&code)];

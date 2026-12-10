@@ -86,15 +86,25 @@ impl PermissionEngine {
     }
 
     pub fn binding(&self, tool_name: &str) -> Option<&AgentToolBinding> {
+        let profile = self
+            .profile
+            .as_ref()
+            .or_else(|| self.resolved.agents().get(&self.agent_id))?;
         let bind_name = self
             .member_owner
             .get(tool_name)
             .map(String::as_str)
             .unwrap_or(tool_name);
-        self.profile
-            .as_ref()
-            .or_else(|| self.resolved.agents().get(&self.agent_id))
-            .and_then(|profile| profile.tools.get(bind_name))
+        if let Some(binding) = profile.tools.get(bind_name) {
+            return Some(binding);
+        }
+        if let Some((server_id, _)) = tool_name.split_once('.') {
+            let mcp_id = crate::config::global_db::tools::mcp_catalog_id(server_id);
+            if let Some(binding) = profile.tools.get(&mcp_id) {
+                return Some(binding);
+            }
+        }
+        None
     }
 
     pub fn path_mode(&self, tool_name: &str) -> BindingPathMode {
@@ -107,12 +117,27 @@ impl PermissionEngine {
         args: &Value,
         workspace_root: &std::path::Path,
     ) -> EvalResult {
-        if core_none_tools().contains(&tool_name)
+        self.evaluate_tool_with_annotations(tool_name, args, workspace_root, None)
+    }
+
+    /// Annotation-driven generic gate for MCP and kernel tools.
+    pub fn evaluate_tool_with_annotations(
+        &self,
+        tool_name: &str,
+        args: &Value,
+        workspace_root: &std::path::Path,
+        annotations: Option<&crate::mcp::McpToolAnnotations>,
+    ) -> EvalResult {
+        let is_core_none = core_none_tools().contains(&tool_name)
             || self
                 .member_owner
                 .get(tool_name)
                 .is_some_and(|cap| core_none_tools().contains(&cap.as_str()))
-        {
+            || tool_name.split_once('.').is_some_and(|(server_id, _)| {
+                let mcp_id = crate::config::global_db::tools::mcp_catalog_id(server_id);
+                core_none_tools().contains(&mcp_id.as_str())
+            });
+        if is_core_none {
             return EvalResult {
                 rule_id: super::policy::DEFAULT_RULE_ID.into(),
                 action: PermissionAction::Allow,
@@ -134,6 +159,31 @@ impl PermissionEngine {
             return plan_guard;
         }
 
+        // Generic MCP annotation gating under SAFE preset:
+        // readOnlyHint=true -> Allow; destructiveHint=true or non-readonly -> Ask (or Deny in subagent).
+        if let Some(ann) = annotations {
+            let preset = self.binding(tool_name).and_then(|b| b.preset);
+            if preset == Some(ToolPreset::Safe) {
+                if ann.is_read_only() {
+                    return EvalResult {
+                        rule_id: "annotation_readonly".into(),
+                        action: PermissionAction::Allow,
+                    };
+                }
+                if ann.destructive_hint == Some(true) || ann.read_only_hint == Some(false) {
+                    let action = if self.view == PermissionView::Subagent {
+                        PermissionAction::Deny
+                    } else {
+                        PermissionAction::Ask
+                    };
+                    return EvalResult {
+                        rule_id: "annotation_destructive".into(),
+                        action,
+                    };
+                }
+            }
+        }
+
         let result = evaluate(&policy, args, &ctx);
 
         if self.view == PermissionView::Subagent && result.action == PermissionAction::Ask {
@@ -146,97 +196,18 @@ impl PermissionEngine {
         }
     }
 
-    /// Rules on this custom tool. Workspace replaces the global entry.
-    /// `None` means the name is not a custom tool.
-    ///
-    /// A catalog key owns these rules only when it is that tool's body name and
-    /// not a builtin. Reserved names (`run`, `write`, …) always keep the binding.
-    fn custom_tool_rules(&self, tool_name: &str) -> Option<Vec<crate::permission::PolicyRule>> {
-        if crate::config::global_db::tools::is_mcp_catalog_id(tool_name)
-            || crate::config::global_db::tools::is_core_tool(tool_name)
-        {
-            return None;
-        }
-        // Code suites are called as `suite.member`; the actual Tool identity
-        // (and the binding) stays the member name.
-        let member = tool_name
-            .rsplit_once('.')
-            .map(|(_, member)| member)
-            .unwrap_or(tool_name);
-        let (definition, suites) = if let Some(tool) =
-            self.resolved.workspace_custom_tools().get(member)
-            && crate::config::global_db::tools::is_custom_tool_identity(member, &tool.name)
-        {
-            (tool, self.resolved.workspace_custom_suites())
-        } else if let Some(tool) = self.resolved.global_custom_tools().iter().find(|tool| {
-            crate::config::global_db::tools::is_custom_tool_identity(member, &tool.name)
-        }) {
-            (tool, self.resolved.global_custom_suites())
-        } else {
-            return None;
-        };
-        match definition
-            .suite
-            .as_deref()
-            .map(str::trim)
-            .filter(|suite| !suite.is_empty())
-        {
-            Some(suite) => suites.get(suite).map(|suite| suite.rules.clone()),
-            None => Some(definition.rules.clone()),
-        }
-    }
-
-    fn policy_name(tool_name: &str) -> &str {
-        match tool_name {
-            "apply_edits" => "edit",
-            "exec_command" | "stop_command" => "exec",
-            "workspace.help" | "workspace.status" => "litecode_workspace",
-            _ => tool_name,
-        }
-    }
-
-    /// Derive the effective policy from the binding intent and the current
-    /// definition. Fixed tools derive allow-all; preset tools derive from their
-    /// preset; custom tools/suites derive from their current rules.
-    ///
-    /// SAFE walks the current rules and allows when none match. ALL, or a tool
-    /// whose rules were removed, allows the call.
     fn effective_policy(&self, tool_name: &str) -> (ToolPolicy, BindingPathMode) {
-        if let Some(rules) = self.custom_tool_rules(tool_name) {
-            let preset = self.binding(tool_name).and_then(|b| b.preset);
-            if preset == Some(ToolPreset::Safe) && !rules.is_empty() {
-                return (ToolPolicy::from_rules(rules), BindingPathMode::Unrestricted);
-            }
-            return (ToolPolicy::allow_all(), BindingPathMode::Unrestricted);
-        }
-        if tool_name == "stop_command" {
-            return (ToolPolicy::allow_all(), BindingPathMode::Unrestricted);
-        }
-        if tool_name == "workspace.refresh" {
-            let preset = self.binding("litecode_workspace").and_then(|b| b.preset);
-            if preset == Some(ToolPreset::Safe) {
-                return crate::permission::presets::binding_for_tool(
-                    "workspace.refresh",
-                    ToolPreset::Safe,
-                );
-            }
-            return (ToolPolicy::allow_all(), BindingPathMode::Unrestricted);
-        }
-        let bind_name = Self::policy_name(tool_name);
-        let (policy, mut path_mode) = if crate::permission::has_permission_preset(bind_name) {
-            let preset = self.binding(bind_name).and_then(|b| b.preset);
-            if preset == Some(ToolPreset::Safe) {
-                crate::permission::presets::binding_for_tool(bind_name, ToolPreset::Safe)
-            } else {
-                (ToolPolicy::allow_all(), BindingPathMode::Unrestricted)
-            }
+        let preset = self.binding(tool_name).and_then(|b| b.preset);
+        let mut path_mode = if preset == Some(ToolPreset::Safe) {
+            BindingPathMode::WorkspaceOnly
         } else {
-            (ToolPolicy::allow_all(), BindingPathMode::Unrestricted)
+            BindingPathMode::Unrestricted
         };
-        if self.agent_id == "plan" && matches!(tool_name, "write" | "edit" | "apply_edits") {
+        let base = tool_name.rsplit('.').next().unwrap_or(tool_name);
+        if self.agent_id == "plan" && matches!(base, "write" | "edit" | "apply_edits") {
             path_mode = BindingPathMode::WorkspaceOnly;
         }
-        (policy, path_mode)
+        (ToolPolicy::allow_all(), path_mode)
     }
 }
 
@@ -329,83 +300,59 @@ mod tests {
         }
     }
 
-    fn engine(
-        rules: Vec<PolicyRule>,
-        workspace_tool: Option<CustomToolDefinition>,
-        preset: Option<ToolPreset>,
-        _stored: ToolPolicy,
-        depth: u32,
-    ) -> (PermissionEngine, tempfile::TempDir) {
+    fn mcp_engine(preset: ToolPreset, depth: u32) -> (PermissionEngine, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let mut global = GlobalSettings::default();
         let mut profile = AgentProfile::default();
         profile.tools.insert(
-            "demo".into(),
+            "mcp_coding".into(),
             AgentToolBinding {
                 enabled: true,
-                preset: preset,
+                preset: Some(preset),
                 allowed_tools: None,
             },
         );
         global.agents.insert("default".into(), profile);
-        global.custom_tools.push(tool(rules));
-        let mut workspace = WorkspaceState::new(dir.path());
-        if let Some(workspace_tool) = workspace_tool {
-            workspace
-                .workspace_custom_tools
-                .insert(workspace_tool.name.clone(), workspace_tool);
-        }
-        let resolved = ConfigManager::resolve_without_catalog(global, workspace);
+        let resolved =
+            ConfigManager::resolve_without_catalog(global, WorkspaceState::new(dir.path()));
         (PermissionEngine::resolver(resolved, "default", depth), dir)
     }
 
     #[test]
-    fn code_suite_members_share_one_permission_face_and_binding() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut global = GlobalSettings::default();
-        let mut profile = AgentProfile::default();
-        profile.tools.insert(
-            "suite:deck".into(),
-            AgentToolBinding {
-                enabled: true,
-                preset: Some(ToolPreset::Safe),
-                allowed_tools: None,
-            },
+    fn mcp_safe_preset_uses_annotations_for_readonly_vs_destructive() {
+        let (engine, dir) = mcp_engine(ToolPreset::Safe, 0);
+        let readonly = crate::mcp::McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: Some(false),
+            ..Default::default()
+        };
+        let destructive = crate::mcp::McpToolAnnotations {
+            read_only_hint: Some(false),
+            destructive_hint: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            engine
+                .evaluate_tool_with_annotations(
+                    "coding.read",
+                    &serde_json::json!({}),
+                    dir.path(),
+                    Some(&readonly),
+                )
+                .action,
+            PermissionAction::Allow
         );
-        global.agents.insert("default".into(), profile);
-        global.custom_suites.insert(
-            "deck".into(),
-            crate::config::schema::CustomSuiteDefinition {
-                label: "Deck".into(),
-                rules: vec![PolicyRule {
-                    id: "deny_all".into(),
-                    when: ArgMatcher::Any,
-                    action: PermissionAction::Deny,
-                }],
-            },
+        assert_eq!(
+            engine
+                .evaluate_tool_with_annotations(
+                    "coding.write",
+                    &serde_json::json!({}),
+                    dir.path(),
+                    Some(&destructive),
+                )
+                .action,
+            PermissionAction::Ask
         );
-        for name in ["first", "second"] {
-            let mut def = tool(Vec::new());
-            def.name = name.into();
-            def.command = "echo".into();
-            def.suite = Some("deck".into());
-            global.custom_tools.push(def);
-        }
-        let resolved =
-            ConfigManager::resolve_without_catalog(global, WorkspaceState::new(dir.path()));
-        let engine = PermissionEngine::resolver(resolved, "default", 0);
-
-        for name in ["first", "second", "deck.first", "deck.second"] {
-            assert_eq!(
-                engine
-                    .evaluate_tool(name, &serde_json::json!({}), dir.path())
-                    .action,
-                PermissionAction::Deny,
-                "{name}"
-            );
-        }
-        assert!(engine.binding("deck.first").is_some());
-        assert!(engine.binding("deck.second").is_some());
     }
 
     #[test]
@@ -439,168 +386,20 @@ mod tests {
     }
 
     #[test]
-    fn custom_rules_are_read_from_the_current_definition() {
-        let deny = PolicyRule {
-            id: "deny".into(),
-            when: ArgMatcher::Any,
-            action: PermissionAction::Deny,
-        };
-        let allow = PolicyRule {
-            id: "allow".into(),
-            when: ArgMatcher::Any,
-            action: PermissionAction::Allow,
-        };
-        let (denied, dir) = engine(
-            vec![deny],
-            None,
-            Some(ToolPreset::Safe),
-            ToolPolicy::allow_all(),
-            0,
-        );
-        assert_eq!(
-            denied
-                .evaluate_tool("demo", &serde_json::json!({}), dir.path())
-                .action,
-            PermissionAction::Deny
-        );
-
-        let (allowed, dir) = engine(
-            vec![allow],
-            None,
-            Some(ToolPreset::Safe),
-            ToolPolicy::allow_all(),
-            0,
-        );
-        assert_eq!(
-            allowed
-                .evaluate_tool("demo", &serde_json::json!({}), dir.path())
-                .action,
-            PermissionAction::Allow
-        );
-    }
-
-    #[test]
     fn subagent_turns_safe_ask_into_deny() {
-        let ask = PolicyRule {
-            id: "confirm".into(),
-            when: ArgMatcher::Any,
-            action: PermissionAction::Ask,
+        let (engine, dir) = mcp_engine(ToolPreset::Safe, 1);
+        let destructive = crate::mcp::McpToolAnnotations {
+            read_only_hint: Some(false),
+            destructive_hint: Some(true),
+            ..Default::default()
         };
-        let (engine, dir) = engine(
-            vec![ask],
-            None,
-            Some(ToolPreset::Safe),
-            ToolPolicy::allow_all(),
-            1,
-        );
-        let denied = engine.evaluate_tool(
-            "demo",
+        let denied = engine.evaluate_tool_with_annotations(
+            "coding.write",
             &serde_json::json!({ "path": "notes.txt" }),
             dir.path(),
+            Some(&destructive),
         );
         assert_eq!(denied.action, PermissionAction::Deny);
-    }
-
-    fn named_tool(name: &str, rules: Vec<PolicyRule>) -> CustomToolDefinition {
-        let mut def = tool(rules);
-        def.name = name.to_string();
-        def.command = "echo".into();
-        def
-    }
-
-    fn safe_builtin_engine(
-        workspace_tools: Vec<CustomToolDefinition>,
-        global_tools: Vec<CustomToolDefinition>,
-    ) -> (PermissionEngine, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut global = GlobalSettings::default();
-        let mut profile = AgentProfile::default();
-        for id in ["exec", "write"] {
-            profile.tools.insert(
-                id.into(),
-                AgentToolBinding {
-                    enabled: true,
-                    preset: Some(ToolPreset::Safe),
-                    allowed_tools: None,
-                },
-            );
-        }
-        global.agents.insert("default".into(), profile);
-        global.custom_tools = global_tools;
-        let mut workspace = WorkspaceState::new(dir.path());
-        for def in workspace_tools {
-            workspace
-                .workspace_custom_tools
-                .insert(def.name.clone(), def);
-        }
-        let resolved = ConfigManager::resolve_without_catalog(global, workspace);
-        (PermissionEngine::resolver(resolved, "default", 0), dir)
-    }
-
-    #[test]
-    fn reserved_names_keep_the_safe_binding() {
-        let open = PolicyRule {
-            id: "open".into(),
-            when: ArgMatcher::Any,
-            action: PermissionAction::Allow,
-        };
-        for tools in [
-            vec![named_tool("exec_command", vec![]), named_tool("write", vec![])],
-            vec![
-                named_tool("exec_command", vec![open.clone()]),
-                named_tool("write", vec![open]),
-            ],
-        ] {
-            let (engine, dir) = safe_builtin_engine(tools, vec![]);
-            let command = engine.evaluate_tool(
-                "exec_command",
-                &serde_json::json!({ "cmd": "mkdir scratch" }),
-                dir.path(),
-            );
-            assert_eq!(command.action, PermissionAction::Deny);
-            let write = engine.evaluate_tool(
-                "write",
-                &serde_json::json!({ "file_path": "notes.txt" }),
-                dir.path(),
-            );
-            assert_eq!(write.action, PermissionAction::Ask);
-        }
-
-        let (engine, dir) = safe_builtin_engine(vec![], vec![named_tool("exec_command", vec![])]);
-        let command = engine.evaluate_tool(
-            "exec_command",
-            &serde_json::json!({ "cmd": "mkdir scratch" }),
-            dir.path(),
-        );
-        assert_eq!(command.action, PermissionAction::Deny);
-    }
-
-    #[test]
-    fn a_tool_named_run_code_keeps_safe_deny() {
-        let deny = PolicyRule {
-            id: "block".into(),
-            when: ArgMatcher::Any,
-            action: PermissionAction::Deny,
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let mut global = GlobalSettings::default();
-        let mut profile = AgentProfile::default();
-        profile.tools.insert(
-            "run_code".into(),
-            AgentToolBinding {
-                enabled: true,
-                preset: Some(ToolPreset::Safe),
-                allowed_tools: None,
-            },
-        );
-        global.agents.insert("default".into(), profile);
-        global.custom_tools.push(named_tool("run_code", vec![deny]));
-        let resolved =
-            ConfigManager::resolve_without_catalog(global, WorkspaceState::new(dir.path()));
-        let engine = PermissionEngine::resolver(resolved, "default", 0);
-        let decision = engine.evaluate_tool("run_code", &serde_json::json!({}), dir.path());
-        assert_eq!(decision.action, PermissionAction::Deny);
-        assert_eq!(decision.rule_id, "block");
     }
 
     #[test]

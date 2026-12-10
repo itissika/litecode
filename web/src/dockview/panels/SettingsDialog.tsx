@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import {
   Link,
   CircleNotch,
-  Code,
   Cube,
   Cpu,
   FolderSimple,
@@ -21,7 +20,6 @@ import { SettingsSkeleton } from "../../components/ui/Skeleton";
 import { FloatingDialog } from "../components/FloatingDialog";
 import { ProvidersSection } from "./settings/ProvidersSection";
 import { ModelsSection } from "./settings/ModelsSection";
-import { CustomToolsSection } from "./settings/CustomToolsSection";
 import { McpServersSection } from "./settings/McpServersSection";
 import { AgentsSection } from "./settings/AgentsSection";
 import { AdvancedSection } from "./settings/AdvancedSection";
@@ -41,7 +39,6 @@ const GLOBAL_NAV: {
   { id: "connection", labelKey: "settings.nav.provider", Icon: Link },
   { id: "models", labelKey: "settings.nav.models", Icon: Cube },
   { id: "agents", labelKey: "settings.agents.title", Icon: Robot },
-  { id: "custom-tools", labelKey: "settings.nav.customTools", Icon: Code },
   { id: "mcp", labelKey: "settings.nav.mcp", Icon: PlugsConnected },
   { id: "engines", labelKey: "settings.nav.engines", Icon: Cpu },
   { id: "advanced", labelKey: "settings.nav.advanced", Icon: GearSix },
@@ -72,8 +69,6 @@ function GlobalSectionContent({ section }: { section: GlobalSection }) {
       return <ModelsSection />;
     case "agents":
       return <AgentsSection />;
-    case "custom-tools":
-      return <CustomToolsSection scope="global" />;
     case "mcp":
       return <McpServersSection scope="global" />;
     case "engines":

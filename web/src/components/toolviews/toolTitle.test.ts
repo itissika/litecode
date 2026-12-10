@@ -7,14 +7,14 @@ describe("toolTitle", () => {
     expect(toolTitle("run_code", { code: "return 1;" }).summary).toBe("");
   });
 
-  it("uses generic scalar-field fallback for legacy or unknown tool calls", () => {
-    expect(toolTitle("custom", { offset: 0, query: "later" }).summary).toBe(
+  it("uses generic scalar-field fallback for MCP or legacy tool calls", () => {
+    expect(toolTitle("coding.exec", { offset: 0, query: "later" }).summary).toBe(
       "0",
     );
     expect(
-      toolTitle("mcp_filesystem", { path: "/tmp", recursive: true }).summary,
+      toolTitle("github.create_issue", { path: "/tmp", recursive: true }).summary,
     ).toBe("/tmp");
-    expect(toolTitle("edit", { file_path: "src/a.ts" }).summary).toBe(
+    expect(toolTitle("coding.apply_edits", { file_path: "src/a.ts" }).summary).toBe(
       "src/a.ts",
     );
   });

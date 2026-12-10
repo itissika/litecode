@@ -127,6 +127,19 @@ impl Tool for SubagentListTool {
         "subagent.list"
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "List child subagents spawned by this session.".into(),
+            input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "children": { "type": "array", "items": { "type": "object" } }
+                }
+            })),
+        })
+    }
+
     fn execute(
         &self,
         _input: Value,

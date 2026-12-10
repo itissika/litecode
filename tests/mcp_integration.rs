@@ -232,15 +232,15 @@ async fn catalog_and_bind_exposes_echo_and_round_trips() {
         .cloned()
         .collect();
     assert!(
-        names.contains(&"mcp_mock.echo".to_string()),
-        "LLM list must prefix the server namespace, got {names:?}"
+        names.contains(&"mock.echo".to_string()),
+        "LLM list must use symmetric server namespace, got {names:?}"
     );
     assert!(
         !names.contains(&"echo".to_string()),
         "raw MCP name must not be advertised, got {names:?}"
     );
     assert!(
-        !names.contains(&"crash".to_string()) && !names.contains(&"mcp_mock.crash".to_string()),
+        !names.contains(&"crash".to_string()) && !names.contains(&"mock.crash".to_string()),
         "MCP allowlist must hide unselected tools, got {names:?}"
     );
     assert!(
@@ -251,7 +251,7 @@ async fn catalog_and_bind_exposes_echo_and_round_trips() {
     let result = tools[0]
         .execute(
             serde_json::json!({
-                "code": r#"inspect(await tools.mcp_mock.echo({ greeting: "from-list" }));"#
+                "code": r#"inspect(await tools.mock.echo({ greeting: "from-list" }));"#
             }),
             litecode::tool::trait_::ToolExecutionContext {
                 path_mode: litecode::workspace::ToolPathMode::Safe,
@@ -287,7 +287,6 @@ async fn execute_stays_pending_while_hang_blocks_on_hub() {
     let def = mock_def();
     pool.start("mock", &def, None).await.expect("start");
 
-    let (cmd, args) = mock_command();
     let tool = McpTool::new(
         "mock",
         "hang".into(),
@@ -295,12 +294,9 @@ async fn execute_stays_pending_while_hang_blocks_on_hub() {
         McpServerConnection {
             tool_name: "hang".into(),
             server_name: "mock".into(),
-            command: cmd,
-            args,
-            env: HashMap::new(),
+            def,
             cwd: None,
             pool: Arc::clone(&pool),
-            timeout_secs: 3,
         },
     );
 

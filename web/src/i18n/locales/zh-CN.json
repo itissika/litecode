@@ -220,7 +220,6 @@
       "toolGroup": {
         "core": "核心工具",
         "engine": "引擎工具",
-        "custom": "自定义工具",
         "mcp": "MCP 服务器"
       },
       "toolGroupCount": "{{enabled}}/{{total}} 已开启",
@@ -256,7 +255,6 @@
       "workspaces": "工作区",
       "provider": "供应商",
       "models": "模型",
-      "customTools": "自定义工具",
       "mcp": "MCP 服务器",
       "engines": "引擎",
       "advanced": "高级"
@@ -283,10 +281,7 @@
       "gitignore": ".gitignore"
     },
     "advanced": {
-      "webSearch": "网络搜索",
       "logLevel": "日志级别",
-      "exaKey": "Exa API 密钥",
-      "exaHint": "可选 Exa API 密钥（或环境变量 EXA_API_KEY）以提高限额。",
       "level": "级别",
       "title": "高级"
     },
@@ -375,22 +370,6 @@
       "actionFailed": "MCP 操作失败",
       "stopped": "已停止",
       "jsonRequired": "需要包含 id 与 stdio command 的合法 JSON"
-    },
-    "customTools": {
-      "title": "自定义工具",
-      "newTool": "新建工具",
-      "newSuite": "新建套件",
-      "suiteTag": "套件",
-      "memberOf": "套件 {{suite}}",
-      "saveSuite": "保存套件",
-      "codeWarnings": "代码准入警告",
-      "definitionErrors": "定义错误",
-      "rulesCount": "{{count}} 条规则",
-      "suiteIdPlaceholder": "suite_id",
-      "saveFailed": "保存失败",
-      "invalidSuiteJson": "套件 JSON 无效",
-      "suiteIdInvalid": "套件 id 须匹配 [a-z][a-z0-9_]*",
-      "jsonRequired": "需要包含 name、command 与 schema 的合法 JSON"
     },
     "persist": {
       "saving": "正在保存…",

@@ -138,9 +138,9 @@ pub fn is_workspace_custom_tools_rel(rel: &str) -> bool {
     workspace_rel_key(rel) == WORKSPACE_CUSTOM_TOOLS_REL
 }
 
-/// Workspace MCP / custom-tool JSON (not `excludes.json`).
+/// Workspace MCP definition file (not `excludes.json`).
 pub fn is_workspace_tool_defs_rel(rel: &str) -> bool {
-    is_workspace_mcp_rel(rel) || is_workspace_custom_tools_rel(rel)
+    is_workspace_mcp_rel(rel)
 }
 
 fn read_json_file<T: Default + serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -280,12 +280,8 @@ pub(crate) fn builtin_suite_id_conflict(id: &str) -> Option<&'static str> {
     if tools::is_core_tool(id) || tools::is_optional_builtin(id) {
         return Some("custom suite id conflicts with a builtin tool or capability id");
     }
-    if crate::tools::lsp::LSP_CODE_TOOL_NAMES.contains(&id)
-        || crate::tool::code_contract::is_builtin_code_binding(id)
-        || matches!(
-            id,
-            "file" | "search" | "process" | "web" | "workspace" | "subagent" | "bot"
-        )
+    if crate::tool::code_contract::is_builtin_code_binding(id)
+        || matches!(id, "coding" | "mind" | "subagent" | "bot")
     {
         return Some("custom suite id conflicts with a builtin tool or namespace");
     }
@@ -344,43 +340,11 @@ fn accepted_workspace_custom_tools(
 }
 
 fn reject_loaded_custom_tool(
-    key: &str,
-    def: &CustomToolDefinition,
-    suites: &std::collections::HashMap<String, CustomSuiteDefinition>,
+    _key: &str,
+    _def: &CustomToolDefinition,
+    _suites: &std::collections::HashMap<String, CustomSuiteDefinition>,
 ) -> Option<String> {
-    use super::global_db::tools::{
-        is_custom_tool_identity, is_reserved_builtin, non_transport_name_rejection,
-        reserved_command_name_rejection,
-    };
-    if let Some(reason) = non_transport_name_rejection(key)
-        .or_else(|| non_transport_name_rejection(&def.name))
-        .or_else(|| reserved_command_name_rejection(key))
-        .or_else(|| reserved_command_name_rejection(&def.name))
-    {
-        return Some(reason.to_string());
-    }
-    if is_reserved_builtin(key) || is_reserved_builtin(&def.name) {
-        return Some(format!(
-            "custom tool id '{key}' conflicts with a builtin tool"
-        ));
-    }
-    if !is_custom_tool_identity(key, &def.name) {
-        return Some(format!(
-            "custom tool body name '{}' must match path id '{key}'",
-            def.name
-        ));
-    }
-    if def.command.trim().is_empty() {
-        return Some("custom tool command must not be empty".into());
-    }
-    let mut checked = def.clone();
-    crate::config::settings_writer::validate_custom_definition_with_suites(
-        key,
-        &mut checked,
-        suites,
-    )
-    .err()
-    .map(|error| error.to_string())
+    Some("custom tools have been replaced by MCP servers".into())
 }
 
 pub fn workspace_engine_desired(workspace_root: &Path, id: &str) -> bool {

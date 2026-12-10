@@ -55,11 +55,10 @@ function defaultAgent(patch: Partial<AgentProfile> = {}): AgentProfile {
     system_prompt: "builtin:default",
     description: "General purpose agent",
     tools: {
-      read: { enabled: true, preset: "ALL" },
-      exec: { enabled: true, preset: "SAFE" },
-      code_search: { enabled: true, preset: null },
-      webfetch: { enabled: true, preset: null },
-      websearch: { enabled: true, preset: null },
+      coding: { enabled: true, preset: "ALL" },
+      mind: { enabled: true, preset: null },
+      subagent_tools: { enabled: true, preset: null },
+      bot_tools: { enabled: true, preset: null },
     },
     allowed_subagents: ["explore"],
     builtin: true,
@@ -67,47 +66,51 @@ function defaultAgent(patch: Partial<AgentProfile> = {}): AgentProfile {
   };
 }
 
-/** Backend catalog: core cards are locked, the rest are user-configurable. */
+/** Backend catalog: built-in MCP + kernel primitives are locked; third-party MCP is selectable. */
 const toolCatalog: AvailableTool[] = [
   {
-    id: "read",
-    kind: "core",
+    id: "coding",
+    kind: "mcp",
     origin: "builtin",
+    origin_scope: "core",
     permission_surface: "preset",
     locked: true,
   },
   {
-    id: "exec",
-    kind: "core",
+    id: "mind",
+    kind: "mcp",
     origin: "builtin",
-    permission_surface: "preset",
+    origin_scope: "core",
+    permission_surface: "fixed",
     locked: true,
   },
   {
-    id: "code_search",
-    kind: "engine",
+    id: "subagent_tools",
+    kind: "core",
     origin: "builtin",
+    permission_surface: "fixed",
+    locked: true,
+  },
+  {
+    id: "bot_tools",
+    kind: "core",
+    origin: "builtin",
+    permission_surface: "fixed",
+    locked: true,
+  },
+  {
+    id: "mcp_github",
+    kind: "mcp",
+    origin: "global",
+    origin_scope: "global",
     permission_surface: "fixed",
     locked: false,
   },
   {
-    id: "webfetch",
-    kind: "engine",
-    origin: "builtin",
-    permission_surface: "fixed",
-    locked: false,
-  },
-  {
-    id: "websearch",
-    kind: "engine",
-    origin: "builtin",
-    permission_surface: "fixed",
-    locked: false,
-  },
-  {
-    id: "lsp",
-    kind: "engine",
-    origin: "workspace",
+    id: "mcp_docs",
+    kind: "mcp",
+    origin: "global",
+    origin_scope: "global",
     permission_surface: "fixed",
     locked: false,
   },
@@ -213,30 +216,29 @@ describe("BotDialog create", () => {
     await screen.findByRole("dialog");
     const roleBox = await screen.findByLabelText(ROLE_LABEL);
 
-    // Locked core cards mirror the `default` spec and cannot be touched.
-    expectCard("read", { enabled: true, locked: true });
-    expectCard("exec", { enabled: true, locked: true });
-    expect(toolToggle("read").disabled).toBe(true);
-    expect(toolToggle("read").getAttribute("aria-disabled")).toBe("true");
-    // No lock tag on the card itself: the read-only styling carries that.
-    expect(within(toolCard("read")).queryByText("Locked")).toBeNull();
-    // The spec's optional defaults start on (D3) and stay user-configurable.
-    expectCard("code_search", { enabled: true });
-    expectCard("webfetch", { enabled: true });
-    expectCard("websearch", { enabled: true });
-    expectCard("lsp", { enabled: false });
+    // Locked built-in MCP & kernel cards mirror the `default` spec.
+    expectCard("coding", { enabled: true, locked: true });
+    expectCard("mind", { enabled: true, locked: true });
+    expectCard("subagent_tools", { enabled: true, locked: true });
+    expectCard("bot_tools", { enabled: true, locked: true });
+    expect(toolToggle("coding").disabled).toBe(true);
+    expect(toolToggle("coding").getAttribute("aria-disabled")).toBe("true");
+    expect(within(toolCard("coding")).queryByText("Locked")).toBeNull();
+    // Third-party MCP servers start off and stay user-configurable.
+    expectCard("mcp_github", { enabled: false });
+    expectCard("mcp_docs", { enabled: false });
 
-    fireEvent.click(toolToggle("read"));
-    expectCard("read", { enabled: true, locked: true });
+    fireEvent.click(toolToggle("coding"));
+    expectCard("coding", { enabled: true, locked: true });
 
     fireEvent.change(screen.getByLabelText("Bot name"), {
       target: { value: "Release bot" },
     });
     fireEvent.change(roleBox, { target: { value: "Release captain" } });
-    fireEvent.click(toolToggle("webfetch"));
-    expectCard("webfetch", { enabled: false });
-    fireEvent.click(toolToggle("lsp"));
-    expectCard("lsp", { enabled: true });
+    fireEvent.click(toolToggle("mcp_github"));
+    expectCard("mcp_github", { enabled: true });
+    fireEvent.click(toolToggle("mcp_docs"));
+    expectCard("mcp_docs", { enabled: true });
 
     fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
 
@@ -252,20 +254,18 @@ describe("BotDialog create", () => {
       body: BotBody;
     };
     expect(sendRpc.mock.calls.map(([method]) => method)).toEqual(["bot/create"]);
-    // The role text travels verbatim; the backend wraps it as `# Bot Role`.
     expect(params.body.system_prompt).toBe("Release captain");
-    // Fixed by the `default` spec, never sent by the record.
     expect(params.body.allowed_subagents).toEqual([]);
-    // Core keys are spec-owned: the payload stays clean (I1/I3).
-    expect(Object.keys(params.body.tools)).not.toContain("read");
-    expect(Object.keys(params.body.tools)).not.toContain("exec");
-    expect(params.body.tools.webfetch).toEqual({
-      enabled: false,
+    // Locked keys are spec-owned: the payload stays clean.
+    expect(Object.keys(params.body.tools)).not.toContain("coding");
+    expect(Object.keys(params.body.tools)).not.toContain("mind");
+    expect(Object.keys(params.body.tools)).not.toContain("subagent_tools");
+    expect(Object.keys(params.body.tools)).not.toContain("bot_tools");
+    expect(params.body.tools.mcp_github).toEqual({
+      enabled: true,
       preset: null,
     });
-    expect(params.body.tools.lsp.enabled).toBe(true);
-    expect(params.body.tools.code_search.enabled).toBe(true);
-    expect(params.body.tools.websearch.enabled).toBe(true);
+    expect(params.body.tools.mcp_docs.enabled).toBe(true);
     expect(onCreated).toHaveBeenCalledWith(created);
     expect(onClose).toHaveBeenCalled();
   });
@@ -275,8 +275,8 @@ describe("BotDialog edit", () => {
   const releaseBody: BotBody = {
     system_prompt: "Release captain",
     tools: {
-      webfetch: { enabled: false, preset: null },
-      lsp: { enabled: true, preset: null },
+      mcp_github: { enabled: true, preset: null },
+      mcp_docs: { enabled: false, preset: null },
     },
     allowed_subagents: [],
   };
@@ -294,14 +294,11 @@ describe("BotDialog edit", () => {
     )) as HTMLTextAreaElement;
     expect(roleBox.value).toBe("Release captain");
 
-    // Locked core cards come from `getAgent("default")`, not from the record.
-    expectCard("read", { enabled: true, locked: true });
-    expectCard("exec", { enabled: true, locked: true });
-    // The record's non-core intent is restored on top of the spec defaults.
-    expectCard("webfetch", { enabled: false });
-    expectCard("code_search", { enabled: true });
-    expectCard("websearch", { enabled: true });
-    expectCard("lsp", { enabled: true });
+    expectCard("coding", { enabled: true, locked: true });
+    expectCard("mind", { enabled: true, locked: true });
+    expectCard("subagent_tools", { enabled: true, locked: true });
+    expectCard("mcp_github", { enabled: true });
+    expectCard("mcp_docs", { enabled: false });
   });
 
   it("saves the role text and keeps core keys out of the payload", async () => {
@@ -334,10 +331,10 @@ describe("BotDialog edit", () => {
     const params = sendRpc.mock.calls[0][1] as { body: BotBody };
     expect(params.body.system_prompt).toBe("Release captain, v2");
     expect(params.body.allowed_subagents).toEqual([]);
-    expect(Object.keys(params.body.tools)).not.toContain("read");
-    expect(Object.keys(params.body.tools)).not.toContain("exec");
-    expect(params.body.tools.webfetch).toEqual({ enabled: false, preset: null });
-    expect(params.body.tools.lsp.enabled).toBe(true);
+    expect(Object.keys(params.body.tools)).not.toContain("coding");
+    expect(Object.keys(params.body.tools)).not.toContain("mind");
+    expect(params.body.tools.mcp_github).toEqual({ enabled: true, preset: null });
+    expect(params.body.tools.mcp_docs).toEqual({ enabled: false, preset: null });
     expect(sendRpc.mock.calls.map(([method]) => method)).toEqual(["bot/update"]);
     expect(onClose).toHaveBeenCalled();
   });
@@ -462,9 +459,9 @@ describe("BotDialog edit", () => {
     await screen.findByRole("dialog");
     const roleBox = await screen.findByLabelText(ROLE_LABEL);
     expect(roleBox).toHaveProperty("disabled", true);
-    expect(toolToggle("read")).toHaveProperty("disabled", true);
-    expect(toolToggle("webfetch")).toHaveProperty("disabled", true);
-    expect(toolToggle("lsp")).toHaveProperty("disabled", true);
+    expect(toolToggle("coding")).toHaveProperty("disabled", true);
+    expect(toolToggle("mcp_github")).toHaveProperty("disabled", true);
+    expect(toolToggle("mcp_docs")).toHaveProperty("disabled", true);
 
     fireEvent.change(screen.getByLabelText("Bot name"), {
       target: { value: "Renamed" },
@@ -535,29 +532,29 @@ describe("BotDialog load failure", () => {
 describe("composeBotDraftTools", () => {
   it("mirrors locked spec cards and layers only non-core overrides", () => {
     const specTools: Record<string, AgentToolBinding> = {
-      read: { enabled: true, preset: "SAFE" },
+      coding: { enabled: true, preset: "SAFE" },
     };
     const draft = composeBotDraftTools(
       specTools,
       [
         {
-          id: "read",
-          kind: "core",
+          id: "coding",
+          kind: "mcp",
           origin: "builtin",
+          origin_scope: "core",
           permission_surface: "preset",
           locked: true,
         },
       ],
       {
-        // A stale core row in the record must not move the locked card.
-        read: { enabled: false, preset: "ALL" },
-        webfetch: { enabled: false, preset: null },
+        // A stale locked row in the record must not move the locked card.
+        coding: { enabled: false, preset: "ALL" },
+        mcp_github: { enabled: true, preset: null },
       },
     );
-    expect(draft.read).toEqual({ enabled: true, preset: "SAFE" });
-    expect(draft.webfetch).toEqual({ enabled: false, preset: null });
-    // Spec optional defaults start on with no dial.
-    expect(draft.code_search).toEqual({ enabled: true, preset: null });
-    expect(draft.websearch).toEqual({ enabled: true, preset: null });
+    expect(draft.coding).toEqual({ enabled: true, preset: "SAFE" });
+    expect(draft.mcp_github).toEqual({ enabled: true, preset: null });
+    expect(draft.webfetch).toBeUndefined();
+    expect(draft.websearch).toBeUndefined();
   });
 });

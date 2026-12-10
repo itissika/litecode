@@ -97,20 +97,20 @@ describe("settings helpers", () => {
     expect(Object.keys(enabled)).toEqual(["subagent_tools"]);
   });
 
-  it("one suite card writes one suite binding row", async () => {
+  it("one MCP server card writes one server binding row", async () => {
     const { applyToolEnabled } = await import("./settings");
-    const suite: AvailableTool = {
-      id: "suite:deck",
-      kind: "custom",
-      origin: "global",
-      label: "Deck",
-      members: ["suite_a", "suite_b"],
+    const server: AvailableTool = {
+      id: "coding",
+      kind: "mcp",
+      origin: "builtin",
+      label: "Coding",
+      members: ["read", "apply_edits", "exec"],
     };
-    expect(suite.members).toEqual(["suite_a", "suite_b"]);
-    expect(suite.label).toBe("Deck");
-    const enabled = applyToolEnabled({}, "suite:deck", true);
-    expect(enabled["suite:deck"].enabled).toBe(true);
-    expect(Object.keys(enabled)).toEqual(["suite:deck"]);
+    expect(server.members).toEqual(["read", "apply_edits", "exec"]);
+    expect(server.label).toBe("Coding");
+    const enabled = applyToolEnabled({}, "coding", true);
+    expect(enabled.coding.enabled).toBe(true);
+    expect(Object.keys(enabled)).toEqual(["coding"]);
   });
 
   it("exposes no agent mutation helpers beyond the profile PUT", async () => {

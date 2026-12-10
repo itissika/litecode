@@ -68,7 +68,11 @@ function subagentRowMeta(
     const item = itemFromRow(row);
     if (!item) continue;
     if (isFunctionCall(item)) {
-      if (item.name !== "subagent_launch" || !item.call_id) continue;
+      if (
+        (item.name !== "subagent_launch" && item.name !== "subagent.launch") ||
+        !item.call_id
+      )
+        continue;
       const args = parseFunctionArguments(item.arguments);
       const agent =
         args &&

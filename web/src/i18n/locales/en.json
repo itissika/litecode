@@ -220,7 +220,6 @@
       "toolGroup": {
         "core": "Core tools",
         "engine": "Engine tools",
-        "custom": "Custom tools",
         "mcp": "MCP servers"
       },
       "toolGroupCount": "{{enabled}}/{{total}} on",
@@ -256,7 +255,6 @@
       "workspaces": "Workspaces",
       "provider": "Providers",
       "models": "Models",
-      "customTools": "Custom Tools",
       "mcp": "MCP Servers",
       "engines": "Engines",
       "advanced": "Advanced"
@@ -283,10 +281,7 @@
       "gitignore": ".gitignore"
     },
     "advanced": {
-      "webSearch": "Web search",
       "logLevel": "Log level",
-      "exaKey": "Exa API key",
-      "exaHint": "Optional Exa API key (or EXA_API_KEY) for higher limits.",
       "level": "Level",
       "title": "Advanced"
     },
@@ -375,22 +370,6 @@
       "actionFailed": "MCP action failed",
       "stopped": "stopped",
       "jsonRequired": "Valid JSON with id and stdio command is required"
-    },
-    "customTools": {
-      "title": "Custom Tools",
-      "newTool": "New tool",
-      "newSuite": "New suite",
-      "suiteTag": "suite",
-      "memberOf": "suite {{suite}}",
-      "saveSuite": "Save suite",
-      "codeWarnings": "Code admission warnings",
-      "definitionErrors": "Definition errors",
-      "rulesCount": "{{count}} rule(s)",
-      "suiteIdPlaceholder": "suite_id",
-      "saveFailed": "Save failed",
-      "invalidSuiteJson": "Invalid suite JSON",
-      "suiteIdInvalid": "Suite id must match [a-z][a-z0-9_]*",
-      "jsonRequired": "Valid JSON with name, command, and schema is required"
     },
     "persist": {
       "saving": "Saving…",

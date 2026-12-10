@@ -663,42 +663,17 @@ mod tests {
     }
 
     #[test]
-    fn five_tools_declare_shared_reads_and_exclusive_writes() {
-        use crate::tool::Tool;
+    fn shared_reads_and_exclusive_writes_share_normalized_keys() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let mode = ToolPathMode::All;
-        let read = crate::tools::read::ReadTool::default().effects(
-            &serde_json::json!({"path": "a.txt"}),
-            mode,
-            root,
-        );
-        let write = crate::tools::write::WriteTool::new().effects(
-            &serde_json::json!({"path": "a.txt"}),
-            mode,
-            root,
-        );
-        let edit = crate::tools::edit::EditTool::new().effects(
-            &serde_json::json!({"path": "a.txt", "old_string": "a", "new_string": "b"}),
-            mode,
-            root,
-        );
-        assert!(read.writes.is_empty() && write.reads.is_empty() && edit.reads.is_empty());
-        assert_eq!(read.reads, write.writes);
-        assert_eq!(write.writes, edit.writes);
-        let glob = crate::tools::glob::GlobTool.effects(
-            &serde_json::json!({"pattern": "*.rs"}),
-            mode,
-            root,
-        );
-        let grep = crate::tools::grep::GrepTool.effects(
-            &serde_json::json!({"pattern": "x", "path": "src"}),
-            mode,
-            root,
-        );
-        assert_eq!(glob.reads, vec![file_resource_key(root)]);
-        assert!(glob.writes.is_empty());
-        assert_eq!(grep.reads, vec![lock_key(root, "src", mode)]);
-        assert!(grep.writes.is_empty());
+        let a_key = lock_key(root, "a.txt", mode);
+        let b_key = lock_key(root, "b.txt", mode);
+        let read_a = ToolEffects::read(a_key.clone());
+        let write_a = ToolEffects::write(a_key);
+        let write_b = ToolEffects::write(b_key);
+        assert!(read_a.writes.is_empty() && write_a.reads.is_empty());
+        assert_eq!(read_a.reads, write_a.writes);
+        assert_ne!(read_a.reads, write_b.writes);
     }
 }

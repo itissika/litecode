@@ -403,6 +403,9 @@ pub async fn listen_daemon(
     web_dist: PathBuf,
     shutdown_watch: ShutdownWatch,
 ) -> anyhow::Result<()> {
+    if let Err(error) = daemon.ensure_engine_ipc().await {
+        tracing::warn!(%error, "failed to start daemon engine IPC servers; coding-mcp will fall back to embedded mode");
+    }
     let mounted = mounted_instances(&daemon);
     for instance in &mounted {
         if instance.mark_upkeep_started() {

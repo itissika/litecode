@@ -197,7 +197,6 @@ fn index_cooling_keeps_hits_identical_after_rewarm() {
         root.to_path_buf(),
         index,
         Some(Box::new(HashEmbedder)),
-        None,
     );
 
     let before = search(&runtime, "shared_broker_probe", None, 5).expect("search before cool");

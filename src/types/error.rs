@@ -239,6 +239,28 @@ fn contains_context_overflow_marker(text: &str) -> bool {
     .any(|needle| text.contains(needle))
 }
 
+impl From<litecode_lsp::Error> for LitecodeError {
+    fn from(err: litecode_lsp::Error) -> Self {
+        match err {
+            litecode_lsp::Error::Config(msg) => Self::Config(msg),
+            litecode_lsp::Error::Io(e) => Self::Io(e),
+            litecode_lsp::Error::Json(e) => Self::Json(e),
+            other => Self::ToolExecution(other.to_string()),
+        }
+    }
+}
+
+impl From<litecode_retrieval::Error> for LitecodeError {
+    fn from(err: litecode_retrieval::Error) -> Self {
+        match err {
+            litecode_retrieval::Error::Config(msg) => Self::Config(msg),
+            litecode_retrieval::Error::Io(e) => Self::Io(e),
+            litecode_retrieval::Error::Json(e) => Self::Json(e),
+            other => Self::ToolExecution(other.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

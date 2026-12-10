@@ -5,8 +5,7 @@ use std::collections::HashMap;
 
 use crate::config::resolved::ResolvedConfig;
 use crate::config::schema::{AvailableStatus, AvailableTool, ToolOrigin};
-use crate::tool::capability::{Capability, CapabilityKind, capability_catalog, member_owner};
-use crate::tool::custom_spec::custom_function_name;
+use crate::tool::capability::{Capability, CapabilityKind, capability_catalog};
 use crate::tool::project::RejectedTool;
 use serde::Serialize;
 
@@ -121,154 +120,16 @@ pub fn retain_diagnostic_source(payload: &mut AvailableToolsPayload, source: &st
         .retain(|diagnostic| diagnostic.source == source);
 }
 
-/// Settings-only code admission. Built-in contracts are fixed at build time;
-/// only runtime-defined custom code tools need per-definition validation.
-pub fn code_rejections_for(resolved: &ResolvedConfig) -> Vec<RejectedTool> {
-    let mut rejected = Vec::new();
-    for def in resolved.custom_tools() {
-        if let Err(reason) = crate::tool::dynamic_contract::validate_custom_code_contract(&def) {
-            rejected.push(RejectedTool {
-                name: custom_function_name(&def),
-                reason,
-            });
-        }
-    }
-    rejected.sort_by(|left, right| left.name.cmp(&right.name));
-    rejected
+/// Settings-only code admission.
+pub fn code_rejections_for(_resolved: &ResolvedConfig) -> Vec<RejectedTool> {
+    Vec::new()
 }
 
-/// Validate every stored custom definition without mutating it. Invalid entries
-/// never enter the catalog; Settings still needs their field and fix.
+/// Custom tool diagnostics (retired; MCP servers supply their own schemas).
 pub fn custom_tool_diagnostics(
-    resolved: &ResolvedConfig,
+    _resolved: &ResolvedConfig,
 ) -> Vec<crate::config::schema::CustomToolDiagnostic> {
-    use crate::config::schema::{
-        CustomSuiteDefinition, CustomToolDefinition, CustomToolDiagnostic,
-    };
-
-    fn suite_issue(
-        id: &str,
-        suite: &CustomSuiteDefinition,
-        source: &str,
-    ) -> Option<CustomToolDiagnostic> {
-        let suite_name = id.to_string();
-        let issue = |field: &str, actual: Option<String>, expected: &str, fix: &str| {
-            let actual_note = actual
-                .as_deref()
-                .map(|actual| format!("; actual `{actual}`"))
-                .unwrap_or_default();
-            CustomToolDiagnostic {
-                source: source.to_string(),
-                file: (source == "workspace")
-                    .then(|| crate::config::workspace::WORKSPACE_CUSTOM_TOOLS_REL.to_string()),
-                tool: None,
-                suite: Some(suite_name.clone()),
-                field: field.to_string(),
-                actual,
-                expected: expected.to_string(),
-                fix: fix.to_string(),
-                message: format!(
-                    "{source}: custom suite `{id}` field `{field}`: expected {expected}{actual_note}; fix: {fix}"
-                ),
-            }
-        };
-        if crate::config::settings_writer::validate_tool_id(id).is_err() {
-            return Some(issue(
-                "name",
-                Some(id.to_string()),
-                "[a-z][a-z0-9_]*",
-                "rename the suite",
-            ));
-        }
-        if let Some(error) = crate::permission::policy::custom_rule_ids_error(&suite.rules) {
-            return Some(issue(
-                "rules",
-                Some(error),
-                "rules with unique non-empty ids",
-                "fix the suite rule ids",
-            ));
-        }
-        None
-    }
-
-    fn layer(
-        tools: Vec<(String, CustomToolDefinition)>,
-        suites: &HashMap<String, CustomSuiteDefinition>,
-        source: &str,
-        out: &mut Vec<CustomToolDiagnostic>,
-    ) {
-        for (suite_name, suite) in suites {
-            if let Some(issue) = suite_issue(suite_name, suite, source) {
-                out.push(issue);
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        for (key, mut def) in tools {
-            crate::config::settings_writer::normalize_custom_definition(&key, &mut def);
-            if !seen.insert(def.name.clone()) {
-                out.push(CustomToolDiagnostic {
-                    source: source.to_string(),
-                    file: (source == "workspace")
-                        .then(|| crate::config::workspace::WORKSPACE_CUSTOM_TOOLS_REL.to_string()),
-                    tool: Some(def.name.clone()),
-                    suite: def.suite.clone(),
-                    field: "name".into(),
-                    actual: Some(def.name.clone()),
-                    expected: "a unique tool name".into(),
-                    fix: "rename one definition; the catalog has one function per name".into(),
-                    message: format!(
-                        "{source}: custom tool `{}` is declared more than once; fix: rename one definition",
-                        def.name
-                    ),
-                });
-                continue;
-            }
-            let file = (source == "workspace")
-                .then(|| crate::config::workspace::WORKSPACE_CUSTOM_TOOLS_REL.to_string());
-            if let Some(issue) = crate::config::settings_writer::custom_definition_diagnostic(
-                &key, &def, suites, source, file,
-            ) {
-                out.push(issue);
-            }
-        }
-    }
-
-    let mut out = Vec::new();
-    layer(
-        resolved
-            .global_custom_tools()
-            .iter()
-            .map(|tool| (tool.name.clone(), tool.clone()))
-            .collect(),
-        resolved.global_custom_suites(),
-        "global",
-        &mut out,
-    );
-    layer(
-        resolved
-            .workspace_custom_tools()
-            .iter()
-            .map(|(key, tool)| (key.clone(), tool.clone()))
-            .collect(),
-        resolved.workspace_custom_suites(),
-        "workspace",
-        &mut out,
-    );
-    out.sort_by(|left, right| {
-        (
-            left.source.as_str(),
-            left.tool.as_deref(),
-            left.suite.as_deref(),
-            left.field.as_str(),
-        )
-            .cmp(&(
-                right.source.as_str(),
-                right.tool.as_deref(),
-                right.suite.as_deref(),
-                right.field.as_str(),
-            ))
-    });
-    out
+    Vec::new()
 }
 
 /// A catalog id (or a member name) exists in this workspace.
@@ -278,7 +139,11 @@ pub fn is_available(resolved: &ResolvedConfig, tool_id: &str) -> bool {
 }
 
 pub fn agent_tool_enabled(resolved: &ResolvedConfig, agent_id: &str, tool_id: &str) -> bool {
-    let bind_id = member_owner(resolved, tool_id).unwrap_or_else(|| tool_id.to_string());
+    let catalog = capability_catalog(resolved);
+    let bind_id = catalog
+        .member_capability_id(tool_id)
+        .map(str::to_string)
+        .unwrap_or_else(|| tool_id.to_string());
     resolved
         .agents()
         .get(agent_id)
@@ -350,25 +215,22 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing card {id}"))
                 .locked
         };
-        for id in ["read", "exec", "plan", "subagent_tools", "code_search", "lsp"] {
+        for id in ["mcp_coding", "mcp_mind", "subagent_tools"] {
             assert!(locked(id), "{id} is core and must be locked");
         }
-        for id in [
-            "webfetch",
-            "websearch",
-            "browser",
-            "demo_probe",
-            "mcp_demo",
-        ] {
-            assert!(!locked(id), "{id} is not core and must stay unlocked");
-        }
+        assert!(!locked("mcp_demo"), "third-party mcp_demo must stay unlocked");
     }
 
     #[test]
-    fn settings_has_one_lsp_card_with_seven_members() {
+    fn settings_has_builtin_mcp_and_subagent_cards() {
         let tools = available_tools_payload(&resolved(), HashMap::new()).tools;
-        let lsp = tools.iter().find(|tool| tool.id == "lsp").expect("lsp");
-        assert_eq!(lsp.members.len(), 7);
+        let subagent = tools
+            .iter()
+            .find(|tool| tool.id == "subagent_tools")
+            .expect("subagent_tools");
+        assert_eq!(subagent.members.len(), 5);
+        assert!(tools.iter().any(|tool| tool.id == "mcp_coding"));
+        assert!(tools.iter().any(|tool| tool.id == "mcp_mind"));
     }
 
     #[test]
@@ -380,28 +242,28 @@ mod tests {
     #[test]
     fn status_is_projected_without_changing_the_card_set() {
         let resolved = resolved();
-        let statuses = HashMap::from([("lsp".to_string(), AvailableStatus::Failed)]);
+        let statuses = HashMap::from([("mcp_coding".to_string(), AvailableStatus::Ready)]);
         let payload = available_tools_payload(&resolved, statuses);
-        let lsp = payload
+        let coding = payload
             .tools
             .iter()
-            .find(|tool| tool.id == "lsp")
-            .expect("lsp card");
-        assert_eq!(lsp.status, Some(AvailableStatus::Failed));
-        assert_eq!(payload.tools.len(), available_tools_payload(&resolved, HashMap::new()).tools.len());
+            .find(|tool| tool.id == "mcp_coding")
+            .expect("mcp_coding card");
+        assert_eq!(coding.status, Some(AvailableStatus::Ready));
+        assert_eq!(
+            payload.tools.len(),
+            available_tools_payload(&resolved, HashMap::new()).tools.len()
+        );
     }
 
     #[test]
     fn member_names_resolve_to_their_owning_card() {
         let resolved = resolved();
-        assert!(is_available(&resolved, "exec_command"));
+        assert!(is_available(&resolved, "subagent.launch"));
+        let catalog = capability_catalog(&resolved);
         assert_eq!(
-            member_owner(&resolved, "exec_command").as_deref(),
-            Some("exec")
-        );
-        assert_eq!(
-            member_owner(&resolved, "apply_edits").as_deref(),
-            Some("edit")
+            catalog.member_capability_id("subagent.launch"),
+            Some("subagent_tools")
         );
     }
 }

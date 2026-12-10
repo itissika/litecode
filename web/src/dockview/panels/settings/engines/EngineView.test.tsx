@@ -79,8 +79,6 @@ function bucket(patch: Record<string, unknown> = {}) {
       retrieval: { desired: false },
     },
     excludes: null,
-    customTools: null,
-    customSuites: null,
     mcpDefs: [],
     mcpRuntime: {},
     docClock: {},

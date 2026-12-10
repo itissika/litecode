@@ -1557,7 +1557,7 @@ impl SettingsWriter {
         &self,
         workspace_root: &Path,
     ) -> Result<crate::workspace::filter::WorkspaceExcludesFile> {
-        crate::workspace::filter::ensure_workspace_excludes(workspace_root)
+        crate::workspace::filter::ensure_workspace_excludes(workspace_root).map_err(Into::into)
     }
 
     pub fn write_excludes(
@@ -1567,7 +1567,9 @@ impl SettingsWriter {
     ) -> Result<CommitAck> {
         let root = workspace_root.to_path_buf();
         self.commit_workspace_file(DocId::Excludes, workspace_root, move || {
-            crate::workspace::filter::write_workspace_excludes(&root, file).map(|_| ())
+            crate::workspace::filter::write_workspace_excludes(&root, file)
+                .map(|_| ())
+                .map_err(Into::into)
         })
     }
 
@@ -1748,12 +1750,8 @@ pub(crate) fn validate_custom_suite(id: &str, def: &mut CustomSuiteDefinition) -
     }
     if tools::is_core_tool(id)
         || tools::is_optional_builtin(id)
-        || crate::tools::lsp::LSP_CODE_TOOL_NAMES.contains(&id)
         || crate::tool::code_contract::is_builtin_code_binding(id)
-        || matches!(
-            id,
-            "file" | "search" | "process" | "web" | "workspace" | "subagent" | "bot"
-        )
+        || matches!(id, "coding" | "mind" | "subagent" | "bot")
     {
         return Err(LitecodeError::Config(format!(
             "custom suite id '{id}' conflicts with a builtin tool or namespace"
@@ -1843,7 +1841,6 @@ pub(crate) fn custom_definition_diagnostic(
     }
     if tools::is_core_tool(id)
         || tools::is_optional_builtin(id)
-        || crate::tools::lsp::LSP_CODE_TOOL_NAMES.contains(&id)
         || crate::tool::code_contract::is_builtin_code_binding(id)
     {
         return Some(diag(
@@ -1936,16 +1933,10 @@ pub(crate) fn custom_definition_diagnostic(
         }
     }
 
-    let mut effective = def.clone();
-    if let Some(suite_name) = suite.as_deref() {
-        if let Some(suite_def) = suites.get(suite_name) {
-            effective.rules = suite_def.rules.clone();
-        }
-    }
-    if let Err(error) = crate::tools::custom::validate_custom_code_contract(&effective) {
+    if def.schema.schema_type != "object" {
         return Some(diag(
             "schema",
-            Some(error),
+            Some(def.schema.schema_type.clone()),
             "an object input schema",
             "ensure the custom tool input schema describes an object",
         ));
@@ -2438,11 +2429,14 @@ max_output = 1024
     }
 
     #[test]
-    fn custom_tool_cannot_shadow_an_lsp_member() {
-        let mut def = custom_def("hover", Vec::new());
-        let error = validate_custom_definition("hover", &mut def)
-            .expect_err("lsp member names are reserved");
-        assert!(error.to_string().contains("builtin tool"), "{error}");
+    fn custom_tool_cannot_shadow_a_core_capability() {
+        let mut def = custom_def("subagent_tools", Vec::new());
+        let error = validate_custom_definition("subagent_tools", &mut def)
+            .expect_err("core capability ids are reserved");
+        assert!(
+            error.to_string().contains("subagent_") || error.to_string().contains("builtin tool"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2614,12 +2608,9 @@ max_output = 1024
         };
         let mut tools: HashMap<String, AgentToolBinding> = HashMap::new();
         // Attempts to tamper with the locked surface.
-        tools.insert("read".into(), binding(false, None));
-        tools.insert("exec".into(), binding(true, Some(ToolPreset::Safe)));
-        tools.insert("write".into(), binding(false, None));
-        // Legitimate user intent: optional builtins and a custom/MCP binding.
-        tools.insert("webfetch".into(), binding(false, None));
-        tools.insert("lsp".into(), binding(true, None));
+        tools.insert("mcp_coding".into(), binding(false, Some(ToolPreset::Safe)));
+        tools.insert("mcp_mind".into(), binding(false, None));
+        // Legitimate user intent: a third-party MCP binding.
         tools.insert("mcp_probe".into(), binding(true, Some(ToolPreset::All)));
 
         writer
@@ -2651,21 +2642,15 @@ max_output = 1024
         );
 
         // Locked core bindings survive a tampered request.
-        assert!(profile.tools["read"].enabled, "core off must not stick");
-        assert_eq!(profile.tools["read"].preset, Some(ToolPreset::All));
+        assert!(profile.tools["mcp_coding"].enabled, "core off must not stick");
         assert_eq!(
-            profile.tools["exec"].preset,
+            profile.tools["mcp_coding"].preset,
             Some(ToolPreset::All),
             "SAFE must not stick"
         );
-        assert!(profile.tools["write"].enabled);
+        assert!(profile.tools["mcp_mind"].enabled);
 
         // Non-core intent survives.
-        assert!(
-            !profile.tools["webfetch"].enabled,
-            "an explicit optional builtin off sticks"
-        );
-        assert!(profile.tools["lsp"].enabled);
         assert!(profile.tools["mcp_probe"].enabled);
 
         // Only non-core rows reach the DB; the spec's core keys are dropped.
@@ -2675,10 +2660,7 @@ max_output = 1024
             .collect();
         assert_eq!(
             row_ids,
-            vec![
-                "mcp_probe".to_string(),
-                "webfetch".to_string()
-            ],
+            vec!["mcp_probe".to_string()],
             "core bindings must not be persisted for a built-in agent"
         );
     }

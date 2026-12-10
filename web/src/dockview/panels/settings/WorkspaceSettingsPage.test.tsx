@@ -25,11 +25,6 @@ vi.mock("./McpServersSection", () => ({
     <div data-testid="mcp">mcp:{workspaceId}</div>
   ),
 }));
-vi.mock("./CustomToolsSection", () => ({
-  CustomToolsSection: ({ workspaceId }: { workspaceId: string }) => (
-    <div data-testid="custom-tools">custom:{workspaceId}</div>
-  ),
-}));
 
 function wsRow(
   workspaceId: string,
@@ -57,8 +52,6 @@ function seed(patch: Record<string, unknown> = {}) {
       "ws-a": {
         engines: null,
         excludes: null,
-        customTools: null,
-        customSuites: null,
         mcpDefs: [],
         mcpRuntime: {},
         docClock: {},
@@ -85,17 +78,16 @@ afterEach(() => {
 });
 
 describe("WorkspaceSettingsPage", () => {
-  it("stacks all four workspace sections scoped to the same id", () => {
+  it("stacks all three workspace sections scoped to the same id", () => {
     render(<WorkspaceSettingsPage workspaceId="ws-a" />);
     expect(screen.getByTestId("engines").textContent).toBe("engines:ws-a");
     expect(screen.getByTestId("files").textContent).toBe("files:ws-a");
     expect(screen.getByTestId("mcp").textContent).toBe("mcp:ws-a");
-    expect(screen.getByTestId("custom-tools").textContent).toBe("custom:ws-a");
-    // Order matches the page contract: engines → files → mcp → custom tools.
+    // Order matches the page contract: engines → files → mcp.
     const ids = Array.from(
       document.querySelectorAll("[data-testid]"),
     ).map((el) => el.getAttribute("data-testid"));
-    expect(ids).toEqual(["engines", "files", "mcp", "custom-tools"]);
+    expect(ids).toEqual(["engines", "files", "mcp"]);
   });
 
   it("labels the page from the roster row and shows its root path", () => {
@@ -176,8 +168,6 @@ describe("WorkspaceSettingsPage", () => {
         "ws-a": {
           engines: null,
           excludes: null,
-          customTools: null,
-          customSuites: null,
           mcpDefs: [],
           mcpRuntime: {},
           docClock: {},
@@ -203,8 +193,6 @@ describe("WorkspaceSettingsPage", () => {
         "ws-a": {
           engines: null,
           excludes: null,
-          customTools: null,
-          customSuites: null,
           mcpDefs: [],
           mcpRuntime: {},
           docClock: {},

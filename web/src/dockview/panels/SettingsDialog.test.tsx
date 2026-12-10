@@ -60,14 +60,7 @@ vi.mock("../../api/settings", async (importOriginal) => {
     loadSettingsAgentIds: vi.fn(async () => ["default"]),
     getGlobalMcpServers: vi.fn(async () => []),
     getAvailableTools: vi.fn(async () => []),
-    getGlobalCustomTools: vi.fn(async () => ({
-      tools: [],
-      suites: {},
-      diagnostics: [],
-      code_rejections: [],
-    })),
     getLogSettings: vi.fn(async () => ({ level: "info" })),
-    getWebSearch: vi.fn(async () => ({ configured: false })),
     getWorkspaceEngines: vi.fn(async () => ({
       version: 1,
       lsp: { desired: false, servers: [] },
@@ -88,12 +81,6 @@ vi.mock("../../api/settings", async (importOriginal) => {
         git_ignore: true,
         explorer_git_ignore: false,
       },
-    })),
-    getWorkspaceCustomTools: vi.fn(async () => ({
-      tools: [],
-      suites: {},
-      diagnostics: [],
-      code_rejections: [],
     })),
     getWorkspaceMcpServers: vi.fn(async () => []),
   };
@@ -228,8 +215,6 @@ describe("SettingsDialog", () => {
           "ws-b": {
             engines: null,
             excludes: null,
-            customTools: null,
-            customSuites: null,
             mcpDefs: [],
             mcpRuntime: {},
             docClock: {},
@@ -308,7 +293,7 @@ describe("SettingsDialog", () => {
       ".settings-workspace-body",
     ) as HTMLElement;
     expect(body).toBeTruthy();
-    for (const label of ["Engines", "Files", "MCP", "Custom Tools"]) {
+    for (const label of ["Engines", "Files", "MCP"]) {
       expect(
         within(body).getAllByText(label, { selector: "h3" }).length,
       ).toBeGreaterThanOrEqual(1);
@@ -331,8 +316,6 @@ describe("SettingsDialog", () => {
           "ws-b": {
             engines: null,
             excludes: null,
-            customTools: null,
-            customSuites: null,
             mcpDefs: [],
             mcpRuntime: {},
             docClock: {},

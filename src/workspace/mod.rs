@@ -2,7 +2,7 @@ mod agent_path;
 mod change;
 mod citations;
 pub mod file_ops;
-pub mod filter;
+pub use litecode_retrieval::filter;
 mod git;
 mod media;
 mod open_host;

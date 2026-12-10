@@ -63,80 +63,33 @@ fn spec_binding(preset: Option<ToolPreset>) -> AgentToolBinding {
 // ---- shared binding lists ----
 
 const PRIMARY_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("read", Some(ToolPreset::All)),
-    ("grep", Some(ToolPreset::All)),
-    ("glob", Some(ToolPreset::All)),
-    ("write", Some(ToolPreset::All)),
-    ("edit", Some(ToolPreset::All)),
-    ("exec", Some(ToolPreset::All)),
-    ("session_search", None),
-    ("litecode_workspace", Some(ToolPreset::All)),
-    ("plan", None),
-    ("todo", None),
-    ("memory", None),
-    ("ask_user", None),
-    ("knowledge", None),
-    ("code_search", None),
-    ("lsp", None),
+    ("mcp_coding", Some(ToolPreset::All)),
+    ("mcp_mind", None),
     ("subagent_tools", None),
 ];
 
 const PLAN_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("read", Some(ToolPreset::All)),
-    ("grep", Some(ToolPreset::All)),
-    ("glob", Some(ToolPreset::All)),
-    ("write", Some(ToolPreset::All)),
-    ("edit", Some(ToolPreset::All)),
-    ("exec", Some(ToolPreset::Safe)),
-    ("session_search", None),
-    ("litecode_workspace", Some(ToolPreset::Safe)),
-    // Plan is a planning agent: no todo board.
-    ("plan", None),
-    ("memory", None),
-    ("ask_user", None),
-    ("knowledge", None),
-    ("code_search", None),
-    ("lsp", None),
+    ("mcp_coding", Some(ToolPreset::Safe)),
+    ("mcp_mind", None),
     ("subagent_tools", None),
 ];
 
 const GENERAL_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("read", Some(ToolPreset::All)),
-    ("grep", Some(ToolPreset::All)),
-    ("glob", Some(ToolPreset::All)),
-    ("write", Some(ToolPreset::All)),
-    ("edit", Some(ToolPreset::All)),
-    ("exec", Some(ToolPreset::All)),
-    ("session_search", None),
-    ("litecode_workspace", Some(ToolPreset::All)),
-    ("knowledge", None),
-    ("code_search", None),
-    ("lsp", None),
+    ("mcp_coding", Some(ToolPreset::All)),
+    ("mcp_mind", None),
 ];
 
 const EXPLORE_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("read", Some(ToolPreset::Safe)),
-    ("grep", Some(ToolPreset::Safe)),
-    ("glob", Some(ToolPreset::Safe)),
-    ("session_search", None),
-    ("exec", Some(ToolPreset::Safe)),
-    ("litecode_workspace", Some(ToolPreset::Safe)),
-    ("knowledge", None),
-    ("code_search", None),
-    ("lsp", None),
+    ("mcp_coding", Some(ToolPreset::Safe)),
+    ("mcp_mind", None),
 ];
 
 const VERIFICATION_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("read", Some(ToolPreset::All)),
-    ("grep", Some(ToolPreset::All)),
-    ("glob", Some(ToolPreset::All)),
-    ("exec", Some(ToolPreset::All)),
-    ("knowledge", None),
-    ("code_search", None),
-    ("lsp", None),
+    ("mcp_coding", Some(ToolPreset::All)),
+    ("mcp_mind", None),
 ];
 
-const WEB_OPTIONAL: &[(&str, Option<ToolPreset>)] = &[("webfetch", None), ("websearch", None)];
+const WEB_OPTIONAL: &[(&str, Option<ToolPreset>)] = &[];
 
 /// The built-in agent set. Order is stable: it is the seed order.
 static BUILTIN_AGENTS: [BuiltinAgentSpec; 6] = [
@@ -319,32 +272,23 @@ mod tests {
         assert!(builtin_agent("my_agent").is_none());
     }
 
-    /// The web engines are optional builtins on every agent: on by default,
-    /// user-toggleable, never core, no permission dial.
+    /// Optional builtin web tools are retired; external capabilities connect via MCP.
     #[test]
-    fn all_builtin_agents_default_to_the_web_engines() {
+    fn all_builtin_agents_have_no_legacy_web_builtins() {
         for spec in builtin_agents() {
-            for tool in ["webfetch", "websearch"] {
-                assert!(
-                    !spec.core.iter().any(|(core, _)| *core == tool),
-                    "{}: {tool} must not be core",
-                    spec.id
-                );
-                let binding = spec
-                    .default_optional_bindings()
-                    .find(|(optional, _)| *optional == tool)
-                    .unwrap_or_else(|| panic!("{}: {tool} must be a default optional", spec.id));
-                assert!(binding.1.enabled, "{}: {tool} must default on", spec.id);
-                assert_eq!(binding.1.preset, None, "{}: {tool} has no dial", spec.id);
-            }
+            assert!(
+                spec.default_optional.is_empty(),
+                "{}: legacy optional builtins should be empty",
+                spec.id
+            );
         }
     }
 
-    /// `code_search` and `lsp` are pinned as core capabilities on every built-in agent.
+    /// `mcp_coding` and `mcp_mind` are pinned as core capabilities on every built-in agent.
     #[test]
-    fn code_search_and_lsp_are_pinned_in_core() {
+    fn mcp_coding_and_mcp_mind_are_pinned_in_core() {
         for spec in builtin_agents() {
-            for id in ["code_search", "lsp"] {
+            for id in ["mcp_coding", "mcp_mind"] {
                 assert!(
                     spec.core.iter().any(|(tool, _)| *tool == id),
                     "{}: {id} must be pinned in core",

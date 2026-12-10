@@ -6,9 +6,7 @@ description = "极致轻量的终端 AI 编程助手"
 license = "MIT"
 build = "build.rs"
 
-[workspace]
-members = ["."]
-resolver = "2"
+# Workspace members live in standalone crates/* during Phase 2; root is a single package.
 
 [profile.release]
 opt-level = "z"
@@ -23,10 +21,12 @@ default = []
 background-task = []
 # Personal CUDA drop-in worker. Not for installers — build with
 # scripts/build_cuda_accelerator.ps1 and place next to the CUDA EP dylib.
-ort-cuda = ["ort/cuda"]
+ort-cuda = ["ort/cuda", "litecode-retrieval/ort-cuda"]
 
 
 [dependencies]
+litecode-lsp = { path = "crates/litecode-lsp" }
+litecode-retrieval = { path = "crates/litecode-retrieval", features = ["ipc-client", "lexical", "semantic"] }
 # TerminalHub PTY backend (WezTerm) — core foundation, always on (ConPTY on Windows).
 portable-pty = "0.9"
 tokio = { version = "1", features = [

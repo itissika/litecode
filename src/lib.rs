@@ -10,7 +10,7 @@ pub mod engines;
 pub mod ide_base;
 pub mod knowledge;
 pub mod llm;
-pub mod lsp;
+pub use litecode_lsp as lsp;
 pub mod mcp;
 pub mod optional;
 pub mod permission;

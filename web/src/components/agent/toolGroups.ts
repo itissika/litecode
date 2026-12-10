@@ -3,33 +3,30 @@ import type { AvailableKind, AvailableTool } from "../../api/settings";
 /**
  * One section of Agents → Tool bindings.
  *
- * `core` and `engine` are install-wide, so they stay one group each. `custom`
- * and `mcp` can come from the global layer or from any mounted workspace, and
- * two workspaces may define the same tool/server id — so those kinds split into
- * one group per origin instead of collapsing into an ambiguous bucket.
+ * `core` and `engine` are install-wide, so they stay one group each. `mcp` can
+ * come from built-in servers, the global layer, or any mounted workspace, so it
+ * splits into one group per origin.
  */
 export interface ToolGroup {
   kind: AvailableKind;
-  /** Stable React key: `core`, `engine`, `custom:global`, `custom:workspace:<id>`… */
+  /** Stable React key: `core`, `engine`, `mcp:core`, `mcp:global`, `mcp:workspace:<id>`… */
   key: string;
-  /** Origin label (`global` or the workspace folder name); null for core/engine. */
+  /** Origin label (`global` or the workspace folder name); null for core/engine/builtin MCP. */
   originLabel: string | null;
   tools: AvailableTool[];
 }
 
-/**
- * Section order: what the agent reaches for first (core), then what an engine
- * adds (search / LSP / browser), then user-defined tools (custom, MCP).
- */
-export const GROUP_ORDER: readonly AvailableKind[] = ["core", "engine", "custom", "mcp"];
+/** Section order: kernel/core primitives, engine capabilities, then MCP servers. */
+export const GROUP_ORDER: readonly AvailableKind[] = ["core", "engine", "mcp"];
 
-/**
- * Reading order inside the core section: file access → shell → session and
- * workspace context → planning → delegation. Ids absent here sort
- * alphabetically after the listed ones, so a new tool lands in a predictable
- * place without editing this table.
- */
+/** Curated reading order for core primitives and built-in MCP bindings. */
 const CORE_ORDER: readonly string[] = [
+  "coding",
+  "mind",
+  "subagent",
+  "subagent_tools",
+  "bot",
+  "bot_tools",
   "read",
   "glob",
   "grep",
@@ -37,27 +34,27 @@ const CORE_ORDER: readonly string[] = [
   "write",
   "session_search",
   "knowledge",
-  "litecode_workspace",
   "plan",
   "todo",
   "ask_user",
-  "subagent",
-  "subagent_tools",
 ];
 
 function coreRank(id: string): number {
-  const at = CORE_ORDER.indexOf(id);
+  const normalized = id.replace(/^mcp_/, "");
+  const at = CORE_ORDER.indexOf(normalized);
   return at === -1 ? CORE_ORDER.length : at;
 }
 
-/** Custom suites carry a human label; every other card falls back to its id. */
+/** Cards with a human label display it; others fall back to their id. */
 function cardLabel(tool: AvailableTool): string {
   return tool.label?.trim() || tool.id;
 }
 
 function compareCards(left: AvailableTool, right: AvailableTool): number {
-  // Only core has a curated order; other sections read alphabetically.
-  if (left.kind === "core") {
+  if (
+    left.kind === "core" ||
+    (left.kind === "mcp" && originKey(left) === "core")
+  ) {
     const byRank = coreRank(left.id) - coreRank(right.id);
     if (byRank !== 0) return byRank;
   } else {
@@ -85,9 +82,9 @@ function originKey(tool: AvailableTool): string {
   return "core";
 }
 
-/** Origin label rendered after `--`; core/engine cards have none. */
+/** Origin label rendered after `--`; core/engine/builtin cards have none. */
 export function originSuffix(tool: AvailableTool): string | null {
-  if (tool.kind !== "custom" && tool.kind !== "mcp") return null;
+  if (tool.kind !== "mcp") return null;
   switch (originKey(tool)) {
     case "global":
       return "global";
@@ -108,23 +105,24 @@ interface OriginBucket {
   tools: AvailableTool[];
 }
 
-/** `global` groups first, then workspaces by folder name. */
+function bucketRank(key: string): number {
+  if (key === "core") return 0;
+  if (key === "global") return 1;
+  return 2;
+}
+
+/** Built-in (`core`) first, then `global`, then workspaces by folder name. */
 function compareBuckets(left: OriginBucket, right: OriginBucket): number {
   if (left.key === right.key) return 0;
-  if (left.key === "global") return -1;
-  if (right.key === "global") return 1;
+  const rankDiff = bucketRank(left.key) - bucketRank(right.key);
+  if (rankDiff !== 0) return rankDiff;
   const byLabel = (left.label ?? left.key).localeCompare(
     right.label ?? right.key,
   );
   return byLabel !== 0 ? byLabel : left.key.localeCompare(right.key);
 }
 
-/**
- * Split the bindable cards into sections and order each one: core → engine →
- * custom → mcp, with custom/mcp further split per origin. Sections keep a fixed
- * order regardless of bindings, so cards never jump between groups when a
- * toggle flips.
- */
+/** Split bindable cards into sections: core → engine → mcp (per origin). */
 export function groupToolCards(tools: readonly AvailableTool[]): ToolGroup[] {
   const groups: ToolGroup[] = [];
   for (const kind of GROUP_ORDER) {

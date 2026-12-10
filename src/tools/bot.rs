@@ -37,6 +37,30 @@ impl Tool for BotCreateTool {
         BOT_CREATE_TOOL
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Create a bot owned by the calling bot.".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "description": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: Some(json!({
+                "type": "object",
+                "required": ["id", "name", "session_id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "session_id": { "type": "string" }
+                }
+            })),
+        })
+    }
+
     fn execute(
         &self,
         input: Value,
@@ -100,6 +124,25 @@ impl BotListTool {
 impl Tool for BotListTool {
     fn name(&self) -> &str {
         BOT_LIST_TOOL
+    }
+
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "List every bot in this workspace.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: Some(json!({
+                "type": "object",
+                "required": ["caller_id", "bots"],
+                "properties": {
+                    "caller_id": { "type": "string" },
+                    "bots": { "type": "array", "items": { "type": "object" } }
+                }
+            })),
+        })
     }
 
     fn execute(
@@ -175,6 +218,31 @@ impl Tool for BotSendTool {
         BOT_SEND_TOOL
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Queue a message for another bot without waiting for a reply.".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["bot", "message"],
+                "properties": {
+                    "bot": { "type": "string" },
+                    "message": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: Some(json!({
+                "type": "object",
+                "required": ["id", "name", "session_id", "queued"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "session_id": { "type": "string" },
+                    "queued": { "type": "boolean" }
+                }
+            })),
+        })
+    }
+
     fn execute(
         &self,
         input: Value,
@@ -219,66 +287,6 @@ impl Tool for BotSendTool {
     fn timeout(&self) -> Option<Duration> {
         Some(Duration::from_secs(10))
     }
-}
-
-#[cfg(test)]
-pub(crate) fn drift_cases() -> Vec<crate::tool::code_contract::DriftCase> {
-    use crate::tool::code_contract::DriftCase;
-    vec![
-        DriftCase {
-            tool: BOT_CREATE_TOOL,
-            all_optional_present: ToolCallResult::ok("ok").with_data(json!({
-                "id": "b1",
-                "name": "worker",
-                "session_id": "s1",
-            })),
-            all_optional_absent: ToolCallResult::ok("ok").with_data(json!({
-                "id": "b1",
-                "name": "worker",
-                "session_id": "s1",
-            })),
-        },
-        DriftCase {
-            tool: BOT_LIST_TOOL,
-            all_optional_present: ToolCallResult::ok("ok").with_data(json!({
-                "caller_id": "b0",
-                "bots": [{
-                    "id": "b1",
-                    "name": "worker",
-                    "session_id": "s1",
-                    "status": "idle",
-                    "is_self": false,
-                    "description": "helper",
-                }],
-            })),
-            all_optional_absent: ToolCallResult::ok("ok").with_data(json!({
-                "caller_id": "b0",
-                "bots": [{
-                    "id": "b1",
-                    "name": "worker",
-                    "session_id": "s1",
-                    "status": "idle",
-                    "is_self": false,
-                    "description": "",
-                }],
-            })),
-        },
-        DriftCase {
-            tool: BOT_SEND_TOOL,
-            all_optional_present: ToolCallResult::ok("ok").with_data(json!({
-                "id": "b1",
-                "name": "worker",
-                "session_id": "s1",
-                "queued": true,
-            })),
-            all_optional_absent: ToolCallResult::ok("ok").with_data(json!({
-                "id": "b1",
-                "name": "worker",
-                "session_id": "s1",
-                "queued": true,
-            })),
-        },
-    ]
 }
 
 /// The complete bot tool set, appended only for a bot session.
@@ -351,9 +359,26 @@ mod tests {
     /// validation instead of being silently ignored.
     #[test]
     fn bot_schemas_are_closed_objects_and_reject_unknown_parameters() {
-        for name in [BOT_CREATE_TOOL, BOT_LIST_TOOL, BOT_SEND_TOOL] {
-            let schema = crate::tool::code_contract::builtin_input_schema(name)
-                .unwrap_or_else(|| panic!("missing contract schema for {name}"));
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(crate::session::SessionManager::new_for_test(
+            Arc::new(crate::config::TurnGuard::new()),
+            dir.path().join("sessions.db").to_string_lossy().to_string(),
+        ));
+        let service = Arc::new(crate::session::SessionService::new(manager));
+        let settings = Arc::new(crate::config::SettingsWriter::with_path(
+            dir.path().join("settings.db"),
+            Arc::new(crate::config::TurnGuard::new()),
+        ));
+        let bots = Arc::new(
+            crate::bot::BotService::new(service, settings, None, "/proj", dir.path().join("bots.json"))
+                .expect("bots"),
+        );
+        for tool in bot_tools(bots) {
+            let name = tool.name();
+            let schema = tool
+                .dynamic_code_spec()
+                .unwrap_or_else(|| panic!("missing dynamic_code_spec for {name}"))
+                .input_schema;
             assert_eq!(schema["type"], "object", "{name}");
             assert_eq!(schema["additionalProperties"], serde_json::json!(false), "{name}");
             let mut input = serde_json::Map::new();

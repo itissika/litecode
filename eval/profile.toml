@@ -2,76 +2,27 @@
 #
 #   litecode config profile apply eval/profile.toml --web on|off
 #
-# `[tools]` classifies model-visible tool ids. A test walks the capability
-# catalog and fails when a tool the registry can bind is not classified here, so
-# a new tool cannot join a scored run unnoticed. Grouped cards (`exec` =
-# exec_command + stop_command, `edit` = apply_edits, `lsp`, `browser`, `memory`,
-# `subagent_tools`) are bound as a whole, so every member of a group has to sit
-# in the same list. `run_code` is the code transport itself: it is listed but it
-# is not a binding, and it cannot be switched off while code tools are bound.
+# `[tools]` classifies model-visible capability/member ids from the MCP-first
+# catalog (`mcp_coding`, `mcp_mind`, `subagent_tools`) plus the `run_code`
+# transport. A test walks the capability catalog and fails when a bindable card
+# is unclassified.
 
 name = "harbor"
 
-# Web tools are disabled in scored coding runs; browser tools are always off.
+# Scored coding runs keep web/network off.
 web = "off"
 
 [tools]
 on = [
-  "read",           # read files: the one tool every task starts from
-  "grep",           # search inside files; no index needed
-  "glob",           # find files by name
-  "write",          # create files
-  "apply_edits",    # exact-string edits; single edit is an array of one
-  "exec_command",   # shell command execution (foreground / background)
-  "stop_command",   # stop a background command by job_id
-  "run_code",       # the code transport: code tools are called through it
-  "todo.write",     # structured multi-step progress tracking
+  "mcp_coding",     # built-in coding-mcp (read/write/apply_edits/glob/grep/exec/stop + LSP + code_search)
+  "run_code",       # the code transport: MCP & kernel tools are called through it
 ]
 off = [
-  # Language service: the container runs no language server, so every call
-  # would sit out a timeout instead of answering.
-  "go_to_definition",
-  "find_references",
-  "hover",
-  "diagnostics",
-  "document_symbol",
-  "workspace_symbol",
-  "go_to_implementation",
-  # Semantic search: needs an embedding model and a warm index; the container
-  # has neither, so the call is either an error or a long wait.
-  "code_search",
-  # Session search: every task starts in a fresh container with no history.
-  "session_search",
-  # Browser: no display and no browser binary, so the six tools can only fail.
-  "browser_open",
-  "browser_close",
-  "browser_list",
-  "browser_read",
-  "browser_click",
-  "browser_type",
-  # Cross-task memory is contamination in a scored run: the next task must not
-  # inherit what this one learned.
-  "memory.list",
-  "memory.upsert",
-  "memory.delete",
-  # A question needs a human to answer it. In a scored run nobody does, so the
-  # call does not get refused, it waits forever.
-  "ask_user",
-  "plan.create",
-  "plan.finish",
-  # Product surface: says nothing about how well the task was solved.
-  "knowledge.list",
-  "knowledge.check",
-  "knowledge.refs",
-  "knowledge.create",
-  "workspace.help",
-  "workspace.refresh",
-  "workspace.status",
-  # Web: disabled for pure coding / exec scored runs.
-  "webfetch",
-  "websearch",
-  # Subagents: the same model in another context. The eval scores one
-  # trajectory, and spawning would make the score depend on delegation.
+  # Session workflow / memory / knowledge / ask_user (`mind-mcp`) are disabled
+  # in single-trajectory Harbor coding runs to prevent cross-task contamination
+  # or human-input stalls.
+  "mcp_mind",
+  # Subagents: the eval scores one trajectory without delegation.
   "subagent.launch",
   "subagent.wait",
   "subagent.stop",
@@ -81,23 +32,9 @@ off = [
 network = []
 
 [permissions]
-# Keys are capability cards, because a binding carries one tier. Every bound
-# tool that has a dial must state it: a command refused by an allowlist reads
-# exactly like a model that would not run commands, and `--yes` does not move
-# this dial. A fresh `default` agent ships All while subagent agents ship Safe,
-# which is why an applied profile states it instead of inheriting it.
-read = "all"
-grep = "all"
-glob = "all"
-write = "all"
-edit = "all"
-exec = "all"  # unified exec: Safe would quietly allowlist the shell
+# Every bound capability that has a permission dial must state its tier.
+mcp_coding = "all"
 
 [knobs]
-# Model comes from Harbor's `-m`. These two are the session fields a scored run
-# is bound to, and both are recorded in the trial artifact. `context` is passed
-# by the adapter as the CLI's own `--context-mode` (the campaign's
-# `litecode_context_mode`); this line is the mode a run uses when nothing else
-# names one, and the 1M group overrides it per campaign, never per file.
 thinking = "medium"
 context = "standard"

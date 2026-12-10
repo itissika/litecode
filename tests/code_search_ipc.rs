@@ -18,7 +18,7 @@ fn force_hash_embedder() {
 
 fn spawn_warmed(root: &Path) -> CodeSearchWorkerClient {
     let client = CodeSearchWorkerClient::spawn(None).expect("spawn worker");
-    client.initialize(root, None).expect("initialize");
+    client.initialize(root).expect("initialize");
     client.warmup().expect("warmup");
     first_build(&client);
     client
@@ -55,7 +55,7 @@ fn worker_ping_initialize_warmup_search_shutdown() {
 
     client.ping().expect("ping");
 
-    client.initialize(root, None).expect("initialize");
+    client.initialize(root).expect("initialize");
     client.warmup().expect("warmup");
     first_build(&client);
 
@@ -204,7 +204,7 @@ fn notify_ping_and_search_not_blocked_by_inflight_refresh() {
     unsafe {
         std::env::remove_var("LITECODE_TEST_HASH_EMBED_DELAY_MS");
     }
-    client.initialize(root, None).expect("initialize");
+    client.initialize(root).expect("initialize");
     client.warmup().expect("warmup");
     client
         .refresh_scope(RefreshScope::Code)

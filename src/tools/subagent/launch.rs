@@ -350,6 +350,31 @@ impl Tool for SubagentLaunchTool {
         "subagent.launch"
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Spawn a child subagent session asynchronously.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["agent", "responsibility", "prompt"],
+                "properties": {
+                    "agent": { "type": "string" },
+                    "responsibility": { "type": "string" },
+                    "prompt": { "type": "string" }
+                }
+            }),
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["id", "agent"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "turn_id": { "type": "string" },
+                    "status": { "type": "string" }
+                }
+            })),
+        })
+    }
+
     fn dynamic_sdk_note(&self) -> Option<String> {
         self.runtime.as_ref()?;
         Some(match self.format_available_subagents() {

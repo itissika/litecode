@@ -111,6 +111,20 @@ impl Tool for SubagentStopTool {
         "subagent.stop"
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Stop a running child subagent.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" }
+                }
+            }),
+            output_schema: None,
+        })
+    }
+
     fn execute(
         &self,
         input: Value,

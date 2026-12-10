@@ -1,9 +1,6 @@
 import { useMemo } from "react";
 
 import type {
-  CustomSuiteDefinition,
-  CustomToolDefinition,
-  CustomToolsDoc,
   McpServerItem,
   WorkspaceExcludes,
   WorkspaceEnginesDoc,
@@ -14,20 +11,13 @@ import type {
 } from "../../../stores/settingsDocuments";
 import { useSettingsStore } from "../../../stores/settingsStore";
 
-/**
- * A settings page has exactly one write domain. Global pages write the daemon
- * documents; a workspace page writes that workspace's `.litecode` files. There
- * is no in-page scope switch — the nav pick decides.
- */
+/** Global pages write daemon docs; workspace pages write `.litecode` files. */
 export type ScopeProps =
   | { scope: "global" }
   | { scope: "workspace"; workspaceId: string };
 
 /** The documents one page renders, already resolved for its scope. */
 export interface ScopeData {
-  customTools: CustomToolsDoc | null;
-  /** Suites of this scope; the doc's own map merged with the split doc. */
-  suites: Record<string, CustomSuiteDefinition>;
   mcpDefs: McpDefItem[] | null;
   mcpRuntime: McpRuntimeMap | null;
   excludes: WorkspaceExcludes | null;
@@ -41,32 +31,11 @@ export function pathBasename(root: string): string {
   return cut >= 0 ? trimmed.slice(cut + 1) : trimmed;
 }
 
-function mergeSuites(
-  doc: CustomToolsDoc | null,
-  split: Record<string, CustomSuiteDefinition> | null,
-): Record<string, CustomSuiteDefinition> {
-  return { ...(doc?.suites ?? {}), ...(split ?? {}) };
-}
-
-/**
- * Read the documents of one scope. The store keeps the install-wide slice flat
- * and buckets workspace slices by id, so this is the only place that knows
- * which half to read.
- */
+/** Read the documents of one scope (global slice or workspace bucket). */
 export function useScopeData(props: ScopeProps): ScopeData {
   const isGlobal = props.scope === "global";
   const wsId = props.scope === "workspace" ? props.workspaceId : null;
 
-  const customTools = useSettingsStore((s) =>
-    isGlobal
-      ? s.globalCustomTools
-      : ((wsId ? s.byWorkspace[wsId]?.customTools : null) ?? null),
-  );
-  const customSuites = useSettingsStore((s) =>
-    isGlobal
-      ? s.globalCustomSuites
-      : ((wsId ? s.byWorkspace[wsId]?.customSuites : null) ?? null),
-  );
   const mcpDefs = useSettingsStore((s) =>
     isGlobal
       ? s.globalMcpDefs
@@ -86,40 +55,18 @@ export function useScopeData(props: ScopeProps): ScopeData {
 
   return useMemo(
     () => ({
-      customTools,
-      suites: mergeSuites(customTools, customSuites),
       mcpDefs,
       mcpRuntime,
       excludes,
       engines,
     }),
-    [customTools, customSuites, mcpDefs, mcpRuntime, excludes, engines],
+    [mcpDefs, mcpRuntime, excludes, engines],
   );
 }
 
 /** Save actions take the workspace id; `undefined` writes the install-wide docs. */
 export function scopeId(props: ScopeProps): string | undefined {
   return props.scope === "workspace" ? props.workspaceId : undefined;
-}
-
-/** Fresh read of the scope's custom tools (outside React, for draft reverts). */
-export function readScopeCustomTools(workspaceId?: string): {
-  tools: CustomToolDefinition[];
-  suites: Record<string, CustomSuiteDefinition>;
-} {
-  const state = useSettingsStore.getState();
-  if (!workspaceId) {
-    return {
-      tools: state.globalCustomTools?.tools ?? [],
-      suites: mergeSuites(state.globalCustomTools, state.globalCustomSuites),
-    };
-  }
-  const bucket = state.byWorkspace[workspaceId];
-  if (!bucket) return { tools: [], suites: {} };
-  return {
-    tools: bucket.customTools?.tools ?? [],
-    suites: mergeSuites(bucket.customTools, bucket.customSuites),
-  };
 }
 
 /** Fresh read of the scope's MCP definitions. */

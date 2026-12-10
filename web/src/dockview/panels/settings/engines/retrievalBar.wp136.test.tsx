@@ -74,7 +74,7 @@ const track = () => screen.getByTestId("engine-index-track");
 beforeEach(() => {
   useSettingsStore.setState({
     persistByDoc: {},
-    byWorkspace: { "ws-a": { engines: { version: 1, lsp: { desired: false, servers: [] }, retrieval: { desired: true } }, excludes: null, customTools: null, customSuites: null, mcpDefs: [], mcpRuntime: {}, docClock: {}, loading: false, error: null } },
+    byWorkspace: { "ws-a": { engines: { version: 1, lsp: { desired: false, servers: [] }, retrieval: { desired: true } }, excludes: null, mcpDefs: [], mcpRuntime: {}, docClock: {}, loading: false, error: null } },
     saveEngines: vi.fn(async () => undefined),
   } as never);
   vi.spyOn(workspace, "probeLspServers").mockResolvedValue([]);

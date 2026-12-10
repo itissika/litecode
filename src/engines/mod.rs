@@ -4,17 +4,18 @@
 //! these services and never own their lifecycle. Lifecycle is driven solely by
 //! `.litecode/engines.json` — never by the tool catalog.
 
-pub mod code_search;
-pub mod code_search_ipc;
-pub mod embed_service;
+pub use litecode_retrieval::code_search;
+pub use litecode_retrieval::code_search_ipc;
+pub use litecode_retrieval::embed_service;
 pub mod path_index;
-pub mod progress;
+pub use litecode_retrieval::progress;
 pub mod session_search;
 mod status_view;
 pub use status_view::{EngineUsability, retrieval_progress_for_workspace};
 
-mod code_search_engine;
-pub use code_search_engine::{CodeSearchEngine, SEARCH_CANCELLED, is_search_worker_busy};
+pub use litecode_retrieval::{
+    CodeSearchEngine, RetrievalEngineState as EngineState, SEARCH_CANCELLED, is_search_worker_busy,
+};
 
 mod lsp_engine;
 pub use lsp_engine::LspEngine;
@@ -134,14 +135,14 @@ impl RetrievalHit {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EngineState {
-    Idle,
-    Warming,
-    Warm,
-    Failed,
-    Stopped,
+/// Grouped human search response (code columns + optional session page).
+#[derive(Debug, Clone, Serialize)]
+pub struct HumanSearchResponse {
+    pub text: Vec<code_search::SearchHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<Vec<code_search::SearchHit>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_page: Option<session_search::SessionSearchPage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,8 +345,6 @@ impl WorkspaceEngines {
     }
 
     pub fn set_session_reader(&self, reader: SessionDataReader) {
-        // Inject into a live worker; do not restart warmup for SessionData nod.
-        self.code_search.set_session_reader(reader.clone());
         if let Ok(mut guard) = self.session_reader.write() {
             *guard = Some(reader);
         }
@@ -464,40 +463,8 @@ impl WorkspaceEngines {
                     .collect())
             }
             (RetrievalCorpus::Session, RetrievalModality::Semantic) => {
-                if !self.is_warmed("code_search") {
-                    return Err(LitecodeError::Config(
-                        "session semantic search requires code_search engine Warm".into(),
-                    ));
-                }
-                match self.session_semantic_gate() {
-                    CodeSearchCallGate::Failed(detail) => {
-                        return Err(LitecodeError::ToolExecution(detail));
-                    }
-                    CodeSearchCallGate::Wait => {
-                        return Err(LitecodeError::ToolExecution(
-                            "code_search index is updating; try again shortly".into(),
-                        ));
-                    }
-                    CodeSearchCallGate::Ready => {}
-                }
-                let top_k = request.top_k.clamp(1, session_search::SEMANTIC_WINDOW);
-                let hits = self.code_search.search_sessions(
-                    &request.query,
-                    top_k,
-                    request.filters.include_session_id.as_deref(),
-                )?;
-                let text_q = session_search::SessionTextQuery {
-                    query: String::new(),
-                    include_session_id: request.filters.include_session_id,
-                    exclude_session_ids: request.filters.exclude_session_ids,
-                    project: request.filters.project,
-                    exclude_context_window: request.filters.exclude_context_window,
-                    ..Default::default()
-                };
-                Ok(session_search::filter_hits(hits, &text_q)
-                    .into_iter()
-                    .map(RetrievalHit::from_session)
-                    .collect())
+                // Session semantic retrieval now runs in `mind-mcp` via shared `EmbedBroker`.
+                Ok(Vec::new())
             }
             (corpus, modality) => Err(LitecodeError::Config(format!(
                 "unsupported retrieval combination: {corpus:?} × {modality:?}"
@@ -534,26 +501,7 @@ impl WorkspaceEngines {
         };
         let lexical = session_search::search_all(&reader, &text_q)?;
 
-        let semantic = if matches!(self.session_semantic_gate(), CodeSearchCallGate::Ready) {
-            match self.code_search.search_sessions(
-                query,
-                session_search::SEMANTIC_WINDOW,
-                filters.include_session_id.as_deref(),
-            ) {
-                Ok(hits) => {
-                    session_search::gate_semantic_hits(session_search::filter_hits(hits, &text_q))
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "session semantic lane failed; returning text only"
-                    );
-                    Vec::new()
-                }
-            }
-        } else {
-            Vec::new()
-        };
+        let semantic = Vec::new();
 
         let mut ranked = session_search::fuse_session_layers(lexical, semantic);
         if !ranked.is_empty() {
@@ -589,7 +537,7 @@ impl WorkspaceEngines {
         &self,
         workspace_root: &Path,
         req: &crate::engines::code_search::HumanSearchRequest,
-    ) -> Result<crate::engines::code_search::HumanSearchResponse> {
+    ) -> Result<HumanSearchResponse> {
         let corpus = req.corpus.trim().to_ascii_lowercase();
         match corpus.as_str() {
             "" | "code" => {
@@ -648,7 +596,13 @@ impl WorkspaceEngines {
                 } else {
                     None
                 };
-                crate::engines::code_search::human_search(workspace_root, req, semantic)
+                let code_resp =
+                    crate::engines::code_search::human_search(workspace_root, req, semantic)?;
+                Ok(HumanSearchResponse {
+                    text: code_resp.text,
+                    semantic: code_resp.semantic,
+                    session_page: None,
+                })
             }
             "session" => {
                 let bundle = self.search_sessions(
@@ -678,7 +632,7 @@ impl WorkspaceEngines {
                     &ranked,
                     bundle.offset,
                 )?;
-                Ok(crate::engines::code_search::HumanSearchResponse {
+                Ok(HumanSearchResponse {
                     text: Vec::new(),
                     semantic: None,
                     session_page: Some(page),
@@ -1023,39 +977,10 @@ impl WorkspaceEngines {
     /// Does not write code `job.json` or set [`Self::is_refresh_busy`], so
     /// `code_search` is not gated as refreshing.
     pub fn consume_session_index_work(&self) -> Result<RefreshAccepted> {
-        match self.consume_preflight(&self.session_refresh_busy)? {
-            ConsumePreflight::ShortCircuit(accepted) => Ok(accepted),
-            ConsumePreflight::Ready(root) => {
-                // Read the store when we can see it: the on-disk hint is only a
-                // leftover from the last load and cannot know about rows written
-                // since (`session_work_now`).
-                let work = match self.session_reader() {
-                    Some(reader) => session_search::session_work_now(&root, &reader),
-                    None => session_search::session_work_from_disk(&root),
-                };
-                match work {
-                    code_search::IndexWork::None => Ok(RefreshAccepted {
-                        desired: true,
-                        mode: RefreshAcceptedMode::Incremental,
-                    }),
-                    work => {
-                        if !self.code_search.worker_alive() {
-                            return Ok(RefreshAccepted {
-                                desired: true,
-                                mode: RefreshAcceptedMode::Starting,
-                            });
-                        }
-                        self.spawn_scoped_refresh(
-                            &root,
-                            work,
-                            RefreshScope::Session,
-                            &self.session_refresh_busy,
-                            false,
-                        )
-                    }
-                }
-            }
-        }
+        Ok(RefreshAccepted {
+            desired: true,
+            mode: RefreshAcceptedMode::Incremental,
+        })
     }
 
     fn consume_preflight(&self, busy: &AtomicBool) -> Result<ConsumePreflight> {
@@ -1245,7 +1170,10 @@ impl WorkspaceEngines {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let result = tokio::task::spawn_blocking(move || {
-                    engine.refresh_scope(scope).map(|r| r.mode)
+                    engine
+                        .refresh_scope(scope)
+                        .map(|r| r.mode)
+                        .map_err(LitecodeError::from)
                 })
                 .await;
                 finish(match result {
@@ -1257,7 +1185,14 @@ impl WorkspaceEngines {
                 });
             });
         } else {
-            std::thread::spawn(move || finish(engine.refresh_scope(scope).map(|r| r.mode)));
+            std::thread::spawn(move || {
+                finish(
+                    engine
+                        .refresh_scope(scope)
+                        .map(|r| r.mode)
+                        .map_err(LitecodeError::from),
+                )
+            });
         }
 
         Ok(RefreshAccepted {
@@ -1419,7 +1354,7 @@ enum EngineCall {
 impl EngineCall {
     fn warmup(&self) -> Result<()> {
         match self {
-            Self::Retrieval(engine) => engine.warmup(),
+            Self::Retrieval(engine) => engine.warmup().map_err(Into::into),
             Self::Lsp(engine) => engine.warmup(),
         }
     }

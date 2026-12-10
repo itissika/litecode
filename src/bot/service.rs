@@ -1614,7 +1614,7 @@ mod tests {
             vec!["explore".to_string()]
         );
         assert!(
-            resolution.profile.tools["read"].enabled,
+            resolution.profile.tools["mcp_coding"].enabled,
             "an empty bot body still gets the spec core surface"
         );
 
@@ -1682,11 +1682,9 @@ mod tests {
             object.insert(
                 "tools".into(),
                 serde_json::json!({
-                    "read": { "enabled": false },
-                    "exec": { "enabled": true, "preset": "SAFE" },
-                    "webfetch": { "enabled": false },
-                    "lsp": { "enabled": true, "preset": "ALL" },
-                    "websearch": { "enabled": true, "preset": "ALL" },
+                    "mcp_coding": { "enabled": false, "preset": "SAFE" },
+                    "mcp_mind": { "enabled": false },
+                    "mcp_probe": { "enabled": true, "preset": "ALL" },
                 }),
             );
             object.insert("allowed_subagents".into(), serde_json::json!(["general"]));
@@ -1719,22 +1717,16 @@ mod tests {
                 "the spec owns allowed_subagents"
             );
             assert!(
-                !loaded.body.tools.contains_key("read"),
+                !loaded.body.tools.contains_key("mcp_coding"),
                 "a core row must be dropped: {:?}",
                 loaded.body.tools
             );
             assert!(
-                !loaded.body.tools.contains_key("exec"),
+                !loaded.body.tools.contains_key("mcp_mind"),
                 "a core row must be dropped: {:?}",
                 loaded.body.tools
             );
-            assert!(!loaded.body.tools["webfetch"].enabled);
-            assert!(!loaded.body.tools.contains_key("lsp"));
-            assert!(loaded.body.tools["websearch"].enabled);
-            assert_eq!(
-                loaded.body.tools["websearch"].preset, None,
-                "a dial-less optional builtin keeps no preset"
-            );
+            assert!(loaded.body.tools["mcp_probe"].enabled);
         }
 
         // I1/D2: the resolved surface is still the locked `default` spec.
@@ -1745,9 +1737,9 @@ mod tests {
             &bots[3].id,
         )
         .expect("resolution");
-        assert!(resolution.profile.tools["read"].enabled);
+        assert!(resolution.profile.tools["mcp_coding"].enabled);
         assert_eq!(
-            resolution.profile.tools["exec"].preset,
+            resolution.profile.tools["mcp_coding"].preset,
             Some(crate::config::schema::ToolPreset::All)
         );
         assert_eq!(
@@ -1774,7 +1766,7 @@ mod tests {
         // and its core bindings are owned by the spec.
         profile.system_prompt = "profile prompt".into();
         profile.tools.insert(
-            "read".into(),
+            "mcp_coding".into(),
             AgentToolBinding {
                 enabled: true,
                 preset: None,
@@ -1784,12 +1776,12 @@ mod tests {
         f.settings.write_agent("default", profile).expect("profile");
         let bot = f
             .bots
-            .create_user_bot("Body owner", "", body_with_tool("bot role", "webfetch"))
+            .create_user_bot("Body owner", "", body_with_tool("bot role", "mcp_demo"))
             .await
             .expect("bot");
         // Only the non-core binding is stored on the record.
         assert_eq!(bot.body.tools.len(), 1, "record tools: {:?}", bot.body.tools);
-        assert!(bot.body.tools.contains_key("webfetch"));
+        assert!(bot.body.tools.contains_key("mcp_demo"));
         let resolved = resolved(&f);
 
         let bot_resolution = crate::bot::resolve_agent_for_session(
@@ -1810,9 +1802,9 @@ mod tests {
             Some("bot role")
         );
         // I3: the record's non-core binding applies; core comes from the spec.
-        assert!(bot_resolution.profile.tools["webfetch"].enabled);
-        assert!(bot_resolution.profile.tools["read"].enabled);
-        assert!(!bot.body.tools.contains_key("read"));
+        assert!(bot_resolution.profile.tools["mcp_demo"].enabled);
+        assert!(bot_resolution.profile.tools["mcp_coding"].enabled);
+        assert!(!bot.body.tools.contains_key("mcp_coding"));
 
         let normal = crate::bot::resolve_agent_for_session(
             &resolved,
@@ -1824,7 +1816,7 @@ mod tests {
         assert!(!normal.is_bot());
         // The locked spec profile, not the rejected edit above.
         assert_eq!(normal.profile.system_prompt, "builtin:default");
-        assert!(normal.profile.tools.contains_key("read"));
+        assert!(normal.profile.tools.contains_key("mcp_coding"));
     }
 
     #[tokio::test]
@@ -2477,7 +2469,7 @@ mod tests {
         let f = fixture();
         let bot = f
             .bots
-            .create_user_bot("Snapshot", "", body_with_tool("old role", "webfetch"))
+            .create_user_bot("Snapshot", "", body_with_tool("old role", "mcp_alpha"))
             .await
             .expect("bot");
         let resolved = resolved(&f);
@@ -2493,8 +2485,8 @@ mod tests {
         );
         assert_eq!(before_role.as_deref(), Some("old role"));
         assert_eq!(before.profile.system_prompt, "builtin:default");
-        assert!(before.profile.tools["webfetch"].enabled);
-        assert!(!before.profile.tools.contains_key("browser"));
+        assert!(before.profile.tools["mcp_alpha"].enabled);
+        assert!(!before.profile.tools.contains_key("mcp_beta"));
 
         f.bots
             .update(
@@ -2504,7 +2496,7 @@ mod tests {
                         system_prompt: "new role".into(),
                         tools: HashMap::from([
                             (
-                                "webfetch".to_string(),
+                                "mcp_alpha".to_string(),
                                 AgentToolBinding {
                                     enabled: false,
                                     preset: None,
@@ -2512,7 +2504,7 @@ mod tests {
                                 },
                             ),
                             (
-                                "browser".to_string(),
+                                "mcp_beta".to_string(),
                                 AgentToolBinding {
                                     enabled: true,
                                     preset: None,
@@ -2530,8 +2522,8 @@ mod tests {
 
         // The captured turn keeps its own body.
         assert_eq!(before_role.as_deref(), Some("old role"));
-        assert!(before.profile.tools["webfetch"].enabled);
-        assert!(!before.profile.tools.contains_key("browser"));
+        assert!(before.profile.tools["mcp_alpha"].enabled);
+        assert!(!before.profile.tools.contains_key("mcp_beta"));
         let after = crate::bot::resolve_agent_for_session(
             &resolved,
             Some(f.bots.as_ref()),
@@ -2543,8 +2535,8 @@ mod tests {
             crate::bot::bot_role_instructions(after.bot.as_ref().expect("bot record"));
         assert_eq!(after_role.as_deref(), Some("new role"));
         assert_eq!(after.profile.system_prompt, "builtin:default");
-        assert!(!after.profile.tools["webfetch"].enabled);
-        assert!(after.profile.tools["lsp"].enabled);
+        assert!(!after.profile.tools["mcp_alpha"].enabled);
+        assert!(after.profile.tools["mcp_beta"].enabled);
     }
 
     #[tokio::test]

@@ -8,7 +8,6 @@ import {
 import { useSettingsStore } from "../../../stores/settingsStore";
 import { useWorkspaceStore } from "../../../stores/workspaceStore";
 import { SettingsSkeleton } from "../../../components/ui/Skeleton";
-import { CustomToolsSection } from "./CustomToolsSection";
 import { FilesSection } from "./FilesSection";
 import { McpServersSection } from "./McpServersSection";
 import { EnginesSection } from "./engines/EnginesSection";
@@ -132,11 +131,6 @@ export function WorkspaceSettingsPage({
             <EnginesSection workspaceId={workspaceId} embedded />
             <FilesSection workspaceId={workspaceId} embedded />
             <McpServersSection
-              scope="workspace"
-              workspaceId={workspaceId}
-              embedded
-            />
-            <CustomToolsSection
               scope="workspace"
               workspaceId={workspaceId}
               embedded

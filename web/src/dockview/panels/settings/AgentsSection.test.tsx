@@ -401,13 +401,6 @@ describe("AgentsSection tool binding sections", () => {
           locked: true,
         },
         lspTool,
-        {
-          id: "demo",
-          kind: "custom",
-          origin: "global",
-          permission_surface: "fixed",
-          locked: false,
-        },
         mcpDemoTool,
       ],
       agents: {
@@ -428,16 +421,14 @@ describe("AgentsSection tool binding sections", () => {
     const headers = [
       ...document.querySelectorAll<HTMLElement>(".foldcard-header"),
     ];
-    // One header per section, in reading order, with its own count; custom and
-    // MCP sections name their origin layer.
+    // One header per section, in reading order, with its own count; MCP
+    // sections name their origin layer.
     expect(headers.map((node) => node.textContent)).toEqual([
       "Core tools 1/2 on",
       "Engine tools 1/1 on",
-      "Custom tools -- global 0/1 on",
       "MCP servers -- workspace 0/1 on",
     ]);
     expect(headers.map((node) => node.getAttribute("aria-expanded"))).toEqual([
-      "true",
       "true",
       "true",
       "true",
@@ -476,13 +467,6 @@ describe("AgentsSection hides run_code transport switch", () => {
             locked: true,
           }),
         ),
-        {
-          id: "demo",
-          kind: "custom",
-          origin: "global",
-          permission_surface: "fixed",
-          locked: false,
-        },
         mcpDemoTool,
         {
           id: "run_code",
@@ -513,7 +497,7 @@ describe("AgentsSection hides run_code transport switch", () => {
 
   it("renders tool cards without code-mode badges and hides run_code", () => {
     render(<AgentsSection />);
-    for (const id of ["read", "glob", "grep", "edit", "write", "bash", "demo", "mcp_demo"]) {
+    for (const id of ["read", "glob", "grep", "edit", "write", "bash", "mcp_demo"]) {
       const toggle = screen.getByRole("button", {
         name: new RegExp(`^${id} tool binding`, "i"),
       });
@@ -570,13 +554,13 @@ describe("AgentsSection subagent tool cards", () => {
     ).toBeNull();
   });
 
-  it("renders a suite label instead of its internal id", () => {
+  it("renders a server label instead of its internal id", () => {
     seed({
       saveAgent,
       availableTools: [
         {
-          id: "suite:deck",
-          kind: "custom",
+          id: "mcp_deck",
+          kind: "mcp",
           origin: "global",
           permission_surface: "preset",
           label: "Deck",
@@ -589,7 +573,7 @@ describe("AgentsSection subagent tool cards", () => {
     });
     render(<AgentsSection />);
     expect(screen.getByText("Deck")).toBeTruthy();
-    expect(screen.queryByText("suite:deck")).toBeNull();
+    expect(screen.queryByText("mcp_deck")).toBeNull();
   });
 
   it("renders per-tool preset cards, not checkboxes", () => {

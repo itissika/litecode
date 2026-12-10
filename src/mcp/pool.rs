@@ -1,9 +1,9 @@
-//! Process-level MCP stdio pool.
+//! Process-level MCP stdio/HTTP connection pool.
 //!
 //! One dedicated runtime thread owns child processes and JSON-RPC I/O so the
-//! turn's current-thread runtime never holds a `Child`. Settings hop via
-//! `on_hub`; tool calls hop via [`McpConnectionPool::block_on_hub`]. Inner
-//! helpers must not nest those hops (the hub has one worker).
+//! turn's current-thread runtime never holds a `Child`. Connections are stored
+//! as lock-free `Arc<McpClient>` handles so concurrent `Promise.all` calls run
+//! in parallel without serializing on a per-server mutex.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -13,9 +13,13 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tokio::runtime::Handle;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
+use tokio_util::sync::CancellationToken;
 
-use super::{AppInstanceResolver, McpClient, McpHttpClient, McpStdioClient, McpToolSchema};
+use super::{
+    AppInstanceResolver, McpClient, McpHostBridge, McpHttpClient, McpResource, McpResourceContent,
+    McpServerNotification, McpStdioClient, McpToolSchema,
+};
 use crate::config::schema::{McpServerDefinition, McpTransport};
 use crate::types::{LitecodeError, Result};
 
@@ -51,7 +55,7 @@ impl Default for McpServerSnapshot {
 struct Entry {
     status: McpRunState,
     error: Option<String>,
-    client: Option<Arc<Mutex<McpClient>>>,
+    client: Option<Arc<McpClient>>,
     schemas: Vec<McpToolSchema>,
     def: Option<McpServerDefinition>,
     cwd: Option<PathBuf>,
@@ -80,7 +84,6 @@ impl Entry {
 
 type Inner = Arc<Mutex<HashMap<String, Entry>>>;
 
-/// Process-level MCP stdio connections. One child per server id until Stop/Restart.
 static SHARED_MCP_RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
     std::sync::LazyLock::new(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -92,19 +95,25 @@ static SHARED_MCP_RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
     });
 
 type ResolverSlot = Arc<std::sync::RwLock<Option<AppInstanceResolver>>>;
+type BridgeSlot = Arc<std::sync::RwLock<Option<Arc<dyn McpHostBridge>>>>;
 
 pub struct McpConnectionPool {
     inner: Inner,
     handle: Handle,
     app_resolver: ResolverSlot,
+    host_bridge: BridgeSlot,
+    notifications_tx: broadcast::Sender<McpServerNotification>,
 }
 
 impl McpConnectionPool {
     pub fn new() -> Self {
+        let (notifications_tx, _) = broadcast::channel(128);
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
             handle: SHARED_MCP_RUNTIME.handle().clone(),
             app_resolver: Arc::new(std::sync::RwLock::new(None)),
+            host_bridge: Arc::new(std::sync::RwLock::new(None)),
+            notifications_tx,
         }
     }
 
@@ -112,7 +121,14 @@ impl McpConnectionPool {
         *self.app_resolver.write().expect("app resolver lock") = Some(resolver);
     }
 
-    /// Hop `fut` onto the MCP hub and await it. Does not block the caller thread.
+    pub fn set_host_bridge(&self, bridge: Arc<dyn McpHostBridge>) {
+        *self.host_bridge.write().expect("host bridge lock") = Some(bridge);
+    }
+
+    pub fn subscribe_notifications(&self) -> broadcast::Receiver<McpServerNotification> {
+        self.notifications_tx.subscribe()
+    }
+
     pub(crate) async fn on_hub<T: Send + 'static>(
         &self,
         fut: impl Future<Output = T> + Send + 'static,
@@ -125,10 +141,6 @@ impl McpConnectionPool {
             .map_err(|_| LitecodeError::ToolExecution("MCP hub runtime unavailable".into()))
     }
 
-    /// Drive a future on the MCP hub from a sync caller.
-    ///
-    /// Always waits on a side thread: turn runtime is current-thread, so
-    /// `blocking_recv` on the caller would panic.
     pub fn block_on_hub<T: Send + 'static>(
         &self,
         fut: impl Future<Output = T> + Send + 'static,
@@ -198,9 +210,11 @@ impl McpConnectionPool {
     ) -> Result<Vec<McpToolSchema>> {
         let inner = Arc::clone(&self.inner);
         let resolver = Arc::clone(&self.app_resolver);
+        let bridge = Arc::clone(&self.host_bridge);
+        let notify = self.notifications_tx.clone();
         let id = id.to_string();
         let def = def.clone();
-        self.on_hub(async move { start_inner(&inner, &resolver, &id, &def, cwd).await })
+        self.on_hub(async move { start_inner(&inner, &resolver, &bridge, &notify, &id, &def, cwd).await })
             .await?
     }
 
@@ -222,11 +236,13 @@ impl McpConnectionPool {
     ) -> Result<Vec<McpToolSchema>> {
         let inner = Arc::clone(&self.inner);
         let resolver = Arc::clone(&self.app_resolver);
+        let bridge = Arc::clone(&self.host_bridge);
+        let notify = self.notifications_tx.clone();
         let id = id.to_string();
         let def = def.clone();
         self.on_hub(async move {
             stop_inner(&inner, &id).await;
-            start_inner(&inner, &resolver, &id, &def, cwd).await
+            start_inner(&inner, &resolver, &bridge, &notify, &id, &def, cwd).await
         })
         .await?
     }
@@ -268,9 +284,11 @@ impl McpConnectionPool {
         command: &str,
         args: &[String],
         env: &HashMap<String, String>,
-    ) -> Result<Arc<Mutex<McpClient>>> {
+    ) -> Result<Arc<McpClient>> {
         let inner = Arc::clone(&self.inner);
         let resolver = Arc::clone(&self.app_resolver);
+        let bridge = Arc::clone(&self.host_bridge);
+        let notify = self.notifications_tx.clone();
         let server_key = server_key.to_string();
         let def = McpServerDefinition {
             command: command.to_string(),
@@ -279,8 +297,102 @@ impl McpConnectionPool {
             transport: McpTransport::Stdio,
             ..Default::default()
         };
-        self.on_hub(async move { get_or_create_inner(&inner, &resolver, &server_key, &def, None).await })
-            .await?
+        self.on_hub(async move {
+            get_or_create_inner(&inner, &resolver, &bridge, &notify, &server_key, &def, None).await
+        })
+        .await?
+    }
+
+    pub async fn notify_roots_list_changed(&self) {
+        let inner = Arc::clone(&self.inner);
+        let _ = self
+            .on_hub(async move {
+                let clients: Vec<Arc<McpClient>> = inner
+                    .lock()
+                    .await
+                    .values()
+                    .filter_map(|e| e.client.clone())
+                    .collect();
+                for client in clients {
+                    client.notify_roots_list_changed();
+                }
+            })
+            .await;
+    }
+
+    pub async fn list_resources(&self, server_key: &str) -> Result<Vec<McpResource>> {
+        let inner = Arc::clone(&self.inner);
+        let key = server_key.to_string();
+        self.on_hub(async move {
+            let client = inner
+                .lock()
+                .await
+                .get(&key)
+                .and_then(|e| e.client.clone())
+                .ok_or_else(|| {
+                    LitecodeError::ToolExecution(format!("MCP server '{key}' is not running"))
+                })?;
+            client.list_resources().await
+        })
+        .await?
+    }
+
+    pub async fn read_resource(
+        &self,
+        server_key: &str,
+        uri: &str,
+    ) -> Result<Vec<McpResourceContent>> {
+        let inner = Arc::clone(&self.inner);
+        let key = server_key.to_string();
+        let uri = uri.to_string();
+        self.on_hub(async move {
+            let client = inner
+                .lock()
+                .await
+                .get(&key)
+                .and_then(|e| e.client.clone())
+                .ok_or_else(|| {
+                    LitecodeError::ToolExecution(format!("MCP server '{key}' is not running"))
+                })?;
+            client.read_resource(&uri).await
+        })
+        .await?
+    }
+
+    pub async fn subscribe_resource(&self, server_key: &str, uri: &str) -> Result<()> {
+        let inner = Arc::clone(&self.inner);
+        let key = server_key.to_string();
+        let uri = uri.to_string();
+        self.on_hub(async move {
+            let client = inner
+                .lock()
+                .await
+                .get(&key)
+                .and_then(|e| e.client.clone())
+                .ok_or_else(|| {
+                    LitecodeError::ToolExecution(format!("MCP server '{key}' is not running"))
+                })?;
+            client.subscribe_resource(&uri).await
+        })
+        .await?
+    }
+
+    pub async fn unsubscribe_resource(&self, server_key: &str, uri: &str) -> Result<()> {
+        let inner = Arc::clone(&self.inner);
+        let key = server_key.to_string();
+        let uri = uri.to_string();
+        self.on_hub(async move {
+            let client = inner
+                .lock()
+                .await
+                .get(&key)
+                .and_then(|e| e.client.clone())
+                .ok_or_else(|| {
+                    LitecodeError::ToolExecution(format!("MCP server '{key}' is not running"))
+                })?;
+            client.unsubscribe_resource(&uri).await
+        })
+        .await?
     }
 
     pub(crate) async fn call_on_hub(
@@ -291,24 +403,42 @@ impl McpConnectionPool {
         tool_name: &str,
         input: serde_json::Value,
         timeout_secs: u64,
+        cancel: CancellationToken,
     ) -> Result<serde_json::Value> {
         let timeout_secs = if timeout_secs == 0 {
             crate::config::schema::DEFAULT_MCP_TOOL_TIMEOUT_SECS
         } else {
             timeout_secs
         };
-        let client = get_or_create_inner(&self.inner, &self.app_resolver, server_key, def, cwd).await?;
-        let (result, dirty) = {
-            let mut guard = client.lock().await;
-            guard.set_request_timeout(Duration::from_secs(timeout_secs));
-            let result = call_initialized(&mut guard, tool_name, input).await;
-            let dirty = guard.is_dirty();
-            (result, dirty)
-        };
+        let client = get_or_create_inner(
+            &self.inner,
+            &self.app_resolver,
+            &self.host_bridge,
+            &self.notifications_tx,
+            server_key,
+            def,
+            cwd,
+        )
+        .await?;
+
+        if client.needs_initialize() {
+            client.initialize().await?;
+        }
+        let result = client
+            .call_tool_with_options(
+                tool_name,
+                input,
+                Some(Duration::from_secs(timeout_secs)),
+                Some(&cancel),
+            )
+            .await;
+
         match result {
             Ok(value) => Ok(value),
             Err(e) => {
-                if dirty {
+                // Only evict if the underlying process/transport actually died;
+                // never kill a healthy server on a single-request timeout or cancel.
+                if !client.is_alive().await {
                     stop_inner(&self.inner, server_key).await;
                 }
                 Err(e)
@@ -316,12 +446,6 @@ impl McpConnectionPool {
         }
     }
 
-    pub(crate) async fn stop_on_hub(&self, id: &str) {
-        stop_inner(&self.inner, id).await;
-    }
-
-    /// Force-kill one server's process tree (group kill on Unix / taskkill /T
-    /// on Windows via `McpStdioClient::kill`). Used when a call times out.
     pub async fn kill_child(&self, id: &str) {
         let inner = Arc::clone(&self.inner);
         let id = id.to_string();
@@ -329,7 +453,7 @@ impl McpConnectionPool {
             .on_hub(async move {
                 let client = inner.lock().await.get(&id).and_then(|e| e.client.clone());
                 if let Some(client) = client {
-                    client.lock().await.kill().await;
+                    client.kill().await;
                 }
             })
             .await;
@@ -341,7 +465,7 @@ impl McpConnectionPool {
         self.on_hub(async move {
             let client = inner.lock().await.get(&id).and_then(|e| e.client.clone());
             match client {
-                Some(c) => c.lock().await.is_alive().await,
+                Some(c) => c.is_alive().await,
                 None => false,
             }
         })
@@ -360,15 +484,12 @@ impl Drop for McpConnectionPool {
     fn drop(&mut self) {
         if let Ok(mut map) = self.inner.try_lock() {
             for (_, entry) in map.drain() {
-                if let Some(client) = entry.client
-                    && let Ok(mut guard) = client.try_lock()
-                {
-                    guard.start_kill();
+                if let Some(client) = entry.client {
+                    client.start_kill();
                 }
             }
             return;
         }
-        // 锁被占用时不能放任子进程泄漏：交给共享 hub 异步收口。
         let inner = Arc::clone(&self.inner);
         self.handle.spawn(async move {
             stop_all_inner(&inner).await;
@@ -379,6 +500,8 @@ impl Drop for McpConnectionPool {
 async fn start_inner(
     inner: &Inner,
     resolver: &ResolverSlot,
+    bridge: &BridgeSlot,
+    notify_tx: &broadcast::Sender<McpServerNotification>,
     id: &str,
     def: &McpServerDefinition,
     cwd: Option<PathBuf>,
@@ -396,15 +519,15 @@ async fn start_inner(
                 McpRunState::Running => {
                     let same_def = entry.def.as_ref() == Some(def) && entry.cwd == cwd;
                     if same_def && let Some(client) = &entry.client {
-                        let mut c = client.lock().await;
-                        let alive = c.is_alive().await;
-                        let dirty = c.is_dirty();
-                        drop(c);
-                        if alive && !dirty {
-                            return Ok(entry.schemas.clone());
+                        let client_clone = Arc::clone(client);
+                        let schemas = entry.schemas.clone();
+                        drop(map);
+                        if client_clone.is_alive().await && !client_clone.is_dirty() {
+                            return Ok(schemas);
                         }
+                    } else {
+                        drop(map);
                     }
-                    drop(map);
                     stop_inner(inner, id).await;
                     continue;
                 }
@@ -429,9 +552,17 @@ async fn start_inner(
     }
 
     let app_resolver = resolver.read().expect("app resolver lock").clone();
+    let host_bridge = bridge.read().expect("host bridge lock").clone();
     let handshake = tokio::time::timeout(
         START_TIMEOUT,
-        connect_and_list(def, cwd.as_deref(), app_resolver),
+        connect_and_list(
+            id,
+            def,
+            cwd.as_deref(),
+            app_resolver,
+            host_bridge,
+            notify_tx.clone(),
+        ),
     )
     .await;
 
@@ -442,7 +573,7 @@ async fn start_inner(
             *entry = Entry {
                 status: McpRunState::Running,
                 error: None,
-                client: Some(Arc::new(Mutex::new(client))),
+                client: Some(Arc::new(client)),
                 schemas: schemas.clone(),
                 def: Some(def.clone()),
                 cwd,
@@ -467,7 +598,10 @@ async fn start_inner(
                 McpTransport::Remote { url, .. } => url.clone(),
                 McpTransport::App { app_id, path, .. } => format!("app:{app_id}{path}"),
             };
-            let msg = format!("MCP start timed out after {}s ({label})", START_TIMEOUT.as_secs());
+            let msg = format!(
+                "MCP start timed out after {}s ({label})",
+                START_TIMEOUT.as_secs()
+            );
             *entry = Entry {
                 status: McpRunState::Error,
                 error: Some(msg.clone()),
@@ -492,7 +626,7 @@ async fn stop_inner(inner: &Inner, id: &str) {
         client
     };
     if let Some(client) = client {
-        client.lock().await.kill().await;
+        client.kill().await;
     }
 }
 
@@ -506,11 +640,13 @@ async fn stop_all_inner(inner: &Inner) {
 async fn get_or_create_inner(
     inner: &Inner,
     resolver: &ResolverSlot,
+    bridge: &BridgeSlot,
+    notify_tx: &broadcast::Sender<McpServerNotification>,
     server_key: &str,
     def: &McpServerDefinition,
     cwd: Option<PathBuf>,
-) -> Result<Arc<Mutex<McpClient>>> {
-    start_inner(inner, resolver, server_key, def, cwd).await?;
+) -> Result<Arc<McpClient>> {
+    start_inner(inner, resolver, bridge, notify_tx, server_key, def, cwd).await?;
     let map = inner.lock().await;
     let entry = map.get(server_key).ok_or_else(|| {
         LitecodeError::ToolExecution(format!("MCP server '{server_key}' is not available"))
@@ -521,15 +657,24 @@ async fn get_or_create_inner(
 }
 
 async fn connect_and_list(
+    server_id: &str,
     def: &McpServerDefinition,
     cwd: Option<&std::path::Path>,
     app_resolver: Option<AppInstanceResolver>,
+    host_bridge: Option<Arc<dyn McpHostBridge>>,
+    notify_tx: broadcast::Sender<McpServerNotification>,
 ) -> Result<(McpClient, Vec<McpToolSchema>)> {
     let timeout = Duration::from_secs(def.call_timeout_secs());
-    let mut client = match &def.transport {
-        McpTransport::Stdio => {
-            McpClient::Stdio(McpStdioClient::new(&def.command, &def.args, &def.env, cwd)?)
-        }
+    let client = match &def.transport {
+        McpTransport::Stdio => McpClient::Stdio(McpStdioClient::spawn_with_bridge(
+            server_id,
+            &def.command,
+            &def.args,
+            &def.env,
+            cwd,
+            host_bridge,
+            Some(notify_tx),
+        )?),
         McpTransport::Remote { url, headers } => {
             McpClient::Http(McpHttpClient::remote(url.clone(), headers.clone(), timeout)?)
         }
@@ -556,20 +701,11 @@ async fn connect_and_list(
     Ok((client, schemas))
 }
 
-async fn call_initialized(
-    guard: &mut McpClient,
-    tool_name: &str,
-    input: serde_json::Value,
-) -> Result<serde_json::Value> {
-    if guard.needs_initialize() {
-        guard.initialize().await?;
-    }
-    guard.call_tool(tool_name, input).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::{BoxFuture, McpElicitationRequest, McpElicitationResponse, McpRoot};
+    use serde_json::json;
 
     #[tokio::test]
     async fn clear_errors_for_app_resets_only_matching_app_transport() {
@@ -619,5 +755,188 @@ mod tests {
 
         let other = pool.snapshot("workspace:other").await;
         assert_eq!(other.status, McpRunState::Error);
+    }
+
+    struct LiveBridge {
+        root_uri: String,
+    }
+
+    impl McpHostBridge for LiveBridge {
+        fn list_roots<'a>(&'a self, _server_id: &'a str) -> BoxFuture<'a, Vec<McpRoot>> {
+            let uri = self.root_uri.clone();
+            Box::pin(std::future::ready(vec![McpRoot {
+                uri,
+                name: Some("ws".into()),
+            }]))
+        }
+
+        fn handle_elicitation<'a>(
+            &'a self,
+            _req: McpElicitationRequest,
+        ) -> BoxFuture<'a, McpElicitationResponse> {
+            Box::pin(std::future::ready(McpElicitationResponse::accept(
+                json!({ "approved": true, "confirm": true }),
+            )))
+        }
+    }
+
+    /// End-to-end smoke against live compiled `crates/coding-mcp` and `crates/mind-mcp`
+    /// when present in the workspace (skipped cleanly if binaries have not been built).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pool_live_roundtrip_with_coding_and_mind_mcp_when_built() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+        let coding_bin = root
+            .join("crates/coding-mcp/target/debug")
+            .join(format!("coding-mcp{exe_suffix}"));
+        let mind_bin = root
+            .join("crates/mind-mcp/target/debug")
+            .join(format!("mind-mcp{exe_suffix}"));
+
+        let ws = tempfile::tempdir().unwrap();
+        let ws_uri = crate::lsp::uri::file_to_uri(ws.path());
+        let pool = Arc::new(McpConnectionPool::new());
+        pool.set_host_bridge(Arc::new(LiveBridge { root_uri: ws_uri }));
+
+        if coding_bin.is_file() {
+            let def = McpServerDefinition {
+                command: coding_bin.display().to_string(),
+                args: vec![
+                    "--workspace".into(),
+                    ws.path().display().to_string(),
+                    "--lsp".into(),
+                    "off".into(),
+                ],
+                transport: McpTransport::Stdio,
+                ..Default::default()
+            };
+            let schemas = pool.start("coding", &def, Some(ws.path().to_path_buf())).await.unwrap();
+            let read_schema = schemas.iter().find(|s| s.name == "read").expect("coding.read");
+            assert!(read_schema.output_schema.is_some(), "coding-mcp must expose outputSchema");
+            assert!(read_schema.annotations.is_read_only(), "coding.read must be readOnlyHint=true");
+
+            let write_res = pool
+                .on_hub({
+                    let pool = Arc::clone(&pool);
+                    let def = def.clone();
+                    let cwd = Some(ws.path().to_path_buf());
+                    async move {
+                        pool.call_on_hub(
+                            "coding",
+                            &def,
+                            cwd,
+                            "write",
+                            json!({ "path": "hello.txt", "content": "hi-mcp\n" }),
+                            10,
+                            CancellationToken::new(),
+                        )
+                        .await
+                    }
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(write_res["isError"], false);
+
+            // Concurrent reads over the same pool entry without blocking each other.
+            let (r1, r2) = tokio::join!(
+                pool.on_hub({
+                    let pool = Arc::clone(&pool);
+                    let def = def.clone();
+                    let cwd = Some(ws.path().to_path_buf());
+                    async move {
+                        pool.call_on_hub(
+                            "coding",
+                            &def,
+                            cwd,
+                            "read",
+                            json!({ "path": "hello.txt" }),
+                            10,
+                            CancellationToken::new(),
+                        )
+                        .await
+                    }
+                }),
+                pool.on_hub({
+                    let pool = Arc::clone(&pool);
+                    let def = def.clone();
+                    let cwd = Some(ws.path().to_path_buf());
+                    async move {
+                        pool.call_on_hub(
+                            "coding",
+                            &def,
+                            cwd,
+                            "read",
+                            json!({ "path": "hello.txt" }),
+                            10,
+                            CancellationToken::new(),
+                        )
+                        .await
+                    }
+                })
+            );
+            assert_eq!(r1.unwrap().unwrap()["structuredContent"]["lines"][0]["text"], "hi-mcp");
+            assert_eq!(r2.unwrap().unwrap()["structuredContent"]["lines"][0]["text"], "hi-mcp");
+            pool.stop("coding").await;
+        }
+
+        if mind_bin.is_file() {
+            let def = McpServerDefinition {
+                command: mind_bin.display().to_string(),
+                args: vec![
+                    "--workspace".into(),
+                    ws.path().display().to_string(),
+                    "--session-id".into(),
+                    "test-sess".into(),
+                ],
+                transport: McpTransport::Stdio,
+                ..Default::default()
+            };
+            let schemas = pool.start("mind", &def, Some(ws.path().to_path_buf())).await.unwrap();
+            assert!(schemas.iter().any(|s| s.name == "todo_write"));
+
+            let resources = pool.list_resources("mind").await.unwrap();
+            assert!(resources.iter().any(|r| r.uri == "mind://todo/current"));
+
+            pool.subscribe_resource("mind", "mind://todo/current").await.unwrap();
+            let mut rx = pool.subscribe_notifications();
+
+            let _ = pool
+                .on_hub({
+                    let pool = Arc::clone(&pool);
+                    let def = def.clone();
+                    let cwd = Some(ws.path().to_path_buf());
+                    async move {
+                        pool.call_on_hub(
+                            "mind",
+                            &def,
+                            cwd,
+                            "todo_write",
+                            json!({ "todos": [{ "content": "ship mcp", "status": "in_progress" }] }),
+                            10,
+                            CancellationToken::new(),
+                        )
+                        .await
+                    }
+                })
+                .await
+                .unwrap()
+                .unwrap();
+
+            let notif = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                notif,
+                McpServerNotification::ResourceUpdated {
+                    server_id: "mind".into(),
+                    uri: "mind://todo/current".into(),
+                }
+            );
+            let contents = pool.read_resource("mind", "mind://todo/current").await.unwrap();
+            assert!(contents[0].text.as_deref().unwrap_or("").contains("ship mcp"));
+            pool.stop("mind").await;
+        }
     }
 }

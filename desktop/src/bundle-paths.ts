@@ -7,6 +7,8 @@ export const LINUX_TAR_NAME = "litecode-server-linux-x64.tar.gz";
 export const BUNDLED_MODEL_REL = "ibm-granite/granite-embedding-97m-multilingual-r2";
 /** Written beside the extracted server; SHA-256 of the local embed tree (not app version). */
 export const MODEL_STAMP_FILE = ".model.sha256";
+export const MCP_SIDECAR_BINARIES = ["coding-mcp", "mind-mcp"] as const;
+export type McpSidecarName = (typeof MCP_SIDECAR_BINARIES)[number];
 
 const HF_TOKENIZER = "tokenizer.json";
 const HF_CONFIG = "config.json";
@@ -176,4 +178,83 @@ export function resolveLinuxBundle(opts: {
     if (found) return found;
   }
   throw new Error(missingLinuxBundleMessage(candidates));
+}
+
+function binaryNames(baseName: string, platform: NodeJS.Platform): string[] {
+  return platform === "win32"
+    ? [`${baseName}.exe`, baseName]
+    : [baseName, `${baseName}.exe`];
+}
+
+function findNamedBinaryIn(
+  dir: string,
+  baseName: string,
+  platform: NodeJS.Platform,
+): string | null {
+  for (const file of binaryNames(baseName, platform)) {
+    const candidate = path.join(dir, file);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** Resolve an optional sibling MCP binary (sidecar dir first; dev repo fallbacks only when unpackaged). */
+export function resolveMcpSidecarBinary(
+  name: McpSidecarName,
+  opts: { sidecarRoot?: string; repoRoot?: string; platform?: NodeJS.Platform },
+): string | null {
+  const platform = opts.platform ?? process.platform;
+  const dirs: string[] = [];
+  if (opts.sidecarRoot) dirs.push(opts.sidecarRoot);
+  if (opts.repoRoot) {
+    dirs.push(
+      path.join(opts.repoRoot, "dist", "product"),
+      path.join(opts.repoRoot, "crates", name, "target", "release"),
+      path.join(opts.repoRoot, "crates", name, "target", "debug"),
+      path.join(opts.repoRoot, "target", "release"),
+      path.join(opts.repoRoot, "target", "debug"),
+    );
+  }
+  for (const dir of dirs) {
+    const found = findNamedBinaryIn(dir, name, platform);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Resolve all available bundled/dev MCP sidecar binaries (`coding-mcp`, `mind-mcp`). */
+export function resolveMcpSidecarBinaries(opts: {
+  sidecarRoot?: string;
+  repoRoot?: string;
+  platform?: NodeJS.Platform;
+}): Partial<Record<McpSidecarName, string>> {
+  const found: Partial<Record<McpSidecarName, string>> = {};
+  for (const name of MCP_SIDECAR_BINARIES) {
+    const bin = resolveMcpSidecarBinary(name, opts);
+    if (bin) found[name] = bin;
+  }
+  return found;
+}
+
+/** Prepend unique directories onto a PATH string without duplicating entries. */
+export function prependPathDirs(
+  currentPath: string | undefined,
+  dirs: readonly string[],
+  delimiter = path.delimiter,
+): string {
+  const existing = (currentPath ?? "").split(delimiter).filter(Boolean);
+  const norm = (value: string) =>
+    delimiter === ";" ? value.toLowerCase() : value;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of [...dirs, ...existing]) {
+    if (!entry) continue;
+    const key = norm(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out.join(delimiter);
 }

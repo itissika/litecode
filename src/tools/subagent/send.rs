@@ -260,6 +260,22 @@ impl Tool for SubagentSendTool {
         "subagent.send"
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Send a follow-up message to an existing child subagent.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["id", "message"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "message": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["queue", "steer", "stop_and_send"] }
+                }
+            }),
+            output_schema: None,
+        })
+    }
+
     fn execute(
         &self,
         input: Value,

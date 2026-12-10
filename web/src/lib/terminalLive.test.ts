@@ -60,15 +60,30 @@ describe("terminalCallCommandByCallId & terminalRevealCallId", () => {
         status: "in_progress",
       },
     },
+    {
+      seq: 3,
+      kind: "item/tool_call",
+      state: "final",
+      body: {
+        type: "function_call",
+        id: "fc_mcp_exec",
+        call_id: "c_mcp",
+        name: "coding.exec",
+        arguments: JSON.stringify({ cmd: "pytest -q" }),
+        status: "completed",
+      },
+    },
   ];
 
-  it("collects full exec_command cmd strings", () => {
+  it("collects full exec cmd strings for legacy and dotted MCP tools", () => {
     const map = terminalCallCommandByCallId(rows);
     expect(map.get("c1")).toBe("cargo test --workspace");
+    expect(map.get("c_mcp")).toBe("pytest -q");
   });
 
-  it("resolves reveal targets for top-level exec_command and nested run_code jobs", () => {
+  it("resolves reveal targets for top-level exec and nested run_code jobs", () => {
     expect(terminalRevealCallId("c1", rows)).toBe("c1");
+    expect(terminalRevealCallId("c_mcp", rows)).toBe("c_mcp");
     expect(terminalRevealCallId("rc_1:code:0", rows)).toBe("rc_1");
     expect(terminalRevealCallId("missing", rows)).toBeUndefined();
   });

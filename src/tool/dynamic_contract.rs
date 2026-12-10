@@ -1,17 +1,11 @@
-//! Runtime-defined custom code tools.
-//!
-//! Built-in code tools have hand-authored TS declarations in `sdk/`. Custom
-//! tools are defined at runtime, so this module is the only schema-driven SDK
-//! fallback and must stay isolated from the built-in contract.
+//! Pure-Rust JSON-Schema to TypeScript declaration lowering for all `run_code` tools.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::config::schema::CustomToolDefinition;
 use crate::tool::DynamicCodeSpec;
 use crate::tool::code_contract::SdkToolFragment;
-use crate::tool::custom_spec::custom_input_schema;
 
 pub struct DynamicTool {
     pub fragment: SdkToolFragment,
@@ -70,15 +64,6 @@ fn root_is_object(schema: &Value) -> bool {
         None => object.contains_key("properties"),
         _ => false,
     }
-}
-
-/// Settings/admission-time validation for a custom code tool.
-pub fn validate_custom_code_contract(def: &CustomToolDefinition) -> Result<(), String> {
-    let input = custom_input_schema(def);
-    if !root_is_object(&input) {
-        return Err("custom tool input schema must describe an object".into());
-    }
-    Ok(())
 }
 
 fn pascal_case(name: &str) -> String {
@@ -318,7 +303,7 @@ fn render_object_type(
 }
 
 fn select_type_names(name: &str, reserved: &BTreeSet<String>) -> (String, String) {
-    let base = format!("Custom{}", pascal_case(name));
+    let base = pascal_case(name);
     for suffix in 0..1000 {
         let stem = if suffix == 0 {
             base.clone()
@@ -415,7 +400,7 @@ mod tests {
         let untyped = build_dynamic_tool("echo", spec(None), &BTreeSet::new()).expect("untyped tool");
         assert_eq!(
             untyped.fragment.signature,
-            "echo(args: CustomEchoInput): Promise<unknown>;"
+            "echo(args: EchoInput): Promise<unknown>;"
         );
         assert!(untyped.output_schema.is_none());
 
@@ -429,11 +414,11 @@ mod tests {
             .expect("dynamic tool");
         assert_eq!(
             tool.fragment.signature,
-            "echo(args: CustomEchoInput): Promise<CustomEchoData>;"
+            "echo(args: EchoInput): Promise<EchoData>;"
         );
         assert!(!tool.fragment.signature.contains("ToolResult"));
         assert_eq!(tool.output_schema, Some(output));
-        assert!(tool.types["CustomEchoData"].contains("files"));
+        assert!(tool.types["EchoData"].contains("files"));
     }
 
     #[test]
@@ -463,7 +448,7 @@ mod tests {
             "required": ["root"]
         });
         let tool = build_dynamic_tool("mcp_graph.walk", s, &BTreeSet::new()).expect("tolerant");
-        let ts = &tool.types["CustomMcpGraphWalkInput"];
+        let ts = &tool.types["McpGraphWalkInput"];
         assert!(ts.contains("id: string;"), "{ts}");
         assert!(ts.contains("a: number;"), "{ts}");
         assert!(ts.contains("b?: boolean;"), "{ts}");

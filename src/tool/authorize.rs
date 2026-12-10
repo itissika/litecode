@@ -90,7 +90,12 @@ pub async fn authorize(
 
     let workspace_root = permission.workspace_root();
 
-    let eval = permission.evaluate_tool(&name, &effective_input, &ctx.cwd);
+    let eval = permission.evaluate_tool_with_annotations(
+        &name,
+        &effective_input,
+        &ctx.cwd,
+        tool.mcp_annotations(),
+    );
 
     let mut action = eval.action;
     if action == PermissionAction::Ask

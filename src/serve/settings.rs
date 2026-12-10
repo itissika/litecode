@@ -8,7 +8,7 @@
 //!
 //! Scope is a URL dimension, never a `?scope=` query flag.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,8 +22,7 @@ use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
 
 use crate::config::schema::{
-    AgentProfile, AvailableStatus, CustomSuiteDefinition, CustomToolDefinition, LogSettings,
-    McpServerDefinition, ToolOrigin,
+    AgentProfile, AvailableStatus, LogSettings, McpServerDefinition, ToolOrigin,
 };
 use crate::config::workspace::WorkspaceEnginesFile;
 use crate::config::{CommitAck, ConfigManager, DocId, ResolvedConfig, WorkspaceState};
@@ -55,11 +54,6 @@ struct ApiErr {
 struct RevisionBody {
     revision: u64,
     docs: Vec<DocId>,
-}
-
-#[derive(Deserialize)]
-struct WebSearchBody {
-    api_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -98,20 +92,6 @@ struct AgentDetailBody {
     profile: AgentProfile,
 }
 
-/// Install-wide definitions: `GET /api/settings/custom-tools`.
-#[derive(Serialize)]
-struct CustomToolsBody {
-    tools: Vec<CustomToolDefinition>,
-    suites: BTreeMap<String, CustomSuiteDefinition>,
-    diagnostics: Vec<crate::config::schema::CustomToolDiagnostic>,
-    code_rejections: Vec<crate::tool::project::RejectedTool>,
-}
-
-#[derive(Serialize)]
-struct CustomSuitesBody {
-    suites: BTreeMap<String, CustomSuiteDefinition>,
-}
-
 #[derive(Serialize)]
 struct McpServersBody {
     servers: Vec<McpServerItem>,
@@ -137,24 +117,9 @@ pub fn daemon_router() -> Router<DaemonState> {
         // The model ref travels in the body, never in the path: a ref carries two
         // slashes (`commandcode/deepseek/deepseek-v4-flash`).
         .route("/models/enabled", put(put_model_enabled))
-        .route("/websearch", get(get_websearch).put(put_websearch))
         .route("/agents", get(list_agents))
         .route("/agents/{id}", get(get_agent).put(put_agent))
         .route("/available-tools", get(get_available_tools))
-        .route("/custom-tools", get(list_global_custom_tools))
-        .route("/custom-suites", get(list_global_custom_suites))
-        .route(
-            "/custom-suites/{id}",
-            get(get_global_custom_suite)
-                .put(put_global_custom_suite)
-                .delete(delete_global_custom_suite),
-        )
-        .route(
-            "/custom-tools/{id}",
-            get(get_global_custom_tool)
-                .put(put_global_custom_tool)
-                .delete(delete_global_custom_tool),
-        )
         .route("/mcp-servers", get(list_global_mcp_servers))
         .route(
             "/mcp-servers/{id}",
@@ -209,20 +174,6 @@ pub fn workspace_router() -> Router<ServeState> {
     Router::new()
         .route("/engines", get(get_engines).put(put_engines))
         .route("/excludes", get(get_excludes).put(put_excludes))
-        .route("/custom-tools", get(list_workspace_custom_tools))
-        .route("/custom-suites", get(list_workspace_custom_suites))
-        .route(
-            "/custom-suites/{id}",
-            get(get_workspace_custom_suite)
-                .put(put_workspace_custom_suite)
-                .delete(delete_workspace_custom_suite),
-        )
-        .route(
-            "/custom-tools/{id}",
-            get(get_workspace_custom_tool)
-                .put(put_workspace_custom_tool)
-                .delete(delete_workspace_custom_tool),
-        )
         .route("/mcp-servers", get(list_workspace_mcp_servers))
         .route(
             "/mcp-servers/{id}",
@@ -511,35 +462,6 @@ async fn put_model_enabled(
     }
 }
 
-async fn get_websearch(State(daemon): State<DaemonState>) -> Response {
-    match daemon.settings_writer.websearch_view() {
-        Ok(view) => ok_json(view),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_websearch(
-    State(daemon): State<DaemonState>,
-    Json(body): Json<WebSearchBody>,
-) -> Response {
-    let mut current = match daemon.settings_writer.load_settings() {
-        Ok(s) => s.websearch,
-        Err(e) => return settings_error(e),
-    };
-    current.api_key = crate::config::settings_writer::SettingsWriter::apply_api_key_patch(
-        current.api_key,
-        body.api_key.as_deref(),
-    );
-    match daemon.settings_writer.write_websearch(current) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            daemon.sync_loaded_session_models(&ack.docs).await;
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
 async fn list_agents(State(daemon): State<DaemonState>) -> Response {
     match daemon.settings_writer.load_settings() {
         Ok(settings) => {
@@ -705,138 +627,6 @@ async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
         payload.custom_diagnostics.extend(scoped.custom_diagnostics);
     }
     ok_json(payload)
-}
-
-// ---------------------------------------------------------------------------
-// Global custom tools / suites
-// ---------------------------------------------------------------------------
-
-fn global_custom_tools_body(daemon: &DaemonState) -> crate::types::Result<CustomToolsBody> {
-    let resolved = daemon_global_resolved(daemon)?;
-    let suites: BTreeMap<String, CustomSuiteDefinition> =
-        daemon.settings_writer.list_custom_suites()?.into_iter().collect();
-    let mut diagnostics = crate::tool::availability::custom_tool_diagnostics(&resolved);
-    diagnostics.retain(|diagnostic| diagnostic.source != "workspace");
-    Ok(CustomToolsBody {
-        tools: daemon.settings_writer.list_custom_tools()?,
-        suites,
-        diagnostics,
-        code_rejections: crate::tool::availability::code_rejections_for(&resolved),
-    })
-}
-
-async fn list_global_custom_tools(State(daemon): State<DaemonState>) -> Response {
-    match global_custom_tools_body(&daemon) {
-        Ok(body) => ok_json(body),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn get_global_custom_tool(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match daemon.settings_writer.get_custom_tool(&id) {
-        Ok(Some(tool)) => ok_json(tool),
-        Ok(None) => not_found(format!("custom tool not found: {id}")),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_global_custom_tool(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Response {
-    let body: CustomToolDefinition = match serde_json::from_value(body) {
-        Ok(body) => body,
-        Err(error) => {
-            return settings_write_error(crate::types::LitecodeError::Config(format!(
-                "invalid custom tool body: {error}"
-            )));
-        }
-    };
-    match daemon.settings_writer.write_custom_tool(&id, body) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            daemon.sync_loaded_session_models(&ack.docs).await;
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn delete_global_custom_tool(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let workspace = default_workspace_layer(&daemon);
-    match daemon.settings_writer.delete_custom_tool(&id, &workspace) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            daemon.sync_loaded_session_models(&ack.docs).await;
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn list_global_custom_suites(State(daemon): State<DaemonState>) -> Response {
-    match daemon.settings_writer.list_custom_suites() {
-        Ok(suites) => ok_json(CustomSuitesBody {
-            suites: suites.into_iter().collect(),
-        }),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn get_global_custom_suite(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match daemon.settings_writer.get_custom_suite(&id) {
-        Ok(Some(suite)) => ok_json(suite),
-        Ok(None) => not_found(format!("custom suite not found: {id}")),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_global_custom_suite(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Response {
-    let body: CustomSuiteDefinition = match serde_json::from_value(body) {
-        Ok(body) => body,
-        Err(error) => {
-            return settings_write_error(crate::types::LitecodeError::Config(format!(
-                "invalid custom suite body: {error}"
-            )));
-        }
-    };
-    match daemon.settings_writer.write_custom_suite(&id, body) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            daemon.sync_loaded_session_models(&ack.docs).await;
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn delete_global_custom_suite(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let workspace = default_workspace_layer(&daemon);
-    match daemon.settings_writer.delete_custom_suite(&id, &workspace) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            daemon.sync_loaded_session_models(&ack.docs).await;
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,144 +870,6 @@ fn workspace_root(state: &ServeState) -> PathBuf {
 
 fn mcp_pool(state: &ServeState) -> Arc<McpConnectionPool> {
     Arc::clone(&state.runtime.read().expect("runtime lock").mcp_pool)
-}
-
-async fn list_workspace_custom_tools(State(state): State<ServeState>) -> Response {
-    let root = workspace_root(&state);
-    let resolved = state.runtime.read().expect("runtime lock").resolved.clone();
-    let tools = match state.settings_writer.list_workspace_custom_tools(&root) {
-        Ok(tools) => tools,
-        Err(e) => return settings_error(e),
-    };
-    let suites = match state.settings_writer.list_workspace_custom_suites(&root) {
-        Ok(suites) => suites.into_iter().collect(),
-        Err(e) => return settings_error(e),
-    };
-    let mut diagnostics = crate::tool::availability::custom_tool_diagnostics(&resolved);
-    diagnostics.retain(|diagnostic| diagnostic.source == "workspace");
-    ok_json(CustomToolsBody {
-        tools,
-        suites,
-        diagnostics,
-        code_rejections: crate::tool::availability::code_rejections_for(&resolved),
-    })
-}
-
-async fn get_workspace_custom_tool(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let root = workspace_root(&state);
-    match state.settings_writer.get_workspace_custom_tool(&root, &id) {
-        Ok(Some(tool)) => ok_json(tool),
-        Ok(None) => not_found(format!("custom tool not found: {id}")),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_workspace_custom_tool(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Response {
-    let body: CustomToolDefinition = match serde_json::from_value(body) {
-        Ok(body) => body,
-        Err(error) => {
-            return settings_write_error(crate::types::LitecodeError::Config(format!(
-                "invalid custom tool body: {error}"
-            )));
-        }
-    };
-    let root = workspace_root(&state);
-    match state
-        .settings_writer
-        .write_workspace_custom_tool(&root, &id, body)
-    {
-        Ok(ack) => {
-            reload_workspace_after_write(&state, &ack, "custom tool write");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn delete_workspace_custom_tool(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let root = workspace_root(&state);
-    match state.settings_writer.delete_workspace_custom_tool(&root, &id) {
-        Ok(ack) => {
-            reload_workspace_after_write(&state, &ack, "custom tool delete");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn list_workspace_custom_suites(State(state): State<ServeState>) -> Response {
-    let root = workspace_root(&state);
-    match state.settings_writer.list_workspace_custom_suites(&root) {
-        Ok(suites) => ok_json(CustomSuitesBody {
-            suites: suites.into_iter().collect(),
-        }),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn get_workspace_custom_suite(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let root = workspace_root(&state);
-    match state.settings_writer.get_workspace_custom_suite(&root, &id) {
-        Ok(Some(suite)) => ok_json(suite),
-        Ok(None) => not_found(format!("custom suite not found: {id}")),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_workspace_custom_suite(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Response {
-    let body: CustomSuiteDefinition = match serde_json::from_value(body) {
-        Ok(body) => body,
-        Err(error) => {
-            return settings_write_error(crate::types::LitecodeError::Config(format!(
-                "invalid custom suite body: {error}"
-            )));
-        }
-    };
-    let root = workspace_root(&state);
-    match state
-        .settings_writer
-        .write_workspace_custom_suite(&root, &id, body)
-    {
-        Ok(ack) => {
-            reload_workspace_after_write(&state, &ack, "custom suite write");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn delete_workspace_custom_suite(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let root = workspace_root(&state);
-    match state
-        .settings_writer
-        .delete_workspace_custom_suite(&root, &id)
-    {
-        Ok(ack) => {
-            reload_workspace_after_write(&state, &ack, "custom suite delete");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
 }
 
 async fn list_workspace_mcp_servers(State(state): State<ServeState>) -> Response {

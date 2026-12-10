@@ -1,0 +1,221 @@
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
+use crate::session_search::{
+    DEFAULT_LIMIT, MAX_LIMIT, SearchParams, SessionTableHit, execute_search,
+};
+use crate::tools::ToolContext;
+
+#[derive(Debug, Clone, Serialize)]
+struct Clamp {
+    parameter: String,
+    requested: Value,
+    applied: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SessionSearchData {
+    hits: Vec<SessionTableHit>,
+    total: usize,
+    truncated: bool,
+    semantic: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    clamped: Vec<Clamp>,
+}
+
+pub fn definitions() -> Vec<ToolDefinition> {
+    vec![ToolDefinition {
+        name: "session_search".into(),
+        title: "Search Past Session Transcripts".into(),
+        description: "Read-only search over past session transcripts in sessions.db with active-window exclusion, echo filtering, evidence-based lexical ranking, and optional semantic attach via EmbedBroker.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Search query (supports '|' OR branches, literal phrases, multi-term proximity, and fuzzy fallback)."
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "Optional session filter (full id, unique prefix, or unique short suffix)."
+                },
+                "own_session": {
+                    "type": "boolean",
+                    "description": "Search only the calling session's archived history (mutually exclusive with session_id; requires --session-id)."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_LIMIT,
+                    "description": "Maximum hits returned (default 20, clamped to 1..=50)."
+                }
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        }),
+        output_schema: json!({
+            "type": "object",
+            "properties": {
+                "hits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "session": { "type": "string" },
+                            "trashed": { "type": "boolean" },
+                            "age": { "type": "string" },
+                            "line": { "type": "integer", "minimum": 1 },
+                            "role": { "type": "string" },
+                            "via": { "type": "string" },
+                            "summary": { "type": "string" }
+                        },
+                        "required": ["session", "age", "line", "role", "via", "summary"]
+                    }
+                },
+                "total": { "type": "integer", "minimum": 0 },
+                "truncated": { "type": "boolean" },
+                "semantic": { "type": "boolean" },
+                "clamped": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "parameter": { "type": "string" },
+                            "requested": {},
+                            "applied": {}
+                        },
+                        "required": ["parameter", "requested", "applied"]
+                    }
+                }
+            },
+            "required": ["hits", "total", "truncated", "semantic"]
+        }),
+        annotations: ToolAnnotations {
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+    }]
+}
+
+pub async fn run_search(args: Value, ctx: ToolContext) -> ToolCallOutcome {
+    let Some(query) = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return ToolCallOutcome::err("'query' must be a non-empty string");
+    };
+
+    let session_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let own_session = match args.get("own_session") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return ToolCallOutcome::err("'own_session' must be a boolean"),
+    };
+
+    let (limit, limit_clamp) = match args.get("limit") {
+        None | Some(Value::Null) => (DEFAULT_LIMIT, None),
+        Some(v) => {
+            let Some(n) = v.as_i64() else {
+                return ToolCallOutcome::err("'limit' must be an integer");
+            };
+            if n < 1 {
+                (
+                    1,
+                    Some(Clamp {
+                        parameter: "limit".into(),
+                        requested: json!(n),
+                        applied: json!(1),
+                    }),
+                )
+            } else if n as usize > MAX_LIMIT {
+                (
+                    MAX_LIMIT,
+                    Some(Clamp {
+                        parameter: "limit".into(),
+                        requested: json!(n),
+                        applied: json!(MAX_LIMIT),
+                    }),
+                )
+            } else {
+                (n as usize, None)
+            }
+        }
+    };
+
+    let active = ctx
+        .active_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let session_scope = if own_session {
+        if session_id.is_some() {
+            return ToolCallOutcome::err(
+                "own_session searches the calling session; drop session_id",
+            );
+        }
+        let Some(active_sid) = active.clone() else {
+            return ToolCallOutcome::err("own_session needs an active session (--session-id)");
+        };
+        Some(active_sid)
+    } else {
+        session_id
+    };
+
+    let db_path = ctx.sessions_db.clone();
+    let embed_ipc = ctx.embed_ipc.clone();
+    let embed_token = ctx.embed_token.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        execute_search(SearchParams {
+            db_path: &db_path,
+            query: &query,
+            session_ref: session_scope.as_deref(),
+            active_session_id: active.as_deref(),
+            limit,
+            embed_ipc: embed_ipc.as_deref(),
+            embed_token: embed_token.as_deref(),
+        })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(outcome)) => {
+            let clamped: Vec<Clamp> = limit_clamp.into_iter().collect();
+            let text = if outcome.hits.is_empty() {
+                "No matching session transcript hits.".into()
+            } else {
+                format!(
+                    "Found {} hit(s) (showing {}, semantic: {}).",
+                    outcome.total,
+                    outcome.hits.len(),
+                    outcome.semantic
+                )
+            };
+            let data = SessionSearchData {
+                hits: outcome.hits,
+                total: outcome.total,
+                truncated: outcome.truncated,
+                semantic: outcome.semantic,
+                clamped,
+            };
+            ToolCallOutcome::ok(text, serde_json::to_value(data).unwrap_or_else(|_| json!({})))
+        }
+        Ok(Err(err)) => ToolCallOutcome::err(err),
+        Err(e) => ToolCallOutcome::err(format!("session_search task failed: {e}")),
+    }
+}

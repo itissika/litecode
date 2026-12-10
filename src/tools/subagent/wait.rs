@@ -219,6 +219,19 @@ impl Tool for SubagentWaitTool {
         "subagent.wait"
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Wait for child subagents to settle and return their summaries.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+            output_schema: None,
+        })
+    }
+
     fn execute(
         &self,
         input: Value,

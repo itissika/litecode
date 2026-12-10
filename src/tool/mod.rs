@@ -6,7 +6,6 @@ pub mod clamp;
 pub mod code_contract;
 pub mod code_sdk;
 pub mod coords;
-pub mod custom_spec;
 pub mod dynamic_contract;
 pub mod executor;
 pub mod file_identity;
@@ -20,7 +19,6 @@ pub mod resource_gate;
 pub mod run_scope;
 pub mod schema_validate;
 pub mod signal;
-pub mod snippet;
 pub mod trait_;
 pub mod write_lock;
 
@@ -37,6 +35,5 @@ pub use schema_validate::{
     must_be_nonempty_string, must_be_one_of, parse_tool_arguments, require_nonempty_string,
     require_nonempty_string_trimmed, require_string, require_string_value, schema_validate,
 };
-pub use snippet::{SnippetSection, format_snippet_sections};
 pub use trait_::{DynamicCodeSpec, Tool, TransportToolSpec};
 pub use write_lock::{ResourceKey, WorkspaceWriteLock};

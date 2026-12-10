@@ -25,8 +25,7 @@ use litecode::config::workspace::{
 };
 use litecode::context_pipeline::Context;
 use litecode::permission::PermissionEngine;
-use litecode::tool::capability::{CapabilitySource, capability_catalog};
-use litecode::tool::code_contract::builtin_input_schema;
+use litecode::tool::capability::capability_catalog;
 use litecode::tool::executor::{ToolCallOrigin, execute_tool_call};
 use litecode::tool::resource_gate::ToolEffects;
 use litecode::tool::trait_::{Tool, TransportToolSpec};
@@ -332,11 +331,11 @@ fn workspace_suite_cannot_hijack_builtin_member_owner() {
                 "args": [],
                 "timeout": 120,
                 "rules": [],
-                "suite": "memory"
+                "suite": "subagent"
             }
         },
         "suites": {
-            "memory": { "label": "Memory", "rules": [] }
+            "subagent": { "label": "Subagent", "rules": [] }
         }
     });
     std::fs::write(
@@ -349,8 +348,8 @@ fn workspace_suite_cannot_hijack_builtin_member_owner() {
     let (_, tools, suites) =
         litecode::config::workspace::load_workspace_defs(&root).expect("load workspace defs");
     assert!(
-        !suites.contains_key("memory"),
-        "a workspace suite named after a builtin capability id must be rejected on load"
+        !suites.contains_key("subagent"),
+        "a workspace suite named after a builtin namespace must be rejected on load"
     );
     assert!(
         !tools.contains_key("list"),
@@ -358,14 +357,13 @@ fn workspace_suite_cannot_hijack_builtin_member_owner() {
     );
     let loaded = workspace_with_disk_readiness(&WorkspaceState::new(&root));
     assert!(
-        !loaded.workspace_custom_suites.contains_key("memory")
+        !loaded.workspace_custom_suites.contains_key("subagent")
             && !loaded.workspace_custom_tools.contains_key("list"),
         "the workspace state must not carry a builtin-shadowing suite or its members"
     );
 
-    // Phase 2 — defense in depth: a config that already carries the suite (a
-    // settings body, a bot body, a future loader) still cannot displace the
-    // builtin owner.
+    // Phase 2 — defense in depth: custom tools never enter the MCP-first catalog
+    // and never displace `subagent_tools` ownership of `subagent.list`.
     let carried = WorkspaceState {
         workspace_custom_tools: std::collections::HashMap::from([(
             "list".to_string(),
@@ -381,13 +379,13 @@ fn workspace_suite_cannot_hijack_builtin_member_owner() {
                 args: Vec::new(),
                 timeout: 120,
                 rules: Vec::new(),
-                suite: Some("memory".into()),
+                suite: Some("subagent".into()),
             },
         )]),
         workspace_custom_suites: std::collections::HashMap::from([(
-            "memory".to_string(),
+            "subagent".to_string(),
             CustomSuiteDefinition {
-                label: "Memory".into(),
+                label: "Subagent".into(),
                 rules: Vec::new(),
             },
         )]),
@@ -397,16 +395,9 @@ fn workspace_suite_cannot_hijack_builtin_member_owner() {
     let catalog = capability_catalog(&resolved);
 
     assert_eq!(
-        catalog.member_owner.get("memory.list"),
-        Some(&"memory".to_string()),
-        "RED p1-2: the builtin card `memory` lost ownership of `memory.list` to a \
-         suite-named capability. Suite aliases must never displace an owner that was \
-         registered before them."
-    );
-    assert!(
-        !catalog.errors.is_empty(),
-        "RED p1-2: a suite alias colliding with a builtin member must be reported in \
-         `catalog.errors`, not applied silently."
+        catalog.member_owner.get("subagent.list"),
+        Some(&"subagent_tools".to_string()),
+        "the builtin card `subagent_tools` must keep ownership of `subagent.list`"
     );
 }
 
@@ -509,7 +500,7 @@ fn write_lock_cross_session_exclusion_with_single_writer() {
 /// model-facing surface lost a tool's schema and `check_tool_input` now fails with
 /// "has no generated input contract" (`tool/schema_validate.rs:94-99`).
 #[test]
-fn builtin_code_contract_covers_every_catalog_member() {
+fn catalog_is_clean_and_contains_core_mcp_and_subagent_cards() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().to_path_buf();
     let resolved = resolve_without_catalog(GlobalSettings::default(), WorkspaceState::new(&root));
@@ -520,25 +511,7 @@ fn builtin_code_contract_covers_every_catalog_member() {
         "an empty workspace must produce a clean catalog, got: {:?}",
         catalog.errors
     );
-
-    let mut missing: Vec<String> = Vec::new();
-    for capability in &catalog.capabilities {
-        // Custom and MCP members are runtime-defined; only builtin-backed cards
-        // publish a generated contract.
-        if matches!(
-            capability.source,
-            CapabilitySource::Custom | CapabilitySource::Mcp { .. }
-        ) {
-            continue;
-        }
-        for member in capability.member_ids() {
-            if builtin_input_schema(member).is_none() {
-                missing.push(format!("{}/{}", capability.id, member));
-            }
-        }
-    }
-    assert!(
-        missing.is_empty(),
-        "builtin card members without a generated code contract: {missing:?}"
-    );
+    assert!(catalog.get("mcp_coding").is_some());
+    assert!(catalog.get("mcp_mind").is_some());
+    assert!(catalog.get("subagent_tools").is_some());
 }

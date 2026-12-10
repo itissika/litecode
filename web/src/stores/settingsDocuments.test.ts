@@ -2,12 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import type { LlmSettings } from "../api/settings";
 import {
-  customToolRows,
   documentIsFresh,
   emptyWorkspaceBucket,
   GLOBAL_SECTIONS,
   isGlobalSection,
-  isWorkspaceCustomToolsPath,
   isWorkspaceExcludesPath,
   isWorkspaceMcpPath,
   mergeMcpItems,
@@ -15,7 +13,6 @@ import {
   sectionNeedsSkeleton,
   settingsDocsForEvent,
   splitMcpListing,
-  suitesOf,
   WORKSPACE_DOCUMENTS,
   workspaceBucketReady,
   workspaceDocsForEvent,
@@ -37,13 +34,10 @@ function emptyProbe(
     summary: null,
     llm: null,
     availableTools: null,
-    globalCustomTools: null,
-    globalCustomSuites: null,
     globalMcpDefs: [],
     globalMcpRuntime: {},
     agents: {},
     log: null,
-    websearch: null,
     docClock: {},
     selectedWorkspaceId: null,
     byWorkspace: {},
@@ -66,12 +60,7 @@ describe("SECTION_DOCUMENTS", () => {
   });
 
   it("keeps the workspace page as one consolidated document set", () => {
-    expect(WORKSPACE_DOCUMENTS).toEqual([
-      "engines",
-      "excludes",
-      "mcp",
-      "customTools",
-    ]);
+    expect(WORKSPACE_DOCUMENTS).toEqual(["engines", "excludes", "mcp"]);
   });
 
   it("separates the global block from the workspace page", () => {
@@ -97,10 +86,6 @@ describe("settingsDocsForEvent", () => {
       "mcp",
       "availableTools",
     ]);
-    expect(settingsDocsForEvent(["custom_tools.workspace"])).toEqual([
-      "customTools",
-      "availableTools",
-    ]);
   });
 });
 
@@ -109,9 +94,6 @@ describe("workspaceDocsForEvent", () => {
     expect(workspaceDocsForEvent(["excludes"])).toEqual(["excludes"]);
     expect(workspaceDocsForEvent(["engines"])).toEqual(["engines"]);
     expect(workspaceDocsForEvent(["mcp.workspace"])).toEqual(["mcp"]);
-    expect(workspaceDocsForEvent(["custom_tools.global"])).toEqual([
-      "customTools",
-    ]);
   });
 });
 
@@ -144,7 +126,7 @@ describe("sectionNeedsSkeleton", () => {
     expect(sectionNeedsSkeleton("engines", emptyProbe())).toBe(false);
   });
 
-  it("skeletons the workspace page until all four documents are in", () => {
+  it("skeletons the workspace page until engines and excludes are in", () => {
     expect(sectionNeedsSkeleton("workspace", emptyProbe())).toBe(true);
     expect(
       sectionNeedsSkeleton(
@@ -180,12 +162,6 @@ describe("sectionNeedsSkeleton", () => {
                   git_ignore: true,
                   explorer_git_ignore: false,
                 },
-              },
-              customTools: {
-                tools: [],
-                suites: {},
-                diagnostics: [],
-                code_rejections: [],
               },
             },
           },
@@ -225,14 +201,10 @@ describe("isWorkspaceExcludesPath", () => {
 });
 
 describe("workspace tool def paths", () => {
-  it("matches mcp.json and custom_tools.json under .litecode", () => {
+  it("matches mcp.json under .litecode", () => {
     expect(isWorkspaceMcpPath(".litecode/mcp.json")).toBe(true);
     expect(isWorkspaceMcpPath("repo/.litecode/mcp.json")).toBe(true);
-    expect(isWorkspaceCustomToolsPath(".litecode/custom_tools.json")).toBe(
-      true,
-    );
     expect(isWorkspaceMcpPath(".litecode/excludes.json")).toBe(false);
-    expect(isWorkspaceCustomToolsPath(".litecode/mcp.json")).toBe(false);
   });
 });
 
@@ -259,37 +231,5 @@ describe("splitMcpListing / mergeMcpItems", () => {
   it("treats a missing runtime map as empty", () => {
     const merged = mergeMcpItems([{ id: "fs", command: "npx" }], null);
     expect(merged).toEqual([{ id: "fs", command: "npx" }]);
-  });
-});
-
-describe("custom tool projections", () => {
-  const doc = {
-    tools: [
-      {
-        name: "zeta",
-        description: "",
-        command: "z",
-        schema: { type: "object", properties: {} },
-      },
-      {
-        name: "alpha",
-        description: "",
-        command: "a",
-        schema: { type: "object", properties: {} },
-      },
-    ],
-    suites: { deck: { label: "Deck", rules: [] } },
-    diagnostics: [],
-    code_rejections: [],
-  };
-
-  it("exposes suites and sorts tool rows by name", () => {
-    expect(suitesOf(doc)).toEqual({ deck: { label: "Deck", rules: [] } });
-    expect(suitesOf(null)).toBeNull();
-    expect(customToolRows(doc).map((tool) => tool.name)).toEqual([
-      "alpha",
-      "zeta",
-    ]);
-    expect(customToolRows(null)).toEqual([]);
   });
 });

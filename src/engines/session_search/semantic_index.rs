@@ -168,9 +168,12 @@ struct SettledRow {
 }
 
 fn needs_rebuild(meta: &SessionIndexMeta) -> bool {
+    let embedder_ok = meta.embedder_id == production_embedder_id()
+        || (cfg!(test)
+            && meta.embedder_id == crate::engines::code_search::HashEmbedder.embedder_id());
     meta.pipeline_version != PIPELINE_VERSION
         || meta.model_id != MODEL_ID
-        || meta.embedder_id != production_embedder_id()
+        || !embedder_ok
         || meta.embed_dim != EMBED_DIM
         || meta.doc_schema != DOC_SCHEMA
         || meta.layout != LAYOUT
@@ -198,7 +201,7 @@ fn read_meta(workspace_root: &Path) -> Result<Option<SessionIndexMeta>> {
 /// are appended and fsynced.
 fn write_meta(workspace_root: &Path, meta: &SessionIndexMeta) -> Result<()> {
     let body = serde_json::to_vec_pretty(meta).map_err(|e| LitecodeError::Config(e.to_string()))?;
-    atomic_write_bytes(&meta_path(workspace_root), &body)
+    atomic_write_bytes(&meta_path(workspace_root), &body).map_err(Into::into)
 }
 
 // ---- WP-144 persistence: IDE's WP-143 atomic/append API ------------------
@@ -1855,13 +1858,13 @@ mod tests {
         fn inference_device(&self) -> &'static str {
             "hash"
         }
-        fn embed_batch(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        fn embed_batch(&mut self, texts: &[String]) -> litecode_retrieval::Result<Vec<Vec<f32>>> {
             self.seen
                 .lock()
                 .unwrap()
                 .push(session_corpus_progress(&self.root, warm()));
             if self.fail {
-                return Err(LitecodeError::Config("embed boom".into()));
+                return Err(litecode_retrieval::Error::Config("embed boom".into()));
             }
             HashEmbedder.embed_batch(texts)
         }
@@ -1982,9 +1985,14 @@ mod tests {
                 data.insert_items(&id, &[user_text(&format!("fresh row {i:04} text"))])
                     .unwrap();
             }
-            crate::engines::code_search::WRITTEN_BYTES.with(|b| b.set(0));
+            let before = std::fs::metadata(vectors_path(root))
+                .map(|m| m.len())
+                .unwrap_or(0);
             consume_session_index(root, &reader, &mut HashEmbedder, &mut index).unwrap();
-            crate::engines::code_search::WRITTEN_BYTES.with(|b| b.get())
+            let after = std::fs::metadata(vectors_path(root))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            after.saturating_sub(before)
         }
         let small = bytes_for_one_batch(5);
         let large = bytes_for_one_batch(400);

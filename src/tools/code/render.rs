@@ -352,7 +352,7 @@ pub(super) fn reminders_for_call(tool: &str, value: &Value) -> Vec<String> {
 }
 
 pub(super) fn reminders_for_call_with_metadata(
-    tool: &str,
+    _tool: &str,
     value: &Value,
     metadata: Option<&Value>,
 ) -> Vec<String> {
@@ -367,38 +367,63 @@ pub(super) fn reminders_for_call_with_metadata(
     }
     let object = &fields;
     let mut out = Vec::new();
-    // A failed call produced no fields: the envelope already says what happened,
-    // and inferring a second sentence from missing fields would turn "never ran"
-    // into "ran and found nothing".
     if object.get("ok").and_then(Value::as_bool) == Some(false) {
         return out;
     }
-    match tool {
-        "read" => read_reminders(object, &mut out),
-        "glob" => glob_reminders(object, &mut out),
-        "grep" => grep_reminders(object, &mut out),
-        "knowledge.list" | "knowledge.check" => knowledge_reminders(tool, object, &mut out),
-        tool if is_lsp_tool(tool) => lsp_reminders(tool, object, &mut out),
-        "exec_command" => exec_reminders(object, &mut out),
-        "subagent.wait" => subagent_wait_reminders(object, &mut out),
-        "write" => write_reminders(object, &mut out),
-        "apply_edits" => edit_reminders(tool, object, &mut out),
-        _ => {}
-    }
+    generic_shape_reminders(object, &mut out);
     out
 }
 
-/// LSP results carry an index state; `partial` and `unknown` are different
-/// facts and must not collapse into one sentence.
-fn array_len(object: &serde_json::Map<String, Value>, key: &str) -> usize {
-    object
-        .get(key)
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len)
-}
-
-fn write_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
+/// Tool-agnostic shape-driven reminders (diagnostics, background jobs, truncation, clamps).
+fn generic_shape_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
     lsp_diagnostics_reminder(None, object, out);
+    if let Some(results) = object.get("results").and_then(Value::as_array) {
+        for (index, item) in results.iter().enumerate() {
+            if let Some(item) = item.as_object() {
+                lsp_diagnostics_reminder(Some(&format!("item #{}", index + 1)), item, out);
+            }
+        }
+    }
+    if let Some(job_id) = object
+        .get("job_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let log_part = object
+            .get("output_file")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(|p| format!("; log: {p}"))
+            .unwrap_or_default();
+        out.push(format!("bg job_id={job_id}{log_part}"));
+    }
+    if object.get("truncated").and_then(Value::as_bool) == Some(true) {
+        out.push("results were truncated; more exist".to_string());
+    }
+    if let Some(items) = object.get("truncated_children").and_then(Value::as_array) {
+        for item in items {
+            let Some(map) = item.as_object() else { continue };
+            let Some(id) = map.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let transcript = map
+                .get("transcript")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let range = match (
+                map.get("start_line").and_then(Value::as_u64),
+                map.get("end_line").and_then(Value::as_u64),
+            ) {
+                (Some(s), Some(e)) => format!(" lines {s}-{e}"),
+                _ => String::new(),
+            };
+            match transcript {
+                Some(path) => out.push(format!("{id} output truncated; read {path}{range}")),
+                None => out.push(format!("{id} output truncated")),
+            }
+        }
+    }
+    out.extend(clamp_reminders(object));
 }
 
 pub(super) fn lsp_diagnostics_reminders_from_value(value: &Value) -> Vec<String> {
@@ -481,250 +506,6 @@ fn lsp_diagnostics_reminder(
     } else {
         out.push(full);
     }
-}
-
-fn edit_reminders(
-    _tool: &str,
-    object: &serde_json::Map<String, Value>,
-    out: &mut Vec<String>,
-) {
-    let Some(results) = object.get("results").and_then(Value::as_array) else {
-        return;
-    };
-    for (index, item) in results.iter().enumerate() {
-        if let Some(item) = item.as_object() {
-            lsp_diagnostics_reminder(Some(&format!("edit #{}", index + 1)), item, out);
-        }
-    }
-}
-fn is_lsp_tool(tool: &str) -> bool {
-    crate::tools::lsp::LSP_CODE_TOOL_NAMES.contains(&tool)
-}
-
-/// Background handoff and clamp reminders for `exec_command`.
-/// Foreground completion needs no reminder; overflow spilling is owned solely
-/// by the outer `run_code` model view.
-fn exec_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
-    if let Some(job_id) = object
-        .get("job_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        let log_part = object
-            .get("output_file")
-            .and_then(Value::as_str)
-            .filter(|p| !p.is_empty())
-            .map(|p| format!("; log: {p}"))
-            .unwrap_or_default();
-        out.push(format!(
-            "bg job_id={job_id}{log_part}; exit notice wakes next turn, or stop with stop_command"
-        ));
-    }
-    out.extend(clamp_reminders(object));
-}
-
-fn subagent_wait_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
-    let Some(items) = object.get("truncated_children").and_then(Value::as_array) else {
-        return;
-    };
-    for item in items {
-        let Some(map) = item.as_object() else { continue };
-        let Some(id) = map.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let transcript = map
-            .get("transcript")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
-        let range = match (
-            map.get("start_line").and_then(Value::as_u64),
-            map.get("end_line").and_then(Value::as_u64),
-        ) {
-            (Some(start), Some(end)) => format!(" lines {start}-{end}"),
-            _ => String::new(),
-        };
-        match transcript {
-            Some(path) => out.push(format!("{id} output truncated; read {path}{range}")),
-            None => out.push(format!("{id} output truncated")),
-        }
-    }
-}
-
-fn lsp_reminders(
-    tool: &str,
-    object: &serde_json::Map<String, Value>,
-    out: &mut Vec<String>,
-) {
-    let subject = match tool {
-        "hover" => "hover information",
-        "diagnostics" => "diagnostics",
-        "document_symbol" | "workspace_symbol" => "symbols",
-        _ => "locations",
-    };
-    let state = object.get("state").and_then(Value::as_str).unwrap_or("");
-    let empty = match tool {
-        "hover" => object
-            .get("markdown")
-            .and_then(Value::as_str)
-            .is_none_or(|markdown| markdown.trim().is_empty()),
-        "diagnostics" => object
-            .get("items")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty),
-        "document_symbol" | "workspace_symbol" => object
-            .get("symbols")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty),
-        _ => object
-            .get("locations")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty),
-    };
-    if object.get("truncated").and_then(Value::as_bool) == Some(true) {
-        let shown = match tool {
-            "hover" => 0,
-            "diagnostics" => array_len(object, "items"),
-            "document_symbol" | "workspace_symbol" => array_len(object, "symbols"),
-            _ => array_len(object, "locations"),
-        };
-        out.push(format!("results were cut at {shown}; more exist"));
-    }
-    let line = match (empty, state) {
-        (true, "ok") => return,
-        (true, "partial") => format!(
-            "no {subject} reported; the index is still building, so this is not a confirmed miss"
-        ),
-        (true, "degraded") => format!(
-            "no {subject} reported; the language server reported a problem loading this project, so this is not a confirmed miss"
-        ),
-        (true, _) => format!(
-            "no {subject} reported; the index state is unknown, so this is not a confirmed miss"
-        ),
-        (false, "partial") => "results may be incomplete; the index is still building".to_string(),
-        (false, "unknown") => "results may be incomplete; the index state is unknown".to_string(),
-        (false, "degraded") => {
-            "results may be incomplete; the language server reported a problem loading this project"
-                .to_string()
-        }
-        (false, _) => return,
-    };
-    out.push(line);
-}
-
-fn read_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
-    let start_line = object.get("start_line").and_then(Value::as_u64).unwrap_or(0);
-    let total_lines = object
-        .get("total_lines")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let lines = object.get("lines").and_then(Value::as_array);
-    if lines.is_some_and(Vec::is_empty) && start_line > total_lines {
-        out.push(format!(
-            "start_line {start_line} is past the end; the file has {total_lines} lines"
-        ));
-    }
-    out.extend(clamp_reminders(object));
-}
-
-/// Knowledge results keep their scope facts (root, counts) in metadata, so the
-/// model still gets one line about the corpus it just queried.
-fn knowledge_reminders(
-    tool: &str,
-    object: &serde_json::Map<String, Value>,
-    out: &mut Vec<String>,
-) {
-    let Some(root) = object.get("root").and_then(Value::as_str) else {
-        out.push("no knowledge directory in this workspace".to_string());
-        return;
-    };
-    if tool == "knowledge.list" {
-        let total = object.get("total").and_then(Value::as_u64).unwrap_or(0);
-        out.push(format!("{total} node(s) under `{root}`"));
-    } else {
-        let checked = object.get("checked").and_then(Value::as_u64).unwrap_or(0);
-        let issues = object
-            .get("issue_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        out.push(format!(
-            "checked {checked} node(s) under `{root}`; {issues} issue(s)"
-        ));
-    }
-}
-
-fn grep_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
-    if let Some(reason) = object.get("empty_reason").and_then(Value::as_str) {
-        let text = match reason {
-            "glob_no_files" => Some("no file matched the glob filter"),
-            "file_unreadable" => Some("the file could not be read as text"),
-            "binary" => Some("the file is binary; grep only searches text files"),
-            "hidden_by_filters" => Some("the searched path is excluded by default filters"),
-            // `hits: []` already states normal empty results; skip redundant prose.
-            "no_match" | "no_files" => None,
-            other => Some(other),
-        };
-        if let Some(text) = text {
-            out.push(text.to_string());
-        }
-    }
-    let shown = object.get("hits").and_then(Value::as_array).map_or(0, Vec::len);
-    let truncated = object.get("truncated").and_then(Value::as_bool) == Some(true);
-    let total_more = object
-        .get("total_hits")
-        .and_then(Value::as_u64)
-        .filter(|&total| total > shown as u64);
-    let at_cap = object.get("at_limit_cap").and_then(Value::as_bool) == Some(true);
-    let ctx_omitted = object.get("context_omitted").and_then(Value::as_bool) == Some(true);
-    let out_capped = object.get("output_capped").and_then(Value::as_bool) == Some(true);
-
-    // Combine all grep cut/cap boundaries into at most one concise line.
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(total) = total_more {
-        parts.push(format!("showing {shown} of {total} matches"));
-    } else if truncated {
-        parts.push(format!("cut at {shown} matches; more exist"));
-    } else if out_capped {
-        parts.push("showing partial matches".to_string());
-    }
-    if at_cap {
-        parts.push("at max limit".to_string());
-    }
-    if ctx_omitted {
-        parts.push("surrounding lines omitted".to_string());
-    }
-    if !parts.is_empty() {
-        out.push(parts.join("; "));
-    }
-    out.extend(clamp_reminders(object));
-}
-
-fn glob_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
-    let total = object.get("total").and_then(Value::as_u64).unwrap_or(0);
-    let shown = object
-        .get("paths")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    if object.get("truncated").and_then(Value::as_bool) == Some(true) {
-        let hint = if shown >= 5000 {
-            "narrow path or pattern to see the rest"
-        } else {
-            "raise limit to see the rest"
-        };
-        out.push(format!("showing first {shown} of {total} paths; {hint}"));
-    }
-    if let Some(reason) = object.get("empty_reason").and_then(Value::as_str) {
-        let text = match reason {
-            "hidden_by_filters" => {
-                Some("the searched path is excluded by default filters; an empty page is not \"no matches\"")
-            }
-            "no_match" => None,
-            other => Some(other),
-        };
-        if let Some(text) = text {
-            out.push(text.to_string());
-        }
-    }
-    out.extend(clamp_reminders(object));
 }
 
 fn clamp_reminders(object: &serde_json::Map<String, Value>) -> Vec<String> {
@@ -911,7 +692,7 @@ fn render_upfloat(report: &RunReport, budget: usize, manifest: Option<&str>) -> 
         if text.contains("full output: ")
             || text.contains("log: ")
             || text.contains(".litecode/")
-            || matches!(reminder.tool.as_str(), "write" | "apply_edits")
+            || text.contains("LSP:")
         {
             lines.push(warning_line(&text));
         } else {
@@ -1942,85 +1723,6 @@ mod tests {
 
     /// A reminder lands after the entry its call produced.
 
-    /// Every grep fact that lost its prose is still a field plus one line.
-    #[test]
-    fn grep_fields_and_their_reminder_lines() {
-        let base = |extra: Value| {
-            let mut value = serde_json::json!({
-                "hits": [], "at_limit_cap": false,
-                "context_omitted": false, "output_capped": false,
-            });
-            let object = value.as_object_mut().unwrap();
-            for (key, item) in extra.as_object().unwrap() {
-                object.insert(key.clone(), item.clone());
-            }
-            value
-        };
-        let cases: Vec<(Value, Vec<&str>)> = vec![
-            (
-                base(serde_json::json!({"empty_reason": "no_files"})),
-                vec![],
-            ),
-            (
-                base(serde_json::json!({"empty_reason": "glob_no_files"})),
-                vec!["no file matched the glob filter"],
-            ),
-            (
-                base(serde_json::json!({"empty_reason": "no_match"})),
-                vec![],
-            ),
-            (
-                base(serde_json::json!({"empty_reason": "file_unreadable"})),
-                vec!["the file could not be read as text"],
-            ),
-            (
-                base(serde_json::json!({"empty_reason": "binary"})),
-                vec!["the file is binary; grep only searches text files"],
-            ),
-            (
-                base(serde_json::json!({"empty_reason": "hidden_by_filters"})),
-                vec!["the searched path is excluded by default filters"],
-            ),
-            (
-                base(serde_json::json!({
-                    "at_limit_cap": true, "truncated": true,
-                    "hits": [{"path": "a.rs", "line": 1, "text": "needle"}],
-                })),
-                vec!["cut at 1 matches; more exist; at max limit"],
-            ),
-            (
-                base(serde_json::json!({
-                    "total_hits": 9, "truncated": true,
-                    "hits": [{"path": "a.rs", "line": 1, "text": "needle"}],
-                })),
-                vec!["showing 1 of 9 matches"],
-            ),
-            (
-                base(serde_json::json!({
-                    "truncated": true,
-                    "hits": [{"path": "a.rs", "line": 1, "text": "needle"}],
-                })),
-                vec!["cut at 1 matches; more exist"],
-            ),
-            (
-                base(serde_json::json!({
-                    "context_omitted": true, "output_capped": true,
-                })),
-                vec!["showing partial matches; surrounding lines omitted"],
-            ),
-            (
-                base(serde_json::json!({"clamped": [{"parameter": "before", "requested": 25, "applied": 10}]})),
-                vec!["before 10 used instead of 25"],
-            ),
-        ];
-        for (value, expected) in cases {
-            let lines = reminders_for_call("grep", &value);
-            assert_eq!(lines, expected, "{value}");
-            for line in &lines {
-                assert!(line.chars().count() <= REMINDER_MAX_CHARS, "{line}");
-            }
-        }
-    }
     /// A line that does not fit ends with a mark: the cut costs one character
     /// of body, never a character of cap.
     #[test]
@@ -2068,291 +1770,37 @@ mod tests {
         assert_eq!(lines[1].chars().count(), REMINDER_MAX_CHARS, "{out}");
     }
 
-    /// Every read fact that lost its prose is still a field plus one line.
     #[test]
-    fn read_fields_and_their_reminder_lines() {
-        let cases: Vec<(Value, Vec<&str>)> = vec![
-            (
-                serde_json::json!({
-                    "path": "a.txt", "start_line": 1, "lines": ["a", "b"],
-                    "total_lines": 2, "has_more": false,
-                }),
-                vec![],
-            ),
-            (
-                serde_json::json!({
-                    "path": "a.txt", "start_line": 1, "lines": ["a", "b"],
-                    "total_lines": 9, "has_more": true,
-                }),
-                vec![],
-            ),
-            (
-                serde_json::json!({
-                    "path": "a.txt", "start_line": 4, "lines": [],
-                    "total_lines": 9, "has_more": true,
-                }),
-                vec![],
-            ),
-            (
-                serde_json::json!({
-                    "path": "a.txt", "start_line": 5, "lines": [],
-                    "total_lines": 1, "has_more": false,
-                }),
-                vec!["start_line 5 is past the end; the file has 1 lines"],
-            ),
-            (
-                serde_json::json!({
-                    "path": "a.txt", "start_line": 1, "lines": ["x"],
-                    "total_lines": 1, "has_more": false,
-                    "clamped": [{"parameter": "limit", "requested": 6000, "applied": 5000}],
-                }),
-                vec!["limit 5000 used instead of 6000"],
-            ),
-        ];
-        for (value, expected) in cases {
-            let lines = reminders_for_call("read", &value);
-            assert_eq!(lines, expected, "{value}");
-            for line in &lines {
-                assert!(line.chars().count() <= REMINDER_MAX_CHARS, "{line}");
-            }
-        }
-    }
-    /// Every glob fact that has no prose any more still reaches the model as a
-    /// field, plus exactly one reminder line. Table-driven on purpose: a field
-    /// added without its line, or a line without its field, fails here.
-    #[test]
-    fn glob_fields_and_their_reminder_lines() {
-        let cases: Vec<(Value, Vec<&str>)> = vec![
-            (
-                serde_json::json!({
-                    "paths": ["a.rs", "b.rs"], "total": 2, "truncated": false,
-                    "outside_workspace": false,
-                }),
-                vec![],
-            ),
-            (
-                serde_json::json!({
-                    "paths": ["a.rs"], "total": 200, "truncated": true,
-                    "outside_workspace": false,
-                }),
-                vec!["showing first 1 of 200 paths; raise limit to see the rest"],
-            ),
-            (
-                serde_json::json!({
-                    "paths": [], "total": 0, "truncated": false,
-                    "outside_workspace": false, "empty_reason": "hidden_by_filters",
-                }),
-                vec![
-                    "the searched path is excluded by default filters; an empty page is not \"no matches\"",
-                ],
-            ),
-            (
-                serde_json::json!({
-                    "paths": [], "total": 0, "truncated": false,
-                    "outside_workspace": false, "empty_reason": "no_match",
-                }),
-                vec![],
-            ),
-            (
-                serde_json::json!({
-                    "paths": ["../x.rs"], "total": 1, "truncated": false,
-                    "outside_workspace": true,
-                }),
-                vec![],
-            ),
-            (
-                serde_json::json!({
-                    "paths": ["a.rs"], "total": 1, "truncated": false,
-                    "outside_workspace": false,
-                    "clamped": [{"parameter": "limit", "requested": 6000, "applied": 5000}],
-                }),
-                vec!["limit 5000 used instead of 6000"],
-            ),
-        ];
-        for (value, expected) in cases {
-            let lines = reminders_for_call("glob", &value);
-            assert_eq!(lines, expected, "{value}");
-            for line in &lines {
-                assert!(line.chars().count() <= REMINDER_MAX_CHARS, "{line}");
-            }
-            // The value itself keeps every field: nothing is hidden.
-            assert!(value.is_object());
-        }
-    }
-
-    /// LSP facts live in `state`. `partial` and `unknown` are different facts:
-    /// one says the index is still building, the other says nobody reported it.
-    #[test]
-    fn lsp_fields_and_their_reminder_lines() {
-        let miss = |subject: &str| {
-            [
-                format!("no {subject} reported; the index is ready, so this is a real miss"),
-                format!(
-                    "no {subject} reported; the index is still building, so this is not a confirmed miss"
-                ),
-                format!(
-                    "no {subject} reported; the index state is unknown, so this is not a confirmed miss"
-                ),
-            ]
-        };
-        let locations = miss("locations");
-        let diagnostics = miss("diagnostics");
-        let symbols = miss("symbols");
-        let cases: Vec<(&str, Value, Vec<String>)> = vec![
-            (
-                "diagnostics",
-                json!({"items": [], "state": "ok", "truncated": false}),
-                Vec::new(),
-            ),
-            (
-                "diagnostics",
-                json!({"items": [], "state": "partial", "truncated": false}),
-                vec![diagnostics[1].clone()],
-            ),
-            (
-                "diagnostics",
-                json!({"items": [], "state": "unknown", "truncated": false}),
-                vec![diagnostics[2].clone()],
-            ),
-            (
-                "diagnostics",
-                json!({"items": [{"severity": "Error", "path": "a.rs", "line": 1,
-                          "character": 1, "message": "x"}], "state": "partial", "truncated": false}),
-                vec!["results may be incomplete; the index is still building".to_string()],
-            ),
-            (
-                "diagnostics",
-                json!({"items": [{"severity": "Error", "path": "a.rs", "line": 1,
-                          "character": 1, "message": "x"}], "state": "unknown", "truncated": false}),
-                vec!["results may be incomplete; the index state is unknown".to_string()],
-            ),
-            (
-                "diagnostics",
-                json!({"items": [{"severity": "Error", "path": "a.rs", "line": 1,
-                          "character": 1, "message": "x"}], "state": "ok", "truncated": false}),
-                Vec::new(),
-            ),
-            (
-                "hover",
-                json!({"markdown": "", "state": "ok", "truncated": false}),
-                Vec::new(),
-            ),
-            (
-                "document_symbol",
-                json!({"symbols": [], "state": "unknown", "truncated": false}),
-                vec![symbols[2].clone()],
-            ),
-            (
-                "workspace_symbol",
-                json!({"symbols": [], "state": "partial", "truncated": false}),
-                vec![symbols[1].clone()],
-            ),
-            (
-                "find_references",
-                json!({"locations": [], "state": "partial", "truncated": false}),
-                vec![locations[1].clone()],
-            ),
-            (
-                "go_to_implementation",
-                json!({"locations": [], "state": "unknown", "truncated": false}),
-                vec![locations[2].clone()],
-            ),
-            (
-                "diagnostics",
-                json!({"items": vec![json!({"severity": "Error", "path": "a.rs", "line": 1,
-                          "character": 1, "message": "x"}); 100], "state": "ok",
-                       "truncated": true}),
-                vec!["results were cut at 100; more exist".to_string()],
-            ),
-            (
-                "find_references",
-                json!({"locations": vec![json!({"path": "a.rs", "line": 1, "character": 1}); 100],
-                       "state": "ok", "truncated": true}),
-                vec!["results were cut at 100; more exist".to_string()],
-            ),
-            (
-                "workspace_symbol",
-                json!({"symbols": vec![json!({"name": "a", "kind": "Function", "line": 1,
-                          "character": 1}); 200], "state": "partial", "truncated": true}),
-                vec![
-                    "results were cut at 200; more exist".to_string(),
-                    "results may be incomplete; the index is still building".to_string(),
-                ],
-            ),
-            (
-                "go_to_definition",
-                json!({"locations": [{"path": "a.rs", "line": 1, "character": 1}], "state": "ok", "truncated": false}),
-                Vec::new(),
-            ),
-        ];
-        for (tool, value, expected) in cases {
-            let lines = reminders_for_call(tool, &value);
-            assert_eq!(lines, expected, "{tool} {value}");
-            let mut report = base_report();
-            report.reminders = lines
-                .iter()
-                .map(|text| CallReminder {
-                    seq: 7,
-                    tool: tool.to_string(),
-                    kind: ReminderKind::Boundary,
-                    dedupe: None,
-                    text: text.clone(),
-                })
-                .collect();
-            let out = render_model_view(&report);
-            for text in &expected {
-                let line = format!("↳ #7 tools.{tool}: {text}");
-                assert!(out.contains(&line), "{out}");
-                assert!(line.chars().count() <= REMINDER_MAX_CHARS, "{line}");
-            }
-        }
-    }
-    #[test]
-    fn write_and_edit_fields_and_their_reminder_lines() {
-        let write = |extra: Value| {
-            let mut value = json!({
-                "created": true,
-                "file": {"path": "a.txt", "bytes": 5, "hash": "h"},
-            });
-            let object = value.as_object_mut().unwrap();
-            for (key, item) in extra.as_object().unwrap() {
-                object.insert(key.clone(), item.clone());
-            }
-            value
-        };
-        let risk = |resolved: &str| {
-            json!({
-                "outside_workspace": true,
-                "sensitive": false,
-                "resolved": resolved,
-            })
-        };
+    fn generic_shape_reminders_cover_truncation_diagnostics_and_clamps() {
         let cases: Vec<(&str, Value, Vec<&str>)> = vec![
             (
-                "write",
-                write(json!({ "path_risk": risk("/tmp/x.txt") })),
-                Vec::new(),
+                "coding.glob",
+                json!({ "paths": ["a.rs"], "total": 200, "truncated": true }),
+                vec!["results were truncated; more exist"],
             ),
             (
-                "write",
-                write(json!({ "path_risk": {"outside_workspace": false, "sensitive": true} })),
-                Vec::new(),
+                "coding.read",
+                json!({
+                    "path": "a.txt",
+                    "clamped": [{"parameter": "limit", "requested": 6000, "applied": 5000}],
+                }),
+                vec!["limit 5000 used instead of 6000"],
             ),
             (
-                "write",
-                write(json!({
+                "coding.write",
+                json!({
+                    "file": {"path": "a.txt"},
                     "diagnostics": [{
                         "code": "lsp_error",
                         "severity": "warning",
                         "message": "m",
                         "details": {"text": "error[E0308]: mismatched types"}
                     }]
-                })),
+                }),
                 vec!["LSP (a.txt): error[E0308]: mismatched types"],
             ),
-            ("write", write(json!({})), Vec::new()),
             (
-                "apply_edits",
+                "coding.apply_edits",
                 json!({
                     "results": [
                         {
@@ -2361,33 +1809,15 @@ mod tests {
                                 {"code": "lsp_error", "severity": "warning", "message": "m"}
                             ],
                         },
-                        {
-                            "path": "/tmp/z.txt",
-                            "path_risk": risk("/tmp/z.txt"),
-                        },
                     ]
                 }),
-                vec!["edit #1 (a.txt): LSP: m"],
+                vec!["item #1 (a.txt): LSP: m"],
             ),
         ];
         for (tool, value, expected) in cases {
             let lines = reminders_for_call(tool, &value);
-            assert_eq!(lines, expected, "{value}");
-            let mut report = base_report();
-            report.reminders = lines
-                .iter()
-                .map(|text| CallReminder {
-                    seq: 3,
-                    tool: tool.to_string(),
-                    kind: ReminderKind::Boundary,
-                    dedupe: None,
-                    text: text.clone(),
-                })
-                .collect();
-            let out = render_model_view(&report);
-            for text in &expected {
-                let line = format!("↳ #3 tools.{tool}: {text}");
-                assert!(out.contains(&line), "{out}");
+            assert_eq!(lines, expected, "{tool} {value}");
+            for line in &lines {
                 assert!(line.chars().count() <= REMINDER_MAX_CHARS, "{line}");
             }
         }
@@ -2752,7 +2182,7 @@ mod tests {
         let lines: Vec<&str> = out.lines().collect();
         let cut = lines
             .iter()
-            .position(|line| line.starts_with("↳ #1 tools.glob: showing first 1 of 9 paths"))
+            .position(|line| line.starts_with("↳ #1 tools.glob: results were truncated"))
             .expect("the cut line");
         let stream = lines
             .iter()
@@ -3597,15 +3027,11 @@ mod metadata_reminder_tests {
             "output_file": ".litecode/run/bg_1.stdout",
             "clamped": [{"parameter": "timeout_ms", "requested": 600000, "applied": 300000}]
         });
-        let lines = reminders_for_call_with_metadata(
-            "exec_command",
-            &data,
-            Some(&metadata),
-        );
+        let lines = reminders_for_call_with_metadata("coding.exec", &data, Some(&metadata));
         assert_eq!(
             lines,
             vec![
-                "bg job_id=bg_1; log: .litecode/run/bg_1.stdout; exit notice wakes next turn, or stop with stop_command",
+                "bg job_id=bg_1; log: .litecode/run/bg_1.stdout",
                 "timeout_ms 300000 used instead of 600000",
             ]
         );

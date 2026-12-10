@@ -1557,12 +1557,12 @@ mod lockdown_tests {
             )
             .unwrap();
             // Core tool tampering on `default`.
-            put_tool(&conn, "default", "read", false, None);
-            put_tool(&conn, "default", "exec", true, Some("SAFE"));
+            put_tool(&conn, "default", "mcp_coding", false, Some("SAFE"));
+            put_tool(&conn, "default", "mcp_mind", false, None);
             // Core tool tampering on `explore`: a preset bump plus a tool it
             // must never bind.
-            put_tool(&conn, "explore", "exec", true, Some("ALL"));
-            put_tool(&conn, "explore", "write", true, Some("ALL"));
+            put_tool(&conn, "explore", "mcp_coding", true, Some("ALL"));
+            put_tool(&conn, "explore", "subagent_tools", true, None);
             // A custom agent from an older build, even with a retired role.
             conn.execute(
                 "INSERT INTO agents (id, role, model_ref, system_prompt, description, allowed_subagents_json)
@@ -1570,10 +1570,9 @@ mod lockdown_tests {
                 [],
             )
             .unwrap();
-            put_tool(&conn, "my_custom", "read", true, None);
+            put_tool(&conn, "my_custom", "mcp_coding", true, None);
             // Non-core user intent on `default`.
-            put_tool(&conn, "default", "code_search", false, None);
-            put_tool(&conn, "default", "lsp", true, None);
+            put_tool(&conn, "default", "mcp_github", true, None);
         }
 
         let settings = load_global_from_path(&db).expect("load after tampering");
@@ -1620,25 +1619,20 @@ mod lockdown_tests {
         assert_eq!(default.model_ref, "prov/m1");
 
         // Core bindings and presets stay exactly the spec.
-        assert!(default.tools["read"].enabled, "read stays on");
-        assert_eq!(default.tools["read"].preset, Some(ToolPreset::All));
-        assert_eq!(default.tools["exec"].preset, Some(ToolPreset::All));
+        assert!(default.tools["mcp_coding"].enabled, "mcp_coding stays on");
+        assert_eq!(default.tools["mcp_coding"].preset, Some(ToolPreset::All));
+        assert!(default.tools["mcp_mind"].enabled, "mcp_mind stays on");
 
         let explore_profile = &settings.agents["explore"];
         assert_eq!(explore_profile.role, explore.role);
-        assert_eq!(explore_profile.tools["exec"].preset, Some(ToolPreset::Safe));
+        assert_eq!(explore_profile.tools["mcp_coding"].preset, Some(ToolPreset::Safe));
         assert!(
-            !explore_profile.tools.contains_key("write"),
-            "explore must never bind write"
+            !explore_profile.tools.contains_key("subagent_tools"),
+            "explore must never bind subagent_tools"
         );
 
-        // Non-core intent survives, and a missing row keeps the spec default.
-        assert!(default.tools["code_search"].enabled, "core stays locked on");
-        assert!(default.tools["lsp"].enabled, "core stays locked on");
-        for tool in ["webfetch", "websearch"] {
-            assert!(default.tools[tool].enabled, "{tool} defaults on");
-            assert_eq!(default.tools[tool].preset, None, "{tool} has no dial");
-        }
+        // Non-core intent survives.
+        assert!(default.tools["mcp_github"].enabled, "third-party mcp survives");
 
         // The locked surface still resolves into a valid document.
         ConfigManager::validate(&settings).expect("tampered DB still validates");
@@ -1684,14 +1678,14 @@ mod lockdown_tests {
             conn.execute(
                 "INSERT OR REPLACE INTO agent_tools
                    (agent_id, tool_id, enabled, preset, allowed_tools_json)
-                 VALUES ('default', 'read', 0, 'BOGUS', 'not-json')",
+                 VALUES ('default', 'mcp_coding', 0, 'BOGUS', 'not-json')",
                 [],
             )
             .unwrap();
             conn.execute(
                 "INSERT OR REPLACE INTO agent_tools
                    (agent_id, tool_id, enabled, preset, allowed_tools_json)
-                 VALUES ('default', 'exec', 1, 'BOGUS', NULL)",
+                 VALUES ('default', 'mcp_mind', 1, 'BOGUS', NULL)",
                 [],
             )
             .unwrap();
@@ -1700,10 +1694,10 @@ mod lockdown_tests {
         let settings =
             load_global_from_path(&db).expect("a garbage core row must not fail the load");
         let default = &settings.agents["default"];
-        assert!(default.tools["read"].enabled, "read comes from the spec");
-        assert_eq!(default.tools["read"].preset, Some(ToolPreset::All));
-        assert_eq!(default.tools["read"].allowed_tools, None);
-        assert_eq!(default.tools["exec"].preset, Some(ToolPreset::All));
+        assert!(default.tools["mcp_coding"].enabled, "mcp_coding comes from the spec");
+        assert_eq!(default.tools["mcp_coding"].preset, Some(ToolPreset::All));
+        assert_eq!(default.tools["mcp_coding"].allowed_tools, None);
+        assert!(default.tools["mcp_mind"].enabled);
     }
 
     /// A full settings save writes the user's **non-core** rows only. Core
@@ -1712,7 +1706,15 @@ mod lockdown_tests {
     fn a_settings_save_leaves_no_core_rows_in_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("litecode.db");
-        let settings = ConfigManager::load_global_from(&db).expect("seed");
+        let mut settings = ConfigManager::load_global_from(&db).expect("seed");
+        settings.agents.get_mut("default").unwrap().tools.insert(
+            "mcp_github".into(),
+            crate::config::schema::AgentToolBinding {
+                enabled: true,
+                preset: None,
+                allowed_tools: None,
+            },
+        );
         save_global(&db, &settings).expect("save");
 
         let conn = open(&db).unwrap();
@@ -1732,7 +1734,7 @@ mod lockdown_tests {
         );
         // Non-core rows still round-trip, so the user's switches survive a save.
         assert!(
-            ids.iter().any(|id| id == "webfetch"),
+            ids.iter().any(|id| id == "mcp_github"),
             "the user's non-core rows are still written: {ids:?}"
         );
     }

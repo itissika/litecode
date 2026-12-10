@@ -215,6 +215,7 @@ pub struct DaemonState {
     /// Process-wide RSS stream: one sampler for daemon + shared worker + mounts.
     stats_tx: Arc<watch::Sender<Option<crate::telemetry::MemorySample>>>,
     stats_sampler_started: Arc<AtomicBool>,
+    engine_ipc: Arc<RwLock<Option<Arc<crate::serve::engine_ipc::DaemonEngineIpc>>>>,
 }
 
 impl DaemonState {
@@ -244,6 +245,7 @@ impl DaemonState {
             lifecycle_tx,
             stats_tx: Arc::new(stats_tx),
             stats_sampler_started: Arc::new(AtomicBool::new(false)),
+            engine_ipc: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -266,6 +268,7 @@ impl DaemonState {
             lifecycle_tx,
             stats_tx: Arc::new(stats_tx),
             stats_sampler_started: Arc::new(AtomicBool::new(false)),
+            engine_ipc: Arc::new(RwLock::new(None)),
         };
         // Same residency wiring as a daemon mount: one hook, one broker.
         daemon.wire_workspace_engines(&state.workspace_engines, &state.workspace_id);
@@ -541,7 +544,58 @@ impl DaemonState {
             .cloned()
     }
 
+    /// Start loopback LSP/Retrieval IPC servers once and wire endpoints into all mounted runtimes.
+    pub async fn ensure_engine_ipc(
+        &self,
+    ) -> anyhow::Result<crate::serve::engine_ipc::EngineIpcEndpoints> {
+        if let Some(existing) = self
+            .engine_ipc
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|ipc| ipc.endpoints())
+        {
+            return Ok(existing);
+        }
+        let ipc = Arc::new(
+            crate::serve::engine_ipc::DaemonEngineIpc::start_for_instances(Arc::clone(
+                &self.instances,
+            ))
+            .await?,
+        );
+        let endpoints = ipc.endpoints();
+        *self.engine_ipc.write().unwrap_or_else(|e| e.into_inner()) = Some(ipc);
+        let mounted: Vec<Arc<MountedWorkspace>> = self
+            .instances
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for m in mounted {
+            m.state
+                .runtime
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_engine_ipc(endpoints.clone());
+        }
+        Ok(endpoints)
+    }
+
     fn attach(&self, state: ServeState) -> Arc<MountedWorkspace> {
+        if let Some(endpoints) = self
+            .engine_ipc
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|ipc| ipc.endpoints())
+        {
+            state
+                .runtime
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_engine_ipc(endpoints);
+        }
         let mounted = Arc::new(MountedWorkspace::new(state));
         let mut forwarders = Vec::with_capacity(3);
         if let Some(forwarder) = self.spawn_lifecycle_forwarder(&mounted) {
@@ -834,6 +888,14 @@ impl DaemonState {
             if let Err(error) = self.unmount_workspace_force(&id, false).await {
                 tracing::warn!(workspace_id = %id, error = %error, "workspace unmount failed");
             }
+        }
+        if let Some(ipc) = self
+            .engine_ipc
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            ipc.shutdown();
         }
         self.engine_manager.stop_all();
     }

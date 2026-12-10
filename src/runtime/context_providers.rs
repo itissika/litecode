@@ -1,24 +1,24 @@
 //! Autonomous live-state context providers.
 //!
-//! Each provider reads the kernel's read-only [`ContextSpineView`], computes its own
-//! content version, and decides independently whether to publish an update. The session
-//! and agent kernels never inspect provider keys or business types.
+//! `EnvStateProvider` injects cwd/os/date; `McpResourceStateProvider` reads
+//! subscribed MCP resources (e.g. `mind://todo/current`, `mind://plan/active`,
+//! `mind://memory/current`, `mind://knowledge/index`) so external MCP servers
+//! push context into the loop with zero mind business logic in the kernel.
 
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::Local;
 use sha2::{Digest, Sha256};
 
+use crate::mcp::{McpConnectionPool, McpServerNotification};
 use crate::session::context_box::{ContextSpineView, ContextStateUpdate};
 use crate::session::manager::SessionManager;
-use crate::session::task_state::TodoStatus;
 
 pub type StateCollectFuture<'a> = Pin<Box<dyn Future<Output = Option<ContextStateUpdate>> + Send + 'a>>;
 
-/// Business-agnostic interface implemented by external live-state providers.
 pub trait ContextStateProvider: Send + Sync {
     fn collect<'a>(
         &'a self,
@@ -28,18 +28,27 @@ pub trait ContextStateProvider: Send + Sync {
     ) -> StateCollectFuture<'a>;
 }
 
-/// Default live-state providers installed for turns: `env`, `todo`, `plan`, `memory`.
-pub fn default_state_providers(sessions: Arc<SessionManager>) -> Vec<Arc<dyn ContextStateProvider>> {
-    vec![
-        Arc::new(EnvStateProvider),
-        Arc::new(TodoStateProvider {
-            sessions: Arc::clone(&sessions),
-        }),
-        Arc::new(PlanStateProvider {
-            sessions: Arc::clone(&sessions),
-        }),
-        Arc::new(MemoryStateProvider { sessions }),
-    ]
+/// Default live-state providers for turns (`env` + optional MCP resource provider).
+pub fn default_state_providers(_sessions: Arc<SessionManager>) -> Vec<Arc<dyn ContextStateProvider>> {
+    vec![Arc::new(EnvStateProvider)]
+}
+
+/// Turn providers with live MCP resource projection (`mind://*` and any subscribed MCP resource).
+pub fn default_state_providers_with_mcp(
+    pool: Arc<McpConnectionPool>,
+    server_id: impl Into<String>,
+    uris: Vec<String>,
+) -> Vec<Arc<dyn ContextStateProvider>> {
+    let server_id = server_id.into();
+    let mut providers: Vec<Arc<dyn ContextStateProvider>> = vec![Arc::new(EnvStateProvider)];
+    for uri in uris {
+        providers.push(Arc::new(McpResourceStateProvider::new(
+            Arc::clone(&pool),
+            server_id.clone(),
+            uri,
+        )));
+    }
+    providers
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -74,142 +83,94 @@ impl ContextStateProvider for EnvStateProvider {
     }
 }
 
-pub struct TodoStateProvider {
-    sessions: Arc<SessionManager>,
+/// Generic MCP resource provider: watches `notifications/resources/updated`
+/// and reads the updated URI via `resources/read`, pushing its text into the
+/// kernel context spine whenever its SHA-256 content version changes.
+pub struct McpResourceStateProvider {
+    pool: Arc<McpConnectionPool>,
+    server_id: String,
+    uri: String,
+    dirty: Arc<Mutex<bool>>,
 }
 
-impl ContextStateProvider for TodoStateProvider {
-    fn collect<'a>(
-        &'a self,
-        session_id: &'a str,
-        _cwd: &'a Path,
-        view: &'a ContextSpineView,
-    ) -> StateCollectFuture<'a> {
-        if !view.has_checkpoint() || view.state_version("todo").is_some() {
-            return Box::pin(std::future::ready(None));
+impl McpResourceStateProvider {
+    pub fn new(pool: Arc<McpConnectionPool>, server_id: String, uri: String) -> Self {
+        let dirty = Arc::new(Mutex::new(true));
+        let mut rx = pool.subscribe_notifications();
+        let watch_server = server_id.clone();
+        let watch_uri = uri.clone();
+        let watch_dirty = Arc::clone(&dirty);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(McpServerNotification::ResourceUpdated { server_id, uri })
+                            if server_id == watch_server && uri == watch_uri =>
+                        {
+                            *watch_dirty.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                        }
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            *watch_dirty.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
         }
-        let state = self
-            .sessions
-            .with_entry_task_state(session_id, |s| Ok(s.clone()))
-            .unwrap_or_default();
-        if state.todos.is_empty() {
-            return Box::pin(std::future::ready(None));
+        Self {
+            pool,
+            server_id,
+            uri,
+            dirty,
         }
-        let mut canonical = String::new();
-        let mut lines = vec!["Todos:".to_string()];
-        for todo in &state.todos {
-            let (status, mark) = match todo.status {
-                TodoStatus::Pending => ("pending", "[ ]"),
-                TodoStatus::InProgress => ("in_progress", "[~]"),
-                TodoStatus::Completed => ("completed", "[x]"),
-            };
-            canonical.push_str(status);
-            canonical.push('\0');
-            canonical.push_str(&todo.content);
-            canonical.push('\n');
-            lines.push(format!("{mark} {}", todo.content));
-        }
-        let update = ContextStateUpdate {
-            key: "todo".into(),
-            version: sha256_hex(&canonical),
-            text: lines.join("\n"),
-            visible: false,
-            display: None,
-        };
-        Box::pin(std::future::ready(Some(update)))
     }
 }
 
-pub struct PlanStateProvider {
-    sessions: Arc<SessionManager>,
-}
-
-impl ContextStateProvider for PlanStateProvider {
+impl ContextStateProvider for McpResourceStateProvider {
     fn collect<'a>(
         &'a self,
-        session_id: &'a str,
+        _session_id: &'a str,
         _cwd: &'a Path,
         view: &'a ContextSpineView,
     ) -> StateCollectFuture<'a> {
-        let sessions = Arc::clone(&self.sessions);
-        let should_restore = view.has_checkpoint() && view.state_version("plan").is_none();
+        let pool = Arc::clone(&self.pool);
+        let server_id = self.server_id.clone();
+        let uri = self.uri.clone();
+        let key = format!("mcp:{server_id}:{uri}");
+        let is_dirty = {
+            let mut d = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = *d;
+            *d = false;
+            prev
+        };
+        let needs_restore = view.has_checkpoint() && view.state_version(&key).is_none();
+        if !is_dirty && !needs_restore {
+            return Box::pin(std::future::ready(None));
+        }
+        let current_ver = view.state_version(&key).map(str::to_string);
         Box::pin(async move {
-            // Always prune deleted plan files fail-open so UI and session state stay accurate.
-            if let Err(error) = sessions.settle_stale_plan(session_id).await {
-                tracing::warn!(
-                    session_id,
-                    error = %error,
-                    "settle_stale_plan failed; continuing with cached task state"
-                );
-            }
-            if !should_restore {
+            let contents = pool.read_resource(&server_id, &uri).await.ok()?;
+            let text: String = contents
+                .into_iter()
+                .filter_map(|c| c.text)
+                .filter(|t| !t.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.is_empty() {
                 return None;
             }
-            let plan = sessions
-                .with_entry_task_state(session_id, |s| Ok(s.active_plan.clone()))
-                .ok()
-                .flatten()?;
-            let canonical = format!("plan:{}\0{}", plan.slug, plan.relative_path);
+            let version = sha256_hex(&text);
+            if current_ver.as_deref() == Some(version.as_str()) {
+                return None;
+            }
             Some(ContextStateUpdate {
-                key: "plan".into(),
-                version: sha256_hex(&canonical),
-                text: format!(
-                    "[Active plan] {}\nAn active plan exists. If it is not finished, re-read the plan and continue the work. If the work is done, call tools.plan.finish() to clear the active plan state.",
-                    plan.relative_path
-                ),
+                key,
+                version,
+                text,
                 visible: false,
                 display: None,
             })
         })
-    }
-}
-
-pub struct MemoryStateProvider {
-    sessions: Arc<SessionManager>,
-}
-
-impl ContextStateProvider for MemoryStateProvider {
-    fn collect<'a>(
-        &'a self,
-        session_id: &'a str,
-        _cwd: &'a Path,
-        view: &'a ContextSpineView,
-    ) -> StateCollectFuture<'a> {
-        if !view.has_checkpoint() || view.state_version("memory").is_some() {
-            return Box::pin(std::future::ready(None));
-        }
-        let memory = match self.sessions.load_memory(session_id) {
-            Ok(memory) => memory,
-            Err(error) => {
-                tracing::warn!(
-                    session_id,
-                    error = %error,
-                    "failed to load session memory for context state"
-                );
-                return Box::pin(std::future::ready(None));
-            }
-        };
-        if memory.entries.is_empty() {
-            return Box::pin(std::future::ready(None));
-        }
-        let mut canonical = String::new();
-        let mut text = String::from(
-            "Session memory (update with tools.memory.upsert, remove stale with tools.memory.delete):",
-        );
-        for entry in &memory.entries {
-            canonical.push_str(&entry.id);
-            canonical.push('\0');
-            canonical.push_str(&entry.text);
-            canonical.push('\n');
-            text.push_str(&format!("\n- {} ({})", entry.text, entry.id));
-        }
-        let update = ContextStateUpdate {
-            key: "memory".into(),
-            version: sha256_hex(&canonical),
-            text,
-            visible: false,
-            display: None,
-        };
-        Box::pin(std::future::ready(Some(update)))
     }
 }

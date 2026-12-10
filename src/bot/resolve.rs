@@ -15,8 +15,7 @@ use crate::config::global_db::tools::{is_core_tool, is_optional_builtin};
 use crate::config::global_db::{
     BuiltinAgentSpec, builtin_agent, is_builtin_prompt_marker,
 };
-use crate::config::schema::{AgentProfile, AgentToolBinding, CustomToolDefinition};
-use crate::config::suite_bindings::collapse_custom_suite_bindings;
+use crate::config::schema::{AgentProfile, AgentToolBinding};
 
 use super::{BotRecord, BotService};
 
@@ -127,11 +126,7 @@ pub fn resolve_agent_for_session(
 ) -> Option<AgentResolution> {
     if let Some(bot) = bots.and_then(|bots| bots.bot_for_session(session_id)) {
         let spec = default_bot_spec();
-        let mut overrides = bot.body.tools.clone();
-        let notes = collapse_custom_suite_bindings(&mut overrides, &merged_custom_defs(resolved));
-        for note in notes {
-            tracing::warn!(bot_id = %bot.id, "{note}");
-        }
+        let overrides = bot.body.tools.clone();
         let mut tools = spec_tool_bindings(spec);
         tools.extend(filter_bot_tool_overrides(overrides, spec));
         let profile = AgentProfile {
@@ -158,17 +153,6 @@ pub fn resolve_agent_for_session(
         .get(agent_id)
         .cloned()
         .map(|profile| AgentResolution { profile, bot: None })
-}
-
-/// The exact union `ResolvedConfig::resolve` used: global definitions first,
-/// workspace entries replacing same-named globals.
-fn merged_custom_defs(resolved: &ResolvedConfig) -> Vec<CustomToolDefinition> {
-    let mut defs = resolved.global_custom_tools().to_vec();
-    for (name, definition) in resolved.workspace_custom_tools() {
-        defs.retain(|tool| &tool.name != name);
-        defs.push(definition.clone());
-    }
-    defs
 }
 
 #[cfg(test)]
@@ -305,31 +289,21 @@ mod tests {
         let spec = default_bot_spec();
         let kept = filter_bot_tool_overrides(
             HashMap::from([
-                ("read".to_string(), binding(false, Some(ToolPreset::Safe))),
-                ("exec".to_string(), binding(true, Some(ToolPreset::Safe))),
-                ("plan".to_string(), binding(true, None)),
-                ("webfetch".to_string(), binding(false, None)),
-                ("lsp".to_string(), binding(true, Some(ToolPreset::All))),
-                ("websearch".to_string(), binding(true, Some(ToolPreset::All))),
+                ("mcp_coding".to_string(), binding(false, Some(ToolPreset::Safe))),
+                ("mcp_mind".to_string(), binding(false, None)),
+                ("subagent_tools".to_string(), binding(true, None)),
                 ("mcp_probe".to_string(), binding(true, Some(ToolPreset::All))),
             ]),
             spec,
         );
 
-        assert!(!kept.contains_key("read"), "core must never be overridable");
-        assert!(!kept.contains_key("exec"), "core must never be overridable");
-        assert!(!kept.contains_key("plan"), "core must never be overridable");
-        assert!(!kept["webfetch"].enabled, "non-core intent survives");
-        assert!(!kept.contains_key("lsp"), "core must never be overridable");
-        assert!(kept["websearch"].enabled, "non-core intent survives");
-        assert_eq!(
-            kept["websearch"].preset, None,
-            "a dial-less optional builtin keeps no preset"
-        );
+        assert!(!kept.contains_key("mcp_coding"), "core must never be overridable");
+        assert!(!kept.contains_key("mcp_mind"), "core must never be overridable");
+        assert!(!kept.contains_key("subagent_tools"), "core must never be overridable");
         assert_eq!(
             kept["mcp_probe"].preset,
             Some(ToolPreset::All),
-            "custom / MCP presets are user intent"
+            "third-party MCP presets are user intent"
         );
     }
 
@@ -353,16 +327,6 @@ mod tests {
         );
         assert_eq!(resolution.profile.tools, spec_tool_bindings(spec));
 
-        // D3: the optional defaults are on, dial-less, with no record entry.
-        for tool in ["code_search", "webfetch", "websearch"] {
-            let binding = resolution
-                .profile
-                .tools
-                .get(tool)
-                .unwrap_or_else(|| panic!("{tool} missing"));
-            assert!(binding.enabled, "{tool} defaults on");
-            assert_eq!(binding.preset, None, "{tool} has no dial");
-        }
         for (tool, expected) in spec.core_bindings() {
             assert_eq!(
                 resolution.profile.tools[tool], expected,
@@ -380,11 +344,9 @@ mod tests {
         let body = BotBody {
             system_prompt: "  You are the release captain.  ".into(),
             tools: HashMap::from([
-                ("read".to_string(), binding(false, None)),
-                ("exec".to_string(), binding(true, Some(ToolPreset::Safe))),
-                ("webfetch".to_string(), binding(false, None)),
-                ("lsp".to_string(), binding(true, Some(ToolPreset::All))),
-                ("websearch".to_string(), binding(true, Some(ToolPreset::All))),
+                ("mcp_coding".to_string(), binding(false, Some(ToolPreset::Safe))),
+                ("mcp_mind".to_string(), binding(false, None)),
+                ("mcp_probe".to_string(), binding(true, Some(ToolPreset::All))),
             ]),
             allowed_subagents: vec!["general".to_string()],
         };
@@ -403,11 +365,11 @@ mod tests {
             );
         }
         assert!(
-            resolution.profile.tools["read"].enabled,
+            resolution.profile.tools["mcp_coding"].enabled,
             "a record cannot switch a core tool off"
         );
         assert_eq!(
-            resolution.profile.tools["exec"].preset,
+            resolution.profile.tools["mcp_coding"].preset,
             Some(ToolPreset::All),
             "a record cannot downgrade a core preset"
         );
@@ -422,9 +384,7 @@ mod tests {
             Some("You are the release captain.")
         );
 
-        assert!(!resolution.profile.tools["webfetch"].enabled, "webfetch off sticks");
-        assert!(resolution.profile.tools["lsp"].enabled, "lsp on sticks");
-        assert_eq!(resolution.profile.tools["lsp"].preset, None);
+        assert!(resolution.profile.tools["mcp_probe"].enabled, "third-party mcp sticks");
     }
 
     #[tokio::test]

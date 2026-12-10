@@ -1,19 +1,19 @@
 import {
   BookOpenIcon,
   BracketsCurlyIcon,
+  BrainIcon,
   CodeIcon,
   FilePlusIcon,
   FileTextIcon,
   FilesIcon,
-  GlobeIcon,
   HourglassIcon,
   ListChecksIcon,
   MagnifyingGlassIcon,
   PaperPlaneTiltIcon,
   PencilIcon,
   PlugsConnectedIcon,
-  PuzzlePieceIcon,
   QuestionMarkIcon,
+  RobotIcon,
   StopIcon,
   StrategyIcon,
   TerminalIcon,
@@ -21,8 +21,6 @@ import {
   WrenchIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ComponentType } from "react";
-
-import { LitecodeMark } from "./LitecodeMark";
 
 export type ToolStatus = "running" | "ok" | "warning" | "failed" | "unknown";
 
@@ -35,36 +33,67 @@ type GlyphProps = {
 
 export type Glyph = ComponentType<GlyphProps>;
 
-// Glyph per built-in tool name. `litecode_workspace` uses the product mark,
-// `mcp_*` tools share PlugsConnected; unknown tools fall back to a wrench.
+// Glyph per tool name (bare or `<server>.<tool>`). Third-party MCP tools use PlugsConnected.
 const NAME_GLYPH: Record<string, Glyph> = {
+  exec: TerminalIcon,
   exec_command: TerminalIcon,
-  subagent_wait: HourglassIcon,
-  subagent_stop: StopIcon,
-  subagent_send: PaperPlaneTiltIcon,
+  stop: StopIcon,
   read: FileTextIcon,
   write: FilePlusIcon,
   edit: PencilIcon,
+  apply_edits: PencilIcon,
   grep: MagnifyingGlassIcon,
-  knowledge: BookOpenIcon,
   glob: FilesIcon,
-  session_search: MagnifyingGlassIcon,
-  todo: ListChecksIcon,
-  plan: StrategyIcon,
-  ask_user: QuestionMarkIcon,
   code_search: CodeIcon,
   lsp: BracketsCurlyIcon,
-  litecode_workspace: LitecodeMark,
+  go_to_definition: BracketsCurlyIcon,
+  find_references: BracketsCurlyIcon,
+  hover: BracketsCurlyIcon,
+  diagnostics: BracketsCurlyIcon,
+  document_symbol: BracketsCurlyIcon,
+  workspace_symbol: BracketsCurlyIcon,
+  go_to_implementation: BracketsCurlyIcon,
+  knowledge: BookOpenIcon,
+  knowledge_create: BookOpenIcon,
+  knowledge_list: BookOpenIcon,
+  knowledge_refs: BookOpenIcon,
+  knowledge_check: BookOpenIcon,
+  memory: BrainIcon,
+  memory_upsert: BrainIcon,
+  memory_list: BrainIcon,
+  memory_delete: BrainIcon,
+  session_search: MagnifyingGlassIcon,
+  todo: ListChecksIcon,
+  todo_write: ListChecksIcon,
+  plan: StrategyIcon,
+  plan_create: StrategyIcon,
+  plan_finish: StrategyIcon,
+  ask_user: QuestionMarkIcon,
   subagent: UsersIcon,
   subagent_launch: UsersIcon,
   subagent_list: UsersIcon,
-  webfetch: GlobeIcon,
-  websearch: GlobeIcon,
-  custom: PuzzlePieceIcon,
+  subagent_wait: HourglassIcon,
+  subagent_stop: StopIcon,
+  subagent_send: PaperPlaneTiltIcon,
+  "subagent.launch": UsersIcon,
+  "subagent.list": UsersIcon,
+  "subagent.wait": HourglassIcon,
+  "subagent.stop": StopIcon,
+  "subagent.send": PaperPlaneTiltIcon,
+  bot: RobotIcon,
+  "bot.create": RobotIcon,
+  "bot.list": RobotIcon,
+  "bot.send": PaperPlaneTiltIcon,
 };
 
 export function glyphFor(name: string): Glyph {
   if (name in NAME_GLYPH) return NAME_GLYPH[name];
+  const dot = name.indexOf(".");
+  if (dot > 0 && dot < name.length - 1) {
+    const bare = name.slice(dot + 1);
+    if (bare in NAME_GLYPH) return NAME_GLYPH[bare];
+    return PlugsConnectedIcon;
+  }
   if (name.startsWith("mcp_")) return PlugsConnectedIcon;
   return WrenchIcon;
 }

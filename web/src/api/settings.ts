@@ -2,7 +2,7 @@ import { apiFetch } from "./auth";
 
 export type AgentRole = "primary" | "subagent";
 export type ToolPreset = "ALL" | "SAFE";
-export type AvailableKind = "core" | "engine" | "custom" | "mcp";
+export type AvailableKind = "core" | "engine" | "mcp";
 export type ToolOrigin = "builtin" | "global" | "workspace";
 /** Owning layer of a projected card: install-wide core, global or one workspace. */
 export type ToolOriginScope = "core" | "global" | "workspace";
@@ -145,10 +145,6 @@ export function modelRefLabel(model: CatalogModelDto): string {
   return model.label.trim() || model.id;
 }
 
-export interface WebSearchView {
-  api_key: string | null;
-}
-
 export interface AgentToolBinding {
   enabled: boolean;
   /** Permission intent; policy/path are derived by the backend at call time. */
@@ -236,63 +232,6 @@ export function settingsToolSwitches(
   tools: readonly AvailableTool[],
 ): AvailableTool[] {
   return tools.filter((tool) => tool.id !== CODE_TRANSPORT_TOOL_ID);
-}
-
-export interface ToolSchema {
-  type: string;
-  properties: Record<string, unknown>;
-  required?: string[];
-}
-
-export type PermissionActionName = "allow" | "ask" | "deny";
-
-export interface ToolPermissionRule {
-  id: string;
-  when: { kind: string } & Record<string, unknown>;
-  action: PermissionActionName;
-}
-
-export interface CustomToolDefinition {
-  name: string;
-  description?: string;
-  schema: ToolSchema;
-  command: string;
-  args?: string[];
-  timeout?: number;
-  /** Standalone only: Agents can switch ALL/SAFE. Suite members leave it empty. */
-  rules?: ToolPermissionRule[];
-  /** Suite member reference; the suite owns rules. */
-  suite?: string | null;
-}
-
-export interface CustomSuiteDefinition {
-  label?: string;
-  rules?: ToolPermissionRule[];
-}
-
-export interface CustomToolDiagnostic {
-  source: string;
-  file?: string | null;
-  tool?: string | null;
-  suite?: string | null;
-  field: string;
-  actual?: string | null;
-  expected: string;
-  fix: string;
-  message: string;
-}
-
-export interface ToolRejection {
-  name: string;
-  reason: string;
-}
-
-/** One scope's custom-tool document. The scope is the URL, never a query flag. */
-export interface CustomToolsDoc {
-  tools: CustomToolDefinition[];
-  suites: Record<string, CustomSuiteDefinition>;
-  diagnostics: CustomToolDiagnostic[];
-  code_rejections: ToolRejection[];
 }
 
 export type McpTransport =
@@ -534,19 +473,6 @@ export async function putModelEnabled(
   );
 }
 
-export async function getWebSearch(): Promise<WebSearchView> {
-  return requestJson<WebSearchView>("/api/settings/websearch");
-}
-
-export async function putWebSearch(body: {
-  api_key?: string;
-}): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    "/api/settings/websearch",
-    jsonInit("PUT", body),
-  );
-}
-
 export async function getLogSettings(): Promise<LogSettings> {
   return requestJson<LogSettings>("/api/settings/log");
 }
@@ -591,60 +517,6 @@ export async function getAvailableTools(): Promise<AvailableTool[]> {
     "/api/settings/available-tools",
   );
   return data.tools ?? [];
-}
-
-/** Install-wide custom-tool document (`tools`, `suites`, diagnostics). */
-export async function getGlobalCustomTools(): Promise<CustomToolsDoc> {
-  const data = await requestJson<{
-    tools?: CustomToolDefinition[];
-    suites?: Record<string, CustomSuiteDefinition>;
-    diagnostics?: CustomToolDiagnostic[];
-    code_rejections?: ToolRejection[];
-  }>("/api/settings/custom-tools");
-  return {
-    tools: data.tools ?? [],
-    suites: data.suites ?? {},
-    diagnostics: data.diagnostics ?? [],
-    code_rejections: data.code_rejections ?? [],
-  };
-}
-
-export async function putGlobalCustomTool(
-  id: string,
-  def: CustomToolDefinition,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `/api/settings/custom-tools/${encodeURIComponent(id)}`,
-    jsonInit("PUT", def),
-  );
-}
-
-export async function deleteGlobalCustomTool(
-  id: string,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `/api/settings/custom-tools/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
-  );
-}
-
-export async function putGlobalCustomSuite(
-  id: string,
-  def: CustomSuiteDefinition,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `/api/settings/custom-suites/${encodeURIComponent(id)}`,
-    jsonInit("PUT", def),
-  );
-}
-
-export async function deleteGlobalCustomSuite(
-  id: string,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `/api/settings/custom-suites/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
-  );
 }
 
 /** Install-wide MCP definitions; the process lives in the default mount's pool. */
@@ -736,65 +608,6 @@ export async function putWorkspaceExcludes(
   return requestJson<WorkspaceExcludes>(
     `${settingsBase(workspaceId)}/excludes`,
     jsonInit("PUT", body),
-  );
-}
-
-export async function getWorkspaceCustomTools(
-  workspaceId: string,
-): Promise<CustomToolsDoc> {
-  const data = await requestJson<{
-    tools?: CustomToolDefinition[];
-    suites?: Record<string, CustomSuiteDefinition>;
-    diagnostics?: CustomToolDiagnostic[];
-    code_rejections?: ToolRejection[];
-  }>(`${settingsBase(workspaceId)}/custom-tools`);
-  return {
-    tools: data.tools ?? [],
-    suites: data.suites ?? {},
-    diagnostics: data.diagnostics ?? [],
-    code_rejections: data.code_rejections ?? [],
-  };
-}
-
-export async function putWorkspaceCustomTool(
-  workspaceId: string,
-  id: string,
-  def: CustomToolDefinition,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `${settingsBase(workspaceId)}/custom-tools/${encodeURIComponent(id)}`,
-    jsonInit("PUT", def),
-  );
-}
-
-export async function deleteWorkspaceCustomTool(
-  workspaceId: string,
-  id: string,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `${settingsBase(workspaceId)}/custom-tools/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
-  );
-}
-
-export async function putWorkspaceCustomSuite(
-  workspaceId: string,
-  id: string,
-  def: CustomSuiteDefinition,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `${settingsBase(workspaceId)}/custom-suites/${encodeURIComponent(id)}`,
-    jsonInit("PUT", def),
-  );
-}
-
-export async function deleteWorkspaceCustomSuite(
-  workspaceId: string,
-  id: string,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `${settingsBase(workspaceId)}/custom-suites/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
   );
 }
 

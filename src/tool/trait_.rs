@@ -68,8 +68,13 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    /// Runtime-defined code tool contract (custom & MCP tools).
+    /// Runtime-defined code tool contract (MCP and kernel loop primitives).
     fn dynamic_code_spec(&self) -> Option<DynamicCodeSpec> {
+        None
+    }
+
+    /// Standard MCP tool annotations (`readOnlyHint`, `destructiveHint`, etc.).
+    fn mcp_annotations(&self) -> Option<&crate::mcp::McpToolAnnotations> {
         None
     }
 

@@ -1460,16 +1460,43 @@ mod tests {
 
     #[test]
     fn partition_splits_same_path_read_and_write() {
-        let tools: Vec<Arc<dyn Tool>> = vec![
-            Arc::new(crate::tools::read::ReadTool::default()),
-            Arc::new(crate::tools::write::WriteTool::default()),
-        ];
+        struct MockRead;
+        impl Tool for MockRead {
+            fn name(&self) -> &str { "coding.read" }
+            fn effects(
+                &self,
+                input: &serde_json::Value,
+                mode: crate::workspace::ToolPathMode,
+                root: &Path,
+            ) -> crate::tool::resource_gate::ToolEffects {
+                let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+                crate::tool::resource_gate::ToolEffects::read(
+                    crate::tool::resource_gate::lock_key(root, path, mode),
+                )
+            }
+        }
+        struct MockWrite;
+        impl Tool for MockWrite {
+            fn name(&self) -> &str { "coding.write" }
+            fn effects(
+                &self,
+                input: &serde_json::Value,
+                mode: crate::workspace::ToolPathMode,
+                root: &Path,
+            ) -> crate::tool::resource_gate::ToolEffects {
+                let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+                crate::tool::resource_gate::ToolEffects::write(
+                    crate::tool::resource_gate::lock_key(root, path, mode),
+                )
+            }
+        }
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(MockRead), Arc::new(MockWrite)];
         let root = Path::new("/proj");
         let uses = vec![
-            fc("r1", "read", serde_json::json!({"path": "a.txt"})),
+            fc("r1", "coding.read", serde_json::json!({"path": "a.txt"})),
             fc(
                 "w1",
-                "write",
+                "coding.write",
                 serde_json::json!({"path": "a.txt", "content": "x"}),
             ),
         ];
@@ -1636,7 +1663,6 @@ mod code_caller_contract_tests {
     use crate::tool::trait_::{Tool, ToolExecutionContext};
     use crate::tool::write_lock::WorkspaceWriteLock;
     use crate::tools::code::{CodeTool, CodeToolHost};
-    use crate::tools::lsp_feedback::arm_lsp_error_hook;
     use crate::types::{FunctionToolCall, ToolCallResult};
 
     fn allow_engine(root: &Path) -> PermissionEngine {
@@ -1666,13 +1692,41 @@ mod code_caller_contract_tests {
         }
     }
 
+    struct MockCodingRead;
+    impl Tool for MockCodingRead {
+        fn name(&self) -> &str {
+            "coding.read"
+        }
+        fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+            Some(crate::tool::DynamicCodeSpec {
+                description: "Read a file".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }),
+                output_schema: None,
+            })
+        }
+        fn execute(
+            &self,
+            input: Value,
+            _execution: ToolExecutionContext,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolCallResult> + Send + '_>>
+        {
+            Box::pin(async move {
+                let path = input["path"].as_str().unwrap_or("");
+                ToolCallResult::ok("ok").with_data(json!({
+                    "path": path,
+                    "lines": [{"line": 1, "text": "hello"}]
+                }))
+            })
+        }
+    }
+
     fn tools() -> Vec<Arc<dyn Tool>> {
-        vec![
-            Arc::new(crate::tools::read::ReadTool::default()),
-            Arc::new(crate::tools::glob::GlobTool),
-            Arc::new(crate::tools::grep::GrepTool),
-            Arc::new(crate::tools::write::WriteTool::new()),
-        ]
+        vec![Arc::new(MockCodingRead)]
     }
 
     async fn call_code(root: &Path, name: &str, args: Value) -> ToolCallResult {
@@ -1745,7 +1799,7 @@ mod code_caller_contract_tests {
         std::fs::write(dir.path().join("a.txt"), "hi\n").unwrap();
         let result = run_program(
             dir.path(),
-            "inspect(await tools.read({ path: \"a.txt\", nope: true }));",
+            "inspect(await tools.coding.read({ path: \"a.txt\", nope: true }));",
         )
         .await;
         assert!(
@@ -1911,7 +1965,7 @@ mod code_caller_contract_tests {
     async fn code_call_writes_structured_audit_fields() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("note.txt"), "hello\n").unwrap();
-        let result = call_code(dir.path(), "read", json!({"path": "note.txt"})).await;
+        let result = call_code(dir.path(), "coding.read", json!({"path": "note.txt"})).await;
         assert!(result.error.is_none(), "{}", result.content);
 
         let audit = dir
@@ -1924,16 +1978,16 @@ mod code_caller_contract_tests {
             .collect();
         let start = rows
             .iter()
-            .find(|row| row["phase"] == "start" && row["tool"] == "read")
-            .expect("read start");
+            .find(|row| row["phase"] == "start" && row["tool"] == "coding.read")
+            .expect("coding.read start");
         assert_eq!(start["caller"], "code");
         assert_eq!(start["parent_call_id"], "p1");
         assert_eq!(start["input_keys"][0], "path");
         let done = rows
             .iter()
-            .find(|row| row["phase"] == "exec_done" && row["tool"] == "read")
-            .expect("read done");
-        assert_eq!(done["output_fields"][0], "lines");
+            .find(|row| row["phase"] == "exec_done" && row["tool"] == "coding.read")
+            .expect("coding.read done");
+        assert!(done["output_fields"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(done["duration_ms"].as_u64().is_some());
         assert!(done["content_bytes"].as_u64().is_some());
     }
