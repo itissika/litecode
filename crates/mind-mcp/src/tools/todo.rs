@@ -1,7 +1,6 @@
 use serde_json::{Value, json};
 
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
-use crate::mcp::resources::URI_TODO_CURRENT;
 use crate::state::{TodoItem, TodoStatus};
 use crate::tools::ToolContext;
 
@@ -117,7 +116,7 @@ pub async fn run_write(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         Err(e) => return ToolCallOutcome::err(format!("failed to persist todos: {e}")),
     };
 
-    ctx.notifier.notify_updated(URI_TODO_CURRENT);
+    ctx.notifier.notify_session_updated(&ctx.state_session_id, "todo");
 
     let cleared = committed.is_empty() && completed > 0;
     let data = json!({

@@ -145,6 +145,16 @@ pub struct ResourceDefinition {
     pub mime_type: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceTemplateDefinition {
+    pub uri_template: String,
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub mime_type: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ClientCapabilities {
     pub roots: bool,

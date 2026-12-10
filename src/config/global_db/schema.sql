@@ -38,24 +38,6 @@ CREATE TABLE IF NOT EXISTS agent_tools (
     PRIMARY KEY (agent_id, tool_id)
 );
 
-CREATE TABLE IF NOT EXISTS custom_suites (
-    id              TEXT PRIMARY KEY,
-    label           TEXT NOT NULL DEFAULT '',
-    rules_json      TEXT
-);
-
-CREATE TABLE IF NOT EXISTS custom_tools (
-    id              TEXT PRIMARY KEY,
-    schema_json     TEXT NOT NULL,
-    command         TEXT NOT NULL,
-    args_json       TEXT NOT NULL DEFAULT '[]',
-    timeout         INTEGER NOT NULL DEFAULT 120,
-    description     TEXT NOT NULL DEFAULT '',
-    rules_json      TEXT,
-    suite_id        TEXT,
-    definition_version INTEGER NOT NULL DEFAULT 2
-);
-
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id             TEXT PRIMARY KEY,
     command        TEXT NOT NULL,
@@ -73,11 +55,6 @@ CREATE TABLE IF NOT EXISTS auth (
 CREATE TABLE IF NOT EXISTS log_settings (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
     level TEXT
-);
-
-CREATE TABLE IF NOT EXISTS websearch (
-    id               INTEGER PRIMARY KEY CHECK (id = 1),
-    search_endpoint  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS app_trust (

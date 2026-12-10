@@ -27,6 +27,7 @@ fn mcp_members(
     profile: &AgentProfile,
     capability_id: &str,
     server_id: &str,
+    pool_key: &str,
     mcp_def: &McpServerDefinition,
     mcp_schemas: &HashMap<String, Vec<McpToolSchema>>,
     mcp_pool: Arc<crate::mcp::McpConnectionPool>,
@@ -61,7 +62,7 @@ fn mcp_members(
             tool,
             McpServerConnection {
                 tool_name: tool.name.clone(),
-                server_name: resolved.mcp_pool_key(server_id),
+                server_name: pool_key.to_string(),
                 def: mcp_def.clone(),
                 cwd: Some(resolved.workspace_root().to_path_buf()),
                 pool: Arc::clone(&mcp_pool),
@@ -166,9 +167,10 @@ pub async fn build_tool_list_with_resolution(
     let selected = catalog.selected_for_profile(&profile, depth);
 
     // Merge user-configured MCP servers with auto-mounted built-in `coding` and `mind` MCP servers.
-    let mut mcp_defs = runtime.builtin_mcp_servers(&profile, parent_session_id);
+    let mut mcp_defs = runtime.builtin_mcp_servers(&profile, agent_id);
     for (k, v) in resolved.mcp_servers() {
-        mcp_defs.insert(k, v);
+        let pool_key = resolved.mcp_pool_key(&k);
+        mcp_defs.insert(k, (pool_key, v));
     }
 
     let mut mcp_schemas: HashMap<String, Vec<McpToolSchema>> = HashMap::new();
@@ -176,13 +178,12 @@ pub async fn build_tool_list_with_resolution(
         let CapabilitySource::Mcp { server_id } = &capability.source else {
             continue;
         };
-        let Some(mcp_def) = mcp_defs.get(server_id) else {
+        let Some((pool_key, mcp_def)) = mcp_defs.get(server_id) else {
             continue;
         };
-        let pool_key = resolved.mcp_pool_key(server_id);
         match mcp_pool
             .start(
-                &pool_key,
+                pool_key,
                 mcp_def,
                 Some(resolved.workspace_root().to_path_buf()),
             )
@@ -213,12 +214,13 @@ pub async fn build_tool_list_with_resolution(
                 ));
             }
             CapabilitySource::Mcp { server_id } => {
-                if let Some(mcp_def) = mcp_defs.get(server_id) {
+                if let Some((pool_key, mcp_def)) = mcp_defs.get(server_id) {
                     tools.extend(mcp_members(
                         resolved,
                         &profile,
                         &capability.id,
                         server_id,
+                        pool_key,
                         mcp_def,
                         &mcp_schemas,
                         Arc::clone(&runtime.mcp_pool),

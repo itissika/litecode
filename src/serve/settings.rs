@@ -31,7 +31,7 @@ use crate::serve::daemon::{DaemonState, MountedWorkspace};
 use crate::serve::state::ServeState;
 use crate::tool::availability::{
     SCOPE_CORE, SCOPE_GLOBAL, SCOPE_WORKSPACE, WorkspaceTag, available_tools_payload_in,
-    retain_diagnostic_source, retain_scope,
+    retain_scope,
 };
 use crate::workspace::filter::{
     WorkspaceExcludesFile, WorkspaceExcludesLists, WorkspaceExcludesView,
@@ -573,9 +573,6 @@ async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
             Some(SCOPE_CORE) | Some(SCOPE_GLOBAL)
         )
     });
-    payload
-        .custom_diagnostics
-        .retain(|diagnostic| diagnostic.source != "workspace");
 
     for mounted in daemon.mounted_workspaces() {
         let workspace_id = mounted.workspace_id().to_string();
@@ -620,11 +617,9 @@ async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
             }),
         );
         retain_scope(&mut scoped, SCOPE_WORKSPACE);
-        retain_diagnostic_source(&mut scoped, "workspace");
         payload.tools.extend(scoped.tools);
         payload.code_rejections.extend(scoped.code_rejections);
         payload.catalog_errors.extend(scoped.catalog_errors);
-        payload.custom_diagnostics.extend(scoped.custom_diagnostics);
     }
     ok_json(payload)
 }

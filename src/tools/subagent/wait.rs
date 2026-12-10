@@ -258,9 +258,6 @@ impl Tool for SubagentWaitTool {
         false
     }
 
-    fn set_active_session(&self, session_id: String) {
-        *self.session_id.lock().unwrap() = session_id;
-    }
 
     fn validate_input(&self, input: &Value) -> std::result::Result<(), String> {
         let object = input

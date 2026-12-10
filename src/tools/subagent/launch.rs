@@ -414,9 +414,6 @@ impl Tool for SubagentLaunchTool {
         None
     }
 
-    fn set_active_session(&self, session_id: String) {
-        let _ = session_id;
-    }
 }
 
 #[cfg(test)]

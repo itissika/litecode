@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -242,17 +242,59 @@ impl OutputSink {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct JobSnapshot {
+    pub job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub command: String,
+    pub cwd: String,
+    pub output_file: String,
+    pub alive: bool,
+    pub killed: bool,
+    pub exit_code: Option<i32>,
+    pub started_at_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct JobTailSnapshot {
+    pub job_id: String,
+    pub text: String,
+    pub truncated_on_disk: bool,
+    pub alive: bool,
+    pub draining: bool,
+    pub exit_code: Option<i32>,
+}
+
+pub type JobChangeCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub struct JobRecord {
+    pub session_id: Option<String>,
+    pub command: String,
+    pub cwd: String,
     pub output_file: PathBuf,
     pub tree: Arc<JobTree>,
     pub alive: bool,
+    pub killed: bool,
     pub exit_code: Option<i32>,
+    pub started_at_ms: i64,
+    pub ended_at_ms: Option<i64>,
     pub exit_notify: Arc<Notify>,
 }
 
 #[derive(Default)]
 pub struct JobRegistry {
     jobs: Mutex<HashMap<String, JobRecord>>,
+    on_change: Mutex<Option<JobChangeCallback>>,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[derive(Debug)]
@@ -283,12 +325,62 @@ impl JobRegistry {
         Self::default()
     }
 
+    pub fn set_change_callback(&self, cb: JobChangeCallback) {
+        *self.on_change.lock().unwrap() = Some(cb);
+    }
+
+    fn emit_change(&self, job_id: &str) {
+        let cb = self.on_change.lock().unwrap().clone();
+        if let Some(cb) = cb {
+            cb(job_id);
+        }
+    }
+
+    pub fn list_jobs(&self) -> Vec<JobSnapshot> {
+        let jobs = self.jobs.lock().unwrap();
+        let mut out: Vec<JobSnapshot> = jobs
+            .iter()
+            .map(|(id, rec)| JobSnapshot {
+                job_id: id.clone(),
+                session_id: rec.session_id.clone(),
+                command: rec.command.clone(),
+                cwd: rec.cwd.clone(),
+                output_file: rec.output_file.to_string_lossy().replace('\\', "/"),
+                alive: rec.alive,
+                killed: rec.killed,
+                exit_code: rec.exit_code,
+                started_at_ms: rec.started_at_ms,
+                ended_at_ms: rec.ended_at_ms,
+            })
+            .collect();
+        out.sort_by_key(|j| (j.started_at_ms, j.job_id.clone()));
+        out
+    }
+
+    pub fn job_tail(&self, job_id: &str, max_bytes: usize) -> Option<JobTailSnapshot> {
+        let (path, alive, exit_code) = {
+            let jobs = self.jobs.lock().unwrap();
+            let rec = jobs.get(job_id)?;
+            (rec.output_file.clone(), rec.alive, rec.exit_code)
+        };
+        let (text, truncated) = read_tail_bytes(&path, max_bytes);
+        Some(JobTailSnapshot {
+            job_id: job_id.to_string(),
+            text,
+            truncated_on_disk: truncated,
+            alive,
+            draining: false,
+            exit_code,
+        })
+    }
+
     pub async fn run_command(
         self: &Arc<Self>,
         cmd: &str,
         cwd: &Path,
         timeout_ms: u64,
         background: bool,
+        session_id: Option<String>,
         cancel: CancellationToken,
     ) -> Result<ExecOutcome, String> {
         if cancel.is_cancelled() {
@@ -402,19 +494,27 @@ impl JobRegistry {
             }
             WaitBranch::Promote => {
                 let exit_notify = Arc::new(Notify::new());
+                let started_at_ms = now_ms();
                 {
                     let mut jobs = self.jobs.lock().unwrap();
                     jobs.insert(
                         job_id.clone(),
                         JobRecord {
+                            session_id,
+                            command: cmd.to_string(),
+                            cwd: cwd.to_string_lossy().replace('\\', "/"),
                             output_file: log_path.clone(),
                             tree: Arc::clone(&tree),
                             alive: true,
+                            killed: false,
                             exit_code: None,
+                            started_at_ms,
+                            ended_at_ms: None,
                             exit_notify: Arc::clone(&exit_notify),
                         },
                     );
                 }
+                self.emit_change(&job_id);
                 let registry = Arc::clone(self);
                 let bg_id = job_id.clone();
                 let bg_notify = Arc::clone(&exit_notify);
@@ -432,8 +532,10 @@ impl JobRegistry {
                     {
                         rec.alive = false;
                         rec.exit_code = code;
+                        rec.ended_at_ms = Some(now_ms());
                     }
                     bg_notify.notify_waiters();
+                    registry.emit_change(&bg_id);
                 });
 
                 let output = sink.lock().map(|g| g.snapshot()).unwrap_or_default();
@@ -490,11 +592,16 @@ impl JobRegistry {
             let mut jobs = self.jobs.lock().unwrap();
             if let Some(rec) = jobs.get_mut(job_id) {
                 rec.alive = false;
+                rec.killed = true;
+                if rec.ended_at_ms.is_none() {
+                    rec.ended_at_ms = Some(now_ms());
+                }
                 rec.exit_code
             } else {
                 None
             }
         };
+        self.emit_change(job_id);
 
         Ok(StopOutcome {
             job_id: job_id.to_string(),
@@ -517,4 +624,19 @@ impl JobRegistry {
             tree.kill_tree();
         }
     }
+}
+
+fn read_tail_bytes(path: &Path, max_bytes: usize) -> (String, bool) {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return (String::new(), false);
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let cap = max_bytes as u64;
+    let truncated = len > cap;
+    if truncated {
+        let _ = file.seek(SeekFrom::Start(len - cap));
+    }
+    let mut buf = Vec::new();
+    let _ = file.read_to_end(&mut buf);
+    (String::from_utf8_lossy(&buf).into_owned(), truncated)
 }

@@ -57,10 +57,39 @@ pub fn clamp_i64(
 pub struct ToolContext {
     pub workspace_root: PathBuf,
     pub policy: Policy,
+    pub writable_dirs: Arc<Vec<PathBuf>>,
+    pub session_id: Option<String>,
     pub bridges: Bridges,
     pub jobs: Arc<JobRegistry>,
     pub cancel: CancellationToken,
     pub client: ClientRequester,
+}
+
+impl ToolContext {
+    /// When `--writable-dir` restrictions are configured, enforce that `resolved`
+    /// lies strictly inside one of the allowed directories.
+    pub fn check_writable(&self, resolved: &std::path::Path) -> Result<(), String> {
+        if self.writable_dirs.is_empty() {
+            return Ok(());
+        }
+        let target = crate::fs_util::strip_verbatim(crate::fs_util::normalize_lexical(resolved));
+        for allowed in self.writable_dirs.iter() {
+            let base = crate::fs_util::strip_verbatim(crate::fs_util::normalize_lexical(allowed));
+            if target != base && target.starts_with(&base) {
+                return Ok(());
+            }
+        }
+        let shown = crate::fs_util::display_path(&self.workspace_root, resolved);
+        let allowed_list = self
+            .writable_dirs
+            .iter()
+            .map(|d| crate::fs_util::display_path(&self.workspace_root, d))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(format!(
+            "permission denied: '{shown}' is outside allowed writable directories ({allowed_list})"
+        ))
+    }
 }
 
 pub struct ToolRegistry {

@@ -242,7 +242,7 @@ pub async fn handle_jsonrpc(
     sink: &UnboundedSender<serde_json::Value>,
     perm_tx: &UnboundedSender<PendingPermission>,
     rpc: &JsonRpcRequestEnvelope,
-    terminal_hub: &std::sync::Arc<crate::terminal::TerminalHub>,
+    _terminal_hub: &std::sync::Arc<crate::terminal::TerminalHub>,
 ) -> bool {
     use crate::client_protocol::protocol::methods;
     let id = rpc.id.clone();
@@ -1586,7 +1586,22 @@ pub async fn handle_jsonrpc(
                 );
                 return false;
             };
-            snapshot.bash = Some(terminal_hub.jobs.wire_snapshot(&sid));
+            let mind_snap = crate::serve::mcp_projection::read_mind_session_snapshot(
+                session.runtime.workspace_root(),
+                &session.runtime.mcp_pool,
+                &sid,
+            )
+            .await;
+            snapshot.todos = mind_snap.todos;
+            snapshot.active_plan_path = mind_snap.active_plan_path;
+            snapshot.memory = mind_snap.memory;
+            snapshot.bash = Some(
+                crate::serve::mcp_projection::read_coding_jobs_snapshot(
+                    &session.runtime.mcp_pool,
+                    &sid,
+                )
+                .await,
+            );
             snapshot.pending_messages = session.service.pending_messages_snapshot(&sid);
             for msg in session.take_all_outgoing() {
                 emit(sink, msg);

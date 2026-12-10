@@ -58,6 +58,10 @@ struct Cli {
     /// Optional LiteCode Retrieval engine IPC address (Attach mode).
     #[arg(long, env = "LITECODE_RETRIEVAL_IPC_ADDR")]
     retrieval_ipc: Option<String>,
+
+    /// Restrict write/apply_edits strictly to these directories (repeatable; relative to workspace or absolute).
+    #[arg(long = "writable-dir")]
+    writable_dirs: Vec<PathBuf>,
 }
 
 #[tokio::main]
@@ -107,9 +111,22 @@ async fn main() -> std::io::Result<()> {
     bridges.lsp = lsp;
     bridges.retrieval = retrieval;
 
+    let writable_dirs = cli
+        .writable_dirs
+        .into_iter()
+        .map(|d| {
+            if d.is_absolute() {
+                normalize_lexical(&d)
+            } else {
+                normalize_lexical(&workspace_root.join(d))
+            }
+        })
+        .collect();
+
     let server = McpServer::new(ServerConfig {
         workspace_root,
         policy: cli.policy.into(),
+        writable_dirs,
         bridges,
     });
 

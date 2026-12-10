@@ -5,7 +5,7 @@ use crate::runtime::context::RuntimeContext;
 use crate::types::{FunctionToolCall, ToolCallResult, ToolResultData, Transcript};
 
 use super::executor::{
-    PlanTouch, ToolCallOrigin, ToolCaller, execute_tool_call, outputs_and_data_from_tool_results,
+    ToolCallOrigin, ToolCaller, execute_tool_call, outputs_and_data_from_tool_results,
     partition_tool_calls,
 };
 use crate::runtime::diagnostics::{AuditEvent, emit_tool_audit};
@@ -13,7 +13,6 @@ use crate::runtime::diagnostics::{AuditEvent, emit_tool_audit};
 pub struct ToolPipeline {
     runtime: Arc<RuntimeContext>,
     session_id: String,
-    plan_touch: Option<PlanTouch>,
 }
 
 impl ToolPipeline {
@@ -21,12 +20,7 @@ impl ToolPipeline {
         Self {
             runtime,
             session_id: String::new(),
-            plan_touch: None,
         }
-    }
-
-    pub fn set_plan_touch(&mut self, hook: PlanTouch) {
-        self.plan_touch = Some(hook);
     }
 
     pub fn bind_session(&mut self, session_id: impl Into<String>) {
@@ -47,9 +41,6 @@ impl ToolPipeline {
         ToolCallOrigin {
             caller: ToolCaller::Transport,
             code_names,
-            permission_sink: Some(Arc::clone(&self.runtime.permission_sink)),
-            plan_touch: self.plan_touch.clone(),
-            deadline: None,
         }
     }
 
@@ -81,12 +72,7 @@ impl ToolPipeline {
         }
 
         let origin = self.call_origin();
-        let batches = partition_tool_calls(
-            invocations,
-            &self.runtime.tools,
-            &self.runtime.ctx.cwd,
-            |name| self.runtime.permission.path_mode(name).to_tool_path_mode(),
-        );
+        let batches = partition_tool_calls(invocations, &self.runtime.tools);
         for batch in batches {
             if is_cancelled() || cancel.is_cancelled() {
                 self.append_cancelled_outputs(invocations, results_by_id, transcript, result_data);
@@ -102,7 +88,6 @@ impl ToolPipeline {
                         let runtime = Arc::clone(&self.runtime);
                         let session_id = self.session_id.clone();
                         let cancel = cancel.clone();
-                        let write_lock = Arc::clone(&runtime.write_lock);
                         let origin = origin.clone();
                         let handle = tokio::spawn(async move {
                             let result = execute_tool_call(
@@ -115,7 +100,6 @@ impl ToolPipeline {
                                 runtime.permission_sink.as_ref(),
                                 cancel,
                                 &runtime.data_root,
-                                write_lock,
                                 runtime.session.clone(),
                                 origin,
                             )
@@ -222,7 +206,6 @@ impl ToolPipeline {
                         self.runtime.permission_sink.as_ref(),
                         cancel.clone(),
                         &self.runtime.data_root,
-                        Arc::clone(&self.runtime.write_lock),
                         self.runtime.session.clone(),
                         origin.clone(),
                     )

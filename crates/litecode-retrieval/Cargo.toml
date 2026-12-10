@@ -5,8 +5,6 @@ edition = "2024"
 description = "Shared Attach-or-Embed code retrieval engine, lexical/AST enrichment, and loopback IPC"
 license = "MIT"
 
-[workspace]
-
 [features]
 default = ["ipc-client"]
 ipc-client = ["dep:tokio", "dep:tokio-util", "dep:uuid"]

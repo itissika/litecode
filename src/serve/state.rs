@@ -182,11 +182,6 @@ impl ServeState {
         crate::client_protocol::status_track::install_parent_status_hook(&service);
         workspace_engines.set_session_reader(sessions.reader());
         subagent_hub.attach_service(Arc::clone(&service));
-        crate::terminal::install_bash_context_provider(
-            &terminal_hub.jobs,
-            Arc::clone(&service),
-            project.clone(),
-        );
         crate::runtime::context_wake::install_context_wake(
             Arc::clone(&runtime),
             Arc::clone(&service),
@@ -197,21 +192,12 @@ impl ServeState {
             Arc::clone(&service),
             project.clone(),
         );
-        {
-            let service = Arc::downgrade(&service);
-            let hub = Arc::downgrade(&terminal_hub);
-            terminal_hub
-                .jobs
-                .set_jobs_changed_handler(Arc::new(move |session_id: String| {
-                    let (Some(hub), Some(service)) = (hub.upgrade(), service.upgrade()) else {
-                        return;
-                    };
-                    let snapshot = hub.jobs.wire_snapshot(&session_id);
-                    let _ = service.publish_internal(
-                        &session_id,
-                        crate::runtime::observer::InternalEvent::BashJobs { snapshot },
-                    );
-                }));
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let mcp_pool = runtime.read().expect("runtime lock").mcp_pool.clone();
+            let _ = crate::serve::mcp_projection::spawn_mcp_projection_bridge(
+                mcp_pool,
+                Arc::clone(&service),
+            );
         }
         Ok(Self {
             workspace_id,

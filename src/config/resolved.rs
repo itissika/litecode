@@ -2,16 +2,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-
-use std::sync::Arc;
 
 use crate::provider_catalog::ProviderCatalog;
 
 use super::schema::{
-    AgentProfile, CustomSuiteDefinition, CustomToolDefinition, GlobalSettings, LogSettings,
-    McpServerDefinition, ToolOrigin, ToolReadiness, WebSearchSettings,
+    AgentProfile, GlobalSettings, LogSettings, McpServerDefinition, ToolOrigin, ToolReadiness,
 };
 
 /// Workspace runtime paths under `<workspace>/.litecode/`.
@@ -23,7 +21,6 @@ pub struct WorkspacePaths {
 }
 
 impl WorkspacePaths {
-    /// Build paths for a workspace root.
     pub fn for_workspace(workspace_root: &Path, _workspace_id: &str) -> Self {
         let litecode_dir = workspace_root.join(".litecode");
         Self {
@@ -33,7 +30,6 @@ impl WorkspacePaths {
         }
     }
 
-    /// Test / ephemeral helper without writing identity files.
     pub fn for_legacy_root(workspace_root: &Path) -> Self {
         let id = super::workspace_identity::workspace_path_id(workspace_root);
         Self::for_workspace(workspace_root, &id)
@@ -44,29 +40,20 @@ impl WorkspacePaths {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceState {
     pub workspace_root: PathBuf,
-    /// Stable id persisted in `.litecode/workspace.json` (host-global association).
     #[serde(default)]
     pub workspace_id: String,
     #[serde(default)]
     pub contract: String,
-    /// Process snapshot of `AGENTS.md`. Empty when the file is missing.
-    /// Turns do not re-read it.
     #[serde(default)]
     pub agents_md: String,
     pub paths: WorkspacePaths,
-    /// Workspace-tool readiness, synced from engines.json.
     #[serde(default)]
     pub workspace_tool_readiness: HashMap<String, ToolReadiness>,
     #[serde(default)]
     pub workspace_mcp_servers: HashMap<String, McpServerDefinition>,
-    #[serde(default)]
-    pub workspace_custom_tools: HashMap<String, CustomToolDefinition>,
-    #[serde(default)]
-    pub workspace_custom_suites: HashMap<String, CustomSuiteDefinition>,
 }
 
 impl WorkspaceState {
-    /// Top-level field names owned exclusively by the workspace layer (for partition tests).
     pub const FIELD_NAMES: &'static [&'static str] = &[
         "workspace_root",
         "workspace_id",
@@ -75,11 +62,8 @@ impl WorkspaceState {
         "paths",
         "workspace_tool_readiness",
         "workspace_mcp_servers",
-        "workspace_custom_tools",
-        "workspace_custom_suites",
     ];
 
-    /// Ephemeral / test constructor: path-derived id, no disk identity write.
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         let workspace_root = workspace_root.into();
         let workspace_id = super::workspace_identity::workspace_path_id(&workspace_root);
@@ -91,12 +75,9 @@ impl WorkspaceState {
             agents_md: String::new(),
             workspace_tool_readiness: HashMap::new(),
             workspace_mcp_servers: HashMap::new(),
-            workspace_custom_tools: HashMap::new(),
-            workspace_custom_suites: HashMap::new(),
         }
     }
 
-    /// Construct with an already-ensured stable identity.
     pub fn with_identity(workspace_root: PathBuf, workspace_id: String) -> Self {
         let paths = WorkspacePaths::for_workspace(&workspace_root, &workspace_id);
         Self {
@@ -107,19 +88,14 @@ impl WorkspaceState {
             paths,
             workspace_tool_readiness: HashMap::new(),
             workspace_mcp_servers: HashMap::new(),
-            workspace_custom_tools: HashMap::new(),
-            workspace_custom_suites: HashMap::new(),
         }
     }
 }
 
-/// Read-only resolved view. Global settings and the catalog are immutable after
-/// construction; workspace-scoped readiness is the only mutable layer.
 #[derive(Debug, Clone, Serialize)]
 pub struct ResolvedConfig {
     global: GlobalSettings,
     workspace: WorkspaceState,
-    /// Provider/model facts this snapshot was resolved against.
     #[serde(skip)]
     catalog: Arc<ProviderCatalog>,
 }
@@ -137,12 +113,9 @@ impl ResolvedConfig {
         "provider_credentials",
         "disabled_models",
         "agents",
-        "custom_tools",
-        "custom_suites",
         "mcp_servers",
         "auth",
         "log",
-        "websearch",
         "workspace_root",
         "workspace_id",
         "contract",
@@ -150,8 +123,6 @@ impl ResolvedConfig {
         "paths",
         "workspace_tool_readiness",
         "workspace_mcp_servers",
-        "workspace_custom_tools",
-        "workspace_custom_suites",
     ];
 
     pub fn new(
@@ -174,12 +145,10 @@ impl ResolvedConfig {
         &self.workspace
     }
 
-    /// The single source of provider/model facts.
     pub fn catalog(&self) -> &Arc<ProviderCatalog> {
         &self.catalog
     }
 
-    /// API key for a catalog provider, when the user configured one.
     pub fn provider_api_key(&self, provider_id: &str) -> Option<&str> {
         self.global
             .provider_credentials
@@ -188,7 +157,6 @@ impl ResolvedConfig {
             .filter(|key| !key.trim().is_empty())
     }
 
-    /// Providers that have a credential, in catalog order.
     pub fn configured_providers(&self) -> Vec<Arc<crate::provider_catalog::ResolvedProvider>> {
         self.catalog
             .providers()
@@ -198,7 +166,6 @@ impl ResolvedConfig {
             .collect()
     }
 
-    /// Whether a catalog model can run right now: declared, keyed, and enabled.
     pub fn is_model_runnable(&self, reference: &str) -> bool {
         crate::config::bridge::model_runnable(
             self.catalog.as_ref(),
@@ -208,7 +175,6 @@ impl ResolvedConfig {
         )
     }
 
-    /// Runnable models in catalog order (declared, keyed, and enabled).
     pub fn active_models(&self) -> Vec<Arc<crate::provider_catalog::ResolvedModel>> {
         self.catalog
             .models()
@@ -222,7 +188,6 @@ impl ResolvedConfig {
         &self.global.agents
     }
 
-    /// First runnable model in catalog order, preferring tool-calling models.
     pub fn fallback_model_ref(&self) -> Option<String> {
         crate::config::bridge::fallback_model_ref(
             self.catalog.as_ref(),
@@ -231,7 +196,6 @@ impl ResolvedConfig {
         )
     }
 
-    /// Catalog model for a reference that is runnable right now.
     pub fn model_for_agent_ref(
         &self,
         reference: &str,
@@ -241,7 +205,6 @@ impl ResolvedConfig {
             .then(|| Arc::clone(model))
     }
 
-    /// Catalog model an agent points at, whether or not its provider has a key.
     pub fn declared_model_for_agent(
         &self,
         agent_name: &str,
@@ -253,68 +216,12 @@ impl ResolvedConfig {
         self.catalog.model(&reference).cloned()
     }
 
-    /// Agent model that is runnable right now: declared, keyed, and enabled.
     pub fn model_for_agent(
         &self,
         agent_name: &str,
     ) -> Option<Arc<crate::provider_catalog::ResolvedModel>> {
         let model = self.declared_model_for_agent(agent_name)?;
         self.is_model_runnable(&model.reference).then_some(model)
-    }
-
-    pub fn global_custom_tools(&self) -> &[CustomToolDefinition] {
-        &self.global.custom_tools
-    }
-
-    pub fn workspace_custom_tools(&self) -> &HashMap<String, CustomToolDefinition> {
-        &self.workspace.workspace_custom_tools
-    }
-
-    pub fn global_custom_suites(&self) -> &HashMap<String, CustomSuiteDefinition> {
-        &self.global.custom_suites
-    }
-
-    pub fn workspace_custom_suites(&self) -> &HashMap<String, CustomSuiteDefinition> {
-        &self.workspace.workspace_custom_suites
-    }
-
-    /// Merged suites (workspace wins on name).
-    pub fn custom_suites(&self) -> HashMap<String, CustomSuiteDefinition> {
-        let mut map = self.global.custom_suites.clone();
-        for (name, suite) in &self.workspace.workspace_custom_suites {
-            map.insert(name.clone(), suite.clone());
-        }
-        map
-    }
-
-    /// Merged custom tools with suite rules folded in.
-    ///
-    /// A workspace suite shadows the whole global suite group: global members
-    /// of that suite are not part of this workspace. This keeps one suite to one
-    /// rules binding.
-    pub fn custom_tools(&self) -> Vec<CustomToolDefinition> {
-        let mut map: HashMap<String, CustomToolDefinition> = HashMap::new();
-        for tool in &self.global.custom_tools {
-            let shadowed = tool
-                .suite
-                .as_deref()
-                .is_some_and(|suite| self.workspace.workspace_custom_suites.contains_key(suite));
-            if !shadowed {
-                map.insert(tool.name.clone(), tool.clone());
-            }
-        }
-        for (name, tool) in &self.workspace.workspace_custom_tools {
-            map.insert(name.clone(), tool.clone());
-        }
-        let suites = self.custom_suites();
-        for tool in map.values_mut() {
-            if let Some(suite) = tool.suite.as_deref().and_then(|name| suites.get(name)) {
-                tool.rules = suite.rules.clone();
-            }
-        }
-        let mut out: Vec<_> = map.into_values().collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        out
     }
 
     pub fn global_mcp_servers(&self) -> &HashMap<String, McpServerDefinition> {
@@ -325,7 +232,6 @@ impl ResolvedConfig {
         &self.workspace.workspace_mcp_servers
     }
 
-    /// Merged MCP servers (workspace wins on id).
     pub fn mcp_servers(&self) -> HashMap<String, McpServerDefinition> {
         let mut map = self.global.mcp_servers.clone();
         for (id, def) in &self.workspace.workspace_mcp_servers {
@@ -344,16 +250,6 @@ impl ResolvedConfig {
         }
     }
 
-    pub fn custom_origin(&self, name: &str) -> Option<ToolOrigin> {
-        if self.workspace.workspace_custom_tools.contains_key(name) {
-            Some(ToolOrigin::Workspace)
-        } else if self.global.custom_tools.iter().any(|t| t.name == name) {
-            Some(ToolOrigin::Global)
-        } else {
-            None
-        }
-    }
-
     pub fn mcp_pool_key(&self, server_id: &str) -> String {
         match self.mcp_origin(server_id) {
             Some(ToolOrigin::Workspace) => format!("workspace:{server_id}"),
@@ -365,15 +261,9 @@ impl ResolvedConfig {
         &self.global.log
     }
 
-    pub fn websearch(&self) -> &WebSearchSettings {
-        &self.global.websearch
-    }
-
     pub fn global_retrieval_enabled(&self) -> bool {
         self.global.retrieval.enabled
     }
-
-    // --- Workspace-layer read-only accessors ---
 
     pub fn workspace_root(&self) -> &Path {
         &self.workspace.workspace_root
@@ -387,7 +277,6 @@ impl ResolvedConfig {
         &self.workspace.contract
     }
 
-    /// Process snapshot of `AGENTS.md` (empty when the file was absent at startup).
     pub fn agents_md(&self) -> &str {
         &self.workspace.agents_md
     }
@@ -404,16 +293,11 @@ impl ResolvedConfig {
         &mut self.workspace
     }
 
-    /// Replace workspace layer; clears workspace-scoped tool readiness (CONFIG §2.4).
     pub fn replace_workspace(&mut self, workspace: WorkspaceState) {
         self.workspace = workspace;
     }
 }
 
-/// Fixture helper: assemble a resolved view with an empty catalog.
-///
-/// For code that exercises settings shape (permission resolution, tool
-/// availability) without an LLM binding.
 pub fn resolve_without_catalog(
     global: GlobalSettings,
     workspace: WorkspaceState,
@@ -429,26 +313,10 @@ pub fn resolve_without_catalog(
     resolve(global, workspace, catalog)
 }
 
-/// Assemble `ResolvedConfig` from disjoint global, workspace and catalog inputs.
 pub fn resolve(
-    mut global: GlobalSettings,
+    global: GlobalSettings,
     workspace: WorkspaceState,
     catalog: Arc<ProviderCatalog>,
 ) -> ResolvedConfig {
-    let mut defs = global.custom_tools.clone();
-    for (name, definition) in &workspace.workspace_custom_tools {
-        defs.retain(|tool| &tool.name != name);
-        defs.push(definition.clone());
-    }
-    for (agent_id, profile) in &mut global.agents {
-        let notes =
-            super::suite_bindings::collapse_custom_suite_bindings(&mut profile.tools, &defs);
-        for note in notes {
-            tracing::warn!(agent = %agent_id, "{note}");
-        }
-    }
     ResolvedConfig::new(global, workspace, catalog)
 }
-
-#[cfg(test)]
-mod tests {}

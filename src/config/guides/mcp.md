@@ -32,6 +32,6 @@
 
 **怎么生效。** 下一个 turn 开始时读盘生效，进行中的 turn 不受影响。
 
-**怎么验证。** 调用 `workspace.refresh()` 校验配置；启用后在 `run_code` 内通过 `tools.mcp_<id>.<tool>(args)` 调用。
+**怎么调用。** 启用后在 `run_code` 内通过对称命名空间 `tools.<id>.<tool>(args)` 调用（内置服务器为 `tools.coding.*` 与 `tools.mind.*`）。
 
-**下一步。** 写好定义还不够：需要人类在设置页 **Agents** 里打开 `mcp_<id>`（审阅开关，不要替人打开）。未打开时 `workspace.status()` 会把它列成 off for you，并补一句：只有你这次真的需要它，才去找人打开；否则不要提。
+**下一步。** 写好定义后需要人类在设置页 **Agents** 里打开 `mcp_<id>`（审阅开关，不要替人打开）。

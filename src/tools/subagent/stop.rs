@@ -141,9 +141,6 @@ impl Tool for SubagentStopTool {
         self.call_stop(input)
     }
 
-    fn set_active_session(&self, session_id: String) {
-        *self.session_id.lock().unwrap() = session_id;
-    }
 }
 
 #[cfg(test)]

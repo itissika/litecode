@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 name = "mind-mcp"
 version = "0.1.0"

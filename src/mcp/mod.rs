@@ -5,8 +5,9 @@ pub mod http;
 pub mod pool;
 
 pub use builtin_servers::{
-    BUILTIN_CODING_SERVER_ID, BUILTIN_MIND_SERVER_ID, BuiltinMcpEndpoints,
-    builtin_mcp_server_defs, resolve_builtin_mcp_binary,
+    BUILTIN_CODING_POOL_PREFIX, BUILTIN_CODING_SERVER_ID, BUILTIN_MIND_POOL_KEY,
+    BUILTIN_MIND_SERVER_ID, BuiltinMcpEndpoints, builtin_coding_pool_key, builtin_mcp_server_defs,
+    resolve_builtin_mcp_binary,
 };
 pub use client::McpStdioClient;
 pub use host_bridge::{ActiveTurnSinkGuard, RuntimeMcpHostBridge};
@@ -114,6 +115,8 @@ pub struct McpResourceContent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpElicitationRequest {
     pub server_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub message: String,
     pub requested_schema: Value,
 }
@@ -287,16 +290,17 @@ impl McpClient {
         &self,
         name: &str,
         arguments: Value,
+        meta: Option<Value>,
         timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value> {
         match self {
             Self::Stdio(c) => {
-                c.call_tool_with_options(name, arguments, timeout, cancel)
+                c.call_tool_with_options(name, arguments, meta, timeout, cancel)
                     .await
             }
             Self::Http(c) => {
-                c.call_tool_with_options(name, arguments, timeout, cancel)
+                c.call_tool_with_options(name, arguments, meta, timeout, cancel)
                     .await
             }
         }

@@ -280,7 +280,7 @@ pub(crate) async fn spawn_workspace_upkeep(
                 match rx.recv().await {
                     Ok(change) => {
                         knowledge.notify_paths(&change.paths);
-                        // Sole per-workspace reload of mcp.json / custom_tools.json.
+                        // Sole per-workspace reload of mcp.json.
                         if !turn_guard.is_turn_in_progress()
                             && change
                                 .paths

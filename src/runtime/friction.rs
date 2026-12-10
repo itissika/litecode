@@ -161,19 +161,17 @@ pub fn truncate_utf8(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Classify `tool_origin`: `"custom"`, `"mcp"`, `"builtin"`, or `"ctx"`.
-pub fn classify_tool_origin(tool: Option<&str>, is_custom: bool, is_ctx: bool) -> &'static str {
+/// Classify `tool_origin`: `"mcp"`, `"builtin"`, or `"ctx"`.
+pub fn classify_tool_origin(tool: Option<&str>, _is_custom: bool, is_ctx: bool) -> &'static str {
     if is_ctx {
         return "ctx";
     }
-    if is_custom {
-        return "custom";
-    }
     match tool {
-        Some(name) if name.starts_with("custom.") || name == "CustomTool" => "custom",
-        Some(name) if name.starts_with("mcp.") || name.starts_with("mcp__") => "mcp",
-        Some(_) => "builtin",
         None => "ctx",
+        Some("run_code") => "builtin",
+        Some(name) if name.starts_with("subagent.") || name.starts_with("bot.") => "builtin",
+        Some(name) if name.contains('.') => "mcp",
+        Some(_) => "builtin",
     }
 }
 
@@ -206,22 +204,37 @@ pub fn extract_read_range(
         return None;
     }
     let start_line = output_data
-        .and_then(|d| d.get("start_line").and_then(serde_json::Value::as_u64))
-        .or_else(|| input.get("start_line").and_then(serde_json::Value::as_u64))
+        .and_then(|d| {
+            d.get("offset")
+                .or_else(|| d.get("start_line"))
+                .and_then(serde_json::Value::as_u64)
+        })
+        .or_else(|| {
+            input
+                .get("offset")
+                .or_else(|| input.get("start_line"))
+                .and_then(serde_json::Value::as_u64)
+        })
         .map(|v| (v as usize).max(1))
         .unwrap_or(1);
 
     let end_line = output_data
-        .and_then(|d| d.get("lines").and_then(serde_json::Value::as_array))
+        .and_then(|d| d.get("lines"))
         .and_then(|lines| {
-            if lines.is_empty() {
-                None
+            if let Some(arr) = lines.as_array() {
+                if arr.is_empty() {
+                    None
+                } else {
+                    arr.last()
+                        .and_then(|entry| entry.get("line").and_then(serde_json::Value::as_u64))
+                        .map(|v| v as usize)
+                        .or_else(|| Some(start_line.saturating_add(arr.len().saturating_sub(1))))
+                }
+            } else if let Some(text) = lines.as_str() {
+                let count = text.lines().count();
+                (count > 0).then(|| start_line.saturating_add(count.saturating_sub(1)))
             } else {
-                lines
-                    .last()
-                    .and_then(|entry| entry.get("line").and_then(serde_json::Value::as_u64))
-                    .map(|v| v as usize)
-                    .or_else(|| Some(start_line.saturating_add(lines.len().saturating_sub(1))))
+                None
             }
         })
         .or_else(|| {
@@ -240,15 +253,13 @@ pub fn extract_read_range(
     })
 }
 
-/// Extract affected file paths from `write`, `edit`, or `apply_edits` inputs.
+/// Extract affected file paths from `*.write` or `*.apply_edits` inputs.
 pub fn extract_written_paths(tool: &str, input: &serde_json::Value) -> Vec<String> {
     let mut out = Vec::new();
-    match tool {
-        "write" | "edit" => {
-            if let Some(p) = input
-                .get("path")
-                .or_else(|| input.get("file_path"))
-                .and_then(serde_json::Value::as_str)
+    let base = tool.rsplit('.').next().unwrap_or(tool);
+    match base {
+        "write" => {
+            if let Some(p) = input.get("path").and_then(serde_json::Value::as_str)
                 && !p.trim().is_empty()
             {
                 out.push(normalize_path(p));
@@ -257,10 +268,7 @@ pub fn extract_written_paths(tool: &str, input: &serde_json::Value) -> Vec<Strin
         "apply_edits" => {
             if let Some(edits) = input.get("edits").and_then(serde_json::Value::as_array) {
                 for item in edits {
-                    if let Some(p) = item
-                        .get("path")
-                        .or_else(|| item.get("file_path"))
-                        .and_then(serde_json::Value::as_str)
+                    if let Some(p) = item.get("path").and_then(serde_json::Value::as_str)
                         && !p.trim().is_empty()
                     {
                         out.push(normalize_path(p));
@@ -658,7 +666,7 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
 
         // Rules 5 & 6: ctx_reread_same_range and ctx_post_compact_reread (on successful read)
         if record.ok
-            && record.tool == "read"
+            && record.tool.rsplit('.').next() == Some("read")
             && let Some(range) = record.read_range
         {
             let norm_path = normalize_path(&range.path);

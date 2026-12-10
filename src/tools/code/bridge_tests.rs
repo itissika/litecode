@@ -12,7 +12,6 @@ use crate::config::schema::GlobalSettings;
 use crate::context_pipeline::Context;
 use crate::permission::{PermissionEngine, deny_permission_sink};
 use crate::tool::trait_::ToolExecutionContext;
-use crate::tool::write_lock::WorkspaceWriteLock;
 use crate::tool::{DynamicCodeSpec, Tool};
 use crate::tools::code::{CodeTool, CodeToolHost};
 use crate::types::{ToolCallResult, ToolErrorKind};
@@ -50,7 +49,6 @@ async fn run_program(root: &Path, bundle: Vec<Arc<dyn Tool>>, code: &str) -> Too
         "default",
         deny_permission_sink(),
         root.join(".litecode"),
-        Arc::new(WorkspaceWriteLock::new()),
         None,
     ));
     let tool = CodeTool::new(bundle, host);
@@ -144,7 +142,6 @@ fn run_code_schema_has_no_timeout_knob() {
         "default",
         deny_permission_sink(),
         root.join(".litecode"),
-        Arc::new(WorkspaceWriteLock::new()),
         None,
     ));
     let tool = CodeTool::new(vec![read_tool], host);

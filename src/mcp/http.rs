@@ -277,7 +277,7 @@ impl McpHttpClient {
     }
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value> {
-        self.call_tool_with_options(name, arguments, None, None)
+        self.call_tool_with_options(name, arguments, None, None, None)
             .await
     }
 
@@ -285,16 +285,18 @@ impl McpHttpClient {
         &self,
         name: &str,
         arguments: Value,
+        meta: Option<Value>,
         timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value> {
-        self.send_request(
-            "tools/call",
-            Some(json!({ "name": name, "arguments": arguments })),
-            timeout,
-            cancel,
-        )
-        .await
+        let mut params = json!({ "name": name, "arguments": arguments });
+        if let Some(m) = meta
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("_meta".into(), m);
+        }
+        self.send_request("tools/call", Some(params), timeout, cancel)
+            .await
     }
 
     pub async fn tool_schemas(&self) -> Result<Vec<McpToolSchema>> {

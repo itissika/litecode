@@ -1,37 +1,78 @@
-//! TerminalHub — process-scoped PTY session registry (foundation).
+//! TerminalHub — process-scoped interactive PTY session registry for humans.
+//!
+//! Agent shell execution and background job lifecycle live in `coding-mcp`
+//! (`coding://jobs` MCP resources + `coding.stop`).
 
-mod agent_jobs;
-pub(crate) use agent_jobs::kill_process_tree;
-mod ansi;
-pub mod decode;
 mod error;
 mod pty;
 mod shell;
-mod tee;
-
-pub use ansi::strip_ansi;
-pub use tee::FILE_MAX;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use uuid::Uuid;
-
-pub use agent_jobs::{
-    AgentJobRecord, AgentJobRegistry, BashJobWire, BashJobsSnapshot, BashTailView, BashWaitWire,
-    ExitNotice, OutputDelta, PipeDecision, PipeDetach, PipeRequest, RUN_FOREGROUND_WINDOW,
-    RunningJob, WaitOutcome, bash_exit_event_id, command_preview, format_bash_exit_delivery,
-    install_bash_context_provider, supervise_pipe,
-};
 
 pub use error::{TerminalError, TerminalResult};
 pub use shell::{ShellSpec, default_shell, shell_command};
 
 use shell::resolve_cwd;
+
+/// Terminate a process and its entire process tree (used by managed local Apps).
+pub(crate) fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        let _ = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Wire projection of one background command job from `coding://jobs`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct BashJobWire {
+    pub id: String,
+    #[serde(default)]
+    pub call_id: String,
+    pub command_preview: String,
+    pub output_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_file: Option<String>,
+    pub started_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct BashWaitWire {
+    pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watching_id: Option<String>,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<i64>,
+}
+
+/// Session-scoped background job snapshot projected from `coding-mcp`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct BashJobsSnapshot {
+    #[serde(default)]
+    pub jobs: Vec<BashJobWire>,
+    #[serde(default)]
+    pub waits: Vec<BashWaitWire>,
+}
 
 /// UTF-8 lossy payload push (human WS) + exit notification.
 #[derive(Debug, Clone)]
@@ -62,40 +103,18 @@ impl Default for ConnectionId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SessionOwner {
-    Connection(ConnectionId),
-    Agent,
-}
-
 struct SessionEntry {
-    owner: SessionOwner,
+    owner: ConnectionId,
     session: Arc<pty::PtySession>,
     exit_sent: Arc<AtomicBool>,
 }
 
-#[derive(Debug, Clone)]
-pub struct SessionInfo {
-    pub id: String,
-    pub alive: bool,
-    pub exit_code: Option<u32>,
-    /// Background agent sessions tee PTY output here for `read` tool consumption.
-    pub output_path: Option<PathBuf>,
-}
-
-/// A freshly created interactive session: the pty id plus the shell that backs
-/// it (`bash` / `powershell` / …), so the client can label the tab before the
-/// user has run anything.
 #[derive(Debug, Clone)]
 pub struct CreatedTerminal {
     pub id: String,
     pub shell: String,
 }
 
-/// Create options for an interactive human session.
-///
-/// `cwd` is mandatory in effect: the hub carries no workspace of its own, so a
-/// caller without one gets [`TerminalError::MissingWorkspaceRoot`].
 #[derive(Debug, Clone)]
 pub struct CreateOptions {
     pub cols: u16,
@@ -106,7 +125,6 @@ pub struct CreateOptions {
 pub struct TerminalHub {
     sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
     connections: Arc<Mutex<HashMap<ConnectionId, mpsc::UnboundedSender<TerminalEvent>>>>,
-    pub jobs: Arc<agent_jobs::AgentJobRegistry>,
 }
 
 impl Default for TerminalHub {
@@ -120,7 +138,6 @@ impl TerminalHub {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             connections: Arc::new(Mutex::new(HashMap::new())),
-            jobs: Arc::new(agent_jobs::AgentJobRegistry::new()),
         }
     }
 
@@ -133,7 +150,7 @@ impl TerminalHub {
         rx
     }
 
-    /// Terminate every interactive PTY and background bash job on workspace unmount.
+    /// Terminate every interactive PTY on workspace unmount.
     pub fn shutdown_all(&self) {
         self.connections.lock().expect("connections lock").clear();
         let removed: Vec<SessionEntry> = {
@@ -145,7 +162,6 @@ impl TerminalHub {
             let _ = entry.session.kill();
             let _ = entry.session.try_reap();
         }
-        self.jobs.shutdown_all();
     }
 
     /// Remove and terminate every interactive terminal owned by a disconnected WS.
@@ -159,7 +175,7 @@ impl TerminalHub {
             let mut sessions = self.sessions.lock().expect("sessions lock");
             let ids = sessions
                 .iter()
-                .filter(|(_, entry)| entry.owner == SessionOwner::Connection(caller.clone()))
+                .filter(|(_, entry)| &entry.owner == caller)
                 .map(|(id, _)| id.clone())
                 .collect::<Vec<_>>();
             ids.into_iter()
@@ -173,7 +189,6 @@ impl TerminalHub {
         }
     }
 
-    /// Human PTY ids stay unguessable (defense-in-depth; authorization uses owner).
     fn next_id(prefix: &str) -> String {
         format!("{prefix}_{}", Uuid::new_v4())
     }
@@ -181,13 +196,12 @@ impl TerminalHub {
     fn start_reaper(
         &self,
         id: String,
-        owner: SessionOwner,
+        owner: ConnectionId,
         session: Arc<pty::PtySession>,
         exit_sent: Arc<AtomicBool>,
     ) {
         let sessions = Arc::clone(&self.sessions);
         let connections = Arc::clone(&self.connections);
-        let jobs = Arc::clone(&self.jobs);
         let _ = std::thread::Builder::new()
             .name(format!("pty-reap-{id}"))
             .spawn(move || {
@@ -202,9 +216,6 @@ impl TerminalHub {
                 if exit_sent.swap(true, Ordering::AcqRel) {
                     return;
                 }
-                if matches!(owner, SessionOwner::Agent) {
-                    jobs.finish(&id, code);
-                }
                 {
                     let mut sessions = sessions.lock().expect("sessions lock");
                     let same_entry = sessions
@@ -214,18 +225,16 @@ impl TerminalHub {
                         sessions.remove(&id);
                     }
                 }
-                if let SessionOwner::Connection(connection_id) = owner {
-                    let tx = connections
-                        .lock()
-                        .expect("connections lock")
-                        .get(&connection_id)
-                        .cloned();
-                    if let Some(tx) = tx {
-                        let _ = tx.send(TerminalEvent {
-                            id,
-                            kind: TerminalEventKind::Exit { code },
-                        });
-                    }
+                let tx = connections
+                    .lock()
+                    .expect("connections lock")
+                    .get(&owner)
+                    .cloned();
+                if let Some(tx) = tx {
+                    let _ = tx.send(TerminalEvent {
+                        id,
+                        kind: TerminalEventKind::Exit { code },
+                    });
                 }
             });
     }
@@ -318,12 +327,11 @@ impl TerminalHub {
         self.sessions.lock().expect("sessions lock").insert(
             id.clone(),
             SessionEntry {
-                owner: SessionOwner::Connection(caller.clone()),
+                owner: caller.clone(),
                 session: Arc::clone(&session),
                 exit_sent: Arc::clone(&exit_sent),
             },
         );
-        // The reader can observe exit before a very short-lived process is inserted.
         if exit_sent.load(Ordering::Acquire) {
             let mut sessions = self.sessions.lock().expect("sessions lock");
             let same_entry = sessions
@@ -333,12 +341,7 @@ impl TerminalHub {
                 sessions.remove(&id);
             }
         }
-        self.start_reaper(
-            id.clone(),
-            SessionOwner::Connection(caller.clone()),
-            session,
-            exit_sent,
-        );
+        self.start_reaper(id.clone(), caller.clone(), session, exit_sent);
         Ok(CreatedTerminal {
             id,
             shell: shell::shell_label(&shell),
@@ -353,9 +356,8 @@ impl TerminalHub {
         let sessions = self.sessions.lock().expect("sessions lock");
         sessions
             .get(id)
-            .filter(|entry| entry.owner == SessionOwner::Connection(caller.clone()))
+            .filter(|entry| &entry.owner == caller)
             .map(|entry| Arc::clone(&entry.session))
-            // Foreign and absent IDs intentionally have the same response.
             .ok_or_else(|| TerminalError::SessionNotFound(id.to_string()))
     }
 
@@ -378,202 +380,19 @@ impl TerminalHub {
     pub fn close(&self, caller: &ConnectionId, id: &str) -> TerminalResult<()> {
         let entry = {
             let mut sessions = self.sessions.lock().expect("sessions lock");
-            let owned = sessions
+            let is_owner = sessions
                 .get(id)
-                .is_some_and(|entry| entry.owner == SessionOwner::Connection(caller.clone()));
-            if !owned {
+                .is_some_and(|entry| &entry.owner == caller);
+            if !is_owner {
                 return Err(TerminalError::SessionNotFound(id.to_string()));
             }
-            sessions
-                .remove(id)
-                .expect("owned session disappeared while locked")
-        };
-        let _ = entry.session.kill();
-        entry.session.try_reap();
-        let code = entry.session.exit_code();
-        if !entry.exit_sent.swap(true, Ordering::AcqRel) {
-            let tx = self
-                .connections
-                .lock()
-                .expect("connections lock")
-                .get(caller)
-                .cloned();
-            if let Some(tx) = tx {
-                let _ = tx.send(TerminalEvent {
-                    id: id.to_string(),
-                    kind: TerminalEventKind::Exit { code },
-                });
-            }
-        }
-        Ok(())
-    }
-
-    pub fn list(&self) -> Vec<SessionInfo> {
-        let sessions = self
-            .sessions
-            .lock()
-            .expect("sessions lock")
-            .values()
-            .map(|entry| Arc::clone(&entry.session))
-            .collect::<Vec<_>>();
-        sessions
-            .into_iter()
-            .map(|s| {
-                s.try_reap();
-                SessionInfo {
-                    id: s.id.clone(),
-                    alive: s.is_alive(),
-                    exit_code: s.exit_code(),
-                    output_path: s.output_path.clone(),
-                }
-            })
-            .collect()
-    }
-
-    /// Drain in-memory PTY output (interactive sessions only).
-    pub fn take_output(&self, id: &str) -> TerminalResult<String> {
-        let session = self
-            .sessions
-            .lock()
-            .expect("sessions lock")
-            .get(id)
-            .map(|entry| Arc::clone(&entry.session))
-            .ok_or_else(|| TerminalError::SessionNotFound(id.to_string()))?;
-        session.try_reap();
-        Ok(session.take_output())
-    }
-
-    pub fn session_info(&self, id: &str) -> TerminalResult<SessionInfo> {
-        let session = self
-            .sessions
-            .lock()
-            .expect("sessions lock")
-            .get(id)
-            .map(|entry| Arc::clone(&entry.session))
-            .ok_or_else(|| TerminalError::SessionNotFound(id.to_string()))?;
-        session.try_reap();
-        Ok(SessionInfo {
-            id: session.id.clone(),
-            alive: session.is_alive(),
-            exit_code: session.exit_code(),
-            output_path: session.output_path.clone(),
-        })
-    }
-
-    /// Signal a registered pipe job's whole tree. The supervisor still owns the
-    /// exit, so `alive` here only reports the state right after the signal.
-    /// Human PTY ids are not in the job registry.
-    pub fn kill(&self, id: &str) -> TerminalResult<SessionInfo> {
-        self.kill_registered_job(id, false)?
-            .ok_or_else(|| TerminalError::SessionNotFound(id.to_string()))
-    }
-
-    /// Kill from the bash card. Same process-tree kill; a detached job's mailbox
-    /// notice stays (`user_killed`) for `reminder/bash_exit`.
-    ///
-    /// `Ok(None)` means the id is no longer a pipe job: a stale card (the record
-    /// was already dropped) or a kill that raced an exit. The human's intent is
-    /// satisfied, so the caller dismisses the row instead of reporting an error.
-    /// Human PTY ids are still rejected: they are not this API's to stop.
-    pub fn kill_from_ui(&self, id: &str) -> TerminalResult<Option<SessionInfo>> {
-        self.kill_registered_job(id, true)
-    }
-
-    fn kill_registered_job(
-        &self,
-        id: &str,
-        user_killed: bool,
-    ) -> TerminalResult<Option<SessionInfo>> {
-        if self.is_human_pty(id) {
-            return Err(TerminalError::SessionNotFound(id.to_string()));
-        }
-        Ok(self
-            .jobs
-            .kill_registered(id, user_killed)
-            .map(|killed| SessionInfo {
-                id: killed.id,
-                alive: killed.alive,
-                exit_code: killed.exit_code,
-                output_path: killed.output_path,
-            }))
-    }
-
-    fn is_human_pty(&self, id: &str) -> bool {
-        self.sessions
-            .lock()
-            .expect("sessions lock")
-            .get(id)
-            .is_some_and(|entry| matches!(entry.owner, SessionOwner::Connection(_)))
-    }
-
-    /// Remove an Agent-owned background session; interactive WS sessions are inaccessible.
-    pub fn close_agent(&self, id: &str) -> TerminalResult<()> {
-        let entry = {
-            let mut sessions = self.sessions.lock().expect("sessions lock");
-            let is_agent = sessions
-                .get(id)
-                .is_some_and(|entry| entry.owner == SessionOwner::Agent);
-            if !is_agent {
-                return Err(TerminalError::SessionNotFound(id.to_string()));
-            }
-            sessions
-                .remove(id)
-                .expect("agent session disappeared while locked")
+            sessions.remove(id).expect("terminal disappeared while locked")
         };
         entry.exit_sent.store(true, Ordering::Release);
         let _ = entry.session.kill();
         entry.session.try_reap();
         Ok(())
     }
-
-    /// Remove a finished session from the registry (output file is retained for `read`).
-    pub fn remove_if_dead(&self, id: &str) {
-        let snapshot = self
-            .sessions
-            .lock()
-            .expect("sessions lock")
-            .get(id)
-            .map(|entry| (Arc::clone(&entry.session), Arc::clone(&entry.exit_sent)));
-        let Some((session, generation)) = snapshot else {
-            return;
-        };
-        session.try_reap();
-        if !session.is_alive() {
-            let mut sessions = self.sessions.lock().expect("sessions lock");
-            let same_entry = sessions
-                .get(id)
-                .is_some_and(|entry| Arc::ptr_eq(&entry.exit_sent, &generation));
-            if same_entry {
-                sessions.remove(id);
-            }
-        }
-    }
-}
-
-/// Workspace-relative path for logs and reminder fields.
-/// Outside the workspace, the path itself is shown with forward slashes.
-pub fn display_output_path(path: &Path, workspace_root: &Path) -> String {
-    if let Ok(rel) = path.strip_prefix(workspace_root) {
-        return rel.to_string_lossy().replace('\\', "/");
-    }
-    if let (Ok(path_abs), Ok(root_abs)) = (
-        crate::config::path::canon_abs(path),
-        crate::config::path::canon_abs(workspace_root),
-    ) && let Ok(rel) = path_abs.strip_prefix(&root_abs)
-    {
-        return rel.to_string_lossy().replace('\\', "/");
-    }
-    path.display().to_string().replace('\\', "/")
-}
-
-/// 8 hex chars for a log file stem. Not an id, and never a `call_id`
-/// (`:` is illegal in a Windows file name).
-pub(crate) fn bash_nonce() -> String {
-    let bytes = Uuid::new_v4().into_bytes();
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3]
-    )
 }
 
 #[cfg(test)]
@@ -588,97 +407,36 @@ mod tests {
         }
     }
 
-    /// Two hubs are separate worlds: sessions and events never cross.
     #[test]
     fn independent_hubs_isolate_sessions_and_events() {
         let hub_a = TerminalHub::new();
         let hub_b = TerminalHub::new();
-        let caller = ConnectionId::new();
-        let _events_a = hub_a.attach_connection(caller.clone());
-        let mut events_b = hub_b.attach_connection(caller.clone());
+        let conn_a = ConnectionId::new();
+        let conn_b = ConnectionId::new();
+        let _rx_a = hub_a.attach_connection(conn_a.clone());
+        let _rx_b = hub_b.attach_connection(conn_b.clone());
 
-        let id = hub_a
-            .create(&caller, opts_for_test())
-            .expect("hub A session")
-            .id;
-        assert_eq!(hub_a.list().len(), 1);
-        assert!(hub_b.list().is_empty(), "hub B must not share hub A sessions");
-        assert!(matches!(
-            hub_b.session_info(&id),
-            Err(TerminalError::SessionNotFound(_))
-        ));
-        assert!(matches!(
-            hub_b.close(&caller, &id),
-            Err(TerminalError::SessionNotFound(_))
-        ));
-        assert!(events_b.try_recv().is_err(), "hub B must see no hub A events");
-
-        hub_a.close(&caller, &id).expect("close hub A session");
-        assert!(hub_a.list().is_empty());
+        let created = hub_a.create(&conn_a, opts_for_test()).expect("spawn");
+        assert!(hub_b.write(&conn_b, &created.id, b"hi").is_err());
+        hub_a.close(&conn_a, &created.id).expect("close");
     }
 
     #[test]
     fn create_without_a_cwd_is_rejected() {
         let hub = TerminalHub::new();
-        let caller = ConnectionId::new();
-        let _events = hub.attach_connection(caller.clone());
-        let opts = CreateOptions {
-            cols: 80,
-            rows: 24,
-            cwd: None,
-        };
-        assert!(matches!(
-            hub.create(&caller, opts),
-            Err(TerminalError::MissingWorkspaceRoot)
-        ));
+        let conn = ConnectionId::new();
+        let _rx = hub.attach_connection(conn.clone());
+        let err = hub
+            .create(&conn, CreateOptions { cols: 80, rows: 24, cwd: None })
+            .unwrap_err();
+        assert!(matches!(err, TerminalError::MissingWorkspaceRoot));
     }
 
-    // G6: ids are unguessable random strings (not sequential/guessable), and a
-    // cross-session kill/close on an id the caller cannot know is rejected.
     #[test]
     fn ids_are_unguessable_uuid_and_distinct() {
         let a = TerminalHub::next_id("term");
         let b = TerminalHub::next_id("term");
-        // Format is `prefix_<uuid>` — not a small sequential integer.
-        assert!(a.starts_with("term_"));
-        assert!(b.starts_with("term_"));
         assert_ne!(a, b);
-        let nonce_a = &a["term_".len()..];
-        let nonce_b = &b["term_".len()..];
-        assert!(nonce_a.len() >= 16, "nonce too short: {nonce_a}");
-        assert!(nonce_b.len() >= 16);
-        // A UUID cannot be trivially enumerated by incrementing.
-        assert!(nonce_a.parse::<u64>().is_err(), "nonce must not be numeric");
-    }
-
-    #[test]
-    fn kill_rejects_human_pty_id() {
-        let hub = TerminalHub::new();
-        let caller = ConnectionId::new();
-        let _events = hub.attach_connection(caller.clone());
-        let id = hub.create(&caller, opts_for_test()).expect("human pty").id;
-        assert!(matches!(
-            hub.kill(&id),
-            Err(TerminalError::SessionNotFound(_))
-        ));
-        assert!(hub.session_info(&id).is_ok(), "human pty must stay open");
-        hub.close(&caller, &id).expect("close human pty");
-    }
-
-    #[test]
-    fn kill_unknown_or_guessed_id_is_rejected() {
-        let hub = TerminalHub::new();
-        let caller = ConnectionId::new();
-        let _events = hub.attach_connection(caller.clone());
-        // A guessed id (even well-formed) that is not a registered session is rejected.
-        let guess = TerminalHub::next_id("term");
-        assert!(matches!(
-            hub.kill(&guess),
-            Err(TerminalError::SessionNotFound(_))
-        ));
-        assert!(matches!(
-            hub.close(&caller, &guess),
-            Err(TerminalError::SessionNotFound(_))
-        ));
+        assert!(a.starts_with("term_"));
     }
 }

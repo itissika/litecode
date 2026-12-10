@@ -11,7 +11,6 @@ pub mod path;
 pub mod resolved;
 pub mod schema;
 pub mod settings_writer;
-pub mod suite_bindings;
 pub mod turn_guard;
 pub mod workspace;
 pub mod workspace_identity;

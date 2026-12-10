@@ -14,7 +14,7 @@ use crate::mcp::protocol::{
     ERR_METHOD_NOT_FOUND, ERR_PARSE, ElicitationResponse, JsonRpcError, PROTOCOL_VERSION,
     RequestId, jsonrpc_error, jsonrpc_request, jsonrpc_result,
 };
-use crate::mcp::resources::{ResourceNotifier, list_resources, read_resource};
+use crate::mcp::resources::{ResourceNotifier, list_resource_templates, list_resources, read_resource};
 use crate::state::MindStore;
 use crate::tools::{ToolContext, ToolRegistry};
 
@@ -193,16 +193,22 @@ impl ClientRequester {
         &self,
         message: String,
         requested_schema: Value,
+        session_id: Option<&str>,
         cancel: &CancellationToken,
         timeout: Option<Duration>,
     ) -> ElicitationResponse {
         if !self.client_capabilities().elicitation {
             return ElicitationResponse::Unsupported;
         }
-        let params = json!({
+        let mut params = json!({
             "message": message,
             "requestedSchema": requested_schema,
         });
+        if let Some(sid) = session_id.filter(|s| !s.is_empty())
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("_meta".into(), json!({ "session_id": sid }));
+        }
         match self.request("elicitation/create", params, cancel, timeout).await {
             Ok(val) => {
                 let action = val
@@ -367,6 +373,13 @@ impl McpServer {
                                 json!({ "resources": defs }),
                             ));
                         }
+                        "resources/templates/list" => {
+                            let templates = list_resource_templates();
+                            let _ = out_tx.send(jsonrpc_result(
+                                req_id,
+                                json!({ "resourceTemplates": templates }),
+                            ));
+                        }
                         "resources/read" => {
                             let cancel = CancellationToken::new();
                             in_flight
@@ -477,13 +490,18 @@ impl McpServer {
                                 roots_gate.wait_if_in_flight(Duration::from_secs(2)).await;
 
                                 let response = match parse_tool_call(&params) {
-                                    Ok((name, args)) => {
+                                    Ok((name, args, meta_session_id)) => {
                                         let root = ws.read().unwrap().clone();
                                         let sessions_db = cfg.resolved_sessions_db(&root);
+                                        let active_session_id =
+                                            meta_session_id.or_else(|| cfg.session_id.clone());
+                                        let state_session_id = active_session_id
+                                            .clone()
+                                            .unwrap_or_else(|| cfg.effective_state_session());
                                         let ctx = ToolContext {
                                             workspace_root: root,
-                                            state_session_id: cfg.effective_state_session(),
-                                            active_session_id: cfg.session_id.clone(),
+                                            state_session_id,
+                                            active_session_id,
                                             sessions_db,
                                             embed_ipc: cfg.embed_ipc.clone(),
                                             embed_token: cfg.embed_token.clone(),
@@ -586,7 +604,7 @@ impl McpServer {
     }
 }
 
-fn parse_tool_call(params: &Value) -> Result<(String, Value), String> {
+fn parse_tool_call(params: &Value) -> Result<(String, Value, Option<String>), String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -597,5 +615,12 @@ fn parse_tool_call(params: &Value) -> Result<(String, Value), String> {
         Some(v @ Value::Object(_)) => v.clone(),
         Some(_) => return Err("'arguments' must be a JSON object".into()),
     };
-    Ok((name.to_string(), args))
+    let meta_session_id = params
+        .get("_meta")
+        .and_then(|m| m.get("session_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok((name.to_string(), args, meta_session_id))
 }

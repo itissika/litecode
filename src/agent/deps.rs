@@ -42,8 +42,6 @@ pub trait AgentDeps {
         false
     }
 
-    fn emit_todo_progress(&mut self);
-    fn emit_plan_changed(&mut self);
 
     fn is_cancelled(&self) -> bool;
 

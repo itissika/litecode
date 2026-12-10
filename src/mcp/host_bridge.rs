@@ -1,10 +1,12 @@
 //! Runtime-owned bidirectional MCP Host Bridge.
 //!
-//! Connects MCP 2025-06-18 server->client requests (`roots/list`,
-//! `elicitation/create`) and resource update notifications directly to the
-//! workspace root and active turn's `PermissionSink` / `AskRegistry`.
+//! Routes MCP 2025-06-18 server->client requests (`roots/list`,
+//! `elicitation/create`) to the workspace root and the exact initiating
+//! session's active `PermissionSink` / `AskRegistry`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
@@ -15,31 +17,46 @@ use super::{
 };
 use crate::permission::{AskOption, AskOutcome, AskPrompt, AskQuestion, PermissionSink};
 
-type ActiveSinkSlot = Mutex<Option<(Arc<dyn PermissionSink>, CancellationToken)>>;
+#[derive(Clone)]
+struct BoundSink {
+    token_id: u64,
+    sink: Arc<dyn PermissionSink>,
+    cancel: CancellationToken,
+}
 
-/// Restores/clears the active turn's `PermissionSink` on drop.
+type SessionSinkMap = Mutex<HashMap<String, BoundSink>>;
+
+/// Restores/removes only this turn's session sink entry on drop.
 pub struct ActiveTurnSinkGuard {
-    slot: Arc<ActiveSinkSlot>,
+    session_id: String,
+    token_id: u64,
+    slots: Arc<SessionSinkMap>,
 }
 
 impl Drop for ActiveTurnSinkGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.slot.lock() {
-            *guard = None;
+        if let Ok(mut guard) = self.slots.lock()
+            && guard
+                .get(&self.session_id)
+                .is_some_and(|entry| entry.token_id == self.token_id)
+        {
+            guard.remove(&self.session_id);
         }
     }
 }
 
 pub struct RuntimeMcpHostBridge {
     workspace_root: Mutex<PathBuf>,
-    active_sink: Arc<ActiveSinkSlot>,
+    sinks: Arc<SessionSinkMap>,
+    next_token: AtomicU64,
 }
 
 impl RuntimeMcpHostBridge {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
             workspace_root: Mutex::new(workspace_root.into()),
-            active_sink: Arc::new(Mutex::new(None)),
+            sinks: Arc::new(Mutex::new(HashMap::new())),
+            next_token: AtomicU64::new(1),
         }
     }
 
@@ -47,17 +64,52 @@ impl RuntimeMcpHostBridge {
         *self.workspace_root.lock().unwrap_or_else(|e| e.into_inner()) = root;
     }
 
-    /// Bind the active turn's `PermissionSink` so MCP `elicitation/create`
-    /// prompts route through the live WS `AskRegistry` UI.
+    /// Bind an active turn's `PermissionSink` keyed by `session_id` so concurrent
+    /// turns never overwrite or clear each other's elicitation routes.
     pub fn bind_turn_sink(
         &self,
+        session_id: impl Into<String>,
         sink: Arc<dyn PermissionSink>,
         cancel: CancellationToken,
     ) -> ActiveTurnSinkGuard {
-        *self.active_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some((sink, cancel));
+        let session_id = session_id.into();
+        let token_id = self.next_token.fetch_add(1, Ordering::Relaxed);
+        self.sinks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                session_id.clone(),
+                BoundSink {
+                    token_id,
+                    sink,
+                    cancel,
+                },
+            );
         ActiveTurnSinkGuard {
-            slot: Arc::clone(&self.active_sink),
+            session_id,
+            token_id,
+            slots: Arc::clone(&self.sinks),
         }
+    }
+
+    fn resolve_sink(
+        &self,
+        session_id: Option<&str>,
+    ) -> Option<(Arc<dyn PermissionSink>, CancellationToken)> {
+        let guard = self.sinks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sid) = session_id.filter(|s| !s.is_empty())
+            && let Some(entry) = guard.get(sid)
+        {
+            return Some((Arc::clone(&entry.sink), entry.cancel.clone()));
+        }
+        // Fallback for third-party MCP servers that do not echo `_meta.session_id`:
+        // route unambiguously only when a single turn is active.
+        if guard.len() == 1
+            && let Some(entry) = guard.values().next()
+        {
+            return Some((Arc::clone(&entry.sink), entry.cancel.clone()));
+        }
+        None
     }
 }
 
@@ -80,11 +132,7 @@ impl McpHostBridge for RuntimeMcpHostBridge {
         &'a self,
         req: McpElicitationRequest,
     ) -> BoxFuture<'a, McpElicitationResponse> {
-        let bound = self
-            .active_sink
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let bound = self.resolve_sink(req.session_id.as_deref());
         Box::pin(async move {
             let Some((sink, cancel)) = bound else {
                 return McpElicitationResponse::decline();
@@ -96,8 +144,6 @@ impl McpHostBridge for RuntimeMcpHostBridge {
     }
 }
 
-/// Translate an MCP `elicitation/create` `requestedSchema` into LiteCode's
-/// `AskPrompt` (`AskUser` for enum/choice questions, `Approval` for confirmations).
 fn run_elicitation_on_sink(
     req: &McpElicitationRequest,
     sink: &dyn PermissionSink,
@@ -137,7 +183,6 @@ fn run_elicitation_on_sink(
         };
     }
 
-    // Simple approval / boolean confirmation (e.g., `plan_create` or `coding-mcp --policy safe` `exec`).
     let prompt = AskPrompt::approval(&req.server_id, "elicitation", &req.message);
     let reply = sink.ask(&prompt, cancel);
     match reply.outcome {
@@ -189,7 +234,6 @@ fn extract_questions_from_schema(schema: &Value) -> Vec<AskQuestion> {
             .unwrap_or(key.as_str())
             .to_string();
 
-        // Single-select enum property
         if let Some(vals) = obj.get("enum").and_then(Value::as_array)
             && vals.len() >= 2
         {
@@ -219,7 +263,6 @@ fn extract_questions_from_schema(schema: &Value) -> Vec<AskQuestion> {
             }
         }
 
-        // Multi-select array-of-enum property
         if obj.get("type").and_then(Value::as_str) == Some("array")
             && let Some(items) = obj.get("items").and_then(Value::as_object)
             && let Some(vals) = items.get("enum").and_then(Value::as_array)

@@ -287,7 +287,8 @@ fn row_item(row: &SearchableRow, data_root: &Path) -> Result<Option<Item>> {
 /// `session_search` or targets `.litecode/sessions`, or a legacy direct
 /// `session_search` / `read` / `grep` / `glob` call aimed at the session store.
 pub fn call_reads_sessions(name: &str, arguments: Option<&str>) -> bool {
-    if name == "session_search" {
+    let base = name.rsplit('.').next().unwrap_or(name);
+    if base == "session_search" {
         return true;
     }
     let Some(raw) = arguments else {
@@ -300,7 +301,7 @@ pub fn call_reads_sessions(name: &str, arguments: Option<&str>) -> bool {
         let source = code.as_deref().unwrap_or(raw);
         return source.contains("session_search") || text_targets_session_dir(source);
     }
-    if matches!(name, "read" | "grep" | "glob") {
+    if matches!(base, "read" | "grep" | "glob") {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
             return false;
         };

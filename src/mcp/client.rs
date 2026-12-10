@@ -494,7 +494,7 @@ impl McpStdioClient {
     }
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value> {
-        self.call_tool_with_options(name, arguments, None, None)
+        self.call_tool_with_options(name, arguments, None, None, None)
             .await
     }
 
@@ -502,13 +502,19 @@ impl McpStdioClient {
         &self,
         name: &str,
         arguments: Value,
+        meta: Option<Value>,
         timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value> {
-        let params = json!({
+        let mut params = json!({
             "name": name,
             "arguments": arguments
         });
+        if let Some(m) = meta
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("_meta".into(), m);
+        }
         self.send_request("tools/call", Some(params), timeout, cancel)
             .await
     }
@@ -696,10 +702,18 @@ async fn dispatch_server_request(
                 .get("requestedSchema")
                 .cloned()
                 .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            let session_id = params
+                .get("_meta")
+                .and_then(|m| m.get("session_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             let reply = match bridge {
                 Some(b) => {
                     b.handle_elicitation(McpElicitationRequest {
                         server_id: server_id.to_string(),
+                        session_id,
                         message,
                         requested_schema,
                     })

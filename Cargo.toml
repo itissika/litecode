@@ -6,7 +6,15 @@ description = "极致轻量的终端 AI 编程助手"
 license = "MIT"
 build = "build.rs"
 
-# Workspace members live in standalone crates/* during Phase 2; root is a single package.
+[workspace]
+resolver = "3"
+members = [
+  ".",
+  "crates/litecode-lsp",
+  "crates/litecode-retrieval",
+  "crates/coding-mcp",
+  "crates/mind-mcp",
+]
 
 [profile.release]
 opt-level = "z"

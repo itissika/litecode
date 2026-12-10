@@ -302,9 +302,6 @@ impl Tool for SubagentSendTool {
         SendMode::parse(input).map(|_| ())
     }
 
-    fn set_active_session(&self, session_id: String) {
-        *self.session_id.lock().unwrap() = session_id;
-    }
 }
 
 #[cfg(test)]

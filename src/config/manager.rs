@@ -112,7 +112,6 @@ impl ConfigManager {
             }
         }
 
-        validate_custom_tools(global)?;
         validate_mcp_servers(global)?;
 
         Ok(())
@@ -182,40 +181,6 @@ fn validate_log_level(log: &super::schema::LogSettings) -> Result<()> {
         "log.level must be one of: {}",
         VALID_LOG_LEVELS.join(", ")
     )))
-}
-
-fn validate_custom_tools(global: &GlobalSettings) -> Result<()> {
-    let mut names = std::collections::HashSet::new();
-    for (suite_name, suite) in &global.custom_suites {
-        crate::config::settings_writer::validate_tool_id(suite_name)?;
-        // One shared table with the workspace load path: a suite may not claim a
-        // builtin card id, namespace, or `<suite>.<member>` alias space.
-        if let Some(reason) = crate::config::workspace::builtin_suite_id_conflict(suite_name) {
-            return Err(LitecodeError::Config(format!(
-                "custom suite '{suite_name}' {reason}"
-            )));
-        }
-        if let Some(error) = crate::permission::policy::custom_rule_ids_error(&suite.rules) {
-            return Err(LitecodeError::Config(format!(
-                "custom suite '{suite_name}' has invalid rules: {error}"
-            )));
-        }
-    }
-    for tool in &global.custom_tools {
-        if !names.insert(tool.name.as_str()) {
-            return Err(LitecodeError::Config(format!(
-                "duplicate custom tool name '{}'",
-                tool.name
-            )));
-        }
-        let mut checked = tool.clone();
-        crate::config::settings_writer::validate_custom_definition_with_suites(
-            &tool.name,
-            &mut checked,
-            &global.custom_suites,
-        )?;
-    }
-    Ok(())
 }
 
 fn validate_mcp_servers(global: &GlobalSettings) -> Result<()> {

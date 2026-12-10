@@ -5,9 +5,8 @@ use std::sync::Arc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::config::schema::{
-    AgentProfile, AgentRole, AgentToolBinding, AuthSettings, CustomSuiteDefinition,
-    CustomToolDefinition, GlobalSettings, LogSettings, McpServerDefinition, McpTransport,
-    ToolPreset, GlobalRetrievalSettings, WebSearchSettings,
+    AgentProfile, AgentRole, AgentToolBinding, AuthSettings, GlobalRetrievalSettings,
+    GlobalSettings, LogSettings, McpServerDefinition, McpTransport, ToolPreset,
 };
 use crate::types::{LitecodeError, Result};
 
@@ -390,12 +389,9 @@ pub mod store {
             provider_credentials: provider_credentials(conn)?,
             disabled_models: disabled_models(conn)?,
             agents: load_agents(conn)?,
-            custom_tools: load_custom_tools(conn)?,
-            custom_suites: load_custom_suites(conn)?,
             mcp_servers: load_mcp_servers(conn)?,
             auth: load_auth(conn)?,
             log: load_log(conn)?,
-            websearch: load_websearch(conn)?,
             retrieval: load_retrieval(conn)?,
         })
     }
@@ -404,8 +400,6 @@ pub mod store {
         let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM agent_tools", [])?;
         tx.execute("DELETE FROM agents", [])?;
-        tx.execute("DELETE FROM custom_tools", [])?;
-        tx.execute("DELETE FROM custom_suites", [])?;
         tx.execute("DELETE FROM mcp_servers", [])?;
         tx.execute("DELETE FROM provider_credentials", [])?;
         tx.execute("DELETE FROM disabled_models", [])?;
@@ -438,18 +432,11 @@ pub mod store {
                 upsert_agent_tool(&tx, id, tool_id, binding)?;
             }
         }
-        for (id, suite) in &settings.custom_suites {
-            upsert_custom_suite(&tx, id, suite)?;
-        }
-        for custom in &settings.custom_tools {
-            upsert_custom_tool(&tx, custom)?;
-        }
         for (id, mcp) in &settings.mcp_servers {
             upsert_mcp_server(&tx, id, mcp)?;
         }
         save_auth(&tx, &settings.auth)?;
         save_log(&tx, &settings.log)?;
-        save_websearch(&tx, &settings.websearch)?;
         save_retrieval(&tx, &settings.retrieval)?;
         tx.commit()?;
         Ok(())
@@ -913,160 +900,6 @@ pub mod store {
         Ok(())
     }
 
-    fn load_custom_tools(conn: &Connection) -> Result<Vec<CustomToolDefinition>> {
-        let mut stmt = conn.prepare(
-            "SELECT id, schema_json, command, args_json, timeout, description, rules_json, suite_id, definition_version FROM custom_tools",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let schema_json: String = row.get(1)?;
-            let args_json: String = row.get(3)?;
-            let rules_json: Option<String> = row.get(6)?;
-            let rules = match rules_json {
-                Some(json) => serde_json::from_str(&json).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        6,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?,
-                None => Vec::new(),
-            };
-            let version: i64 = row.get(8)?;
-            Ok((
-                CustomToolDefinition {
-                    name: row.get(0)?,
-                    schema: serde_json::from_str(&schema_json).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            0,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?,
-                    command: row.get(2)?,
-                    args: serde_json::from_str(&args_json).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            0,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?,
-                    timeout: row.get::<_, u64>(4)?,
-                    description: row.get(5)?,
-                    rules,
-                    suite: row.get::<_, Option<String>>(7)?,
-                },
-                version,
-            ))
-        })?;
-        let mut tools = Vec::new();
-        for row in rows {
-            let (tool, version) = row?;
-            if version != 2 {
-                tracing::warn!(
-                    tool = %tool.name,
-                    version,
-                    "skipping legacy global custom tool; rewrite it in the code-only custom_tools + suites format"
-                );
-                continue;
-            }
-            if let Some(reason) = super::tools::non_transport_name_rejection(&tool.name)
-                .or_else(|| super::tools::reserved_command_name_rejection(&tool.name))
-            {
-                tracing::warn!(
-                    tool = %tool.name,
-                    reason,
-                    "skipping global custom tool"
-                );
-                continue;
-            }
-            tools.push(tool);
-        }
-        Ok(tools)
-    }
-
-    pub fn upsert_custom_tool(conn: &Connection, custom: &CustomToolDefinition) -> Result<()> {
-        let schema_json = serde_json::to_string(&custom.schema)?;
-        let args_json = serde_json::to_string(&custom.args)?;
-        let rules_json = if custom.rules.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&custom.rules)?)
-        };
-        conn.execute(
-            "INSERT INTO custom_tools (id, schema_json, command, args_json, timeout, description, rules_json, suite_id, definition_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 2)
-             ON CONFLICT(id) DO UPDATE SET
-               schema_json = excluded.schema_json,
-               command = excluded.command,
-               args_json = excluded.args_json,
-               timeout = excluded.timeout,
-               description = excluded.description,
-               rules_json = excluded.rules_json,
-               suite_id = excluded.suite_id,
-               definition_version = 2",
-            params![
-                custom.name,
-                schema_json,
-                custom.command,
-                args_json,
-                custom.timeout,
-                custom.description,
-                rules_json,
-                custom.suite,
-            ],
-        )?;
-        Ok(())
-    }
-
-    fn load_custom_suites(conn: &Connection) -> Result<HashMap<String, CustomSuiteDefinition>> {
-        let mut stmt = conn.prepare("SELECT id, label, rules_json FROM custom_suites")?;
-        let rows = stmt.query_map([], |row| {
-            let rules = match row.get::<_, Option<String>>(2)? {
-                Some(json) => serde_json::from_str(&json).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        2,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?,
-                None => Vec::new(),
-            };
-            Ok((
-                row.get::<_, String>(0)?,
-                CustomSuiteDefinition {
-                    label: row.get(1)?,
-                    rules,
-                },
-            ))
-        })?;
-        let mut suites = HashMap::new();
-        for row in rows {
-            let (id, suite) = row?;
-            suites.insert(id, suite);
-        }
-        Ok(suites)
-    }
-
-    pub fn upsert_custom_suite(
-        conn: &Connection,
-        id: &str,
-        suite: &CustomSuiteDefinition,
-    ) -> Result<()> {
-        let rules_json = if suite.rules.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&suite.rules)?)
-        };
-        conn.execute(
-            "INSERT INTO custom_suites (id, label, rules_json) VALUES (?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET
-               label = excluded.label,
-               rules_json = excluded.rules_json",
-            params![id, suite.label, rules_json],
-        )?;
-        Ok(())
-    }
-
     fn load_mcp_servers(conn: &Connection) -> Result<HashMap<String, McpServerDefinition>> {
         let mut stmt = conn.prepare(
             "SELECT id, command, args_json, env_json, transport_json, timeout FROM mcp_servers",
@@ -1172,25 +1005,6 @@ pub mod store {
         } else {
             conn.execute("DELETE FROM meta WHERE key = 'log.level'", [])?;
         }
-        Ok(())
-    }
-
-    fn load_websearch(conn: &Connection) -> Result<WebSearchSettings> {
-        // `websearch.search_endpoint` may still exist in older DBs; ignore it.
-        let api_key = conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'websearch.api_key'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        Ok(WebSearchSettings {
-            api_key: api_key.filter(|s| !s.is_empty()),
-        })
-    }
-
-    fn save_websearch(conn: &Connection, websearch: &WebSearchSettings) -> Result<()> {
-        upsert_meta(conn, "websearch.api_key", websearch.api_key.as_deref())?;
         Ok(())
     }
 
@@ -1318,42 +1132,6 @@ mod open_tests {
         assert!(settings.provider_credentials.is_empty());
     }
 
-    #[test]
-    fn custom_tool_roundtrips_through_global_db() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("litecode.db");
-        let conn = open(&path).unwrap();
-        seed::seed(&conn).unwrap();
-
-        let def = CustomToolDefinition {
-            name: "code_probe".into(),
-            description: "code probe".into(),
-            schema: ToolSchema {
-                schema_type: "object".into(),
-                properties: serde_json::json!({}),
-                required: Vec::new(),
-            },
-            command: "echo".into(),
-            args: Vec::new(),
-            timeout: 120,
-            rules: Vec::new(),
-            suite: None,
-        };
-        store::upsert_custom_tool(&conn, &def).unwrap();
-
-        let loaded = store::load(&conn).unwrap();
-        let custom = loaded
-            .custom_tools
-            .iter()
-            .find(|tool| tool.name == "code_probe")
-            .expect("custom tool loaded");
-        assert_eq!(custom.command, "echo");
-    }
-}
-
-#[cfg(test)]
-mod workspace_registry_tests {
-    use super::*;
 
     fn entry(id: &str, root: &str) -> RegisteredWorkspace {
         RegisteredWorkspace {

@@ -129,7 +129,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         let shown_dir = display_path(&ctx.workspace_root, &cwd);
         match ctx
             .client
-            .elicit_command_approval(&cmd, &shown_dir, &ctx.cancel)
+            .elicit_command_approval(&cmd, &shown_dir, ctx.session_id.as_deref(), &ctx.cancel)
             .await
         {
             ElicitationDecision::Accepted => {}
@@ -146,7 +146,14 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
 
     match ctx
         .jobs
-        .run_command(&cmd, &cwd, timeout_ms, background, ctx.cancel.clone())
+        .run_command(
+            &cmd,
+            &cwd,
+            timeout_ms,
+            background,
+            ctx.session_id.clone(),
+            ctx.cancel.clone(),
+        )
         .await
     {
         Ok(ExecOutcome::Exited { exit_code, output }) => {

@@ -112,4 +112,4 @@ Apps 面板分两类应用：
 ### 信任与外置推荐
 
 - 内置应用直接可信；外置应用首次启动前须由人类在面板确认信任预览（按工作区记录在 `litecode.db`，绑定 `launch`、`single_instance`、`permissions` 哈希）。
-- 收到外置推荐安装请求时：确认安装目录（不要写进 `<全局数据>/apps/`）→ 准备依赖 → 写 `.litecode/apps.json` 并调用 `workspace.refresh()` 校验 → 请人类在面板确认信任并启动。
+- 收到外置推荐安装请求时：确认安装目录（不要写进 `<全局数据>/apps/`）→ 准备依赖 → 写 `.litecode/apps.json` → 请人类在面板确认信任并启动。

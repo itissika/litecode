@@ -155,8 +155,6 @@ pub async fn run(deps: &mut impl AgentDeps) -> TurnOutcome {
             if let Some(outcome) = persist_or_stop(deps, &outputs, &result_data, &final_text).await {
                 return outcome;
             }
-            deps.emit_todo_progress();
-            deps.emit_plan_changed();
             continue;
         }
 
@@ -278,8 +276,6 @@ mod pending_continue_tests {
             Ok(false)
         }
 
-        fn emit_todo_progress(&mut self) {}
-        fn emit_plan_changed(&mut self) {}
 
         fn is_cancelled(&self) -> bool {
             false

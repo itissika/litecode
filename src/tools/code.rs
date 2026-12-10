@@ -27,7 +27,6 @@ use crate::tool::code_contract::CodeSurface;
 use crate::tool::executor::{ToolCallOrigin, ToolCaller, execute_tool_call};
 use crate::tool::outcome;
 use crate::tool::trait_::ToolExecutionContext;
-use crate::tool::write_lock::WorkspaceWriteLock;
 use crate::types::utf8::prefix_utf8;
 use crate::types::{FunctionToolCall, ToolCallResult, ToolErrorKind, ToolSignalLevel};
 
@@ -56,9 +55,7 @@ pub struct CodeToolHost {
     agent_name: String,
     permission_sink: Arc<dyn PermissionSink>,
     data_root: std::path::PathBuf,
-    write_lock: Arc<WorkspaceWriteLock>,
     session: Option<crate::session::SessionDataReader>,
-    plan_touch: Option<crate::tool::executor::PlanTouch>,
 }
 
 impl CodeToolHost {
@@ -68,7 +65,6 @@ impl CodeToolHost {
         agent_name: impl Into<String>,
         permission_sink: Arc<dyn PermissionSink>,
         data_root: std::path::PathBuf,
-        write_lock: Arc<WorkspaceWriteLock>,
         session: Option<crate::session::SessionDataReader>,
     ) -> Self {
         Self {
@@ -77,15 +73,8 @@ impl CodeToolHost {
             agent_name: agent_name.into(),
             permission_sink,
             data_root,
-            write_lock,
             session,
-            plan_touch: None,
         }
-    }
-
-    pub fn with_plan_touch(mut self, plan_touch: crate::tool::executor::PlanTouch) -> Self {
-        self.plan_touch = Some(plan_touch);
-        self
     }
 
     fn sink(&self) -> Arc<dyn PermissionSink> {
@@ -100,7 +89,7 @@ impl CodeToolHost {
         cancel: CancellationToken,
         parent_call_id: &str,
         sink: &dyn PermissionSink,
-        deadline: Option<tokio::time::Instant>,
+        _deadline: Option<tokio::time::Instant>,
     ) -> ToolCallResult {
         execute_tool_call(
             call,
@@ -112,16 +101,12 @@ impl CodeToolHost {
             sink,
             cancel,
             &self.data_root,
-            Arc::clone(&self.write_lock),
             self.session.clone(),
             ToolCallOrigin {
                 caller: ToolCaller::Code {
                     parent_call_id: parent_call_id.to_string(),
                 },
                 code_names: Arc::from([]),
-                permission_sink: Some(self.sink()),
-                plan_touch: self.plan_touch.clone(),
-                deadline,
             },
         )
         .await

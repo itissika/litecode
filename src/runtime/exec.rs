@@ -828,52 +828,6 @@ impl AgentDeps for AgentRuntime {
         Ok(false)
     }
 
-    fn emit_todo_progress(&mut self) {
-        use crate::session::task_state::TodoStatus;
-
-        let (pending, in_progress, completed, items) = self
-            .sessions
-            .with_entry_task_state(&self.session_id, |state| {
-                let pending = state
-                    .todos
-                    .iter()
-                    .filter(|t| t.status == TodoStatus::Pending)
-                    .count();
-                let in_progress = state
-                    .todos
-                    .iter()
-                    .filter(|t| t.status == TodoStatus::InProgress)
-                    .count();
-                let completed = state
-                    .todos
-                    .iter()
-                    .filter(|t| t.status == TodoStatus::Completed)
-                    .count();
-                let items = state.todos.clone();
-                Ok((pending, in_progress, completed, items))
-            })
-            .unwrap_or((0, 0, 0, vec![]));
-
-        self.emit_internal(InternalEvent::TodoProgress {
-            pending,
-            in_progress,
-            completed,
-            items,
-        });
-    }
-
-    fn emit_plan_changed(&mut self) {
-        let active_plan_path = self
-            .sessions
-            .with_entry_task_state(&self.session_id, |state| {
-                Ok(state
-                    .active_plan
-                    .as_ref()
-                    .map(|plan| plan.relative_path.clone()))
-            })
-            .unwrap_or(None);
-        self.emit_internal(InternalEvent::PlanChanged { active_plan_path });
-    }
 }
 
 impl AgentRuntime {

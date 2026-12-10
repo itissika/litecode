@@ -2,7 +2,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
-use crate::mcp::resources::URI_MEMORY_CURRENT;
 use crate::memory::{
     MEMORY_MAX_BATCH, MEMORY_MAX_ENTRIES, MemoryDeleteResult, MemoryEntry, MemoryReject,
     MemoryUpsertRequest, MemoryUpsertResult, SessionMemory,
@@ -287,7 +286,7 @@ pub async fn run_upsert(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     };
 
     if !result.added.is_empty() || !result.updated.is_empty() {
-        ctx.notifier.notify_updated(URI_MEMORY_CURRENT);
+        ctx.notifier.notify_session_updated(&ctx.state_session_id, "memory");
     }
 
     let added_n = result.added.len();
@@ -330,7 +329,7 @@ pub async fn run_delete(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     };
 
     if !result.deleted.is_empty() {
-        ctx.notifier.notify_updated(URI_MEMORY_CURRENT);
+        ctx.notifier.notify_session_updated(&ctx.state_session_id, "memory");
     }
 
     let deleted_n = result.deleted.len();

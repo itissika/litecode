@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use crate::mcp::protocol::{
     ElicitationResponse, ToolAnnotations, ToolCallOutcome, ToolDefinition,
 };
-use crate::mcp::resources::URI_PLAN_ACTIVE;
 use crate::state::{PlanRef, plan_content_revision};
 use crate::tools::ToolContext;
 
@@ -126,7 +125,7 @@ pub async fn run_create(args: Value, ctx: ToolContext) -> ToolCallOutcome {
 
     match ctx
         .client
-        .elicit(message, schema, &ctx.cancel, Some(Duration::from_secs(300)))
+        .elicit(message, schema, ctx.active_session_id.as_deref(), &ctx.cancel, Some(Duration::from_secs(300)))
         .await
     {
         ElicitationResponse::Aborted => {
@@ -206,7 +205,7 @@ pub async fn run_create(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         return ToolCallOutcome::err(format!("failed to commit plan file: {e}"));
     }
 
-    ctx.notifier.notify_updated(URI_PLAN_ACTIVE);
+    ctx.notifier.notify_session_updated(&ctx.state_session_id, "plan");
 
     let mut out = if fallback.is_some() {
         format!(
@@ -241,6 +240,6 @@ pub async fn run_finish(_args: Value, ctx: ToolContext) -> ToolCallOutcome {
     {
         return ToolCallOutcome::err(format!("failed to clear active plan: {e}"));
     }
-    ctx.notifier.notify_updated(URI_PLAN_ACTIVE);
+    ctx.notifier.notify_session_updated(&ctx.state_session_id, "plan");
     ToolCallOutcome::ok("Active plan cleared.", json!({ "cleared": true }))
 }

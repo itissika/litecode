@@ -139,13 +139,6 @@ enum ProfileCommands {
         /// Write the applied profile as JSON (web resolved) to this path.
         #[arg(long)]
         write_applied: Option<String>,
-        /// Read the websearch key from this file and store it in the settings.
-        ///
-        /// A file, never a value: a key that never reaches an argument cannot
-        /// reach a log. Nothing about it is printed or written to the applied
-        /// document.
-        #[arg(long)]
-        websearch_key_file: Option<String>,
     },
     /// Remove the active eval surface override from the database
     ///
@@ -990,7 +983,6 @@ pub fn run() -> anyhow::Result<()> {
                     path,
                     web,
                     write_applied,
-                    websearch_key_file,
                 } = command
                 else {
                     unreachable!("the Clear arm returned above")
@@ -1013,42 +1005,10 @@ pub fn run() -> anyhow::Result<()> {
                             std::process::exit(1);
                         }
                     };
-                // Read and validate the key before anything is written, so a bad
-                // file leaves the database exactly as it was.
-                let websearch_key = match &websearch_key_file {
-                    None => None,
-                    Some(path) => {
-                        let raw = match std::fs::read_to_string(path) {
-                            Ok(raw) => raw,
-                            Err(error) => {
-                                eprintln!("error: --websearch-key-file {path}: {error}");
-                                std::process::exit(1);
-                            }
-                        };
-                        let key = raw.trim();
-                        if key.is_empty() {
-                            eprintln!("error: --websearch-key-file {path} is empty");
-                            std::process::exit(1);
-                        }
-                        Some(key.to_string())
-                    }
-                };
                 let database = crate::config::global_db::default_db_path();
                 let writer = SettingsWriter::with_path(&database, cli_turn_guard());
                 match crate::config::eval_profile::apply(&writer, &resolved, &profile, web) {
                     Ok(applied) => {
-                        // The key goes into the same database as the provider key:
-                        // one secret store, and the turn reads it from settings
-                        // instead of from its environment.
-                        if let Some(key) = &websearch_key
-                            && let Err(error) =
-                                writer.write_websearch(crate::config::schema::WebSearchSettings {
-                                    api_key: Some(key.clone()),
-                                })
-                        {
-                            eprintln!("error: {error}");
-                            std::process::exit(1);
-                        }
                         // Written before the summary so a failed write is not
                         // silent about missing evidence.
                         if let Some(target) = &write_applied

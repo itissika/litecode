@@ -13,7 +13,8 @@ use crate::bridges::Bridges;
 use crate::jobs::JobRegistry;
 use crate::mcp::protocol::{
     ClientCapabilities, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE,
-    ElicitationDecision, JsonRpcError, PROTOCOL_VERSION, RequestId, jsonrpc_error,
+    ERR_RESOURCE_NOT_FOUND, ElicitationDecision, JsonRpcError, PROTOCOL_VERSION, RequestId,
+    ResourceDefinition, ResourceTemplateDefinition, jsonrpc_error, jsonrpc_notification,
     jsonrpc_request, jsonrpc_result,
 };
 use crate::tools::{ToolContext, ToolRegistry};
@@ -28,8 +29,13 @@ pub enum Policy {
 pub struct ServerConfig {
     pub workspace_root: PathBuf,
     pub policy: Policy,
+    pub writable_dirs: Vec<PathBuf>,
     pub bridges: Bridges,
 }
+
+const URI_JOBS_LIST: &str = "coding://jobs";
+const URI_JOB_PREFIX: &str = "coding://jobs/";
+const DEFAULT_TAIL_MAX_BYTES: usize = 64 * 1024;
 
 struct PendingRoots {
     in_flight: Mutex<bool>,
@@ -157,12 +163,13 @@ impl ClientRequester {
         &self,
         cmd: &str,
         workdir: &str,
+        session_id: Option<&str>,
         cancel: &CancellationToken,
     ) -> ElicitationDecision {
         if !self.client_capabilities().elicitation {
             return ElicitationDecision::Unsupported;
         }
-        let params = json!({
+        let mut params = json!({
             "message": format!("Allow executing shell command in {workdir}?\nCommand: {cmd}"),
             "requestedSchema": {
                 "type": "object",
@@ -177,6 +184,11 @@ impl ClientRequester {
                 "required": ["approved"]
             }
         });
+        if let Some(sid) = session_id.filter(|s| !s.is_empty())
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("_meta".into(), json!({ "session_id": sid }));
+        }
         match self
             .request(
                 "elicitation/create",
@@ -254,6 +266,7 @@ impl McpServer {
         });
 
         let workspace_root = Arc::new(RwLock::new(self.config.workspace_root.clone()));
+        let writable_dirs = Arc::new(self.config.writable_dirs.clone());
         let client_caps = Arc::new(RwLock::new(ClientCapabilities::default()));
         let in_flight: Arc<Mutex<HashMap<RequestId, CancellationToken>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -261,6 +274,28 @@ impl McpServer {
             Mutex<HashMap<RequestId, oneshot::Sender<Result<Value, JsonRpcError>>>>,
         > = Arc::new(Mutex::new(HashMap::new()));
         let pending_roots = Arc::new(PendingRoots::new());
+        let subscriptions: Arc<Mutex<std::collections::HashSet<String>>> =
+            Arc::new(Mutex::new(std::collections::HashSet::new()));
+        {
+            let sub_ref = Arc::clone(&subscriptions);
+            let tx_ref = out_tx.clone();
+            self.jobs.set_change_callback(Arc::new(move |job_id: &str| {
+                let subs = sub_ref.lock().unwrap();
+                if subs.contains(URI_JOBS_LIST) {
+                    let _ = tx_ref.send(jsonrpc_notification(
+                        "notifications/resources/updated",
+                        json!({ "uri": URI_JOBS_LIST }),
+                    ));
+                }
+                let item_uri = format!("{URI_JOB_PREFIX}{job_id}");
+                if subs.contains(&item_uri) {
+                    let _ = tx_ref.send(jsonrpc_notification(
+                        "notifications/resources/updated",
+                        json!({ "uri": item_uri }),
+                    ));
+                }
+            }));
+        }
         let requester = ClientRequester::new(
             out_tx.clone(),
             Arc::clone(&pending_outgoing),
@@ -304,7 +339,8 @@ impl McpServer {
                             let result = json!({
                                 "protocolVersion": PROTOCOL_VERSION,
                                 "capabilities": {
-                                    "tools": { "listChanged": false }
+                                    "tools": { "listChanged": false },
+                                    "resources": { "subscribe": true, "listChanged": false }
                                 },
                                 "serverInfo": {
                                     "name": "coding-mcp",
@@ -321,6 +357,130 @@ impl McpServer {
                             let defs = self.tools.definitions();
                             let _ = out_tx.send(jsonrpc_result(req_id, json!({ "tools": defs })));
                         }
+                        "resources/list" => {
+                            let resources = vec![ResourceDefinition {
+                                uri: URI_JOBS_LIST.into(),
+                                name: "jobs".into(),
+                                title: "Background Command Jobs".into(),
+                                description: "Live and recently exited background shell jobs owned by coding-mcp.".into(),
+                                mime_type: "application/json".into(),
+                            }];
+                            let _ = out_tx.send(jsonrpc_result(req_id, json!({ "resources": resources })));
+                        }
+                        "resources/templates/list" => {
+                            let templates = vec![ResourceTemplateDefinition {
+                                uri_template: "coding://jobs/{job_id}".into(),
+                                name: "job-tail".into(),
+                                title: "Background Job Output Tail".into(),
+                                description: "Recent stdout/stderr tail and status for one background job.".into(),
+                                mime_type: "application/json".into(),
+                            }];
+                            let _ = out_tx.send(jsonrpc_result(
+                                req_id,
+                                json!({ "resourceTemplates": templates }),
+                            ));
+                        }
+                        "resources/read" => {
+                            let response = match params.get("uri").and_then(Value::as_str) {
+                                Some(URI_JOBS_LIST) => {
+                                    let payload = json!({ "jobs": self.jobs.list_jobs() });
+                                    let text = serde_json::to_string(&payload).unwrap_or_default();
+                                    jsonrpc_result(
+                                        req_id,
+                                        json!({
+                                            "contents": [{
+                                                "uri": URI_JOBS_LIST,
+                                                "mimeType": "application/json",
+                                                "text": text,
+                                            }]
+                                        }),
+                                    )
+                                }
+                                Some(uri) if uri.starts_with(URI_JOB_PREFIX) => {
+                                    let job_id = &uri[URI_JOB_PREFIX.len()..];
+                                    match self.jobs.job_tail(job_id, DEFAULT_TAIL_MAX_BYTES) {
+                                        Some(tail) => {
+                                            let text = serde_json::to_string(&tail).unwrap_or_default();
+                                            jsonrpc_result(
+                                                req_id,
+                                                json!({
+                                                    "contents": [{
+                                                        "uri": uri,
+                                                        "mimeType": "application/json",
+                                                        "text": text,
+                                                    }]
+                                                }),
+                                            )
+                                        }
+                                        None => jsonrpc_error(
+                                            Some(req_id),
+                                            JsonRpcError::new(
+                                                ERR_RESOURCE_NOT_FOUND,
+                                                format!("background job not found: {job_id}"),
+                                            ),
+                                        ),
+                                    }
+                                }
+                                Some(uri) => jsonrpc_error(
+                                    Some(req_id),
+                                    JsonRpcError::new(
+                                        ERR_RESOURCE_NOT_FOUND,
+                                        format!("unknown resource URI: {uri}"),
+                                    ),
+                                ),
+                                None => jsonrpc_error(
+                                    Some(req_id),
+                                    JsonRpcError::new(
+                                        ERR_INVALID_PARAMS,
+                                        "missing or empty 'uri' parameter",
+                                    ),
+                                ),
+                            };
+                            let _ = out_tx.send(response);
+                        }
+                        "resources/subscribe" => {
+                            match params.get("uri").and_then(Value::as_str) {
+                                Some(uri) if uri == URI_JOBS_LIST || uri.starts_with(URI_JOB_PREFIX) => {
+                                    subscriptions.lock().unwrap().insert(uri.to_string());
+                                    let _ = out_tx.send(jsonrpc_result(req_id, json!({})));
+                                }
+                                Some(uri) => {
+                                    let _ = out_tx.send(jsonrpc_error(
+                                        Some(req_id),
+                                        JsonRpcError::new(
+                                            ERR_RESOURCE_NOT_FOUND,
+                                            format!("unknown resource URI: {uri}"),
+                                        ),
+                                    ));
+                                }
+                                None => {
+                                    let _ = out_tx.send(jsonrpc_error(
+                                        Some(req_id),
+                                        JsonRpcError::new(
+                                            ERR_INVALID_PARAMS,
+                                            "missing or empty 'uri' parameter",
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        "resources/unsubscribe" => {
+                            match params.get("uri").and_then(Value::as_str) {
+                                Some(uri) if !uri.is_empty() => {
+                                    subscriptions.lock().unwrap().remove(uri);
+                                    let _ = out_tx.send(jsonrpc_result(req_id, json!({})));
+                                }
+                                _ => {
+                                    let _ = out_tx.send(jsonrpc_error(
+                                        Some(req_id),
+                                        JsonRpcError::new(
+                                            ERR_INVALID_PARAMS,
+                                            "missing or empty 'uri' parameter",
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
                         "tools/call" => {
                             let cancel = CancellationToken::new();
                             in_flight.lock().unwrap().insert(req_id.clone(), cancel.clone());
@@ -329,6 +489,7 @@ impl McpServer {
                             let jobs = Arc::clone(&self.jobs);
                             let bridges = self.config.bridges.clone();
                             let policy = self.config.policy;
+                            let writable_dirs = Arc::clone(&writable_dirs);
                             let ws = Arc::clone(&workspace_root);
                             let req_handle = requester.clone();
                             let tx = out_tx.clone();
@@ -340,11 +501,13 @@ impl McpServer {
                                 roots_gate.wait_if_in_flight(Duration::from_secs(2)).await;
 
                                 let response = match parse_tool_call(&params) {
-                                    Ok((name, args)) => {
+                                    Ok((name, args, session_id)) => {
                                         let root = ws.read().unwrap().clone();
                                         let ctx = ToolContext {
                                             workspace_root: root,
                                             policy,
+                                            writable_dirs,
+                                            session_id,
                                             bridges,
                                             jobs,
                                             cancel: cancel.clone(),
@@ -445,7 +608,7 @@ impl McpServer {
     }
 }
 
-fn parse_tool_call(params: &Value) -> Result<(String, Value), String> {
+fn parse_tool_call(params: &Value) -> Result<(String, Value, Option<String>), String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -456,5 +619,12 @@ fn parse_tool_call(params: &Value) -> Result<(String, Value), String> {
         Some(v @ Value::Object(_)) => v.clone(),
         Some(_) => return Err("'arguments' must be a JSON object".into()),
     };
-    Ok((name.to_string(), args))
+    let session_id = params
+        .get("_meta")
+        .and_then(|m| m.get("session_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok((name.to_string(), args, session_id))
 }

@@ -2,31 +2,20 @@ pub mod agent_bindings;
 pub mod authorize;
 pub mod availability;
 pub mod capability;
-pub mod clamp;
 pub mod code_contract;
 pub mod code_sdk;
-pub mod coords;
 pub mod dynamic_contract;
 pub mod executor;
-pub mod file_identity;
 pub mod outcome;
 pub mod output;
 pub mod pipeline;
 pub mod project;
 pub mod registry;
-pub mod result_projection;
-pub mod resource_gate;
-pub mod run_scope;
 pub mod schema_validate;
 pub mod signal;
 pub mod trait_;
-pub mod write_lock;
 
 pub use authorize::{AuthResult, authorize};
-pub use coords::{
-    FILE_LINE_PREFIX_HINT, attach_offset_footer, format_file_line, format_file_window_footer,
-    format_line_label, format_line_list, format_offset_done, format_offset_more, format_path_lines,
-};
 pub use pipeline::ToolPipeline;
 pub use project::{RejectedTool, ToolProjection, project_tools};
 pub use registry::{build_tool_list, build_tool_list_with_resolution};
@@ -36,4 +25,3 @@ pub use schema_validate::{
     require_nonempty_string_trimmed, require_string, require_string_value, schema_validate,
 };
 pub use trait_::{DynamicCodeSpec, Tool, TransportToolSpec};
-pub use write_lock::{ResourceKey, WorkspaceWriteLock};

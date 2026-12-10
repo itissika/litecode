@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 name = "coding-mcp"
 version = "0.1.0"

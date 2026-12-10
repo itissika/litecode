@@ -33,7 +33,8 @@ pub fn spill_full_text(
 ) -> std::io::Result<String> {
     let dir = workspace_root.join(RUN_SPILL_DIR);
     fs::create_dir_all(&dir)?;
-    let name = format!("{}_{}.txt", sanitize_stem(stem), crate::terminal::bash_nonce());
+    let nonce = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let name = format!("{}_{nonce}.txt", sanitize_stem(stem));
     fs::write(dir.join(&name), full_text.as_bytes())?;
     Ok(format!("{RUN_SPILL_DIR}/{name}"))
 }

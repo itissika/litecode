@@ -395,6 +395,54 @@ impl McpConnectionPool {
         .await?
     }
 
+    pub async fn running_keys_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let inner = Arc::clone(&self.inner);
+        let prefix = prefix.to_string();
+        self.on_hub(async move {
+            inner
+                .lock()
+                .await
+                .iter()
+                .filter(|(k, e)| k.starts_with(&prefix) && e.status == McpRunState::Running)
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    pub async fn call_running_tool(
+        &self,
+        server_key: &str,
+        tool_name: &str,
+        input: serde_json::Value,
+        timeout_secs: u64,
+    ) -> Result<serde_json::Value> {
+        let inner = Arc::clone(&self.inner);
+        let key = server_key.to_string();
+        let tool_name = tool_name.to_string();
+        self.on_hub(async move {
+            let client = inner
+                .lock()
+                .await
+                .get(&key)
+                .and_then(|e| e.client.clone())
+                .ok_or_else(|| {
+                    LitecodeError::ToolExecution(format!("MCP server '{key}' is not running"))
+                })?;
+            client
+                .call_tool_with_options(
+                    &tool_name,
+                    input,
+                    None,
+                    Some(Duration::from_secs(timeout_secs)),
+                    None,
+                )
+                .await
+        })
+        .await?
+    }
+
     pub(crate) async fn call_on_hub(
         &self,
         server_key: &str,
@@ -402,6 +450,7 @@ impl McpConnectionPool {
         cwd: Option<PathBuf>,
         tool_name: &str,
         input: serde_json::Value,
+        meta: Option<serde_json::Value>,
         timeout_secs: u64,
         cancel: CancellationToken,
     ) -> Result<serde_json::Value> {
@@ -428,6 +477,7 @@ impl McpConnectionPool {
             .call_tool_with_options(
                 tool_name,
                 input,
+                meta,
                 Some(Duration::from_secs(timeout_secs)),
                 Some(&cancel),
             )

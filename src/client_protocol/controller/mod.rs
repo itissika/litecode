@@ -483,17 +483,15 @@ impl Projection {
         } else {
             snap.provider_billed_tokens = None;
         }
-        let task_state = self
-            .service
-            .entry_task_state(&self.session_id)
-            .unwrap_or_default();
-        snap.todos = task_state.todos;
-        snap.active_plan_path = task_state.active_plan.map(|plan| plan.relative_path);
-        snap.memory = self
-            .service
-            .entry_memory(&self.session_id)
-            .map(|memory| memory.entries)
-            .unwrap_or_default();
+        let data_root = self.service.data_root_path();
+        let ws_root = data_root.parent().unwrap_or(data_root.as_path());
+        let mind = crate::serve::mcp_projection::load_mind_session_snapshot_sync(
+            ws_root,
+            &self.session_id,
+        );
+        snap.todos = mind.todos;
+        snap.active_plan_path = mind.active_plan_path;
+        snap.memory = mind.memory;
         // Memory-only queue, but still part of the snapshot: a rebuilt panel
         // (subscribed while idle after a cancel) must see it.
         snap.pending_messages = self.service.pending_messages_snapshot(&self.session_id);
@@ -1118,8 +1116,23 @@ impl SessionController {
 
         let project_str = self.project.clone();
         let mut snapshot = proj.snapshot(&project_str, &binding);
-        // (Re)subscribe is the client's sync point for transient bash state.
-        snapshot.bash = Some(self.runtime.ide.terminal.jobs.wire_snapshot(session_id));
+        // (Re)subscribe is the client's sync point for MCP-backed mind & coding job state.
+        let mind_snap = crate::serve::mcp_projection::read_mind_session_snapshot(
+            self.runtime.workspace_root(),
+            &self.runtime.mcp_pool,
+            session_id,
+        )
+        .await;
+        snapshot.todos = mind_snap.todos;
+        snapshot.active_plan_path = mind_snap.active_plan_path;
+        snapshot.memory = mind_snap.memory;
+        snapshot.bash = Some(
+            crate::serve::mcp_projection::read_coding_jobs_snapshot(
+                &self.runtime.mcp_pool,
+                session_id,
+            )
+            .await,
+        );
         snapshot.pending_messages = self.service.pending_messages_snapshot(session_id);
         // Re-assert after the bash overlay (snapshot() already filled it).
         let pending = self.service.pending_permissions_snapshot(session_id);

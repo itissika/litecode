@@ -65,12 +65,7 @@ pub struct AvailableToolsPayload {
     pub tools: Vec<AvailableTool>,
     pub code_rejections: Vec<RejectedTool>,
     /// Definitions rejected while building the catalog (duplicate ids/members).
-    /// Turn assembly logs these and keeps the first owner; settings projects the
-    /// same catalog instead of hiding rows.
     pub catalog_errors: Vec<String>,
-    /// Invalid custom definitions from both layers. They stay out of the
-    /// catalog but must remain visible in Settings.
-    pub custom_diagnostics: Vec<crate::config::schema::CustomToolDiagnostic>,
 }
 
 pub fn available_tools_payload(
@@ -101,38 +96,19 @@ pub fn available_tools_payload_in(
         tools,
         code_rejections: code_rejections_for(resolved),
         catalog_errors: catalog.errors,
-        custom_diagnostics: custom_tool_diagnostics(resolved),
     }
 }
 
-/// Keep only the cards one layer owns (the aggregated view builds one payload
-/// per layer and concatenates them).
 pub fn retain_scope(payload: &mut AvailableToolsPayload, scope: &str) {
     payload
         .tools
         .retain(|tool| tool.origin_scope.as_deref() == Some(scope));
 }
 
-/// Drop the diagnostics of layers this payload does not speak for.
-pub fn retain_diagnostic_source(payload: &mut AvailableToolsPayload, source: &str) {
-    payload
-        .custom_diagnostics
-        .retain(|diagnostic| diagnostic.source == source);
-}
-
-/// Settings-only code admission.
 pub fn code_rejections_for(_resolved: &ResolvedConfig) -> Vec<RejectedTool> {
     Vec::new()
 }
 
-/// Custom tool diagnostics (retired; MCP servers supply their own schemas).
-pub fn custom_tool_diagnostics(
-    _resolved: &ResolvedConfig,
-) -> Vec<crate::config::schema::CustomToolDiagnostic> {
-    Vec::new()
-}
-
-/// A catalog id (or a member name) exists in this workspace.
 pub fn is_available(resolved: &ResolvedConfig, tool_id: &str) -> bool {
     let catalog = capability_catalog(resolved);
     catalog.get(tool_id).is_some() || catalog.member_capability_id(tool_id).is_some()
@@ -163,26 +139,8 @@ mod tests {
         resolve_without_catalog(GlobalSettings::default(), WorkspaceState::new("/tmp"))
     }
 
-    /// One custom tool plus one MCP server, so the lock test also covers the two
-    /// card families that are never core.
-    fn resolved_with_custom_and_mcp() -> ResolvedConfig {
+    fn resolved_with_mcp() -> ResolvedConfig {
         let mut global = GlobalSettings::default();
-        global
-            .custom_tools
-            .push(crate::config::schema::CustomToolDefinition {
-                name: "demo_probe".into(),
-                description: String::new(),
-                schema: crate::config::schema::ToolSchema {
-                    schema_type: "object".into(),
-                    properties: serde_json::json!({}),
-                    required: Vec::new(),
-                },
-                command: "echo".into(),
-                args: Vec::new(),
-                timeout: 30,
-                rules: Vec::new(),
-                suite: None,
-            });
         global.mcp_servers.insert(
             "demo".into(),
             crate::config::schema::McpServerDefinition {
@@ -193,11 +151,9 @@ mod tests {
         resolve_without_catalog(global, WorkspaceState::new("/tmp"))
     }
 
-    /// Settings must not keep its own "core" list: the wire flag is derived from
-    /// the same capability kind the runtime selection uses.
     #[test]
     fn available_tools_marks_only_core_capabilities_as_locked() {
-        let tools = available_tools_payload(&resolved_with_custom_and_mcp(), HashMap::new()).tools;
+        let tools = available_tools_payload(&resolved_with_mcp(), HashMap::new()).tools;
         assert!(!tools.is_empty());
         for tool in &tools {
             assert_eq!(

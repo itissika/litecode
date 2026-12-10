@@ -7,15 +7,12 @@ use crate::context_pipeline::Context;
 use crate::llm::ToolDef;
 use crate::permission::{PermissionEngine, PermissionSink};
 use crate::tool::trait_::Tool;
-use crate::tool::write_lock::WorkspaceWriteLock;
 
-/// Shared runtime dependencies for tool execution and LLM tool schemas (Phase 7 R7.1).
+/// Shared runtime dependencies for tool execution and LLM tool schemas.
 #[derive(Clone)]
 pub struct RuntimeContext {
     pub tools: Vec<Arc<dyn Tool>>,
-    /// Tool schemas derived from `tools` + `ctx`. Rebuild whenever `ctx` changes
-    /// (see [`RuntimeContext::derive_defs`]); the per-step request path reuses it
-    /// instead of re-deriving descriptions and JSON schemas on every call.
+    /// Tool schemas derived from `tools` + `ctx`. Rebuild whenever `ctx` changes.
     pub defs: Vec<ToolDef>,
     pub permission: PermissionEngine,
     pub ctx: Context,
@@ -24,12 +21,11 @@ pub struct RuntimeContext {
     pub cancel: CancellationToken,
     pub data_root: PathBuf,
     pub spill_threshold: usize,
-    /// Process-wide write lock for cross-session resource exclusion (Phase 3).
-    pub write_lock: Arc<WorkspaceWriteLock>,
     pub session: Option<crate::session::SessionDataReader>,
 }
 
 impl RuntimeContext {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         tools: Vec<Arc<dyn Tool>>,
         permission: PermissionEngine,
@@ -39,7 +35,6 @@ impl RuntimeContext {
         cancel: CancellationToken,
         data_root: PathBuf,
         spill_threshold: usize,
-        write_lock: Arc<WorkspaceWriteLock>,
         session: Option<crate::session::SessionDataReader>,
     ) -> Self {
         let defs = Self::derive_defs(&tools, &ctx);
@@ -53,7 +48,6 @@ impl RuntimeContext {
             cancel,
             data_root,
             spill_threshold,
-            write_lock,
             session,
         }
     }
@@ -65,7 +59,6 @@ impl RuntimeContext {
         agent_name: impl Into<String>,
         permission_sink: Arc<dyn PermissionSink>,
         cancel: CancellationToken,
-        write_lock: Arc<WorkspaceWriteLock>,
     ) -> Self {
         Self::new(
             tools,
@@ -76,7 +69,6 @@ impl RuntimeContext {
             cancel,
             PathBuf::from("."),
             0,
-            write_lock,
             None,
         )
     }
@@ -85,7 +77,6 @@ impl RuntimeContext {
         self.defs.clone()
     }
 
-    /// The single derivation of tool schemas from a tool list and its context.
     pub(crate) fn derive_defs(tools: &[Arc<dyn Tool>], ctx: &Context) -> Vec<ToolDef> {
         tools
             .iter()

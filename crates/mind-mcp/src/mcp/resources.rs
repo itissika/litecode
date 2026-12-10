@@ -7,7 +7,8 @@ use tokio::sync::mpsc;
 
 use crate::knowledge::index as knowledge_index;
 use crate::mcp::protocol::{
-    ERR_RESOURCE_NOT_FOUND, JsonRpcError, ResourceDefinition, jsonrpc_notification,
+    ERR_RESOURCE_NOT_FOUND, JsonRpcError, ResourceDefinition, ResourceTemplateDefinition,
+    jsonrpc_notification,
 };
 use crate::memory::{MEMORY_MAX_ENTRIES, MEMORY_MAX_TOTAL_CHARS};
 use crate::state::{MindStore, TodoStatus, plan_file_revision};
@@ -17,6 +18,10 @@ pub const URI_PLAN_ACTIVE: &str = "mind://plan/active";
 pub const URI_MEMORY_CURRENT: &str = "mind://memory/current";
 pub const URI_KNOWLEDGE_INDEX: &str = "mind://knowledge/index";
 
+pub const URI_SESSIONS_TODO_WILDCARD: &str = "mind://sessions/*/todo";
+pub const URI_SESSIONS_PLAN_WILDCARD: &str = "mind://sessions/*/plan";
+pub const URI_SESSIONS_MEMORY_WILDCARD: &str = "mind://sessions/*/memory";
+
 pub const ALL_RESOURCE_URIS: &[&str] = &[
     URI_TODO_CURRENT,
     URI_PLAN_ACTIVE,
@@ -24,13 +29,26 @@ pub const ALL_RESOURCE_URIS: &[&str] = &[
     URI_KNOWLEDGE_INDEX,
 ];
 
+pub fn session_resource_uri(session_id: &str, kind: &str) -> String {
+    format!("mind://sessions/{session_id}/{kind}")
+}
+
+pub fn parse_session_resource_uri(uri: &str) -> Option<(&str, &str)> {
+    let rest = uri.strip_prefix("mind://sessions/")?;
+    let (sid, kind) = rest.split_once('/')?;
+    if sid.is_empty() || !matches!(kind, "todo" | "plan" | "memory") {
+        return None;
+    }
+    Some((sid, kind))
+}
+
 pub fn list_resources() -> Vec<ResourceDefinition> {
     vec![
         ResourceDefinition {
             uri: URI_TODO_CURRENT.into(),
             name: "todo-current".into(),
             title: "Current Session Todo List".into(),
-            description: "Active task checklist for the current session; clears automatically once all items complete.".into(),
+            description: "Active task checklist for the default session; clears automatically once all items complete.".into(),
             mime_type: "application/json".into(),
         },
         ResourceDefinition {
@@ -57,8 +75,34 @@ pub fn list_resources() -> Vec<ResourceDefinition> {
     ]
 }
 
-pub fn is_known_uri(uri: &str) -> bool {
-    ALL_RESOURCE_URIS.contains(&uri)
+pub fn list_resource_templates() -> Vec<ResourceTemplateDefinition> {
+    vec![
+        ResourceTemplateDefinition {
+            uri_template: "mind://sessions/{session_id}/todo".into(),
+            name: "session-todo".into(),
+            title: "Session Todo List".into(),
+            description: "Active task checklist for a specific session.".into(),
+            mime_type: "application/json".into(),
+        },
+        ResourceTemplateDefinition {
+            uri_template: "mind://sessions/{session_id}/plan".into(),
+            name: "session-plan".into(),
+            title: "Session Active Plan".into(),
+            description: "Current approved plan pointer and content for a specific session.".into(),
+            mime_type: "application/json".into(),
+        },
+        ResourceTemplateDefinition {
+            uri_template: "mind://sessions/{session_id}/memory".into(),
+            name: "session-memory".into(),
+            title: "Session Working Memory".into(),
+            description: "Bounded session-scoped working memory for a specific session.".into(),
+            mime_type: "application/json".into(),
+        },
+    ]
+}
+
+pub fn is_subscribable_uri(uri: &str) -> bool {
+    ALL_RESOURCE_URIS.contains(&uri) || parse_session_resource_uri(uri).is_some()
 }
 
 #[derive(Clone)]
@@ -76,7 +120,7 @@ impl ResourceNotifier {
     }
 
     pub fn subscribe(&self, uri: &str) -> Result<(), JsonRpcError> {
-        if !is_known_uri(uri) {
+        if !is_subscribable_uri(uri) {
             return Err(JsonRpcError::new(
                 ERR_RESOURCE_NOT_FOUND,
                 format!("unknown resource URI: {uri}"),
@@ -99,16 +143,64 @@ impl ResourceNotifier {
             ));
         }
     }
+
+    /// Notify subscribers of a session-scoped mind resource change (`todo`, `plan`, or `memory`).
+    pub fn notify_session_updated(&self, session_id: &str, kind: &str) {
+        let exact = session_resource_uri(session_id, kind);
+        let wildcard = session_resource_uri("*", kind);
+        let default_uri = match kind {
+            "todo" => Some(URI_TODO_CURRENT),
+            "plan" => Some(URI_PLAN_ACTIVE),
+            "memory" => Some(URI_MEMORY_CURRENT),
+            _ => None,
+        };
+        let (emit_exact, emit_default) = {
+            let subs = self.subscriptions.lock().unwrap();
+            let exact_sub = subs.contains(&exact) || subs.contains(&wildcard);
+            let default_sub = default_uri.is_some_and(|u| subs.contains(u));
+            (exact_sub, default_sub)
+        };
+        if emit_exact {
+            let _ = self.tx.send(jsonrpc_notification(
+                "notifications/resources/updated",
+                json!({ "uri": exact }),
+            ));
+        }
+        if emit_default
+            && let Some(u) = default_uri
+        {
+            let _ = self.tx.send(jsonrpc_notification(
+                "notifications/resources/updated",
+                json!({ "uri": u }),
+            ));
+        }
+    }
 }
 
 pub fn read_resource(
     uri: &str,
     workspace_root: &Path,
     store: &MindStore,
-    session_id: &str,
+    default_session_id: &str,
 ) -> Result<Value, JsonRpcError> {
-    let payload = match uri {
-        URI_TODO_CURRENT => {
+    let (target_kind, session_id) = match uri {
+        URI_TODO_CURRENT => ("todo", default_session_id),
+        URI_PLAN_ACTIVE => ("plan", default_session_id),
+        URI_MEMORY_CURRENT => ("memory", default_session_id),
+        URI_KNOWLEDGE_INDEX => ("knowledge", default_session_id),
+        other => match parse_session_resource_uri(other) {
+            Some((sid, kind)) if sid != "*" => (kind, sid),
+            _ => {
+                return Err(JsonRpcError::new(
+                    ERR_RESOURCE_NOT_FOUND,
+                    format!("unknown resource URI: {uri}"),
+                ));
+            }
+        },
+    };
+
+    let payload = match target_kind {
+        "todo" => {
             let state = store.load(workspace_root, session_id);
             let pending = state
                 .todos
@@ -136,7 +228,7 @@ pub fn read_resource(
                 },
             })
         }
-        URI_PLAN_ACTIVE => {
+        "plan" => {
             let state = store.load_pruned(workspace_root, session_id);
             let active_plan = state.active_plan.map(|plan| {
                 let file_path = workspace_root.join(&plan.relative_path);
@@ -154,7 +246,7 @@ pub fn read_resource(
                 "active_plan": active_plan,
             })
         }
-        URI_MEMORY_CURRENT => {
+        "memory" => {
             let state = store.load(workspace_root, session_id);
             let mem = &state.memory;
             json!({
@@ -166,7 +258,7 @@ pub fn read_resource(
                 "max_total_chars": MEMORY_MAX_TOTAL_CHARS,
             })
         }
-        URI_KNOWLEDGE_INDEX => {
+        "knowledge" => {
             let snap = knowledge_index::inspect_workspace(workspace_root);
             let root = snap.corpus.root.clone();
             let nodes: Vec<Value> = snap
@@ -205,12 +297,7 @@ pub fn read_resource(
                 "nodes": nodes,
             })
         }
-        _ => {
-            return Err(JsonRpcError::new(
-                ERR_RESOURCE_NOT_FOUND,
-                format!("unknown resource URI: {uri}"),
-            ));
-        }
+        _ => unreachable!(),
     };
 
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());

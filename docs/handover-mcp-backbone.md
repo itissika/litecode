@@ -1,136 +1,179 @@
-# LiteCode MCP-First 架构重构交接文档（WIP / 未完成）
+# LiteCode MCP-First 深度重构交接文档（WIP / 未完成）
 
 > **当前分支**：`Cloud_Gemini`
-> **状态**：Phase 1（4 个独立 crate）✅ 完成并黑盒验证｜Gate 1（vs Serena v2.1.1 REPL）✅ 首轮 2 题双胜｜Phase 2（LiteCode 内核劈改 + Web/Desktop）✅ 编译与单测全绿｜**Phase 3（产品可用性套件）与 Phase 4（Panel12 Eval + 知识契约收口）待完成**。
+> **工作区**：WSL `/home/sika/litecode`（后续 eval 统一收敛到 WSL，除明确 Windows 环境特化题外）
+> **状态总览**：Phase 1（4 独立 crate）✅｜Gate 1 首轮 vs Serena ✅｜Phase 2（内核初劈）✅｜**Phase 2.5（破坏性深清理 + 架构纠偏）生产代码已完成且 `cargo check --workspace --bins` 全绿，测试目标尚未收绿（先红态）**｜Phase 3（消双份引擎）待开始｜Phase 4（WSL 扩题产品 Eval + Tracing 深挖）待开始｜Phase 5（Harbor 打包 + `panel12` 横评 + `knowledge/` 收口）待开始。
 
 ---
 
-## 1. 背景与核心判断
+## 1. 背景
 
-* **评测实证（`eval/panel12-v4.1-flash-report.md`、`eval/panel12-friction-heatmap.md`）**：
-  * 旧版 LiteCode 在 `panel12` 上已 12/12 全过且总 token 胜 `codex`（`0.87×`），但大盘失血集中在两道退化成单发 `exec_command` 的大仓题：`featurebench-metaflow-stub`（8.10M / 18.1× LAG）与 `swebench-sklearn-25102`（6.88M / 1.78× LAG），`exec_degradation` 与成本倍数相关性 `r = 0.603`（log `r = 0.545`）。
-  * `src/ptc/`（`run_code` QuickJS 编排容器）本身极其干净、零工具业务耦合；沉重且僵化的是外围 30+ 耦合宿主的内置 `src/tools/*`、3,859 行逐工具特判 `render.rs`、25KB 静态 `sdk/src/api.d.ts` + Node 代码生成链，以及停留在 2024-11-05 单向子集的二等公民 `src/mcp/`。
-* **战略结论（零妥协）**：
-  * 保留 `run_code` 作为纯粹、极薄的内核编排容器，Loop 原语（`subagent.*`、`bot.*`）留在内核；
-  * 把内核工具基座彻底扶正为 **标准双向 MCP 协议（2025-06-18+）一等公民**；
-  * 其余能力能砍则砍、能外置则全部按标准 MCP 迁出为独立二进制/共享引擎 crate，彻底消除反向依赖。
-
----
-
-## 2. 北极星目标与不可破坏的边界不变量
-
-### 目标骨架
-* **LiteCode 内核仅保留**：`LLM Loop + Context/Session`、`src/ptc/`（`run_code`）、**一等双向 MCP Client**（全双工 `id` 多路复用、`notifications/cancelled`、`outputSchema` → 自动生成 TS 类型、`annotations` 并发/通用门闸、`elicitation/create` → `AskRegistry`、`roots/list`、`resources/subscribe` + `notifications/resources/updated`）、极薄通用形状渲染 + 20KB 视图预算/50-50 落盘、以及 Loop 原语（`subagent.*`、`bot.*`）。
-* **4 个零反向依赖独立 crate（`crates/`）**：
-  1. `crates/coding-mcp`：独立二进制，任何标准 MCP Harness 开箱爽用（`read`/`write`/`apply_edits`/`glob`/`grep`/`exec`/`stop` + 7 个 LSP 工具 + 写后自动 Error 诊断 + 可选 `code_search`）。
-  2. `crates/litecode-lsp`：独立共享 LSP 引擎（Attach-or-Embed 本地 loopback NDJSON-RPC 2.0，桌面端与前端编辑器共享同区单实例，独立运行时进程内按需懒启）。
-  3. `crates/litecode-retrieval`：独立共享检索引擎（彻底切断与 `session_search` 反向耦合；4 档 Cargo feature：`ipc-client` 默认零重依赖、`lexical`、`semantic`、`ort-cuda`）。
-  4. `crates/mind-mcp`：独立二进制，外置 `knowledge_*`/`plan_*`/`todo_write`/`memory_*`/`ask_user`/`session_search`（12 个工具），通过标准 MCP `elicitation/create` 与 `resources/subscribe` + `notifications/resources/updated` 自主向 Loop/UI 反推状态，严禁倒挂进内核。
-* **已彻底砍掉**：`custom.rs`（自造 stdin/stdout 协议）、`webfetch`/`websearch`/`browser_*`（交由社区 MCP）、`workspace.help/refresh/status`、整个 `sdk/` 目录与 Node 生成链、`bash_safety.rs`、逐工具 `render.rs` 特判、重复的 `src/lsp/**` 与 `src/engines/code_search*`。
-
-### 硬不变量（后续接手必须守死）
-1. **零反向依赖**：`crates/{coding-mcp,mind-mcp,litecode-lsp,litecode-retrieval}` 严禁依赖根 `litecode` crate。
-2. **绝不退化 `apply_edits`**：保持多文件、多块、串行执行、单块失败跳过不炸整批、`results.len() == edits.len()`、部分失败返回 `isError: false` + `structuredContent.ok == false` + 清晰失败诊断、批后每修改文件触发一次 LSP Error 诊断。
-3. **工具极简正交**：不另造 `outline`/`read_symbol`（符号大纲归 LSP `document_symbol`）；`exec` 保持无状态非交互管道（支持 `workdir`/`timeout_ms`/`background` + `stop`，不引入持久 PTY 状态机）；`write`/`apply_edits` 仅在 LSP `Warm + Error` 时附带 `diagnostics`，其余静默。
-4. **统一对称命名空间**：所有 MCP server 在 `run_code` 中统一绑定为 `tools.<server_id>.<tool_name>()`（去掉 `mcp_` JS 前缀，如 `tools.coding.read`、`tools.coding.apply_edits`、`tools.mind.memory_upsert`）。
-5. **人机同区共享单实例引擎**：Daemon 前端编辑器（`/ws` `lsp/*`、`/api/workspace/retrieval/*`）与 `coding-mcp` 经本地 IPC 共享同一 `LspHub` 与 `CodeSearchEngine`，前端体验零退化。
-6. **两大真实 Eval + Tracing 硬验收门禁**：
-   * **门禁 #1**：第三方 Harness（如 `pi 1.5.2 --no-builtin-tools` / `codex`）无缝快接 `coding-mcp`，并与 **Serena v2 REPL** 正面对决，看真实过题 + proxy 成本 + trace/friction 信号。
-   * **门禁 #2**：劈完内核并接回 `coding-mcp` + `mind-mcp` 的 LiteCode 通过**产品可用性套件（`eval/usability/`）**与 **`panel12` Eval**，确认可用性与零退化。
+* **评测实证（`~/eval/panel12-v4.1-flash-report.md`、`~/eval/panel12-friction-heatmap.md`）**：
+  * 旧版 LiteCode 在 `panel12` 上虽 12/12 全过且总 token 胜 `codex`（`0.87×`），但大盘失血集中在两道退化成单发 `exec_command` 的大仓题：`featurebench-metaflow-stub`（8.10M / 18.1× LAG）与 `swebench-sklearn-25102`（6.88M / 1.78× LAG），`exec_degradation` 与成本倍数相关性 `r = 0.603`。
+  * `src/ptc/`（`run_code` QuickJS 编排容器）本身极其干净、零业务耦合；臃肿僵化的是外围 30+ 耦合宿主的内置 `src/tools/*`、自造 `custom_tools` 协议、静态 `sdk/` Node 生成链、二等公民 `src/mcp/`，以及内核里为旧内置工具堆积的锁队列、声明式规则引擎、后台命令托管器与双份状态表。
+* **Gate 1 实证（`pi 1.5.2 --no-builtin-tools` 上 `coding-mcp` vs `Serena v2.1.1 REPL`，报告在 `/home/sika/eval/jobs/gate1-g1py/report/gate1-report.md`）**：
+  * `featurebench-metaflow-stub`：`coding-codemode` 386K tok / 19 req / 89.9s PASS（比旧 LiteCode 8.10M 省 **95.2% / 21.0×**，胜 Codex 448K / Pi 657K，比 Serena 少 17% req、快 26%）；
+  * `swebench-sklearn-25102`：`coding-codemode` 9.19M tok / 145 req / 1335.5s PASS（比 Serena 10.51M / 177 req / 1737.2s 少 18% req、少 12.5% tok、快 23%）。
+* **为何做 Phase 2.5（破坏性深清理）**：
+  * `9c488338` 虽然删了旧内置工具文件并让编译/单测先绿，但复查发现内核仍残留 **~1.9 万行**僵尸基建与架构断层：6 个内置 Agent Prompt 全是旧工具名、`McpConnectionPool` 多会话/父子 Agent 并发会互杀 MCP 进程、`HostBridge` 单槽位弹窗会串会话、`plan` 模式写锁因旧名失效、`Safe` 下 `coding.exec` 双层审批打架并误杀 `explore` 只读命令、Web 前端的 Todo/Plan/Memory 与后台 Bash 监控面板与外置 MCP 断联成空壳。
+  * **用户明确要求**：内核彻底删干净，破坏性无妥协重构为正确形态，**宁可先红炸编译也不接受历史遗留双路旁路和注释噪音**；前端体验必须 100% 无损（通过标准 MCP 资源订阅/读取实现）；后续产品题必须扩题并用真实运行把并发互杀、越权、弹窗、投影等隐患真正炸出来验证。
 
 ---
 
-## 3. 已完成进度与实测证据
+## 2. 目标（北极星架构）
 
-### Phase 1：四个独立 crate（全部完成 & 黑盒验收通过）
-* **`crates/litecode-lsp`**：独立抽离完成，**55/55 测试通过、0 警告**（含 loopback NDJSON-RPC 2.0 Attach-or-Embed IPC + 实测修复 Pyright 1.1.403 未发 `workspace/didChangeConfiguration` 导致挂死的 bug，修复后 `documentSymbol` 0.50s–0.69s 返回）。
-* **`crates/litecode-retrieval`**：彻底解耦 `session_search`，**4 档 Cargo feature 全绿、0 警告**（`ipc-client` 7/7 零 ORT/Tantivy、`ipc-client,lexical` 26/26、`lexical` check clean、`semantic` 38/38）。
-* **`crates/mind-mcp`**：12 个 `snake_case` 工具 + 4 个 `mind://` 订阅资源 + `elicitation/create` + 只读 SQLite `session_search`，**9/9 Rust 测试** + 外部 Python 黑盒 MCP 2025-06-18 测试 **5/5 全过**。
-* **`crates/coding-mcp`（Phase 1A + 1B 全完成）**：已接入 `litecode-lsp` 与轻量 `litecode-retrieval`（`ipc-client`），**14/14 Rust 测试** + 外部 Python 黑盒 MCP 2025-06-18 与 Attach IPC 测试 **11/11 全过**；Windows **Pi 1.6.1** `codemode`/`direct` 双模首次直连通过；Linux GLIBC-2.35 交叉编译 0 警告。
-
-### Gate 1（阶段性实测）：`pi 1.5.2 --no-builtin-tools` 上 `coding-mcp` vs `Serena v2.1.1 REPL`
-在 WSL 离线 Docker 容器内（模型 `openai/deepseek/deepseek-v4.1-flash`，100% egress proxy 计费，报告位于 WSL `/home/sika/eval/jobs/gate1-g1py/report/gate1-report.md`）已跑完两道最痛历史失血题（本轮 `coding-codemode` 用 `--lsp off` 7 核心工具，对抗 Serena v2.1.1 REPL + Pyright LSP）：
-
-| 题目 | Arm | 结果 | 请求数 | Total Tokens | Proxy 成本 | 耗时(s) | `exec_deg` | 对比旧 LiteCode |
-|---|---|:---:|---:|---:|---:|---:|---:|---|
-| `featurebench-metaflow-stub` | **`coding-codemode`** | **PASS** | **19** | **386,604** | \$0.0082 | **89.9** | **0.0** | **比旧版 8.10M 省 95.2%（21.0×）**，胜 Codex (448K) / Pi (657K)，比 Serena 少 17% 请求、快 26% |
-| `featurebench-metaflow-stub` | `serena-repl` | PASS | 23 | 385,685 | \$0.0074 | 120.8 | 0.0 | — |
-| `swebench-sklearn-25102` | **`coding-codemode`** | **PASS** | **145** | **9,192,838** | \$0.1785 | **1335.5** | **0.0** | **比 Serena 少 18% 请求、少 12.5% tokens、快 23%** |
-| `swebench-sklearn-25102` | `serena-repl` | PASS | 177 | 10,511,169 | \$0.1516 | 1737.2 | 0.0 | — |
-
-> 注：本轮 `coding-codemode` 的 `swebench-sklearn-25102` 是在 Pyright 修复合并前以 `--lsp off` 跑的；Pyright 修复（`crates/litecode-lsp` 0.5s 响应）已落地，后续可按需补测 `--lsp auto` 及剩余 2 题（`swebenchpro-flipt-15b76`、`cancel-async-tasks`）。
-
-### Phase 2：LiteCode 内核先红再绿劈改 + Web/Desktop 对齐（全部编译与单测全绿）
-* **内核 MCP 2025-06-18+ 一等化**：`src/mcp/{mod,client,http,pool,host_bridge,builtin_servers}.rs` 升级为全双工 `id` 多路复用、`CancelOnDrop` + `notifications/cancelled`、`outputSchema` + `annotations`、`roots/list` + `elicitation/create` 接 `PermissionSink`/`AskRegistry`、`resources/subscribe` 接 `McpResourceStateProvider`。
-* **内核清理与共享引擎接线**：删除 24 个旧内置工具文件/目录、整个 `sdk/`、`src/lsp/**`、`src/engines/code_search*`、`src/workspace/filter/**`、`src/optional/exa_mcp.rs`、`/websearch` 与 `/custom-tools` 路由；根 `Cargo.toml` 改为 path 依赖 `crates/litecode-lsp` 与 `crates/litecode-retrieval`；`src/serve/engine_ipc.rs` 在 Daemon 启动共享 `LspIpcServer` + `RetrievalIpcServer` 并自动挂载 `coding-mcp` 与 `mind-mcp`；`src/tools/code/render.rs` 去工具特判化；`eval/profile.toml` 已更新为 `mcp_coding`/`mcp_mind`。
-* **前端与桌面端**：`web/` 移除 `custom_tools`/`websearch` 设置页与 API、对齐 `BotDialog`/`ToolIcon`/`toolGroups`；`desktop/` 增加 `coding-mcp`/`mind-mcp` 兄弟二进制定位与打包脚本（`desktop/scripts/stage-mcp-sidecars.mjs`）。
-* **已通过的构建/单测门禁**：
-  * `cargo check --all-targets`：**PASS（0 errors）**
-  * `cargo test --lib`：**912 passed, 0 failed**
-  * `cargo test --test architecture_layers`：**10/10 passed**
-  * `cargo test --test mcp_integration`：**6/6 passed**（真跑 `coding-mcp` 14 工具 + `mind-mcp` 12 工具 + 第三方 `mock.echo` 共存）
-  * `web/`：`npx tsc -b` **PASS**、`npm test` **234 files / 1,832 tests passed**
-  * `desktop/`：`npm run build` **PASS**、`npm test` **198/198 passed**
+* **LiteCode 内核只保留**：
+  1. `LLM Loop + Session/Context`（`ContextSpineView` + `ContextBox` 业务无关上下文投递，不存业务状态副本）；
+  2. `src/ptc/`（纯粹、极薄的 `run_code` QuickJS 编排容器 + 通用形状渲染 + 20KB 视图预算/50-50 落盘）；
+  3. **一等双向 MCP 2025-06-18+ Client/Pool/Bridge**：全双工 `id` 多路复用、`notifications/cancelled`、`outputSchema` → 纯 Rust 生成 TS 类型、`annotations` 通用并发/权限门闸、`_meta.session_id` 多会话隔离、`roots/list`、`elicitation/create` → 按会话路由 `AskRegistry`、`resources/subscribe` + `notifications/resources/updated` → 前端 WS 实时投影 + 上下文注入 + 空闲唤醒；
+  4. Loop 原语（`subagent.*`、`bot.*`）与 IDE 桌面端服务（交互式人类 PTY、文件树/监听、Apps、Daemon 多工作区）。
+* **单一 Cargo Workspace + 零反向依赖共享引擎/独立 MCP crate**：
+  * `crates/litecode-lsp`：Attach-or-Embed 共享 LSP 引擎（Daemon 与 `coding-mcp` 同区单实例共享）。
+  * `crates/litecode-retrieval`：Attach-or-Embed 共享代码检索引擎（`ipc-client` 默认零重依赖 / `lexical` / `semantic` / `ort-cuda`）。
+  * `crates/coding-mcp`：独立跨 Harness MCP 服务器（7 核心工具 + 7 LSP + 可选 `code_search` + `--writable-dir` 写白名单 + `coding://jobs` & `coding://jobs/{job_id}` 标准 MCP 资源订阅）。
+  * `crates/mind-mcp`：工作区级常驻多会话单实例 MCP 服务器（12 工具 + `mind://sessions/{sid}/{todo,plan,memory}` 与 `mind://knowledge/index` 资源模板/通配订阅 + `elicitation/create`）。
+  * **（待完成）共享 Knowledge & Session Search**：彻底消灭 `src/knowledge/` 与 `crates/mind-mcp/src/knowledge/`、`src/engines/session_search/` 与 `crates/mind-mcp/src/session_search/` 的双份平行实现，做到与 LSP/Retrieval 同构的人机共享单真源。
 
 ---
 
-## 4. 尚未完成 & 接下来按顺序做什么
+## 3. 关键不变量（铁律）
 
-### 下一步 1：对齐 `eval/` 评测与产品题脚手架（Step 3 前置，约 0.5 天）
-`eval/profile.toml` 已更新，但以下评测脚本仍引用旧内置工具名或已删 `sdk/src/api.d.ts`（需按清单更新）：
-1. **`eval/usability/profile.toml`**：对齐为 `mcp_coding` / `mcp_mind` / `subagent.*`（去掉已删 `browser_*`、`webfetch`、`websearch`、`workspace.*`、`exec_command`/`stop_command` 旧名）。
-2. **`eval/usability/tasks.py`**：
-   * 退役 4 道已删特性用例：`t04_workspace_governance`、`t05a_custom_tools_contract`、`t09a_browser_and_webfetch`、`t09b_websearch`。
-   * 重写 `t05b_multimodal_return`：改为验证 `coding.read` 读 PNG 返回标准 MCP `image` content block。
-   * 对齐工具名断言与状态校验：`t01`/`t12`/`t02`/`t03`/`t10`/`t11a`/`t11b`/`t13`/`t14` 接受 `coding.*`/`mind.*` MCP 命名；`t07_todo_plan_memory` 改为校验 `mind-mcp` 外置状态/资源（不再直查内核 SQLite `sessions.todos_json`/`memory_json`）；`t06_mcp_stdio` 扩充验证 `outputSchema` 与并发。
-3. **`eval/usability/{run_suite.py,ws_driver.py,test_usability.py}`、`eval/core/gate.py`、`eval/run.py`**：
-   * 移除已删 `sdk/src/api.d.ts` 扫描（`load_sdk_tool_catalog`、`_SDK_API_PATH`）与 `MockBrowserBridge`；
-   * `ws_driver.py` 的 `default_bot_tools`、`run_suite.py` 的 `forbid_shell_bypass`（`exec_command` → `coding.exec`/`exec`）与 `eval/run.py` 的 `SMOKE_TASKS` 对齐新面；
-   * 跑绿 `pytest eval/usability/test_usability.py eval/harbor/test_litecode_agent.py eval/core/test_core.py`。
-4. **`eval/harbor/build.sh` & `eval/harbor/litecode_agent.py`**：
-   * 去掉 `sdk/generated` staging，改为 stage `crates/` 并一同编译便携 GLIBC-2.35 的 `litecode` + `coding-mcp` + `mind-mcp` 到 `eval/harbor/bin/`；
-   * `litecode_agent.py:install()` 上传兄弟 MCP 二进制到容器同目录，使 `RuntimeHandle::builtin_mcp_servers` 自动发现。
-5. **Cargo Workspace 收口（可选但推荐）**：确认 `eval/harbor/build.sh` 与 WSL 交叉构建路径后，决定是否把 4 个 `crates/*` 的临时空 `[workspace]` 合并回根 `Cargo.toml` 的 `members`。
+### 必须做到的（Must-Do）
+1. **零反向依赖**：`crates/*` 严禁依赖根 `litecode` crate。
+2. **前端体验 100% 无损**：Web/Desktop 的 Todo 面板、Plan 面板、Memory 面板、后台命令监控（`bash/jobs`、`bash/tail`、`bash/kill`）、后台完成自动唤醒、Knowledge 面板、全局搜会话（`SearchPanel`）、LSP 编辑器集成、交互式终端 PTY 全部保持无损可用；Agent 侧数据一律通过标准 MCP `resources/subscribe` + `resources/read` + `tools/call` 投影，绝不在内核造第二份存储。
+3. **统一对称命名空间**：`run_code` 内所有 MCP 工具统一为 `tools.<server_id>.<tool_name>()`（无 `mcp_` 前缀），如 `tools.coding.read`、`tools.coding.apply_edits`、`tools.mind.todo_write`、`tools.mock.echo`。
+4. **绝不退化 `apply_edits`**：多文件、多块、串行执行、单块失败跳过不炸整批、`results.len() == edits.len()`、部分失败返回 `isError: false` + `structuredContent.ok == false` + 清晰诊断、批后每修改文件触发一次 LSP Error 诊断。
+5. **并发安全与隔离**：
+   * 同工作区多会话并发、主 Agent（`all`）与 `explore`（`safe`）或 `plan` 并发时，绝不互相杀掉/重启彼此的 MCP 子进程（`builtin:mind` 单实例按 `_meta.session_id` 隔离；`builtin:coding:{all,safe,plan}` 按策略隔离）。
+   * 并发多 turn 的 `elicitation/create` 必须按 `session_id` 精准路由到发起会话的 `PermissionSink`，严禁互相覆盖或误清。
+6. **单一权限边界**：
+   * `plan` 模式通过内核 + `coding-mcp --writable-dir .litecode/plan` 双重锁死写权限仅限 `.litecode/plan/`；
+   * `coding.exec` 在 `Safe` 下由 `coding-mcp --policy safe` 做细粒度只读分类与 `elicitation/create` 审批，内核不对其做粗粒度 `annotations` 二次拦截（避免重复弹窗与误杀 `explore` 只读命令）。
+7. **硬门禁验收顺序不变**：**必须先过扩题后的产品题 Eval 并深挖 Tracing 确认零摩擦/零隐藏问题 → 再打 `panel12` 横评 Eval + 6 维摩擦热力图对比旧基线 → 最后同步 `knowledge/` 契约并收口提交**。
 
-### 下一步 2：跑通 Step 3 产品可用性套件（门禁 #2 前半段）
-```powershell
-# 先构建 litecode + 兄弟 MCP 二进制
-cargo build --manifest-path crates/coding-mcp/Cargo.toml
-cargo build --manifest-path crates/mind-mcp/Cargo.toml
-cargo build
-
-# 跑产品题全集
-python eval/run.py product --all --repeat 1 --base none
-```
-* 重点排查任何真实端到端可用性问题：`coding-mcp` 写后 LSP 诊断、Attach IPC 共享检索、`mind-mcp` `elicitation/create` 弹窗与 `resources/updated` 注入上下文、`subagent`/`bot` 唤醒。全绿后按需 `--update-baseline`。
-
-### 下一步 3：跑通 Step 4 `panel12` Eval + Friction Heatmap（门禁 #2 后半段）
-```bash
-# WSL 内：编译便携二进制 -> preflight -> 先跑 2 道出血题快验 -> 再跑 12 题全板
-LITECODE_EVAL_PORTABLE=1 bash eval/harbor/build.sh
-python3 eval/harbor/bench5/start_proxy.py --campaign eval/harbor/bench5/campaigns/panel12-v4.1-flash.yaml
-python3 eval/run.py panel --run \
-  --campaign eval/harbor/bench5/campaigns/panel12-v4.1-flash.yaml \
-  --harness litecode --task featurebench-metaflow-stub --task swebench-sklearn-25102 \
-  --litecode-model cline/cline-pass/deepseek-v4.1-flash-1017 --litecode-key ~/eval/cline_key \
-  --jobs-root ~/eval/jobs/panel12-mcp-smoke --tag smoke1 --workers 2 --trials 1 \
-  --out-prefix ~/eval/panel12-mcp-smoke-report
-# 通过后去掉 --task 过滤跑全 12 题，并生成 6 维摩擦热力图对比旧基线 (12/12, 3.67M tok/题, composite 2.238)
-```
-* 如发现 `panel12` 单题退化或成本异常，先钻 `eval/run.py trace steps` 定位真实根因（例如 `coding-mcp` 工具返回结构、`run_code` 视图预算或 prompt 引导），修完重跑直到有硬证据确认不退化。
-* 可选：同步在 `.tmp/gate1-bench/` 用修复 Pyright 后的 `coding-mcp` 补跑 Gate 1 剩余 2 题（`swebenchpro-flipt-15b76`、`cancel-async-tasks`）及 `--lsp auto` 对照。
-
-### 下一步 4：更新 `knowledge/` 契约并收口提交
-* 同步更新 `knowledge/domains/tools.md`、`knowledge/contracts/tools/*.md`、`knowledge/contracts/workspace/{lsp-hub-lifecycle,retrieval-contract}.md` 以匹配新的 MCP-First 架构；
-* 用 `mind-mcp` 的 `knowledge_check` 校验所有符号锚点零漂移；
-* 复查全套门禁（`cargo test`、`npx tsc -b`、`npm run build`、产品题、`panel12` 带 `Eval: <run 目录>`）后正式收口提交。
+### 绝对不做的（Never-Do）
+1. **绝对不留双路旁路、兼容化石与注释噪音**：删掉的功能（`custom_tools`、`websearch`、`browser_*`、`webfetch`、`workspace.help/refresh/status`、内核文件锁队列、旧声明式 `ToolPolicy`、内核 `agent_jobs`、内核 SQLite `todos_json`/`memory_json`/`active_plan_slug` 写入双真源）不留空壳函数、不留死字段、不留误导注释。
+2. **绝对不把 `mind` 业务写死回内核**：内核不解析业务状态，只做通用 MCP 资源订阅投影与 `ContextBox` 投递。
+3. **绝对不为过测试而放宽断言或造假数据**：遇到失败或摩擦，必须通过真实运行和 Tracing 定位根因后修复。
+4. **绝对不在 `coding-mcp` 中引入持久 PTY 状态机或另造 `outline`/`read_symbol`**：`exec` 保持无状态非交互管道，符号大纲归 LSP `document_symbol`。
 
 ---
 
-## 5. 本地未入库测试/靶场资产索引（保留在本机 `.tmp/`，未随 git 提交）
+## 4. 阶段总览
 
-* **黑盒 MCP 2025-06-18 一致性套件**：`.tmp/mcp-conformance/run_conformance.py`
-  * `python .tmp/mcp-conformance/run_conformance.py --suite coding --bin crates/coding-mcp/target/debug/coding-mcp.exe`
-  * `python .tmp/mcp-conformance/run_conformance.py --suite coding1b --bin crates/coding-mcp/target/debug/coding-mcp.exe`
-  * `python .tmp/mcp-conformance/run_conformance.py --suite mind --bin crates/mind-mcp/target/debug/mind-mcp.exe`
-* **Gate 1 对决靶场（Windows + WSL `~/litecode/.tmp/gate1-bench/`）**：`.tmp/gate1-bench/{adapters.py,run_gate1.py,build_coding_mcp_linux.sh,sync_to_wsl.ps1,smoke_windows_pi.ps1}`；首轮报告在 WSL `/home/sika/eval/jobs/gate1-g1py/report/gate1-report.md`。
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| **Phase 1** | 4 个独立 crate（`coding-mcp`/`mind-mcp`/`litecode-lsp`/`litecode-retrieval`）+ 黑盒一致性 + Pyright 修复 | ✅ 完成 |
+| **Gate 1** | `pi 1.5.2 --no-builtin-tools` 上 `coding-mcp` vs `Serena v2.1.1 REPL` 首轮 2 题实测 | ✅ 双胜完成 |
+| **Phase 2** | 内核升级双向 MCP 2025-06-18+、初删旧内置工具与 `sdk/`、接通 Daemon 共享 IPC、对齐 Web/Desktop | ✅ 完成 |
+| **Phase 2.5** | **破坏性深清理 + 架构纠偏**（死亡清单 1–8 物理清除 + 改造清单 1–4 & 6） | 🟡 **进行中（生产代码全绿，测试待收绿）** |
+| **Phase 3** | **消灭双份引擎**（Knowledge 与 Session Search 收口为共享单真源，删掉内核/mind 重复实现） | ⬜ 待开始 |
+| **Phase 4** | **门禁 #2 前半段**：在 WSL 构建扩题产品可用性套件 `eval/usability/` + 真跑 Eval + Tracing 摩擦深挖 | ⬜ 待开始 |
+| **Phase 5** | **门禁 #2 后半段 + 终局收口**：Harbor 便携三件套打包 + `panel12` Eval + 6 维摩擦热力图 + `knowledge/` 契约同步 | ⬜ 待开始 |
+
+---
+
+## 5. 现阶段精确状态（Phase 2.5 当前切片）
+
+### 5.1 本次 WIP 提交已完成（114 文件，+1,408 / -19,278 行）
+1. **统一 Cargo Workspace**：根 `Cargo.toml` 合并 5 个成员（`.` + `crates/{litecode-lsp,litecode-retrieval,coding-mcp,mind-mcp}`），删除 4 个子 crate 的独立 `[workspace]` 和 4 份重复 `Cargo.lock`；`src/mcp/builtin_servers.rs` 简化二进制定位。
+2. **物理删除 18 个历史遗留文件**：
+   * 工具管线僵尸锁与助手：`src/tool/{resource_gate,write_lock,run_scope,clamp,coords,file_identity,result_projection}.rs`、`src/tools/file_path.rs`；
+   * 空转声明式权限引擎：`src/permission/{policy,evaluate,matchers}.rs`；
+   * 僵尸后台命令托管器：`src/terminal/{agent_jobs,ansi,decode,tee}.rs`（`src/terminal/mod.rs` 收敛为纯人类交互 PTY + `kill_process_tree` + 薄 DTO）；
+   * `custom_tools` 残余：`src/config/suite_bindings.rs`、`src/config/guides/custom_tools.md`。
+3. **`custom_tools` / `websearch` / 旧指南全栈清零**：清理 `src/config/{schema,gate/mod,manager,resolved,workspace,global_db/schema.sql,global_db/mod,settings_writer,guides}.rs`、`src/config/guides/*.md`、`src/serve/{settings,router}.rs`、`src/cli/cli.rs`。
+4. **6 个内置 Agent Prompt + 观测对齐**：
+   * `src/config/global_db/prompts/{default,explore,general,plan,verification}/work.md` & `harness/code_runtime.md` 全量改为 `tools.coding.*` / `tools.mind.*` / `tools.subagent.*`；
+   * `src/tool/executor.rs`、`src/runtime/friction.rs`、`src/session/transcript_file.rs` 对齐 `<server>.<tool>` 与 `coding.read` 的 `offset`/字符串 `lines` 格式。
+5. **权限与策略单一边界**：
+   * `src/permission/{action,presets,floor,messages,engine,mod}.rs` 重写：修 `plan` 写锁匹配 `coding.write`/`coding.apply_edits`；`coding.exec` 委托 `coding-mcp --policy safe` 审批不二次弹窗；`src/tool/authorize.rs` 修复摘要提取；
+   * `crates/coding-mcp` 增加 `--writable-dir`（`plan` 模式锁死 `.litecode/plan`）。
+6. **并发隔离 + 标准 MCP 前端投影桥**：
+   * `crates/coding-mcp` 实现标准 MCP `resources/{list,templates/list,read,subscribe,unsubscribe}`（`coding://jobs`、`coding://jobs/{job_id}`）+ `_meta.session_id` 归属与 `elicitation/create` 回传；
+   * `crates/mind-mcp` 升级为工作区级多会话单实例（按 `_meta.session_id` 隔离状态，暴露 `mind://sessions/{sid}/{todo,plan,memory}` 与通配订阅 `mind://sessions/*/{todo,plan,memory}`）；
+   * `src/mcp/{mod,client,http,pool,host_bridge,builtin_servers}.rs` + `src/tools/mcp_tool.rs` + `src/tool/registry.rs` + `src/runtime/mod.rs` 接通 `_meta.session_id` 透传、按策略隔离 `builtin:coding:{all,safe,plan}`、常驻 `builtin:mind`、以及 `RuntimeMcpHostBridge` 按 `session_id` 映射 `PermissionSink`；
+   * 新建 `src/serve/mcp_projection.rs`：订阅 `mind://` 与 `coding://jobs` 资源推送，驱动前端 `TodoProgress`/`PlanChanged`/`MemoryUpdated`/`BashJobs`/`bash/tail`/`bash/kill`、`SessionSnapshot` 水合，以及后台任务自然退出投递 `ContextBox`（`WakeIfWatched`）；移除 `AgentDeps`/`AgentRuntime` 旧 `emit_todo_progress`/`emit_plan_changed`。
+
+### 5.2 当前编译与测试真相（实测）
+* ✅ **`cargo check --workspace --bins`**：**PASS（0 errors）**（`litecode`、`coding-mcp`、`mind-mcp`、`litecode-lsp`、`litecode-retrieval` 全绿）
+* ✅ **`cargo test -p coding-mcp`**：**14/14 PASS**
+* ✅ **`cargo test -p mind-mcp`**：**9/9 PASS**
+* 🔴 **`cargo check --tests` / `cargo test --lib`**：**未绿（处于“先红态”）**，原因集中且清晰：
+  1. `litecode` lib 单元测试（20 errors）：`src/config/settings_writer.rs` 尾部测试仍残留已删 `write_workspace_custom_tool`/`custom_def` 等引用（少量清理即可）；
+  2. `tests/` 集成测试与共享夹具：
+     * `tests/common/fake_deps.rs` 仍实现已删 `AgentDeps::emit_todo_progress`/`emit_plan_changed`；
+     * `tests/common/{mod,seed,workspace_fixture}.rs` 及部分集成测试（`turn_prefix_stability`、`stage_a_ctx_consistency`、`session_new_first_snapshot`、`compact_failure_calibers`、`workspace_process_contract`、`eval_profile`、`settings_api` 等）仍引用已删 `CustomToolDefinition`、`workspace_custom_tools`/`workspace_custom_suites`、`WorkspaceWriteLock`、`CodeToolHost::new` 旧 7 参签名、`run_tool` 旧 13 参签名；
+     * `tests/subscribe_bash_hydration.rs` 仍直接操作已删 `TerminalHub.jobs` / `TerminalHub::kill`（需改写为测 `mcp_projection` + 真实 `coding-mcp` 的 `coding://jobs` 订阅与水合）。
+
+### 5.3 Phase 2.5 尚未收尾的一小块内核残留
+* **内核 SQLite `sessions` 表的旧 Todo/Plan/Memory 读写路径**（`src/session/{manager,data/writer,data/sqlite/session,service/support}.rs` 中的 `todos_json`/`memory_json`/`active_plan_slug`/`note_plan_tool_touch` 等）：前端与上下文均已不再消费，需把死写入方法、死命令和死单测彻底清掉（仅保留 `TodoItem`/`TodoStatus`/`MemoryEntry` wire DTO 或老库读兼容如确有必要，避免双真源噪音）。
+* **`src/terminal/pty.rs` 死字段/方法警告**：`output`/`output_path`/`take_output` 已无 agent PTY 写入方，可顺手清理零警告。
+* **补齐新能力 Rust 集成测试**：为 `coding-mcp` 新增 `--writable-dir` 拒绝越界写入、`coding://jobs` 订阅/读 tail/停任务测试；为 `mind-mcp` 新增双会话并发 `_meta.session_id` 隔离测试；在 `tests/mcp_integration.rs` 新增**主从 Agent（`all` vs `safe`/`plan`）并发不互杀进程 + 双会话并发 `HostBridge` 弹窗路由不串台 + `mcp_projection` 实时推送与水合**集成测试。
+
+---
+
+## 6. 接下来的工作（严格按顺序推进）
+
+### Step 1：收绿 Phase 2.5（约 0.5 天）
+1. 清理 `src/config/settings_writer.rs` 残余测试与 `tests/common/*` + `tests/*.rs` 的旧签名/已删类型引用；
+2. 清理 `src/session/` 内残留的死 SQLite Todo/Plan/Memory 写入路径（保留纯 wire DTO），并消除 `src/terminal/pty.rs` 等新增死代码警告；
+3. 重写 `tests/subscribe_bash_hydration.rs` 并补齐上述多会话并发隔离、`plan` 写锁、`mcp_projection` 的 Rust 集成测试；
+4. 门禁全绿：`cargo test --workspace` + `web/`（`npx tsc -b && npm test`）+ `desktop/`（`npm run build && npm test`）。
+
+### Step 2：Phase 3 — 消灭 Knowledge & Session Search 双份平行实现
+1. **Knowledge 收口**：
+   * 抽共享零反向依赖 crate `crates/litecode-knowledge`（合并 `src/knowledge/` 与 `crates/mind-mcp/src/knowledge/` 的语料、文档解析、symbol/fsref 校验、enclosing scope）；
+   * 根 `litecode` 保留文件监听常驻索引与前端 `/api/workspace/knowledge` + `/symbol-refs` + WS `knowledge/changed` 推送；`mind-mcp` 直接复用 `litecode-knowledge`（或按需通过轻量 IPC 附着 Daemon 共享索引，避免大仓重复扫描）。
+2. **Session Search 收口**：
+   * 核查 `src/engines/session_search/`（16 文件 / ~8,900 行）被前端 `SearchPanel.tsx`（`POST /api/workspace/search` 的 `session_page`）实际使用的核心路径；
+   * 把 Session Search 检索核心抽为共享模块/crate（零反向依赖根 crate，或放入 `crates/litecode-retrieval` / 新建 `crates/litecode-session-search`），彻底删除 `crates/mind-mcp/src/session_search/` 与内核的重复拷贝，让人机搜会话排序与过滤 100% 同源。
+3. 门禁：`cargo test --workspace` + `tests/architecture_layers`（增加“crates/* 零反向依赖”与“无双份实现”守卫）。
+
+### Step 3：Phase 4 — WSL 扩题产品可用性 Eval + Tracing 深挖（门禁 #2 前半段，必须先过）
+> **现状提示**：`eval/*` 被 `.gitignore` 忽略（仅 `eval/profile.toml` 入库），WSL `/home/sika/litecode/eval/` 已有 `run.py`、`core/`、`harbor/`、`proxy/`，**没有 `eval/usability/`**，需在 WSL 内直接基于现有 `eval/run.py` + `eval/core/` 基建构建并统一收敛到 WSL。
+> **可用模型凭据**：WSL `~/eval/cline_key` 已实测可用（模型 `cline/cline-pass/deepseek-v4.1-flash-1017`，CLI 隔离 `HOME` 实跑 2.6s 通）；注意本机默认 `~/.local/share/litecode/litecode.db` 里的 `deepseek` key 已 401 且混有外部 `github` MCP，**产品题必须使用隔离 `HOME` + 专用 `eval/usability/profile.toml`**。
+
+1. **对齐现有脚本**：
+   * `eval/core/gate.py`、`eval/core/report.py`、`eval/run.py`：移除已删 `sdk/src/api.d.ts` 扫描，切换为 MCP-First 动态工具目录覆盖统计；更新 `SMOKE_TASKS`；确保 `eval/run.py product` 编译三件套（`cargo build --bin litecode --bin coding-mcp --bin mind-mcp`）。
+   * `eval/harbor/test_litecode_agent.py`：修复 1 个断言旧 `web = "on"`/`webfetch`/`websearch` 的失败用例，恢复 18/18 PASS。
+2. **构建扩题后的 `eval/usability/`（纯 Python stdlib + 轻量 WS 驱动，零额外 pip 依赖）**：
+   * `profile.toml`：启用 `mcp_coding`（`all`）+ `mcp_mind` + `subagent.*` + `run_code`；
+   * **必须覆盖且能真炸出隐患的扩题清单**（在原有基础场景上，专门加入本次架构改造对应的对抗实测题）：
+     1. `t01_read_glob_grep`（smoke）：`coding.read` / `glob` / `grep` 批量编排；
+     2. `t02_write_and_apply_edits`（smoke）：多文件多块串行编辑 + 故意含一块失败验证“跳过不炸整批”与 `structuredContent.ok == false`；
+     3. `t03_exec_background_stop_and_ws_jobs`（smoke）：WS 模式跑后台命令，验证 `coding://jobs` → 前端 `bash/jobs` 实时推送、`bash/tail` 读日志、`bash/kill` 停任务、自然退出触发空闲唤醒；
+     4. `t04_multimodal_read_image`：`coding.read` 读 PNG 返回标准 MCP `image` content block 且模型正确识别图内容；
+     5. `t05_third_party_mcp_stdio`：挂载 `tests/fixtures/mock_mcp_server.py`，验证 `tools.mock.echo` 对称命名、`outputSchema` 与并发；
+     6. `t06_mind_todo_plan_memory_ws_sync`：WS 模式下调 `mind.todo_write`/`plan_create`/`plan_finish`/`memory_*`，真测前端收到 `TodoProgress`/`PlanChanged`/`MemoryUpdated` 且重连 `session/snapshot` 水合无损；
+     7. `t07_mind_knowledge_and_session_search`：`mind.knowledge_*` + `mind.session_search`（跨会话检索且过滤自身回声）；
+     8. `t08_lsp_navigation_and_post_write_diag`：`coding.document_symbol`/`go_to_definition`/`find_references`/`hover`/`diagnostics` + 写入语法错误触发写后 Error 诊断；
+     9. `t09_elicitation_ask_user_and_safe_exec_ws`：WS 模式真测 `mind.ask_user` 弹窗闭环 + `Safe` 模式下 `coding.exec` 只读命令零弹窗、非只读命令**仅弹一次**（确认无双层审批打架）；
+     10. `t10_plan_mode_write_lock`：`plan` Agent 尝试写 `.litecode/plan/<slug>.md`（成功）与写仓库源码文件 `src/...`（被硬拦截），确认目录写锁不可绕过；
+     11. `t11_concurrent_mcp_no_kill_race`：**核心压力题**——同一 Daemon 工作区并发开两个会话（分别操作 `mind` + `coding`），同时主会话（`default`/`all`）拉起 `explore` 子 Agent（`safe`）并发执行读与只读命令，验证 **MCP 子进程零互杀、PID 不漂移、两会话的 `mind` 状态与 `elicitation` 弹窗互不串台**；
+     12. `t12_subagent_and_bot`：`subagent.launch`/`wait`/`send`/`list`/`stop` + Daemon `bot` 唤醒。
+3. **运行与 Tracing 摩擦深挖**：
+   * 先跑离线单测 `python3 -m unittest eval/core/test_core.py eval/usability/test_usability.py eval/harbor/test_litecode_agent.py`；
+   * 跑 `python3 eval/run.py product --all --repeat 1 --base none`；
+   * 用 `eval/run.py trace steps` + `tool-audit.jsonl` + `.litecode/friction/events.jsonl` 逐题深挖：凡有重试、工具名错调、无效参数、重复读、弹窗异常、状态丢失，全部修根因重跑，直到全绿且零真实摩擦，再 `--update-baseline`。
+
+### Step 4：Phase 5 — Harbor 便携三件套打包 + `panel12` 横评 + 契约收口（门禁 #2 后半段）
+1. **改造 `eval/harbor/build.sh` 与 `eval/harbor/litecode_agent.py`**：
+   * `build.sh`：移除已删 `sdk/generated` staging，改为 stage 整个统一 Workspace（根 `Cargo.toml` + `Cargo.lock` + `src/` + `crates/`），在 Debian 12 容器内一次编译便携 GLIBC-2.35 三件套 `litecode` + `coding-mcp` + `mind-mcp` 到 `eval/harbor/bin/`；
+   * `litecode_agent.py:install()`：将 `coding-mcp` 与 `mind-mcp` 一同上传至 `/usr/local/bin/`（与 `litecode` 同目录），移除旧 `EXA_API_KEY` / `--websearch-key-file` 逻辑。
+2. **先跑 2 道出血题 smoke，再跑 12 题全板**：
+   ```bash
+   LITECODE_EVAL_PORTABLE=1 bash eval/harbor/build.sh
+   python3 eval/harbor/bench5/start_proxy.py --campaign eval/harbor/bench5/campaigns/panel12-v4.1-flash.yaml
+   python3 eval/run.py panel --run \
+     --campaign eval/harbor/bench5/campaigns/panel12-v4.1-flash.yaml \
+     --harness litecode --task featurebench-metaflow-stub --task swebench-sklearn-25102 \
+     --litecode-model cline/cline-pass/deepseek-v4.1-flash-1017 --litecode-key ~/eval/cline_key \
+     --jobs-root ~/eval/jobs/panel12-mcp-smoke --tag smoke1 --workers 2 --trials 1 \
+     --out-prefix ~/eval/panel12-mcp-smoke-report
+   ```
+   * 通过后去 `--task` 跑满 12 题并生成 6 维摩擦热力图，对比旧基线（12/12，3.67M tok/题，composite 2.238）；如有单题退化或异常摩擦，用 `eval/run.py trace steps` 查清根因修复重跑。
+3. **契约与最终提交**：
+   * 同步更新 `knowledge/domains/tools.md`、`knowledge/contracts/tools/*.md`、`knowledge/contracts/workspace/*.md`；
+   * 用 `mind-mcp` 的 `knowledge_check` 校验符号锚点零漂移；
+   * 全套构建/单测/产品题/`panel12` 全绿后正式收口提交（trailer 附 `Eval:` 证据路径）。

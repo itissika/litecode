@@ -1,5 +1,4 @@
 use serde_json::Value;
-
 use tokio_util::sync::CancellationToken;
 
 use crate::context_pipeline::Context;
@@ -19,20 +18,15 @@ pub enum AuthResult {
 }
 
 fn permission_summary(tool_name: &str, input: &Value) -> String {
-    match tool_name {
-        "run" => input
-            .get("command")
+    let base = tool_name.rsplit('.').next().unwrap_or(tool_name);
+    match base {
+        "exec" => input
+            .get("cmd")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        "read" => input
+        "read" | "write" | "glob" => input
             .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        "write" | "edit" => input
-            .get("path")
-            .or_else(|| input.get("file_path"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
@@ -42,21 +36,18 @@ fn permission_summary(tool_name: &str, input: &Value) -> String {
             .map(|edits| {
                 edits
                     .iter()
-                    .filter_map(|item| {
-                        item.get("path")
-                            .or_else(|| item.get("file_path"))
-                            .and_then(Value::as_str)
-                    })
+                    .filter_map(|item| item.get("path").and_then(Value::as_str))
                     .collect::<Vec<_>>()
                     .join(", ")
             })
             .unwrap_or_default(),
-        "glob" => input
+        _ => input
             .get("path")
+            .or_else(|| input.get("cmd"))
+            .or_else(|| input.get("url"))
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        _ => serde_json::to_string(input).unwrap_or_default(),
+            .map(str::to_string)
+            .unwrap_or_else(|| serde_json::to_string(input).unwrap_or_default()),
     }
 }
 
@@ -70,26 +61,19 @@ pub async fn authorize(
     cancel: &CancellationToken,
 ) -> AuthResult {
     let name = inv.name.clone();
-    let mut input = match parse_tool_arguments(&inv.arguments) {
+    let effective_input = match parse_tool_arguments(&inv.arguments) {
         Ok(value) => value,
         Err(detail) => return AuthResult::Denied(invalid_input_for(&name, detail)),
     };
-    tool.prepare_input(&mut input);
-    let schema_input = tool.schema_arguments(&input);
-    if let Err(msg) = check_tool_input(tool, ctx, &schema_input) {
+    if let Err(msg) = check_tool_input(tool, ctx, &effective_input) {
         return AuthResult::Denied(invalid_input_for(&name, msg));
     }
 
-    let effective_input = input;
-
-    // The transport carries no permission of its own. A same-named custom tool
-    // does not take this path: only the transport object does.
     if tool.is_code_transport() {
         return AuthResult::Proceed { effective_input };
     }
 
     let workspace_root = permission.workspace_root();
-
     let eval = permission.evaluate_tool_with_annotations(
         &name,
         &effective_input,

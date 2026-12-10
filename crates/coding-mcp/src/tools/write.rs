@@ -109,6 +109,9 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         Ok(p) => p,
         Err(e) => return ToolCallOutcome::err(e),
     };
+    if let Err(e) = ctx.check_writable(&resolved) {
+        return ToolCallOutcome::err(e);
+    }
     let shown_path = display_path(&ctx.workspace_root, &resolved);
     let byte_len = bytes.len();
 

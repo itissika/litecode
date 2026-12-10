@@ -394,7 +394,7 @@ pub async fn run_ask_user(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let schema = build_elicitation_schema(&questions);
 
     // No hard timeout: humans may take minutes to answer; notifications/cancelled aborts cleanly.
-    match ctx.client.elicit(message, schema, &ctx.cancel, None).await {
+    match ctx.client.elicit(message, schema, ctx.active_session_id.as_deref(), &ctx.cancel, None).await {
         ElicitationResponse::Aborted => ToolCallOutcome::err("ask_user aborted (cancelled)"),
         ElicitationResponse::Unsupported => {
             let text = "Client does not support MCP elicitation; ask the user directly in your next message.".to_string();

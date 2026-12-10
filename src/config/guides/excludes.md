@@ -7,7 +7,7 @@
 - `files_exclude`：资源管理器当文件不存在；检索默认也不碰。
 - `search_exclude`：资源管理器还能看见，但人的搜索和文本检索默认不扫。生成物（`Cargo.lock`、`package-lock.json`、`*.min.js` 等）不想被这些检索看见时写在这里。改 `search_exclude` 不会改变代码语义索引。
 - `code_index_extensions`：代码语义检索要收录的后缀白名单，不是排除名单。漏写一个后缀，只是这类文件不进语义索引。空数组表示不收任何源文件。缺这个字段时用内置默认后缀，不会变成什么都索引。按文件名最后一段匹配（`Button.tsx` → `tsx`，`types.d.ts` → `ts`）；无后缀文件（`Makefile`、`Dockerfile`、`LICENSE`）不收。`node_modules` 与 `bower_components` 目录硬跳，即使白名单里有 `js`。`json`、`md`、`txt`、`lock`、`csv` 不在默认名单里。
-- `watcher_exclude`：监视器**源上硬切**，命中的路径不上变化总线（引擎和界面都收不到增量）。默认含 `**/.litecode/**`。**例外**（硬编码放行，否则设置无法热加载）：`excludes.json`、`mcp.json`、`custom_tools.json`；以及用于计划面板刷新的 `.litecode/plan/*.md`（索引仍硬跳过 `.litecode`）。不放行 `index/` 等产物，也不放行 `engines.json`。
+- `watcher_exclude`：监视器**源上硬切**，命中的路径不上变化总线（引擎和界面都收不到增量）。默认含 `**/.litecode/**`。**例外**（硬编码放行，否则设置无法热加载）：`excludes.json`、`mcp.json`；以及用于计划面板刷新的 `.litecode/plan/*.md`（索引仍硬跳过 `.litecode`）。不放行 `index/` 等产物，也不放行 `engines.json`。
 
 另两个开关：`git_ignore`（人的搜索、文本检索和代码语义检索是否尊重 `.gitignore`，默认 `true`）；`explorer_git_ignore`（资源管理器是否尊重 `.gitignore`，默认 `false`）。检索只认排除名单 + 是否用 ignore 文件；不另藏 hidden。本目录自身的硬跳不走这份列表。
 
@@ -29,6 +29,4 @@
 
 **怎么生效。** 监视器放行本文件，重载进程内列表（JSON 无效则保持上一份）。文本索引按 `search_exclude` 调和。已打开代码语义检索时，改 `code_index_extensions` 会按新名单调和：多出来的旧块删掉，新后缀的文件入队，不必整库重建。对齐完成前 `code_search` 可能提示稍后再试。改 `search_exclude` 不会改变代码语义索引。改仓库里的 `.gitignore` 同样会调和索引，不经本文件。
 
-**怎么验证。** 调用 `workspace.refresh()` 校验本文件；排除改对了会在本次调用报告生效状态，文件坏了会给出具体错误让你去修。语义语料只随收录后缀和 `git_ignore` 变。
-
-**下一步。** 不需要找人：本文件立即生效（监视器也会自动重载）。语义检索 / LSP 是重型引擎，归人类在设置页 **Engines** 开关，本文件与 `workspace.*` 都不碰。
+**下一步。** 不需要找人：本文件保存后监视器自动重载生效。语义检索 / LSP 归人类在设置页 **Engines** 开关。

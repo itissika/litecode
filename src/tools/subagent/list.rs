@@ -160,9 +160,6 @@ impl Tool for SubagentListTool {
         true
     }
 
-    fn set_active_session(&self, session_id: String) {
-        *self.session_id.lock().unwrap() = session_id;
-    }
 }
 
 #[cfg(test)]

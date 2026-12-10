@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 
 use tokio::sync::mpsc;
 
-use crate::agent::{AgentDeps, TurnOutcome};
+use crate::agent::TurnOutcome;
 use crate::apps::AppService;
 use crate::config::{AgentConfig, ConfigManager, ResolvedConfig, WorkspaceState, log_filter};
 use crate::context_pipeline::{Context, build_context};
@@ -328,8 +328,8 @@ impl RuntimeHandle {
     pub fn builtin_mcp_servers(
         &self,
         profile: &crate::config::schema::AgentProfile,
-        session_id: &str,
-    ) -> std::collections::HashMap<String, crate::config::schema::McpServerDefinition> {
+        agent_id: &str,
+    ) -> std::collections::HashMap<String, (String, crate::config::schema::McpServerDefinition)> {
         let ipc = self
             .engine_ipc
             .read()
@@ -351,8 +351,8 @@ impl RuntimeHandle {
             embed_addr: embed.as_ref().map(|(addr, _)| addr.clone()),
             embed_token: embed.map(|(_, tok)| tok),
             sessions_db: Some(self.workspace.paths.sessions_db.clone()),
-            session_id: Some(session_id.to_string()),
             coding_policy,
+            plan_mode: agent_id == "plan",
         };
         crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints)
     }
@@ -745,11 +745,11 @@ impl AgentRuntime {
 
         let context_providers = context_providers::default_state_providers_with_mcp(
             Arc::clone(&runtime_handle.mcp_pool),
-            crate::mcp::BUILTIN_MIND_SERVER_ID,
+            crate::mcp::BUILTIN_MIND_POOL_KEY,
             vec![
-                "mind://todo/current".into(),
-                "mind://plan/active".into(),
-                "mind://memory/current".into(),
+                format!("mind://sessions/{session_id}/todo"),
+                format!("mind://sessions/{session_id}/plan"),
+                format!("mind://sessions/{session_id}/memory"),
                 "mind://knowledge/index".into(),
             ],
         );
@@ -1048,25 +1048,15 @@ impl AgentRuntime {
         );
         let data_root = self.sessions.data_root_path();
         let spill_threshold = output::DEFAULT_SPILL_THRESHOLD;
-        let write_lock = crate::tool::write_lock::process_write_lock();
         let session_reader = self.sessions.reader();
-        let plan_sessions = Arc::clone(&self.sessions);
-        let plan_sid = self.session_id.clone();
-        let plan_touch: crate::tool::executor::PlanTouch = Arc::new(move |call| {
-            plan_sessions.note_plan_tool_touch(&plan_sid, call);
-        });
-        let code_host = Some(Arc::new(
-            CodeToolHost::new(
-                permission.clone(),
-                self.base_ctx.clone(),
-                params.agent_name.to_string(),
-                Arc::clone(&permission_sink),
-                data_root.clone(),
-                Arc::clone(&write_lock),
-                Some(session_reader.clone()),
-            )
-            .with_plan_touch(Arc::clone(&plan_touch)),
-        ));
+        let code_host = Some(Arc::new(CodeToolHost::new(
+            permission.clone(),
+            self.base_ctx.clone(),
+            params.agent_name.to_string(),
+            Arc::clone(&permission_sink),
+            data_root.clone(),
+            Some(session_reader.clone()),
+        )));
 
         let tools_lap = crate::telemetry::latency::lap("build_tool_list");
         let tools = build_tool_list_with_resolution(
@@ -1085,23 +1075,46 @@ impl AgentRuntime {
         if params
             .runtime
             .mcp_pool
-            .snapshot(crate::mcp::BUILTIN_MIND_SERVER_ID)
+            .snapshot(crate::mcp::BUILTIN_MIND_POOL_KEY)
             .await
             .status
             == crate::mcp::McpRunState::Running
         {
             for uri in [
-                "mind://todo/current",
-                "mind://plan/active",
-                "mind://memory/current",
+                "mind://sessions/*/todo",
+                "mind://sessions/*/plan",
+                "mind://sessions/*/memory",
                 "mind://knowledge/index",
             ] {
                 let _ = params
                     .runtime
                     .mcp_pool
-                    .subscribe_resource(crate::mcp::BUILTIN_MIND_SERVER_ID, uri)
+                    .subscribe_resource(crate::mcp::BUILTIN_MIND_POOL_KEY, uri)
                     .await;
             }
+        }
+        let coding_policy = params
+            .resolution
+            .profile
+            .tools
+            .get("mcp_coding")
+            .and_then(|b| b.preset)
+            .unwrap_or(crate::config::schema::ToolPreset::All);
+        let coding_pool_key =
+            crate::mcp::builtin_coding_pool_key(coding_policy, params.agent_name == "plan");
+        if params
+            .runtime
+            .mcp_pool
+            .snapshot(coding_pool_key)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+        {
+            let _ = params
+                .runtime
+                .mcp_pool
+                .subscribe_resource(coding_pool_key, "coding://jobs")
+                .await;
         }
 
         let tool_names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
@@ -1122,12 +1135,10 @@ impl AgentRuntime {
             params.cancel.clone(),
             data_root,
             spill_threshold,
-            write_lock,
             Some(session_reader),
         ));
         let mut tool_pipeline = ToolPipeline::new(Arc::clone(&runtime_ctx));
         tool_pipeline.bind_session(self.session_id.clone());
-        tool_pipeline.set_plan_touch(plan_touch);
         self.runtime_ctx = Some(runtime_ctx);
         self.tool_pipeline = Some(tool_pipeline);
         Ok(())
@@ -1183,9 +1194,11 @@ impl AgentRuntime {
         self.latency_turn_start = crate::telemetry::latency::now();
         self.ensure_tooling_initialized().await?;
         let _elicitation_guard = self.runtime_ctx.as_ref().map(|rctx| {
-            self.runtime_handle
-                .mcp_host_bridge
-                .bind_turn_sink(Arc::clone(&rctx.permission_sink), self.cancel.clone())
+            self.runtime_handle.mcp_host_bridge.bind_turn_sink(
+                self.session_id.clone(),
+                Arc::clone(&rctx.permission_sink),
+                self.cancel.clone(),
+            )
         });
 
         // Compaction is session-owned. A new turn starts with a clean
@@ -1292,8 +1305,6 @@ impl AgentRuntime {
             "session transcript loaded"
         );
 
-        self.emit_todo_progress();
-        self.emit_plan_changed();
 
         let outcome = {
             let observer = Arc::clone(&self.observer);

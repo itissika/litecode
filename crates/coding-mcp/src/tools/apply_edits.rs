@@ -296,6 +296,9 @@ async fn apply_one_item(
         }
     };
     let shown_path = display_path(&ctx.workspace_root, &resolved);
+    if let Err(e) = ctx.check_writable(&resolved) {
+        return (Some(fail_item(index, &shown_path, "permission", e)), None);
+    }
     let cancel = ctx.cancel.clone();
     let spec_clone = spec.clone();
     let path_for_io = resolved.clone();

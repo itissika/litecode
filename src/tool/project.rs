@@ -1,7 +1,4 @@
 //! Build the `CodeSurface` and filter duplicate/unsafe code tool names.
-//!
-//! Built-in tool public types are owned by `sdk/src/api.d.ts`. Projection
-//! resolves contracts for all bound code tools and records any failures.
 
 use std::collections::HashMap;
 use std::sync::Arc;

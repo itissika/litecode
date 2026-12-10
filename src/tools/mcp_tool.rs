@@ -103,7 +103,9 @@ impl Tool for McpTool {
         execution: crate::tool::trait_::ToolExecutionContext,
     ) -> Pin<Box<dyn Future<Output = ToolCallResult> + Send + '_>> {
         let pool = Arc::clone(&self.server_connection.pool);
-        let call = hub_call(&self.server_connection, input, execution.cancel);
+        let meta = (!execution.session_id.is_empty())
+            .then(|| serde_json::json!({ "session_id": execution.session_id }));
+        let call = hub_call(&self.server_connection, input, meta, execution.cancel);
         Box::pin(async move {
             match pool.on_hub(call).await {
                 Ok(output) => output,
@@ -117,6 +119,7 @@ impl Tool for McpTool {
         match pool.block_on_hub(hub_call(
             &self.server_connection,
             input,
+            None,
             CancellationToken::new(),
         )) {
             Ok(output) => output,
@@ -141,6 +144,7 @@ impl Tool for McpTool {
 fn hub_call(
     conn: &McpServerConnection,
     input: Value,
+    meta: Option<Value>,
     cancel: CancellationToken,
 ) -> impl Future<Output = ToolCallResult> + Send + 'static {
     let pool = Arc::clone(&conn.pool);
@@ -157,6 +161,7 @@ fn hub_call(
                 server_cwd,
                 &mcp_tool_name,
                 input,
+                meta,
                 timeout_secs,
                 cancel,
             )

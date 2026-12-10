@@ -1,16 +1,10 @@
-//! Deterministic prompt assembly from JS/TS-owned SDK fragments.
-//!
-//! This module only selects, orders, and renders fragments produced by
-//! `sdk/scripts/generate-contract.mjs`. It never inspects Rust tool schemas.
+//! Deterministic TypeScript SDK prompt assembly for `run_code`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::tool::code_contract::{SdkFragments, SdkToolFragment};
 
-const SUITE_ORDER: &[&str] = &[
-    "file", "search", "process", "web", "browser", "lsp", "memory", "todo", "plan", "ask_user",
-    "knowledge", "workspace", "subagent", "bot",
-];
+const SUITE_ORDER: &[&str] = &["coding", "mind", "subagent", "bot"];
 
 fn sort_fragments<'a>(
     fragments: &'a SdkFragments,

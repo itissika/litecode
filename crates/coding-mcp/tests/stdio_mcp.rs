@@ -600,6 +600,7 @@ async fn lsp_bridge_called_once_per_modified_file_in_apply_edits() {
     let server = McpServer::new(ServerConfig {
         workspace_root: dir.path().to_path_buf(),
         policy: Policy::All,
+        writable_dirs: Vec::new(),
         bridges,
     });
     let server_task = tokio::spawn(async move { server.serve(BufReader::new(s_read), s_write).await });
