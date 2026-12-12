@@ -357,6 +357,50 @@ impl RuntimeHandle {
         crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints)
     }
 
+    /// Ensure workspace singleton `builtin:mind` (`mind-mcp`) is running in `mcp_pool`.
+    pub async fn ensure_builtin_mind_running(&self) -> Result<()> {
+        if self
+            .mcp_pool
+            .snapshot(crate::mcp::BUILTIN_MIND_POOL_KEY)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+        {
+            return Ok(());
+        }
+        let embed = self
+            .engine_manager
+            .embed_broker()
+            .map(|broker| broker.endpoint());
+        let endpoints = crate::mcp::BuiltinMcpEndpoints {
+            embed_addr: embed.as_ref().map(|(addr, _)| addr.clone()),
+            embed_token: embed.map(|(_, tok)| tok),
+            sessions_db: Some(self.workspace.paths.sessions_db.clone()),
+            ..Default::default()
+        };
+        let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints);
+        let Some((pool_key, def)) = defs.get(crate::mcp::BUILTIN_MIND_SERVER_ID) else {
+            return Err(LitecodeError::ToolExecution(
+                "built-in mind-mcp binary not found".into(),
+            ));
+        };
+        self.mcp_pool
+            .get_or_create(pool_key, &def.command, &def.args, &def.env)
+            .await?;
+        for uri in [
+            "mind://sessions/*/todo",
+            "mind://sessions/*/plan",
+            "mind://sessions/*/memory",
+            "mind://knowledge/index",
+        ] {
+            let _ = self
+                .mcp_pool
+                .subscribe_resource(crate::mcp::BUILTIN_MIND_POOL_KEY, uri)
+                .await;
+        }
+        Ok(())
+    }
+
     pub fn workspace_root(&self) -> &std::path::Path {
         &self.workspace.workspace_root
     }

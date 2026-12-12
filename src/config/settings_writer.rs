@@ -1937,8 +1937,12 @@ max_output = 1024
         let guard_a = guards.for_workspace(&root_a);
         guard_a.begin_turn();
 
+        let mcp_def = || McpServerDefinition {
+            command: "echo".into(),
+            ..Default::default()
+        };
         let blocked = writer
-            .write_workspace_custom_tool(&root_a, "probe_a", custom_def("probe_a", Vec::new()))
+            .write_workspace_mcp_server(&root_a, "probe_a", mcp_def())
             .expect_err("a busy workspace must refuse its own workspace write");
         assert!(
             blocked.to_string().contains("turn_in_progress"),
@@ -1947,7 +1951,7 @@ max_output = 1024
 
         let global_before = writer.current_revision();
         let ack = writer
-            .write_workspace_custom_tool(&root_b, "probe_b", custom_def("probe_b", Vec::new()))
+            .write_workspace_mcp_server(&root_b, "probe_b", mcp_def())
             .expect("a sibling workspace is not gated by A's turn");
         assert_eq!(ack.generation, 1);
         assert_eq!(writer.current_workspace_revision(&root_b), 1);
@@ -1960,7 +1964,7 @@ max_output = 1024
 
         guard_a.end_turn();
         writer
-            .write_workspace_custom_tool(&root_a, "probe_a", custom_def("probe_a", Vec::new()))
+            .write_workspace_mcp_server(&root_a, "probe_a", mcp_def())
             .expect("an idle workspace accepts its own write");
         assert_eq!(writer.current_workspace_revision(&root_a), 1);
         assert_eq!(writer.current_workspace_revision(&root_b), 1);
@@ -2038,8 +2042,12 @@ max_output = 1024
         let root = ws.path().to_path_buf();
         let mut events = writer.subscribe();
 
+        let mcp_def = || McpServerDefinition {
+            command: "echo".into(),
+            ..Default::default()
+        };
         let ws_ack = writer
-            .write_workspace_custom_tool(&root, "probe_a", custom_def("probe_a", Vec::new()))
+            .write_workspace_mcp_server(&root, "probe_a", mcp_def())
             .expect("workspace write");
         let ws_event = events.try_recv().expect("a workspace commit broadcasts");
         assert_eq!(
@@ -2065,7 +2073,7 @@ max_output = 1024
         );
 
         let second = writer
-            .write_workspace_custom_tool(&root, "probe_b", custom_def("probe_b", Vec::new()))
+            .write_workspace_mcp_server(&root, "probe_b", mcp_def())
             .expect("second workspace write");
         let second_event = events.try_recv().expect("second workspace commit broadcasts");
         assert_eq!(second.generation, second_event.revision);
@@ -2084,15 +2092,22 @@ max_output = 1024
         let ws = TempDir::new().unwrap();
         let root = ws.path().to_path_buf();
         writer
-            .write_workspace_custom_tool(&root, "probe_a", custom_def("probe_a", Vec::new()))
-            .expect("workspace tool");
+            .write_workspace_mcp_server(
+                &root,
+                "probe_a",
+                McpServerDefinition {
+                    command: "echo".into(),
+                    ..Default::default()
+                },
+            )
+            .expect("workspace server");
         let mut events = writer.subscribe();
         let global_before = writer.current_revision();
         let db_before = crate::config::global_db::load_global_from_path(&db).expect("settings");
 
         let ack = writer
-            .delete_workspace_custom_tool(&root, "probe_a")
-            .expect("delete a workspace-only tool");
+            .delete_workspace_mcp_server(&root, "probe_a")
+            .expect("delete a workspace-only server");
 
         assert_eq!(
             writer.current_revision(),

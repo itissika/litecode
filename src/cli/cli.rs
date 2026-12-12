@@ -788,9 +788,6 @@ impl CliConversation {
             turn_guard.clone(),
             data,
         ));
-        runtime
-            .workspace_engines
-            .set_session_reader(sessions.reader());
         let service = std::sync::Arc::new(crate::session::SessionService::new(sessions));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()

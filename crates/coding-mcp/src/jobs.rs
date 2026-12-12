@@ -311,6 +311,27 @@ pub enum ExecOutcome {
     Cancelled,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct WaitJobResult {
+    pub job_id: String,
+    pub status: &'static str,
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated_on_disk: Option<bool>,
+}
+
+#[derive(Debug)]
+pub struct WaitOutcome {
+    pub waited_ms: u64,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub jobs: Vec<WaitJobResult>,
+}
+
 #[derive(Debug)]
 pub struct StopOutcome {
     pub job_id: String,
@@ -610,6 +631,153 @@ impl JobRegistry {
             exit_code: final_code,
             output_file,
         })
+    }
+
+
+    pub async fn wait_jobs(
+        &self,
+        job_ids: &[String],
+        timeout_ms: u64,
+        wait_all: bool,
+        tail_bytes: usize,
+        cancel: CancellationToken,
+    ) -> WaitOutcome {
+        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+        let mut timed_out = false;
+        let mut cancelled = false;
+
+        if job_ids.is_empty() {
+            if timeout_ms > 0 {
+                tokio::select! {
+                    _ = cancel.cancelled() => { cancelled = true; }
+                    _ = tokio::time::sleep_until(deadline) => {}
+                }
+            }
+            return WaitOutcome {
+                waited_ms: started.elapsed().as_millis() as u64,
+                timed_out: false,
+                cancelled,
+                jobs: Vec::new(),
+            };
+        }
+
+        loop {
+            let (done, notifies) = {
+                let jobs = self.jobs.lock().unwrap();
+                let mut alive_notifies = Vec::new();
+                let mut any_done = false;
+                let mut all_done = true;
+                for id in job_ids {
+                    match jobs.get(id) {
+                        Some(rec) if rec.alive => {
+                            all_done = false;
+                            alive_notifies.push(Arc::clone(&rec.exit_notify));
+                        }
+                        _ => {
+                            any_done = true;
+                        }
+                    }
+                }
+                let satisfied = if wait_all { all_done } else { any_done };
+                (satisfied, alive_notifies)
+            };
+
+            if done {
+                break;
+            }
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                timed_out = true;
+                break;
+            }
+
+            // Register all notifications before re-checking to avoid lost wakeups.
+            let mut futs: Vec<_> = notifies
+                .iter()
+                .map(|n| Box::pin(n.notified()))
+                .collect();
+            // Re-check under lock after creating notified futures (Waiters register on poll,
+            // so combine with a short poll interval + notified race).
+            let poll_cap = (now + Duration::from_millis(100)).min(deadline);
+            let wait_any = async {
+                if futs.is_empty() {
+                    tokio::time::sleep_until(poll_cap).await;
+                    return;
+                }
+                // Poll first notify or short cap to avoid missing a race between lock drop and poll.
+                let first = futs.remove(0);
+                tokio::select! {
+                    _ = first => {}
+                    _ = tokio::time::sleep_until(poll_cap) => {}
+                }
+            };
+
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    cancelled = true;
+                    break;
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    timed_out = true;
+                    break;
+                }
+                _ = wait_any => {}
+            }
+        }
+
+        let results = job_ids
+            .iter()
+            .map(|id| {
+                let info = {
+                    let jobs = self.jobs.lock().unwrap();
+                    jobs.get(id).map(|rec| {
+                        (
+                            rec.alive,
+                            rec.exit_code,
+                            rec.output_file.clone(),
+                        )
+                    })
+                };
+                match info {
+                    None => WaitJobResult {
+                        job_id: id.clone(),
+                        status: "not_found",
+                        exit_code: None,
+                        output_file: None,
+                        tail: None,
+                        truncated_on_disk: None,
+                    },
+                    Some((alive, exit_code, path)) => {
+                        let (tail, truncated) = if tail_bytes > 0 {
+                            let (t, tr) = read_tail_bytes(&path, tail_bytes);
+                            (Some(t), Some(tr))
+                        } else {
+                            (None, None)
+                        };
+                        WaitJobResult {
+                            job_id: id.clone(),
+                            status: if alive { "running" } else { "exited" },
+                            exit_code,
+                            output_file: Some(path.to_string_lossy().replace('\\', "/")),
+                            tail,
+                            truncated_on_disk: truncated,
+                        }
+                    }
+                }
+            })
+            .collect();
+
+        WaitOutcome {
+            waited_ms: started.elapsed().as_millis() as u64,
+            timed_out,
+            cancelled,
+            jobs: results,
+        }
     }
 
     pub fn kill_all(&self) {

@@ -10,6 +10,7 @@ build = "build.rs"
 resolver = "3"
 members = [
   ".",
+  "crates/litecode-knowledge",
   "crates/litecode-lsp",
   "crates/litecode-retrieval",
   "crates/coding-mcp",
@@ -33,6 +34,7 @@ ort-cuda = ["ort/cuda", "litecode-retrieval/ort-cuda"]
 
 
 [dependencies]
+litecode-knowledge = { path = "crates/litecode-knowledge" }
 litecode-lsp = { path = "crates/litecode-lsp" }
 litecode-retrieval = { path = "crates/litecode-retrieval", features = ["ipc-client", "lexical", "semantic"] }
 # TerminalHub PTY backend (WezTerm) — core foundation, always on (ConPTY on Windows).

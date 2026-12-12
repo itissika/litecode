@@ -48,7 +48,6 @@ use crate::session::manager::{
 };
 use crate::session::model::{SessionMeta, TurnResult};
 use crate::session::pending::PendingPermissionRecord;
-use crate::session::task_state::TaskReminders;
 use crate::session::transcript_file::TranscriptFile;
 use crate::session::working::WorkingRow;
 use crate::types::{LitecodeError, Result, StopOrigin, UserInput};

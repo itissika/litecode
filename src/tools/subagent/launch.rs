@@ -300,6 +300,7 @@ impl SubagentLaunchTool {
             service,
         };
 
+        let agent_name = spec.agent_name.clone();
         let responsibility = spec.responsibility.clone();
         let (child_id, turn_id) =
             match spawn_child_job(&deps, &self.parent_session_id, &self.parent_call_id, spec).await
@@ -312,6 +313,9 @@ impl SubagentLaunchTool {
         with_child_meta(
             ToolCallResult::ok(text).with_data(serde_json::json!({
                 "id": child_id,
+                "agent": agent_name,
+                "turn_id": turn_id,
+                "status": "running",
             })),
             &child_id,
             &turn_id,

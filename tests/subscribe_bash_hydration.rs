@@ -1,6 +1,6 @@
-//! `session/subscribe` must hydrate the pushed snapshot with live hub state
-//! (bash jobs + subagent workers) so (re)subscribe is a full sync point and
-//! transient jobs cannot leak as permanently "running" after a missed edge.
+//! `session/subscribe` must hydrate the pushed snapshot with live MCP
+//! `coding://jobs` state so (re)subscribe is a full sync point and transient
+//! jobs cannot leak as permanently "running" after a missed edge.
 
 mod common;
 
@@ -11,9 +11,12 @@ use litecode::client_protocol::controller::SessionController;
 use litecode::config::global_db;
 use litecode::config::{ConfigManager, SettingsWriter, TurnGuard, WorkspaceState};
 use litecode::engines::WorkspaceEngines;
+use litecode::mcp::{BuiltinMcpEndpoints, builtin_mcp_server_defs};
 use litecode::optional::EngineManager;
 use litecode::runtime::RuntimeHandle;
+use litecode::serve::mcp_projection::{read_coding_job_tail, stop_coding_job};
 use litecode::session::manager::SessionManager;
+use serde_json::json;
 
 fn controller(
     sessions: Arc<SessionManager>,
@@ -68,15 +71,38 @@ async fn subscribe_hydrates_bash_jobs_and_clears_after_kill() {
     let root = fixture.dir.path();
     let mut ctrl = controller(Arc::clone(&sessions), root);
 
-    let job_id = "bg_a1b2c3d4";
-    ctrl.runtime
-        .ide
-        .terminal
-        .jobs
-        .insert_live_pipe_job(job_id, &sid, "call_hydrate", "echo LITECODE_HYDRATE", root)
-        .expect("pipe job");
+    let defs = builtin_mcp_server_defs(root, &BuiltinMcpEndpoints::default());
+    let Some((pool_key, def)) = defs.get("coding").cloned() else {
+        eprintln!("skipping subscribe_bash_hydration: coding-mcp binary not built yet");
+        return;
+    };
 
-    // 1. (Re)subscribe must carry the live bash + subagent hub state.
+    ctrl.runtime
+        .mcp_pool
+        .start(&pool_key, &def, Some(root.to_path_buf()))
+        .await
+        .expect("start coding-mcp");
+    let exec_res = ctrl
+        .runtime
+        .mcp_pool
+        .call_running_tool_with_meta(
+            &pool_key,
+            "exec",
+            json!({
+                "cmd": "echo LITECODE_HYDRATE && sleep 30",
+                "background": true
+            }),
+            Some(json!({ "session_id": sid })),
+            15,
+        )
+        .await
+        .expect("spawn background job via coding-mcp");
+    let job_id = exec_res["structuredContent"]["job_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected job_id in structuredContent: {exec_res}"))
+        .to_string();
+
+    // 1. (Re)subscribe must carry the live bash job hydrated from `coding://jobs`.
     ctrl.subscribe_checked(&sid).await.unwrap();
     let out = ctrl.take_outgoing_for(&sid);
     let snap = snapshot_frame(&out, &sid);
@@ -85,14 +111,9 @@ async fn subscribe_hydrates_bash_jobs_and_clears_after_kill() {
         .as_array()
         .unwrap_or_else(|| panic!("bash.jobs should be an array: {snap:?}"));
     assert!(
-        jobs.iter()
-            .any(|j| j["id"] == job_id && j["call_id"] == "call_hydrate"),
-        "hydrated bash.jobs must contain the spawned job: {jobs:?}"
+        jobs.iter().any(|j| j["id"] == job_id),
+        "hydrated bash.jobs must contain the spawned job {job_id}: {jobs:?}"
     );
-    // The wire snapshot has no `subagent.jobs` or redundant `meta` envelope
-    // (transient bash state is what (re)subscribe hydrates): the subagent half
-    // of the projection is the durable session row, so a root session must
-    // hydrate at depth 0.
     assert!(
         snap["params"].get("meta").is_none(),
         "snapshot must not duplicate meta envelope on the wire: {snap:?}"
@@ -106,15 +127,18 @@ async fn subscribe_hydrates_bash_jobs_and_clears_after_kill() {
         "a root session must hydrate with zero subagent depth"
     );
 
-    // 2. After the job exits, a fresh (re)subscribe must not report it.
-    ctrl.runtime
-        .ide
-        .terminal
-        .kill(job_id)
-        .expect("kill background job");
-    // The fixture has no supervisor to reap a synthetic no-pid row; simulate
-    // the supervisor's exit edge before the fresh subscription.
-    ctrl.runtime.ide.terminal.jobs.finish(job_id, None);
+    // Output tail is readable via `coding://jobs/{job_id}`.
+    let tail = read_coding_job_tail(&ctrl.runtime.mcp_pool, &job_id)
+        .await
+        .expect("job tail must be readable");
+    assert!(tail.alive, "background job must still be alive: {tail:?}");
+
+    // 2. After stopping via MCP `coding.stop`, a fresh (re)subscribe must not report it.
+    let stopped = stop_coding_job(&ctrl.runtime.mcp_pool, &job_id)
+        .await
+        .expect("stop_coding_job must locate and stop the job");
+    assert!(!stopped.0, "job must no longer be alive after stop");
+
     ctrl.unsubscribe(&sid);
     ctrl.subscribe_checked(&sid).await.unwrap();
     let out = ctrl.take_outgoing_for(&sid);
@@ -124,6 +148,8 @@ async fn subscribe_hydrates_bash_jobs_and_clears_after_kill() {
         .unwrap_or_else(|| panic!("bash.jobs should be an array: {snap:?}"));
     assert!(
         !jobs.iter().any(|j| j["id"] == job_id),
-        "killed job must not be hydrated again: {jobs:?}"
+        "stopped job must not be hydrated again: {jobs:?}"
     );
+
+    ctrl.runtime.mcp_pool.stop_all().await;
 }

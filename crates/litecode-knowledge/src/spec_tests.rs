@@ -25,6 +25,11 @@ type Found = BTreeSet<(String, String, String)>;
 
 fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates/")
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
 }
 
 fn table() -> Value {

@@ -418,6 +418,18 @@ impl McpConnectionPool {
         input: serde_json::Value,
         timeout_secs: u64,
     ) -> Result<serde_json::Value> {
+        self.call_running_tool_with_meta(server_key, tool_name, input, None, timeout_secs)
+            .await
+    }
+
+    pub async fn call_running_tool_with_meta(
+        &self,
+        server_key: &str,
+        tool_name: &str,
+        input: serde_json::Value,
+        meta: Option<serde_json::Value>,
+        timeout_secs: u64,
+    ) -> Result<serde_json::Value> {
         let inner = Arc::clone(&self.inner);
         let key = server_key.to_string();
         let tool_name = tool_name.to_string();
@@ -434,7 +446,7 @@ impl McpConnectionPool {
                 .call_tool_with_options(
                     &tool_name,
                     input,
-                    None,
+                    meta,
                     Some(Duration::from_secs(timeout_secs)),
                     None,
                 )
@@ -877,6 +889,7 @@ mod tests {
                             cwd,
                             "write",
                             json!({ "path": "hello.txt", "content": "hi-mcp\n" }),
+                            None,
                             10,
                             CancellationToken::new(),
                         )
@@ -901,6 +914,7 @@ mod tests {
                             cwd,
                             "read",
                             json!({ "path": "hello.txt" }),
+                            None,
                             10,
                             CancellationToken::new(),
                         )
@@ -918,6 +932,7 @@ mod tests {
                             cwd,
                             "read",
                             json!({ "path": "hello.txt" }),
+                            None,
                             10,
                             CancellationToken::new(),
                         )
@@ -963,6 +978,7 @@ mod tests {
                             cwd,
                             "todo_write",
                             json!({ "todos": [{ "content": "ship mcp", "status": "in_progress" }] }),
+                            None,
                             10,
                             CancellationToken::new(),
                         )

@@ -205,7 +205,6 @@ async fn catalog_and_bind_exposes_echo_and_round_trips() {
             true, false,
         )),
         ws.path().join(".litecode"),
-        litecode::tool::write_lock::process_write_lock(),
         None,
     ));
 
@@ -328,4 +327,294 @@ async fn execute_stays_pending_while_hang_blocks_on_hub() {
         elapsed < Duration::from_secs(2),
         "caller timeout did not fire ahead of the hub timeout: {elapsed:?}"
     );
+}
+
+
+#[tokio::test]
+async fn concurrent_coding_policy_pool_keys_never_kill_each_other() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ws = dir.path();
+    std::fs::create_dir_all(ws.join(".litecode/plan")).unwrap();
+
+    let all_defs = litecode::mcp::builtin_mcp_server_defs(
+        ws,
+        &litecode::mcp::BuiltinMcpEndpoints {
+            coding_policy: litecode::config::schema::ToolPreset::All,
+            plan_mode: false,
+            ..Default::default()
+        },
+    );
+    let safe_defs = litecode::mcp::builtin_mcp_server_defs(
+        ws,
+        &litecode::mcp::BuiltinMcpEndpoints {
+            coding_policy: litecode::config::schema::ToolPreset::Safe,
+            plan_mode: false,
+            ..Default::default()
+        },
+    );
+    let plan_defs = litecode::mcp::builtin_mcp_server_defs(
+        ws,
+        &litecode::mcp::BuiltinMcpEndpoints {
+            coding_policy: litecode::config::schema::ToolPreset::Safe,
+            plan_mode: true,
+            ..Default::default()
+        },
+    );
+
+    let (all_key, all_def) = all_defs.get("coding").cloned().expect("coding-mcp binary");
+    let (safe_key, safe_def) = safe_defs.get("coding").cloned().expect("coding-mcp binary");
+    let (plan_key, plan_def) = plan_defs.get("coding").cloned().expect("coding-mcp binary");
+    assert_ne!(all_key, safe_key);
+    assert_ne!(all_key, plan_key);
+    assert_ne!(safe_key, plan_key);
+
+    let pool = Arc::new(McpConnectionPool::new());
+    pool.start(&all_key, &all_def, Some(ws.to_path_buf()))
+        .await
+        .expect("start all");
+
+    // Spawn a background job on `all`.
+    let exec_res = pool
+        .call_running_tool_with_meta(
+            &all_key,
+            "exec",
+            serde_json::json!({ "cmd": "sleep 20", "background": true }),
+            Some(serde_json::json!({ "session_id": "sess-all" })),
+            15,
+        )
+        .await
+        .expect("bg exec on all");
+    let job_id = exec_res["structuredContent"]["job_id"]
+        .as_str()
+        .expect("job_id")
+        .to_string();
+
+    // Starting `safe` and `plan` concurrently must NOT kill `all` or its background job.
+    pool.start(&safe_key, &safe_def, Some(ws.to_path_buf()))
+        .await
+        .expect("start safe");
+    pool.start(&plan_key, &plan_def, Some(ws.to_path_buf()))
+        .await
+        .expect("start plan");
+
+    assert!(pool.child_alive(&all_key).await, "all server must stay alive");
+    assert!(pool.child_alive(&safe_key).await, "safe server must stay alive");
+    assert!(pool.child_alive(&plan_key).await, "plan server must stay alive");
+
+    let snap = litecode::serve::mcp_projection::read_coding_jobs_snapshot(&pool, "sess-all").await;
+    assert!(
+        snap.jobs.iter().any(|j| j.id == job_id),
+        "all background job must survive starting safe/plan: {:?}",
+        snap.jobs
+    );
+
+    // `plan` rejects writes outside `.litecode/plan`, while `all` allows them.
+    let plan_write = pool
+        .call_running_tool(
+            &plan_key,
+            "write",
+            serde_json::json!({ "path": "outside.txt", "content": "nope" }),
+            15,
+        )
+        .await
+        .expect("plan write call");
+    assert_eq!(plan_write["isError"], true);
+    assert!(!ws.join("outside.txt").exists());
+
+    let all_write = pool
+        .call_running_tool(
+            &all_key,
+            "write",
+            serde_json::json!({ "path": "allowed.txt", "content": "ok" }),
+            15,
+        )
+        .await
+        .expect("all write call");
+    assert_eq!(all_write["isError"], false);
+    assert_eq!(std::fs::read_to_string(ws.join("allowed.txt")).unwrap(), "ok");
+
+    let _ = litecode::serve::mcp_projection::stop_coding_job(&pool, &job_id).await;
+    pool.stop_all().await;
+}
+
+#[tokio::test]
+async fn host_bridge_routes_elicitation_by_session_id_and_projection_pushes_live() {
+    use std::time::{Duration, Instant};
+    use litecode::mcp::{McpElicitationRequest, McpElicitationResponse, McpHostBridge, McpRoot};
+    use litecode::runtime::observer::InternalEvent;
+    use litecode::session::{SessionManager, SessionService};
+
+    struct RecordingBridge {
+        seen: std::sync::Mutex<Vec<(String, Option<String>)>>,
+        ws: std::path::PathBuf,
+    }
+    impl McpHostBridge for RecordingBridge {
+        fn list_roots<'a>(
+            &'a self,
+            _server_id: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<McpRoot>> + Send + 'a>> {
+            let uri = format!("file://{}", self.ws.display());
+            Box::pin(async move {
+                vec![McpRoot {
+                    uri,
+                    name: Some("ws".into()),
+                }]
+            })
+        }
+        fn handle_elicitation(
+            &self,
+            req: McpElicitationRequest,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = McpElicitationResponse> + Send + '_>>
+        {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((req.server_id.clone(), req.session_id.clone()));
+            Box::pin(async {
+                McpElicitationResponse::accept(serde_json::json!({ "approved": true }))
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ws = dir.path();
+    std::fs::create_dir_all(ws.join(".litecode")).unwrap();
+    let sessions = Arc::new(SessionManager::new_for_test(Arc::new(litecode::config::TurnGuard::new()), ws.join(".litecode/sessions.db").display().to_string()));
+    let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
+    let sid_a = sessions
+        .open_session(&ws.display().to_string(), "default", None)
+        .await
+        .unwrap();
+    let sid_b = sessions
+        .open_session(&ws.display().to_string(), "default", None)
+        .await
+        .unwrap();
+    let mut rx_a = sessions.subscribe(&sid_a).expect("sub a");
+    let mut rx_b = sessions.subscribe(&sid_b).expect("sub b");
+
+    let bridge = Arc::new(RecordingBridge {
+        seen: std::sync::Mutex::new(Vec::new()),
+        ws: ws.to_path_buf(),
+    });
+    let pool = Arc::new(McpConnectionPool::new());
+    pool.set_host_bridge(Arc::clone(&bridge) as Arc<dyn McpHostBridge>);
+    let bridge_task =
+        litecode::serve::mcp_projection::spawn_mcp_projection_bridge(Arc::clone(&pool), Arc::clone(&service));
+
+    let defs = litecode::mcp::builtin_mcp_server_defs(ws, &litecode::mcp::BuiltinMcpEndpoints::default());
+    let (mind_key, mind_def) = defs.get("mind").cloned().expect("mind-mcp binary");
+    pool.start(&mind_key, &mind_def, Some(ws.to_path_buf()))
+        .await
+        .expect("start mind-mcp");
+
+    for sid in [&sid_a, &sid_b] {
+        for kind in ["todo", "plan", "memory"] {
+            pool.subscribe_resource(&mind_key, &format!("mind://sessions/{sid}/{kind}"))
+                .await
+                .expect("subscribe");
+        }
+    }
+
+    // Trigger elicitation from two sessions concurrently via `plan_create`.
+    let (res_a, res_b) = tokio::join!(
+        pool.call_running_tool_with_meta(
+            &mind_key,
+            "plan_create",
+            serde_json::json!({ "summary": "plan A" }),
+            Some(serde_json::json!({ "session_id": sid_a })),
+            15,
+        ),
+        pool.call_running_tool_with_meta(
+            &mind_key,
+            "plan_create",
+            serde_json::json!({ "summary": "plan B" }),
+            Some(serde_json::json!({ "session_id": sid_b })),
+            15,
+        ),
+    );
+    let plan_a = res_a.expect("plan A")["structuredContent"]["plan_path"]
+        .as_str()
+        .expect("plan A path")
+        .to_string();
+    let plan_b = res_b.expect("plan B")["structuredContent"]["plan_path"]
+        .as_str()
+        .expect("plan B path")
+        .to_string();
+    assert_ne!(plan_a, plan_b);
+
+    // HostBridge must have received both exact session_ids.
+    let seen = bridge.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|(_, s)| s.as_deref() == Some(sid_a.as_str())),
+        "bridge must receive sid_a elicitation: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|(_, s)| s.as_deref() == Some(sid_b.as_str())),
+        "bridge must receive sid_b elicitation: {seen:?}"
+    );
+
+    // Trigger live todo_write on sid_a and verify projection pushes to sid_a only.
+    pool.call_running_tool_with_meta(
+        &mind_key,
+        "todo_write",
+        serde_json::json!({ "todos": [{ "content": "live push check", "status": "in_progress" }] }),
+        Some(serde_json::json!({ "session_id": sid_a })),
+        15,
+    )
+    .await
+    .expect("todo_write");
+
+    let mut saw_todo_a = false;
+    let mut saw_plan_a = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !(saw_todo_a && saw_plan_a) {
+        if let Ok(Ok(env)) = tokio::time::timeout(Duration::from_millis(500), rx_a.recv()).await {
+            match env.event {
+                InternalEvent::TodoProgress { items, .. }
+                    if items.iter().any(|t| t.content == "live push check") =>
+                {
+                    saw_todo_a = true;
+                }
+                InternalEvent::PlanChanged { active_plan_path }
+                    if active_plan_path.as_deref() == Some(plan_a.as_str()) =>
+                {
+                    saw_plan_a = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_todo_a, "expected live TodoProgress projection on sid_a");
+    assert!(saw_plan_a, "expected live PlanChanged projection on sid_a");
+
+    // Verify sid_b received its own PlanChanged and did NOT receive sid_a's todo.
+    let mut saw_plan_b = false;
+    let deadline_b = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline_b && !saw_plan_b {
+        if let Ok(Ok(env)) = tokio::time::timeout(Duration::from_millis(400), rx_b.recv()).await {
+            match env.event {
+                InternalEvent::PlanChanged { active_plan_path }
+                    if active_plan_path.as_deref() == Some(plan_b.as_str()) =>
+                {
+                    saw_plan_b = true;
+                }
+                InternalEvent::TodoProgress { items, .. } => {
+                    assert!(
+                        !items.iter().any(|t| t.content == "live push check"),
+                        "sid_a todo must not leak to sid_b"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_plan_b, "expected live PlanChanged projection on sid_b");
+
+    // Verify hydrate helper reads live mind snapshot cleanly.
+    let snap_a = litecode::serve::mcp_projection::read_mind_session_snapshot(&pool, &sid_a).await;
+    assert_eq!(snap_a.active_plan_path.as_deref(), Some(plan_a.as_str()));
+    assert!(snap_a.todos.iter().any(|t| t.content == "live push check"));
+
+    bridge_task.abort();
+    pool.stop_all().await;
 }

@@ -21,6 +21,6 @@ y : 558
 - 在标准 Markdown 链接之外引入私有的自定义引用语法或第二套正文提取器。
 
 **靠什么：**
-- 依据：[parse_knowledge_markdown](src/knowledge/document.rs#parse_knowledge_markdown)、[Status](src/knowledge/document.rs#Status)、[nodes_from_parsed](src/knowledge/corpus.rs#nodes_from_parsed)、[extract_cites](src/knowledge/mentions.rs#extract_cites)、[spec_tests.rs](src/knowledge/spec_tests.rs)
+- 依据：[parse_knowledge_markdown](crates/litecode-knowledge/src/document.rs#parse_knowledge_markdown)、[Status](crates/litecode-knowledge/src/document.rs#Status)、[nodes_from_parsed](crates/litecode-knowledge/src/corpus.rs#nodes_from_parsed)、[extract_cites](crates/litecode-knowledge/src/mentions.rs#extract_cites)、[spec_tests.rs](crates/litecode-knowledge/src/spec_tests.rs)
 - 上层：[knowledge](knowledge/domains/knowledge.md)
 - 相关：[knowledge-ref-authority](knowledge/contracts/knowledge/knowledge-ref-authority.md)、[knowledge-ref-resolve](knowledge/contracts/knowledge/knowledge-ref-resolve.md)

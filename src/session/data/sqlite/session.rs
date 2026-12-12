@@ -31,8 +31,6 @@ use crate::session::model::{CompactedBody, LogState, SESSION_LOG_SCHEMA_VERSION}
 use crate::session::surface::{
     Surface, SurfaceOp, apply_plan, fold_surface, plan_surface, project_working_payloads,
 };
-use crate::session::task_state::TodoItem;
-use crate::session::task_state::{PlanRef, TaskReminders};
 use crate::session::working::{CompactionCheckpoint, WorkingPayload, WorkingRow, project_items};
 use crate::session::data::blob::{BLOB_PREFIX, DEFAULT_SPILL_THRESHOLD, blob_dir};
 use crate::types::{Item, LitecodeError, Result, ToolResultData, Transcript, item_text_preview};
@@ -2207,35 +2205,6 @@ impl Session {
         self.db_path.as_deref()
     }
 
-    /// Load session-scoped todo/plan state from SQLite.
-    pub fn load_task_state(&self) -> Result<TaskReminders> {
-        let (todos_json, active_plan_slug, plan_revision): (
-            String,
-            Option<String>,
-            Option<String>,
-        ) = self
-            .conn()
-            .query_row(
-                "SELECT COALESCE(todos_json, '[]'), active_plan_slug, plan_revision FROM sessions WHERE id = ?1",
-                rusqlite::params![self.id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .map_err(|e| LitecodeError::ToolExecution(e.to_string()))?;
-
-        let todos: Vec<TodoItem> = serde_json::from_str(&todos_json)
-            .map_err(|e| LitecodeError::ToolExecution(format!("parse session todos: {e}")))?;
-
-        let active_plan = active_plan_slug.map(|slug| PlanRef::with_revision(&slug, plan_revision));
-
-        let mut state = TaskReminders { todos, active_plan };
-        state.normalize();
-        Ok(state)
-    }
-
-    pub fn save_task_state(&self, state: &TaskReminders) -> Result<()> {
-        Self::write_task_state(self.conn(), &self.id, state)
-    }
-
     /// Load session-scoped working memory.
     pub fn load_memory(&self) -> Result<SessionMemory> {
         Self::load_memory_on(self.conn(), &self.id)
@@ -2377,25 +2346,6 @@ impl Session {
         if changed == 0 {
             return Err(LitecodeError::SessionNotFound(session_id.to_string()));
         }
-        Ok(())
-    }
-
-    fn write_task_state(conn: &Connection, session_id: &str, state: &TaskReminders) -> Result<()> {
-        let mut state = state.clone();
-        state.normalize();
-
-        let todos_json = serde_json::to_string(&state.todos)?;
-        let (active_plan_slug, plan_revision) = state
-            .active_plan
-            .as_ref()
-            .map(|p| (Some(p.slug.as_str()), p.revision.as_deref()))
-            .unwrap_or((None, None));
-
-        conn.execute(
-            "UPDATE sessions SET todos_json = ?1, active_plan_slug = ?2, plan_revision = ?3 WHERE id = ?4",
-            rusqlite::params![todos_json, active_plan_slug, plan_revision, session_id],
-        )
-        .map_err(|e| LitecodeError::ToolExecution(e.to_string()))?;
         Ok(())
     }
 

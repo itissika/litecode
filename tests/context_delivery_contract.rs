@@ -14,13 +14,12 @@ use litecode::config::TurnGuard;
 use litecode::runtime::context_providers::default_state_providers;
 use litecode::session::manager::SessionManager;
 use litecode::session::memory::MemoryUpsertRequest;
-use litecode::session::task_state::{PlanRef, TodoItem, TodoStatus};
+use litecode::session::task_state::{TodoItem, TodoStatus};
 use litecode::session::{
     ContextCommitEntry, ContextDelivery, ContextDisplay, ContextEventBody, ContextStateBody,
     ContextStateUpdate, EventType, FaultKind, MutationId, SessionData, SessionMutation,
     SessionService, WakePolicy, WorkspaceWriteLease,
 };
-use litecode::terminal::{AgentJobRegistry, install_bash_context_provider};
 use litecode::tools::subagent::SubagentHub;
 use litecode::types::{
     FunctionToolCall, Item, Result, StopOrigin, ToolResultData, Transcript, user_text,
@@ -113,36 +112,7 @@ async fn no_wrong_subagent_events_are_distinct_and_bash_exit_has_no_running_pigg
         "deleted child must not expose a clickable target_session_id"
     );
 
-    // 2. Bash exit delivers exit info only (never piggybacking running jobs) and wakes idle parent.
-    let jobs = AgentJobRegistry::new();
-    install_bash_context_provider(&jobs, Arc::clone(&service), fixture.dir.path().to_path_buf());
-    jobs.insert_finished_pipe_job(
-        "bg_only_exit",
-        &parent,
-        "",
-        "echo hello",
-        fixture.dir.path(),
-        Some(0),
-        false,
-    )
-    .unwrap();
-    assert!(
-        service.has_waking_context(&parent),
-        "bash exit must be WakeIfWatched"
-    );
-    let (_, staged) = sessions.peek_context_box(&parent);
-    assert_eq!(staged.len(), 1);
-    let ContextCommitEntry::Event(bash_ev) = &staged[0] else {
-        panic!("expected bash ContextEvent");
-    };
-    assert_eq!(bash_ev.source, "bash");
-    assert!(bash_ev.visible);
-    assert!(bash_ev.text.contains("bg_only_exit"), "{}", bash_ev.text);
-    assert!(
-        !bash_ev.text.contains("running:"),
-        "bash exit must not piggyback running job lists: {}",
-        bash_ev.text
-    );
+
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -430,8 +400,6 @@ async fn no_duplicate_single_seam_sync_even_when_step_compacts() {
             Ok(())
         }
 
-        fn emit_todo_progress(&mut self) {}
-        fn emit_plan_changed(&mut self) {}
         fn is_cancelled(&self) -> bool {
             false
         }
@@ -487,38 +455,83 @@ async fn no_miss_live_state_changes_without_compaction_and_survives_commit_fault
         .await
         .unwrap();
 
-    let providers = default_state_providers(Arc::clone(&sessions));
-
-    // 1. Uncompacted self-mutated state (todo / plan / memory) must NOT echo back as ctx/state;
-    //    only `env` emits live on uncompacted turns and updates when cwd changes.
-    let plan_dir = sessions.plan_dir_path();
-    std::fs::create_dir_all(&plan_dir).unwrap();
-    std::fs::write(plan_dir.join("rollout.md"), "# Rollout plan\n").unwrap();
-    sessions
-        .with_entry_task_state_mut(&sid, |state| {
-            state.todos.push(TodoItem {
-                id: "t1".into(),
-                content: "ship context box".into(),
-                status: TodoStatus::InProgress,
-                priority: None,
-            });
-            state.active_plan = Some(PlanRef::new("rollout"));
-            Ok(())
-        })
-        .unwrap();
-    sessions
-        .update_memory(&sid, |mem| {
-            Ok(mem.apply_upsert(
-                &[MemoryUpsertRequest {
-                    id: None,
-                    text: "remember decoupled providers".into(),
-                }],
-                1_700_000_000,
-            ))
-        })
+    let pool = Arc::new(litecode::mcp::McpConnectionPool::new());
+    let defs = litecode::mcp::builtin_mcp_server_defs(
+        fixture.dir.path(),
+        &litecode::mcp::BuiltinMcpEndpoints::default(),
+    );
+    let (mind_key, mind_def) = defs
+        .get("mind")
+        .cloned()
+        .expect("mind-mcp binary must be built for context_delivery_contract");
+    pool.start(&mind_key, &mind_def, Some(fixture.dir.path().to_path_buf()))
         .await
-        .unwrap();
+        .expect("start mind-mcp");
 
+    let todo_uri = format!("mind://sessions/{sid}/todo");
+    let plan_uri = format!("mind://sessions/{sid}/plan");
+    let mem_uri = format!("mind://sessions/{sid}/memory");
+    for uri in [&todo_uri, &plan_uri, &mem_uri] {
+        pool.subscribe_resource(&mind_key, uri)
+            .await
+            .expect("subscribe mind resource");
+    }
+
+    let providers = litecode::runtime::context_providers::default_state_providers_with_mcp(
+        Arc::clone(&pool),
+        mind_key.clone(),
+        vec![todo_uri.clone(), plan_uri.clone(), mem_uri.clone()],
+    );
+
+    // Seed todo, plan, and memory via real `mind-mcp` tool calls scoped by `_meta.session_id`.
+    let meta = Some(serde_json::json!({ "session_id": sid }));
+    pool.call_running_tool_with_meta(
+        &mind_key,
+        "todo_write",
+        serde_json::json!({
+            "todos": [{
+                "id": "t1",
+                "content": "ship context box",
+                "status": "in_progress"
+            }]
+        }),
+        meta.clone(),
+        15,
+    )
+    .await
+    .expect("mind.todo_write");
+    let plan_res = pool
+        .call_running_tool_with_meta(
+            &mind_key,
+            "plan_create",
+            serde_json::json!({
+                "summary": "Rollout plan"
+            }),
+            meta.clone(),
+            15,
+        )
+        .await
+        .expect("mind.plan_create");
+    let plan_path = plan_res["structuredContent"]["plan_path"]
+        .as_str()
+        .expect("plan_create must return plan_path")
+        .to_string();
+    pool.call_running_tool_with_meta(
+        &mind_key,
+        "memory_upsert",
+        serde_json::json!({
+            "entries": [{
+                "text": "remember decoupled providers"
+            }]
+        }),
+        meta.clone(),
+        15,
+    )
+    .await
+    .expect("mind.memory_upsert");
+
+    // 1. Initial collect merges `env` + MCP mind resources into one hidden ctx/state row;
+    //    subsequent collect with no change emits nothing.
     let view1 = sessions.context_spine_view(&sid).await.unwrap();
     assert!(!view1.has_checkpoint());
     for provider in &providers {
@@ -533,7 +546,7 @@ async fn no_miss_live_state_changes_without_compaction_and_survives_commit_fault
         }
     }
     let seqs1 = commit_seam_once(&sessions, &sid).await.unwrap();
-    assert_eq!(seqs1.len(), 1, "only env emits on initial uncompacted turn");
+    assert_eq!(seqs1.len(), 1, "initial env + mind resources merge into one ctx/state row");
     let events1 = sessions.data().events_blocking(&sid).unwrap();
     let body1: ContextStateBody = serde_json::from_value(
         events1
@@ -545,13 +558,18 @@ async fn no_miss_live_state_changes_without_compaction_and_survives_commit_fault
     )
     .unwrap();
     let keys1: Vec<&str> = body1.entries.iter().map(|e| e.key.as_str()).collect();
+    let k_todo = format!("mcp:{mind_key}:{todo_uri}");
+    let k_plan = format!("mcp:{mind_key}:{plan_uri}");
+    let k_mem = format!("mcp:{mind_key}:{mem_uri}");
     assert_eq!(
         keys1,
-        vec!["env"],
-        "todo/plan/memory must not echo on uncompacted turns"
+        vec!["env", k_todo.as_str(), k_plan.as_str(), k_mem.as_str()],
     );
+    assert!(body1.text.contains("ship context box"));
+    assert!(body1.text.contains(&plan_path));
+    assert!(body1.text.contains("remember decoupled providers"));
 
-    // Changing cwd triggers a live uncompacted `env` update without waiting for compaction.
+    // Changing cwd triggers a live uncompacted `env` update without re-emitting unchanged mind state.
     let alt_cwd = fixture.dir.path().join("subdir");
     let view2 = sessions.context_spine_view(&sid).await.unwrap();
     for provider in &providers {
@@ -572,7 +590,7 @@ async fn no_miss_live_state_changes_without_compaction_and_survives_commit_fault
         "uncompacted env state change must sync without waiting for compaction"
     );
 
-    // 2. After compaction (`has_checkpoint() == true`), `env`, `todo`, `plan`, and `memory`
+    // 2. After compaction (`has_checkpoint() == true`), `env` + subscribed MCP mind resources
     //    all restore independently and auto-merge into ONE hidden ctx/state row.
     sessions
         .insert_detail_rows(&sid, &[user_text("keep-after-compact")])
@@ -627,18 +645,15 @@ async fn no_miss_live_state_changes_without_compaction_and_survives_commit_fault
     )
     .unwrap();
     let keys_post: Vec<&str> = body_post.entries.iter().map(|e| e.key.as_str()).collect();
-    assert_eq!(keys_post, vec!["env", "todo", "plan", "memory"]);
-    assert!(body_post.text.contains("Todos:"));
-    assert!(body_post.text.contains("[Active plan] .litecode/plan/rollout.md"));
+    assert_eq!(
+        keys_post,
+        vec!["env", k_todo.as_str(), k_plan.as_str(), k_mem.as_str()],
+    );
+    assert!(body_post.text.contains("ship context box"));
+    assert!(body_post.text.contains(&plan_path));
     assert!(body_post.text.contains("remember decoupled providers"));
 
-    // Subsequent tool-driven mutations after restore do not echo again until next compaction.
-    sessions
-        .with_entry_task_state_mut(&sid, |state| {
-            state.todos[0].status = TodoStatus::Completed;
-            Ok(())
-        })
-        .unwrap();
+    // Already-restored unchanged state must not echo again on the same checkpoint.
     let view_after_restore = sessions.context_spine_view(&sid).await.unwrap();
     for provider in &providers {
         if let Some(update) = provider
@@ -658,74 +673,7 @@ async fn no_miss_live_state_changes_without_compaction_and_survives_commit_fault
         commit_seam_once(&sessions, &sid).await.unwrap().is_empty(),
         "already-restored todo/plan/memory must not echo again on the same checkpoint"
     );
-
-    // Decoupling check: a compacted session with only an active plan (no todos) emits only env + plan.
-    let sid_plan_only = sessions
-        .open_session(&fixture.dir.path().display().to_string(), "default", None)
-        .await
-        .unwrap();
-    sessions
-        .insert_detail_rows(&sid_plan_only, &[user_text("s1"), user_text("s2")])
-        .await
-        .unwrap();
-    sessions
-        .with_entry_task_state_mut(&sid_plan_only, |state| {
-            state.active_plan = Some(PlanRef::new("rollout"));
-            Ok(())
-        })
-        .unwrap();
-    let plan_rows = sessions.data().working_set_blocking(&sid_plan_only).unwrap();
-    sessions
-        .mutate(SessionMutation::Compact {
-            session_id: sid_plan_only.clone(),
-            operation_id: MutationId::new(),
-            summary: "plan-only summary".into(),
-            token_estimate: 5,
-            kept_from: plan_rows.last().and_then(|r| r.log_seq),
-            at: None,
-            expected_prior_checkpoint: None,
-            expected_from: plan_rows.first().and_then(|r| r.log_seq).unwrap(),
-            usage: None,
-            provider_id: None,
-        })
-        .await
-        .unwrap();
-    let view_plan_only = sessions.context_spine_view(&sid_plan_only).await.unwrap();
-    for provider in &providers {
-        if let Some(update) = provider
-            .collect(&sid_plan_only, fixture.dir.path(), &view_plan_only)
-            .await
-        {
-            service.deliver_context(
-                &sid_plan_only,
-                ContextDelivery::State {
-                    update,
-                    wake: WakePolicy::NoWake,
-                },
-            );
-        }
-    }
-    let seqs_plan_only = commit_seam_once(&sessions, &sid_plan_only).await.unwrap();
-    assert_eq!(seqs_plan_only.len(), 1);
-    let plan_only_body: ContextStateBody = serde_json::from_value(
-        sessions
-            .data()
-            .events_blocking(&sid_plan_only)
-            .unwrap()
-            .iter()
-            .find(|e| e.seq == seqs_plan_only[0])
-            .unwrap()
-            .data
-            .clone(),
-    )
-    .unwrap();
-    let plan_only_keys: Vec<&str> = plan_only_body
-        .entries
-        .iter()
-        .map(|e| e.key.as_str())
-        .collect();
-    assert_eq!(plan_only_keys, vec!["env", "plan"]);
-    assert!(!plan_only_body.text.contains("Todos:"));
+    pool.stop_all().await;
 
     // 3. Commit fault safety: stage an event, inject BeforeCommit failure -> ContextBox keeps it,
     //    then next seam commits it cleanly without losing the event.

@@ -139,7 +139,7 @@ async fn code_mode_tool_list_prefix_stays_stable_across_the_turn() {
     let mut runtime = build_runtime_with_provider(
         dir.path(),
         test_agent(
-            vec!["read".into(), "edit".into(), "write".into(), "todo".into()],
+            vec!["mcp_coding".into(), "mcp_mind".into()],
             "readonly",
             10,
         ),
@@ -213,8 +213,6 @@ fn light_workspace(dir: &std::path::Path) -> litecode::config::WorkspaceState {
         paths: litecode::config::WorkspacePaths::for_workspace(dir, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
     }
 }
 

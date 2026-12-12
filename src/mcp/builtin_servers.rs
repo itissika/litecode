@@ -156,6 +156,7 @@ pub fn builtin_mcp_server_defs(
                     args,
                     env,
                     transport: McpTransport::Stdio,
+                    timeout: 330,
                     ..Default::default()
                 },
             ),

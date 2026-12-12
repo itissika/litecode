@@ -21,6 +21,6 @@ y : 1170
 - 把内存索引当作真源持久化，忽略磁盘上的 `knowledge/` 与被引用源码文件。
 
 **靠什么：**
-- 依据：[start](src/knowledge/index.rs#start)、[KnowledgeIndex.snapshot](src/knowledge/index.rs#KnowledgeIndex.snapshot)、[fresh_content](src/knowledge/index.rs#fresh_content)、[turn_note](src/knowledge/index.rs#turn_note)、[Engine.query_symbols](src/knowledge/index.rs#Engine.query_symbols)
+- 依据：[start](crates/litecode-knowledge/src/index.rs#start)、[KnowledgeIndex.snapshot](crates/litecode-knowledge/src/index.rs#KnowledgeIndex.snapshot)、[fresh_content](crates/litecode-knowledge/src/index.rs#fresh_content)、[turn_note](crates/litecode-knowledge/src/index.rs#turn_note)、[Engine.query_symbols](crates/litecode-knowledge/src/index.rs#Engine.query_symbols)
 - 上层：[knowledge](knowledge/domains/knowledge.md)
 - 相关：[knowledge-ref-authority](knowledge/contracts/knowledge/knowledge-ref-authority.md)、[knowledge-tool](knowledge/contracts/knowledge/knowledge-tool.md)

@@ -9,7 +9,6 @@ pub use litecode_retrieval::code_search_ipc;
 pub use litecode_retrieval::embed_service;
 pub mod path_index;
 pub use litecode_retrieval::progress;
-pub mod session_search;
 mod status_view;
 pub use status_view::{EngineUsability, retrieval_progress_for_workspace};
 
@@ -32,14 +31,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::resolved::ResolvedConfig;
 use crate::engines::code_search_ipc::protocol::{RefreshMode, RefreshScope};
-use crate::session::SessionDataReader;
 use crate::types::{LitecodeError, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetrievalCorpus {
     Code,
-    Session,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,16 +49,6 @@ pub enum RetrievalModality {
 #[derive(Debug, Clone, Default)]
 pub struct RetrievalFilters {
     pub glob: Option<String>,
-    /// Include-only session scope (resolved full id).
-    pub include_session_id: Option<String>,
-    pub exclude_session_ids: Vec<String>,
-    pub project: Option<String>,
-    /// Soft-exclude live model window (current surface seqs).
-    pub exclude_context_window: Option<session_search::ContextWindowExclude>,
-    /// Caller session id: its own hits and its child sessions' hits rank first.
-    pub caller_session_id: Option<String>,
-    /// Override sessions reader for tests; production injects via ServeState.
-    pub session: Option<SessionDataReader>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,11 +68,34 @@ pub struct RetrievalQuery {
     pub workspace_root: Option<PathBuf>,
 }
 
-/// Combined Session search: one ranked stream (lexical, then unique semantic).
-#[derive(Debug, Clone)]
-pub struct SessionSearchBundle {
-    pub ranked: Vec<session_search::SessionTextHit>,
+/// Wire DTOs for human session search results projected from `mind-mcp`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSearchHitRow {
+    pub line: u32,
+    pub seq: i64,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSearchGroup {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trashed: bool,
+    pub created_time: i64,
+    pub updated_time: i64,
+    pub path: String,
+    pub match_count: usize,
+    pub hits: Vec<SessionSearchHitRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSearchPage {
+    pub groups: Vec<SessionSearchGroup>,
     pub offset: usize,
+    pub next_offset: usize,
+    pub has_more: bool,
 }
 
 /// Unified retrieval hit (corpus-tagged). Code tool formatting maps the Code arm.
@@ -102,13 +112,6 @@ pub enum RetrievalHit {
         /// The lexical leg admitted this chunk. A dense floor must not drop it.
         lexical_match: bool,
     },
-    Session {
-        session_id: String,
-        seq: i64,
-        item_type: String,
-        summary: String,
-        score: f64,
-    },
 }
 
 impl RetrievalHit {
@@ -123,16 +126,6 @@ impl RetrievalHit {
             lexical_match: h.lexical_match,
         }
     }
-
-    fn from_session(h: session_search::SessionTextHit) -> Self {
-        Self::Session {
-            session_id: h.session_id,
-            seq: h.seq,
-            item_type: h.item_type,
-            summary: h.summary,
-            score: h.score,
-        }
-    }
 }
 
 /// Grouped human search response (code columns + optional session page).
@@ -142,7 +135,7 @@ pub struct HumanSearchResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic: Option<Vec<code_search::SearchHit>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_page: Option<session_search::SessionSearchPage>,
+    pub session_page: Option<SessionSearchPage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,12 +247,9 @@ pub fn merge_index_work(
     }
 }
 
-/// Union plan for Human Refresh. Agent tools use corpus-specific work instead.
+/// Code index work plan for Human Refresh / status display.
 pub fn engine_index_work(workspace_root: &Path) -> code_search::IndexWork {
-    merge_index_work(
-        code_search::index_work_from_disk(workspace_root),
-        session_search::session_work_from_disk(workspace_root),
-    )
+    code_search::index_work_from_disk(workspace_root)
 }
 
 /// Stops the path-index thread when the last [`WorkspaceEngines`] owner goes away.
@@ -286,8 +276,6 @@ pub struct WorkspaceEngines {
     path_index: Arc<PathIndexKeep>,
     refresh_busy: Arc<AtomicBool>,
     global_retrieval_enabled: Arc<AtomicBool>,
-    session_refresh_busy: Arc<AtomicBool>,
-    session_reader: Arc<RwLock<Option<SessionDataReader>>>,
 }
 
 impl WorkspaceEngines {
@@ -339,14 +327,6 @@ impl WorkspaceEngines {
             path_index,
             refresh_busy: Arc::new(AtomicBool::new(false)),
             global_retrieval_enabled: Arc::new(AtomicBool::new(true)),
-            session_refresh_busy: Arc::new(AtomicBool::new(false)),
-            session_reader: Arc::new(RwLock::new(None)),
-        }
-    }
-
-    pub fn set_session_reader(&self, reader: SessionDataReader) {
-        if let Ok(mut guard) = self.session_reader.write() {
-            *guard = Some(reader);
         }
     }
 
@@ -364,10 +344,6 @@ impl WorkspaceEngines {
         self.code_search
             .cool_index()
             .map_err(|e| anyhow::anyhow!("code_search cool failed: {e}"))
-    }
-
-    pub fn session_reader(&self) -> Option<SessionDataReader> {
-        self.session_reader.read().ok().and_then(|g| g.clone())
     }
 
     pub fn code_search(&self) -> Arc<CodeSearchEngine> {
@@ -432,103 +408,10 @@ impl WorkspaceEngines {
                 hits.truncate(request.top_k);
                 Ok(hits)
             }
-            (RetrievalCorpus::Session, RetrievalModality::Text) => {
-                let reader = request
-                    .filters
-                    .session
-                    .clone()
-                    .or_else(|| self.session_reader())
-                    .ok_or_else(|| {
-                        LitecodeError::Config(
-                            "session search requires an injected SessionDataReader".into(),
-                        )
-                    })?;
-                let ranked = session_search::search_all(
-                    &reader,
-                    &session_search::SessionTextQuery {
-                        query: request.query,
-                        offset: 0,
-                        include_session_id: request.filters.include_session_id,
-                        exclude_session_ids: request.filters.exclude_session_ids,
-                        project: request.filters.project,
-                        exclude_context_window: request.filters.exclude_context_window,
-                    },
-                )?;
-                let start = request.offset.min(ranked.len());
-                let end = start.saturating_add(request.top_k).min(ranked.len());
-                Ok(ranked[start..end]
-                    .iter()
-                    .cloned()
-                    .map(RetrievalHit::from_session)
-                    .collect())
-            }
-            (RetrievalCorpus::Session, RetrievalModality::Semantic) => {
-                // Session semantic retrieval now runs in `mind-mcp` via shared `EmbedBroker`.
-                Ok(Vec::new())
-            }
             (corpus, modality) => Err(LitecodeError::Config(format!(
                 "unsupported retrieval combination: {corpus:?} × {modality:?}"
             ))),
         }
-    }
-
-    /// Session search: lexical always + semantic when Warm, fused into one ranked stream.
-    /// Does not start engines. Pagination / grouping happens in `session_search::build_search_page`.
-    pub fn search_sessions(
-        &self,
-        query: &str,
-        offset: usize,
-        filters: RetrievalFilters,
-        _workspace_root: Option<PathBuf>,
-    ) -> Result<SessionSearchBundle> {
-        let reader = if let Some(r) = filters.session.clone() {
-            r
-        } else if let Some(r) = self.session_reader() {
-            r
-        } else {
-            return Err(LitecodeError::Config(
-                "session search requires an injected SessionDataReader".into(),
-            ));
-        };
-
-        let text_q = session_search::SessionTextQuery {
-            query: query.to_string(),
-            offset: 0,
-            include_session_id: filters.include_session_id.clone(),
-            exclude_session_ids: filters.exclude_session_ids.clone(),
-            project: filters.project.clone(),
-            exclude_context_window: filters.exclude_context_window.clone(),
-        };
-        let lexical = session_search::search_all(&reader, &text_q)?;
-
-        let semantic = Vec::new();
-
-        let mut ranked = session_search::fuse_session_layers(lexical, semantic);
-        if !ranked.is_empty() {
-            let mut session_ids: Vec<String> =
-                ranked.iter().map(|h| h.session_id.clone()).collect();
-            session_ids.sort();
-            session_ids.dedup();
-            let updated_at: HashMap<String, i64> =
-                session_search::load_session_meta(&reader, &session_ids)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(id, ts)| (id, ts.updated_at))
-                    .collect();
-            let mut prefer: Vec<String> = Vec::new();
-            if let Some(caller) = filters
-                .caller_session_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-            {
-                prefer.push(caller.to_string());
-                if let Ok(children) = reader.list_child_ids_blocking(caller) {
-                    prefer.extend(children);
-                }
-            }
-            session_search::sort_hits_for_agent(&mut ranked, &prefer, &updated_at);
-        }
-        Ok(SessionSearchBundle { ranked, offset })
     }
 
     /// Grouped human search. `corpus=code` (default): LexicalLane text + optional semantic.
@@ -604,40 +487,7 @@ impl WorkspaceEngines {
                     session_page: None,
                 })
             }
-            "session" => {
-                let bundle = self.search_sessions(
-                    &req.query,
-                    req.offset.unwrap_or(0),
-                    RetrievalFilters {
-                        project: req.project.clone(),
-                        ..Default::default()
-                    },
-                    Some(workspace_root.to_path_buf()),
-                )?;
-                let ranked = if req.include_semantic {
-                    bundle.ranked
-                } else {
-                    bundle
-                        .ranked
-                        .into_iter()
-                        .filter(|h| h.lane == session_search::SessionHitLane::Text)
-                        .collect()
-                };
-                let page = session_search::build_search_page(
-                    &self.session_reader().ok_or_else(|| {
-                        LitecodeError::Config(
-                            "session search requires an injected SessionDataReader".into(),
-                        )
-                    })?,
-                    &ranked,
-                    bundle.offset,
-                )?;
-                Ok(HumanSearchResponse {
-                    text: Vec::new(),
-                    semantic: None,
-                    session_page: Some(page),
-                })
-            }
+
             other => Err(LitecodeError::Config(format!(
                 "unsupported retrieval corpus: {other}"
             ))),
@@ -939,20 +789,10 @@ impl WorkspaceEngines {
     /// Does not start the engine; caller must already be Warm (or use
     /// [`Self::request_refresh`] which reconciles first).
     pub fn consume_index_work(&self) -> Result<RefreshAccepted> {
-        let code = self.consume_code_index_work()?;
-        let session = self.consume_session_index_work()?;
-        let code_idle = matches!(code.mode, RefreshAcceptedMode::Incremental)
-            && matches!(
-                self.code_search
-                    .workspace_root()
-                    .map(|root| code_search::index_work_from_disk(&root)),
-                Some(code_search::IndexWork::None) | None
-            )
-            && !self.refresh_busy.load(Ordering::SeqCst);
-        Ok(if code_idle { session } else { code })
+        self.consume_code_index_work()
     }
 
-    /// Code corpus only. Used by agent `code_search`. Does not consume session.
+    /// Code corpus only. Used by agent `code_search`.
     pub fn consume_code_index_work(&self) -> Result<RefreshAccepted> {
         match self.consume_preflight(&self.refresh_busy)? {
             ConsumePreflight::ShortCircuit(accepted) => Ok(accepted),
@@ -970,17 +810,6 @@ impl WorkspaceEngines {
                 ),
             },
         }
-    }
-
-    /// Session corpus only. Used by agent `session_search`.
-    ///
-    /// Does not write code `job.json` or set [`Self::is_refresh_busy`], so
-    /// `code_search` is not gated as refreshing.
-    pub fn consume_session_index_work(&self) -> Result<RefreshAccepted> {
-        Ok(RefreshAccepted {
-            desired: true,
-            mode: RefreshAcceptedMode::Incremental,
-        })
     }
 
     fn consume_preflight(&self, busy: &AtomicBool) -> Result<ConsumePreflight> {

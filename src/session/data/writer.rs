@@ -1695,42 +1695,6 @@ fn dispatch(state: &mut WriterRuntime, mutation: SessionMutation) -> Result<Comm
                 CommitKind::Compacted { seq: seq as u64 },
             )
         }
-        SessionMutation::SaveTaskState {
-            session_id,
-            expected_revision,
-            operation_id,
-            state: task_state,
-        } => {
-            {
-                let session = ensure_live(state, &session_id)?;
-                session.save_task_state(&task_state)?;
-            }
-            bump_receipt_receipt_only(
-                state,
-                &session_id,
-                &operation_id.0,
-                expected_revision,
-                CommitKind::MetaUpdated,
-            )
-        }
-        SessionMutation::SaveMemory {
-            session_id,
-            expected_revision,
-            operation_id,
-            memory,
-        } => {
-            {
-                let session = ensure_live(state, &session_id)?;
-                session.save_memory(&memory)?;
-            }
-            bump_receipt_receipt_only(
-                state,
-                &session_id,
-                &operation_id.0,
-                expected_revision,
-                CommitKind::MetaUpdated,
-            )
-        }
         SessionMutation::SaveContextMeter {
             session_id,
             expected_revision,

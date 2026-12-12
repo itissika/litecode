@@ -340,3 +340,78 @@ fn session_and_agent_cores_are_business_agnostic() {
         }
     }
 }
+
+
+#[test]
+fn workspace_crates_have_zero_reverse_dependency_on_root_litecode() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = manifest_dir.join("crates");
+    let entries = fs::read_dir(&crates_dir).expect("read crates/");
+    let mut checked = 0usize;
+    for entry in entries.flatten() {
+        let cargo_toml = entry.path().join("Cargo.toml");
+        if !cargo_toml.is_file() {
+            continue;
+        }
+        checked += 1;
+        let text = fs::read_to_string(&cargo_toml).expect("read crate Cargo.toml");
+        let rel = cargo_toml
+            .strip_prefix(manifest_dir)
+            .unwrap_or(&cargo_toml)
+            .display()
+            .to_string();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            assert!(
+                !trimmed.starts_with("litecode =")
+                    && !trimmed.starts_with("litecode.")
+                    && !trimmed.contains("path = \"../..\"")
+                    && !trimmed.contains("path = '../..'"),
+                "{rel} must not reverse-depend on root `litecode`: `{trimmed}`"
+            );
+        }
+    }
+    assert!(checked >= 5, "expected at least 5 workspace crates, found {checked}");
+}
+
+#[test]
+fn no_duplicate_knowledge_or_session_search_engines() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/litecode-knowledge/Cargo.toml").is_file(),
+        "shared crates/litecode-knowledge must exist"
+    );
+    for forbidden_dir in [
+        "src/knowledge",
+        "crates/mind-mcp/src/knowledge",
+        "src/engines/session_search",
+    ] {
+        assert!(
+            !root.join(forbidden_dir).exists(),
+            "duplicate engine directory `{forbidden_dir}` must not exist"
+        );
+    }
+}
+
+#[test]
+fn kernel_never_reads_mind_private_storage_or_writes_legacy_task_state() {
+    let src = src_root();
+    let proj_path = src.join("serve/mcp_projection.rs");
+    let proj = production_part(&fs::read_to_string(&proj_path).expect("read mcp_projection.rs"));
+    for needle in [
+        "load_mind_session_snapshot_sync",
+        "MindFileState",
+        "sanitize_mind_session_key",
+        ".join(\"mind\")",
+    ] {
+        assert_absent(&proj, needle, "src/serve/mcp_projection.rs");
+    }
+
+    let session = production_part(&read_combined(&["session"]));
+    for needle in ["SaveTaskState", "prune_stale_active_plan", "save_task_state"] {
+        assert_absent(&session, needle, "src/session/");
+    }
+}

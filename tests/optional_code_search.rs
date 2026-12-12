@@ -45,8 +45,8 @@ fn workspace_with_code_search(
         "default".into(),
         AgentProfile {
             tools: std::collections::HashMap::from([(
-                "code_search".into(),
-                binding_all_for("code_search"),
+                "mcp_coding".into(),
+                binding_all_for("mcp_coding"),
             )]),
             ..Default::default()
         },
@@ -121,8 +121,8 @@ async fn catalog_lists_tool_while_warming_and_after_warm() {
     engines.reconcile(&resolved);
     if engines.state("code_search") == Some(EngineState::Warming) {
         assert!(
-            selected(&resolved, "code_search"),
-            "code_search must stay listed while Warming"
+            selected(&resolved, "mcp_coding"),
+            "mcp_coding (which hosts coding.code_search) must stay listed while Warming"
         );
     }
     assert!(
@@ -130,7 +130,7 @@ async fn catalog_lists_tool_while_warming_and_after_warm() {
             .wait_until_warmed("code_search", Duration::from_secs(30))
             .await
     );
-    assert!(selected(&resolved, "code_search"));
+    assert!(selected(&resolved, "mcp_coding"));
     assert!(index_dir(root).join("vectors.usearch").is_file());
 }
 

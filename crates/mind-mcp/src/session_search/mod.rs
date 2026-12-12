@@ -24,10 +24,18 @@ const SEMANTIC_MAX_CANDIDATES: usize = 512;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionTableHit {
     pub session: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_id: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trashed: bool,
+    #[serde(default)]
+    pub created_time: i64,
+    #[serde(default)]
+    pub updated_time: i64,
     pub age: String,
     pub line: u32,
+    #[serde(default)]
+    pub seq: i64,
     pub role: String,
     pub via: String,
     pub summary: String,
@@ -47,6 +55,8 @@ pub struct SearchParams<'a> {
     pub session_ref: Option<&'a str>,
     pub active_session_id: Option<&'a str>,
     pub limit: usize,
+    pub offset: usize,
+    pub include_semantic: bool,
     pub embed_ipc: Option<&'a str>,
     pub embed_token: Option<&'a str>,
 }
@@ -144,14 +154,18 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
 
     let lexical_hits = rank_lexical(params.query, &docs);
 
-    let (mut ranked, semantic_used) = match try_semantic(
-        params.query,
-        &docs,
-        params.embed_ipc,
-        params.embed_token,
-    ) {
-        Some(sem_hits) => (fuse_hits(lexical_hits, sem_hits), true),
-        None => (lexical_hits, false),
+    let (mut ranked, semantic_used) = if params.include_semantic {
+        match try_semantic(
+            params.query,
+            &docs,
+            params.embed_ipc,
+            params.embed_token,
+        ) {
+            Some(sem_hits) => (fuse_hits(lexical_hits, sem_hits), true),
+            None => (lexical_hits, false),
+        }
+    } else {
+        (lexical_hits, false)
     };
 
     let session_ids: Vec<String> = unique_sessions(&ranked);
@@ -177,8 +191,8 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
             .then_with(|| a.seq.cmp(&b.seq))
     });
 
-    // Hydrate into physical transcript line + summary.
-    let mut hydrated: Vec<(String, u32, ContentRole, Vec<LayerId>, String)> = Vec::new();
+    // Hydrate into physical transcript line + seq + summary.
+    let mut hydrated: Vec<(String, u32, i64, ContentRole, Vec<LayerId>, String)> = Vec::new();
     let mut seen_rows: HashSet<(String, i64)> = HashSet::new();
     for hit in &ranked {
         if !seen_rows.insert((hit.session_id.clone(), hit.seq)) {
@@ -204,6 +218,7 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
         hydrated.push((
             hit.session_id.clone(),
             line,
+            hit.seq,
             hit.role,
             hit.layers(),
             summary,
@@ -214,7 +229,7 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
     let hydrated_sids: Vec<String> = {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (sid, _, _, _, _) in &hydrated {
+        for (sid, _, _, _, _, _) in &hydrated {
             if seen.insert(sid.clone()) {
                 out.push(sid.clone());
             }
@@ -226,19 +241,26 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
 
     let hits: Vec<SessionTableHit> = hydrated
         .into_iter()
+        .skip(params.offset)
         .take(params.limit)
-        .map(|(sid, line, role, layers, summary)| {
+        .map(|(sid, line, seq, role, layers, summary)| {
             let session = handles.get(&sid).cloned().unwrap_or_else(|| sid.clone());
             let ts: Option<&SessionTimestamps> = meta.get(&sid);
+            let created_time = ts.map(|m| m.created_at).unwrap_or(0);
+            let updated_time = ts.map(|m| m.updated_at).unwrap_or(0);
             let age = ts
                 .map(|m| format_age(now_ms, m.updated_at))
                 .unwrap_or_else(|| "unknown".into());
             let trashed = ts.map(|m| m.trashed).unwrap_or(false);
             SessionTableHit {
                 session,
+                session_id: sid,
                 trashed,
+                created_time,
+                updated_time,
                 age,
                 line,
+                seq,
                 role: role.as_str().to_string(),
                 via: layers_label(&layers),
                 summary,
@@ -246,7 +268,7 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
         })
         .collect();
 
-    let truncated = total > hits.len();
+    let truncated = total > params.offset.saturating_add(hits.len());
     Ok(SearchOutcome {
         hits,
         total,

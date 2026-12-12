@@ -31,8 +31,6 @@ fn build_state(project: std::path::PathBuf, global_db_path: std::path::PathBuf) 
         paths: WorkspacePaths::for_workspace(&project, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
     };
     let settings = ConfigManager::load_global_from(&global_db_path).expect("load global");
     let resolved = ConfigManager::resolve(
@@ -311,20 +309,6 @@ async fn websocket_terminals_are_owner_isolated_and_disconnect_cleaned() {
     );
     assert_no_terminal_event(&mut b, &[terminal_a]).await;
 
-    let job_id = "bg_aabbccdd";
-    hub.jobs
-        .insert_live_pipe_job(
-            job_id,
-            "test",
-            "call_ws",
-            "echo LITECODE_AGENT_BG",
-            project.path(),
-        )
-        .expect("pipe job");
-    assert_no_terminal_event(&mut a, &[job_id]).await;
-    assert_no_terminal_event(&mut b, &[job_id]).await;
-    hub.kill(job_id).expect("seal pipe job");
-
     let (close_response, queued_close) =
         rpc(&mut a, 6, "terminal/close", json!({ "id": terminal_a })).await;
     assert_eq!(
@@ -357,7 +341,7 @@ async fn websocket_terminals_are_owner_isolated_and_disconnect_cleaned() {
     let queued_natural: Vec<Value> = created_notes.into_iter().chain(queued_natural).collect();
     let _ = wait_for_terminal_event(&mut a, &queued_natural, "terminal/exit", &natural).await;
     assert!(
-        hub.session_info(&natural).is_err(),
+        !hub.has_session(&natural),
         "natural exit must remove the session"
     );
 
@@ -375,7 +359,7 @@ async fn websocket_terminals_are_owner_isolated_and_disconnect_cleaned() {
         .to_string();
     a.close(None).await.expect("disconnect A");
     tokio::time::timeout(Duration::from_secs(10), async {
-        while hub.session_info(&orphan).is_ok() {
+        while hub.has_session(&orphan) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })

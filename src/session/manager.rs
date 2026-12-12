@@ -22,11 +22,9 @@ use crate::session::data::command::{MutationId, ReadValue, SessionMutation, Sess
 use crate::session::data::{SessionData, SessionDataReader};
 use crate::session::event::{EventDraft, EventType};
 use crate::session::live::{LifecycleEvent, TurnProgress};
-use crate::session::memory::SessionMemory;
 use crate::session::store::{
     ProviderUsage, ProviderUsageSeries, Session, SessionApply, SessionContextMeter, WorkspaceUsage,
 };
-use crate::session::task_state::{TaskReminders, prune_stale_active_plan};
 use crate::types::{LitecodeError, Result};
 
 /// One queued user message waiting for the turn's next request seam.
@@ -485,7 +483,6 @@ pub struct CompactionStateSnapshot {
 /// One session: exclusive activity + L2 subscription fanout + committed revision.
 pub struct SessionRecord {
     pub revision: u64,
-    pub task_state: TaskReminders,
     activity: SessionActivity,
     /// Revert requested while a turn is winding down. `finish_turn` transfers
     /// ownership directly to this exclusive operation without exposing Idle.
@@ -529,15 +526,10 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
-    fn from_meta(
-        meta: &crate::session::model::SessionMeta,
-        task_state: TaskReminders,
-        revision: u64,
-    ) -> Self {
+    fn from_meta(meta: &crate::session::model::SessionMeta, revision: u64) -> Self {
         let (event_tx, _) = broadcast::channel(256);
         Self {
             revision,
-            task_state,
             activity: SessionActivity::Idle,
             pending_revert: None,
             event_tx,
@@ -920,11 +912,7 @@ impl SessionManager {
             }
         });
         let revision = self.data.revision_blocking(session_id).unwrap_or(0);
-        let record = SessionRecord::from_meta(
-            &meta,
-            crate::session::task_state::TaskReminders::default(),
-            revision,
-        );
+        let record = SessionRecord::from_meta(&meta, revision);
         self.records
             .lock()
             .unwrap()
@@ -969,36 +957,7 @@ impl SessionManager {
             .await?;
         let sid = receipt.session_id.clone();
         let meta = self.data.meta(&sid).await?;
-        let mut task_state = TaskReminders {
-            todos: meta
-                .todos
-                .iter()
-                .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                .collect(),
-            active_plan: meta.plan_slug.as_ref().map(|slug| {
-                crate::session::task_state::PlanRef::with_revision(slug, meta.plan_revision.clone())
-            }),
-        };
-        let mut revision = receipt.revision;
-        let plan_dir = self.plan_dir_path();
-        if prune_stale_active_plan(&mut task_state, &plan_dir) {
-            match self
-                .mutate(SessionMutation::SaveTaskState {
-                    session_id: sid.clone(),
-                    expected_revision: revision,
-                    operation_id: MutationId::new(),
-                    state: task_state.clone(),
-                })
-                .await
-            {
-                // Record is not in `records` yet, so note_receipt cannot sync it (S1).
-                Ok(saved) => revision = saved.revision,
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to persist pruned active plan on open")
-                }
-            }
-        }
-        self.record_opened_session(&sid, &meta, task_state, revision, project);
+        self.record_opened_session(&sid, &meta, receipt.revision, project);
         Ok(sid)
     }
 
@@ -1019,33 +978,7 @@ impl SessionManager {
         })?;
         let sid = receipt.session_id.clone();
         let meta = self.data.meta_blocking(&sid)?;
-        let mut task_state = TaskReminders {
-            todos: meta
-                .todos
-                .iter()
-                .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                .collect(),
-            active_plan: meta.plan_slug.as_ref().map(|slug| {
-                crate::session::task_state::PlanRef::with_revision(slug, meta.plan_revision.clone())
-            }),
-        };
-        let mut revision = receipt.revision;
-        let plan_dir = self.plan_dir_path();
-        if prune_stale_active_plan(&mut task_state, &plan_dir) {
-            match self.mutate_blocking(SessionMutation::SaveTaskState {
-                session_id: sid.clone(),
-                expected_revision: revision,
-                operation_id: MutationId::new(),
-                state: task_state.clone(),
-            }) {
-                // Record is not in `records` yet, so note_receipt cannot sync it (S1).
-                Ok(saved) => revision = saved.revision,
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to persist pruned active plan on open")
-                }
-            }
-        }
-        self.record_opened_session(&sid, &meta, task_state, revision, project);
+        self.record_opened_session(&sid, &meta, receipt.revision, project);
         Ok(sid)
     }
 
@@ -1054,11 +987,10 @@ impl SessionManager {
         &self,
         sid: &str,
         meta: &crate::session::model::SessionMeta,
-        task_state: TaskReminders,
         revision: u64,
         project: &str,
     ) {
-        let mut record = SessionRecord::from_meta(meta, task_state, revision);
+        let mut record = SessionRecord::from_meta(meta, revision);
         record.project = Some(project.to_string());
         self.records
             .lock()
@@ -1127,27 +1059,7 @@ impl SessionManager {
             .await?;
         let sid = receipt.session_id.clone();
         let meta = self.data.meta(&sid).await?;
-        let mut task_state = TaskReminders::default();
-        let mut revision = receipt.revision;
-        let plan_dir = self.plan_dir_path();
-        if prune_stale_active_plan(&mut task_state, &plan_dir) {
-            match self
-                .mutate(SessionMutation::SaveTaskState {
-                    session_id: sid.clone(),
-                    expected_revision: revision,
-                    operation_id: MutationId::new(),
-                    state: task_state.clone(),
-                })
-                .await
-            {
-                // Record is not in `records` yet, so note_receipt cannot sync it (S1).
-                Ok(saved) => revision = saved.revision,
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to persist pruned active plan on open")
-                }
-            }
-        }
-        self.record_opened_session(&sid, &meta, task_state, revision, project);
+        self.record_opened_session(&sid, &meta, receipt.revision, project);
         Ok(sid)
     }
 
@@ -1163,39 +1075,8 @@ impl SessionManager {
             return Ok(());
         }
         let meta = self.data.meta(session_id).await?;
-        let mut revision = self.data.revision(session_id).await.unwrap_or(0);
-        let mut task_state = TaskReminders {
-            todos: meta
-                .todos
-                .iter()
-                .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                .collect(),
-            active_plan: meta.plan_slug.as_ref().map(|slug| {
-                crate::session::task_state::PlanRef::with_revision(slug, meta.plan_revision.clone())
-            }),
-        };
-        let plan_dir = self.plan_dir_path();
-        if prune_stale_active_plan(&mut task_state, &plan_dir) {
-            // No lock is held, so this is the ordinary async path: the write
-            // queues on the writer actor and the caller awaits it.
-            match self
-                .data
-                .mutate(SessionMutation::SaveTaskState {
-                    session_id: session_id.to_string(),
-                    expected_revision: revision,
-                    operation_id: MutationId::new(),
-                    state: task_state.clone(),
-                })
-                .await
-            {
-                // Record is not in `records` yet, so note_receipt cannot sync it (S1).
-                Ok(saved) => revision = saved.revision,
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to persist pruned active plan on open")
-                }
-            }
-        }
-        let mut record = SessionRecord::from_meta(&meta, task_state, revision);
+        let revision = self.data.revision(session_id).await.unwrap_or(0);
+        let mut record = SessionRecord::from_meta(&meta, revision);
         record.project = None;
         // B: the sidecar is a live-turn marker. A resumed session has no live
         // turn in this process, so it must not rehydrate a card from the DB.
@@ -1292,210 +1173,6 @@ impl SessionManager {
     #[doc(hidden)]
     pub fn records_lock_free(&self) -> bool {
         self.records.try_lock().is_ok()
-    }
-
-    pub async fn save_task_state(&self, session_id: &str) -> anyhow::Result<()> {
-        let state = {
-            let records = self.records.lock().unwrap();
-            let entry = records
-                .get(session_id)
-                .ok_or_else(|| anyhow::anyhow!("session entry not found: {}", session_id))?;
-            entry.task_state.clone()
-        };
-        let expected = self.expected_revision_async(session_id).await;
-        self.mutate(SessionMutation::SaveTaskState {
-            session_id: session_id.to_string(),
-            expected_revision: expected,
-            operation_id: MutationId::new(),
-            state,
-        })
-        .await?;
-        Ok(())
-    }
-
-    /// Load the current session-scoped memory document.
-    pub fn load_memory(&self, session_id: &str) -> Result<SessionMemory> {
-        self.data.memory_blocking(session_id)
-    }
-
-    /// Async twin of [`Self::load_memory`].
-    pub async fn load_memory_async(&self, session_id: &str) -> Result<SessionMemory> {
-        self.data.memory(session_id).await
-    }
-
-    /// Read-modify-write memory under the durable revision CAS. A conflict
-    /// means another writer (for example a parallel tool call) got there first,
-    /// so re-read and re-apply instead of overwriting their entries.
-    pub async fn update_memory<F, T>(
-        &self,
-        session_id: &str,
-        mut apply: F,
-    ) -> Result<(SessionMemory, T)>
-    where
-        F: FnMut(&mut SessionMemory) -> Result<T>,
-    {
-        for attempt in 0..3 {
-            // Read the CAS revision before the snapshot. If a writer commits
-            // between the two reads, the snapshot is newer than `expected` and
-            // the save conflicts instead of overwriting that writer.
-            let expected = self.expected_revision_async(session_id).await;
-            let mut memory = self.load_memory_async(session_id).await?;
-            let value = apply(&mut memory)?;
-            match self
-                .mutate(SessionMutation::SaveMemory {
-                    session_id: session_id.to_string(),
-                    expected_revision: expected,
-                    operation_id: MutationId::new(),
-                    memory: memory.clone(),
-                })
-                .await
-            {
-                Ok(_) => {
-                    self.publish_internal(
-                        session_id,
-                        InternalEvent::MemoryUpdated {
-                            entries: memory.entries.clone(),
-                        },
-                    );
-                    return Ok((memory, value));
-                }
-                Err(LitecodeError::SessionConflict { .. }) if attempt < 2 => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(LitecodeError::SessionStorage(
-            "session memory update conflicted repeatedly".into(),
-        ))
-    }
-
-    /// Workspace-owned plan directory for this manager's `.litecode` root.
-    pub fn plan_dir_path(&self) -> std::path::PathBuf {
-        self.data_root_path().join("plan")
-    }
-
-    /// One settled `read` / `write` / `edit` of the active plan file.
-    ///
-    /// Direct and nested calls both reach this from the shared tool entry, and
-    /// all three name the file `path`.
-    pub fn note_plan_tool_touch(
-        self: &Arc<Self>,
-        session_id: &str,
-        call: &crate::types::FunctionToolCall,
-    ) {
-        let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.arguments) else {
-            return;
-        };
-        let raw = match call.name.as_str() {
-            "read" | "write" | "edit" => args.get("path"),
-            _ => return,
-        };
-        let Some(raw) = raw.and_then(|value| value.as_str()) else {
-            return;
-        };
-        let Ok(Some(plan)) =
-            self.with_entry_task_state(session_id, |state| Ok(state.active_plan.clone()))
-        else {
-            return;
-        };
-        let normalized = raw.replace('\\', "/");
-        if !normalized
-            .trim_start_matches("./")
-            .ends_with(plan.relative_path.as_str())
-        {
-            return;
-        }
-        let path = self.plan_dir_path().join(format!("{}.md", plan.slug));
-        let Some(revision) = crate::session::task_state::plan_file_revision(&path) else {
-            return;
-        };
-        // Update in-memory plan revision only; avoid spawning a racy background
-        // SaveTaskState CAS write concurrently with CommitTurnDelta.
-        let _ = self.with_entry_task_state_mut(session_id, |state| {
-            if let Some(active) = state.active_plan.as_mut()
-                && active.slug == plan.slug
-            {
-                active.revision = Some(revision.clone());
-            }
-            Ok(())
-        });
-    }
-
-    /// Update the content hash the session last saw for its active plan.
-    pub async fn update_active_plan_revision(
-        &self,
-        session_id: &str,
-        slug: &str,
-        revision: &str,
-    ) -> anyhow::Result<()> {
-        self.with_entry_task_state_mut(session_id, |state| {
-            if let Some(plan) = state.active_plan.as_mut()
-                && plan.slug == slug
-            {
-                plan.revision = Some(revision.to_string());
-            }
-            Ok(())
-        })?;
-        self.save_task_state(session_id).await
-    }
-
-    /// Drop an active-plan pointer whose plan file is gone, just before a model call.
-    ///
-    /// The system owns file loss, not the model: when the pointer was stale the
-    /// cleared state is persisted and a PlanChanged event is published so the UI
-    /// stops showing a plan that no longer exists. Persistence and publish
-    /// failures are logged, never fatal — the caller still gets the settled state.
-    ///
-    /// The plan directory comes from this manager's data root; compaction runs
-    /// on shared workers that have no workspace context.
-    pub async fn settle_stale_plan(&self, session_id: &str) -> anyhow::Result<TaskReminders> {
-        let plan_dir = self.plan_dir_path();
-        let (state, changed) = self.with_entry_task_state_mut(session_id, |s| {
-            let changed = prune_stale_active_plan(s, &plan_dir);
-            Ok((s.clone(), changed))
-        })?;
-        if !changed {
-            return Ok(state);
-        }
-        if let Err(e) = self.save_task_state(session_id).await {
-            tracing::warn!(session_id, error = %e, "failed to persist cleared active plan");
-        }
-        if !self.publish_internal(
-            session_id,
-            InternalEvent::PlanChanged {
-                active_plan_path: None,
-            },
-        ) {
-            tracing::warn!(session_id, "failed to publish cleared active plan");
-        }
-        Ok(state)
-    }
-
-    pub fn with_entry_task_state_mut<F, R>(&self, session_id: &str, f: F) -> anyhow::Result<R>
-    where
-        F: FnOnce(&mut TaskReminders) -> anyhow::Result<R>,
-    {
-        let mut records = self
-            .records
-            .lock()
-            .map_err(|e| anyhow::anyhow!("records lock poisoned: {}", e))?;
-        let entry = records
-            .get_mut(session_id)
-            .ok_or_else(|| anyhow::anyhow!("session entry not found: {}", session_id))?;
-        f(&mut entry.task_state)
-    }
-
-    pub fn with_entry_task_state<F, R>(&self, session_id: &str, f: F) -> anyhow::Result<R>
-    where
-        F: FnOnce(&TaskReminders) -> anyhow::Result<R>,
-    {
-        let records = self
-            .records
-            .lock()
-            .map_err(|e| anyhow::anyhow!("records lock poisoned: {}", e))?;
-        let entry = records
-            .get(session_id)
-            .ok_or_else(|| anyhow::anyhow!("session entry not found: {}", session_id))?;
-        f(&entry.task_state)
     }
 
     /// Attach a viewer; returns cached progress when a turn is running.
@@ -4024,37 +3701,6 @@ impl SessionManager {
         Ok(agent_id)
     }
 
-    pub async fn register_session(&self, session_id: &str, mut task_state: TaskReminders) {
-        let meta = self.data.meta(session_id).await.ok();
-        let mut revision = self.data.revision(session_id).await.unwrap_or(0);
-        let plan_dir = self.plan_dir_path();
-        if prune_stale_active_plan(&mut task_state, &plan_dir) {
-            match self
-                .mutate(SessionMutation::SaveTaskState {
-                    session_id: session_id.to_string(),
-                    expected_revision: revision,
-                    operation_id: MutationId::new(),
-                    state: task_state.clone(),
-                })
-                .await
-            {
-                // Record is not in `records` yet, so note_receipt cannot sync it (S1).
-                Ok(saved) => revision = saved.revision,
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to persist pruned active plan on open")
-                }
-            }
-        }
-        if let Some(meta) = meta {
-            let mut record = SessionRecord::from_meta(&meta, task_state, revision);
-            record.project = None;
-            self.records
-                .lock()
-                .unwrap()
-                .insert(session_id.to_string(), record);
-        }
-    }
-
     pub fn register_for_test(&self, session: Session) {
         let id = session.id.clone();
         drop(session);
@@ -5209,44 +4855,6 @@ mod child_session_tests {
         assert!(mgr.is_turn_running_blocking(&sid));
     }
 
-    /// WP-024 S1 repro: reopening a session whose active plan file is gone
-    /// prunes it with SaveTaskState; in-memory revision must follow the DB,
-    /// otherwise the next CAS write conflicts.
-    #[tokio::test]
-    async fn s1_reopen_prune_keeps_revision_in_sync() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("sessions.db").to_str().unwrap().to_string();
-        let sid = {
-            let mgr = SessionManager::new_for_test(Arc::new(TurnGuard::new()), db_path.clone());
-            let sid = mgr.open_session("/proj", "default", None).await.unwrap();
-            mgr.records
-                .lock()
-                .unwrap()
-                .get_mut(&sid)
-                .unwrap()
-                .task_state
-                .active_plan = Some(crate::session::task_state::PlanRef::new("gone"));
-            mgr.save_task_state(&sid).await.unwrap();
-            sid
-        };
-        let mgr = SessionManager::new_for_test(Arc::new(TurnGuard::new()), db_path);
-        mgr.ensure_entry(&sid).await.unwrap();
-        assert!(
-            mgr.records.lock().unwrap()[&sid]
-                .task_state
-                .active_plan
-                .is_none()
-        );
-        assert_eq!(
-            mgr.expected_revision(&sid),
-            mgr.data().revision_blocking(&sid).unwrap(),
-            "in-memory revision must match DB after prune-on-open"
-        );
-        mgr.save_task_state(&sid)
-            .await
-            .expect("next CAS write must not conflict");
-    }
-
     #[tokio::test]
     async fn finish_turn_clears_running_immediately_and_allows_rebegin() {
         let dir = tempfile::tempdir().unwrap();
@@ -6052,134 +5660,6 @@ mod compaction_state_tests {
             manager.compaction_state_blocking("missing"),
             CompactionStateSnapshot::default()
         );
-    }
-}
-
-#[cfg(test)]
-mod memory_tests {
-    use super::*;
-    use crate::session::memory::MemoryUpsertRequest;
-
-    #[tokio::test]
-    async fn update_memory_does_not_overwrite_a_concurrent_write() {
-        let manager = SessionManager::ephemeral_registry();
-        let sid = manager.open_session("", "default", None).await.unwrap();
-        let injected = std::cell::Cell::new(false);
-        let request = |text: &str| MemoryUpsertRequest {
-            id: None,
-            text: text.into(),
-        };
-
-        let (memory, _) = manager
-            .update_memory(&sid, |memory| {
-                if !injected.replace(true) {
-                    // Commit a different writer's snapshot after the outer
-                    // read. The outer save must conflict, not overwrite it.
-                    // The visitor is a sync `FnMut`, so the competing commit
-                    // cannot be awaited here: it runs on its own thread with its
-                    // own runtime, which keeps the writer's blocking send off the
-                    // Tokio worker this test is running on.
-                    std::thread::scope(|scope| {
-                        scope
-                            .spawn(|| {
-                                let rt = tokio::runtime::Builder::new_current_thread()
-                                    .enable_all()
-                                    .build()
-                                    .expect("competing writer runtime");
-                                rt.block_on(async {
-                                    let other_revision =
-                                        manager.data().revision(&sid).await.unwrap();
-                                    let mut other_memory =
-                                        manager.data().memory(&sid).await.unwrap();
-                                    let _ = other_memory.apply_upsert(&[request("other")], 2);
-                                    manager
-                                        .data()
-                                        .mutate(SessionMutation::SaveMemory {
-                                            session_id: sid.clone(),
-                                            expected_revision: other_revision,
-                                            operation_id: MutationId::new(),
-                                            memory: other_memory,
-                                        })
-                                        .await
-                                        .expect("concurrent writer commits");
-                                });
-                            })
-                            .join()
-                            .expect("competing writer thread");
-                    });
-                }
-                Ok(memory.apply_upsert(&[request("outer")], 1))
-            })
-            .await
-            .unwrap();
-
-        assert!(memory.entry("m1").is_some());
-        assert!(memory.entry("m2").is_some());
-        let loaded = manager.load_memory(&sid).unwrap();
-        assert!(loaded.entries.iter().any(|entry| entry.text == "other"));
-        assert!(loaded.entries.iter().any(|entry| entry.text == "outer"));
-    }
-
-    #[tokio::test]
-    async fn update_memory_publishes_the_full_list_on_the_session_bus() {
-        let manager = SessionManager::ephemeral_registry();
-        let sid = manager.open_session("", "default", None).await.unwrap();
-        let mut events = manager.subscribe(&sid).unwrap();
-
-        manager
-            .update_memory(&sid, |memory| {
-                Ok(memory.apply_upsert(
-                    &[MemoryUpsertRequest {
-                        id: None,
-                        text: "use pnpm".into(),
-                    }],
-                    1,
-                ))
-            })
-            .await
-            .unwrap();
-
-        let envelope = events.try_recv().expect("memory event");
-        match envelope.event {
-            InternalEvent::MemoryUpdated { entries } => {
-                assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0].id, "m1");
-                assert_eq!(entries[0].text, "use pnpm");
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn memory_round_trips_and_updates() {
-        let manager = SessionManager::ephemeral_registry();
-        let sid = manager.open_session("", "default", None).await.unwrap();
-        assert!(manager.load_memory(&sid).unwrap().entries.is_empty());
-
-        let (_, result) = manager
-            .update_memory(&sid, |memory| {
-                Ok(memory.apply_upsert(
-                    &[MemoryUpsertRequest {
-                        id: None,
-                        text: "use pnpm".into(),
-                    }],
-                    1,
-                ))
-            })
-            .await
-            .unwrap();
-        assert_eq!(result.added, ["m1"]);
-
-        let loaded = manager.load_memory(&sid).unwrap();
-        assert_eq!(loaded.entries.len(), 1);
-        assert_eq!(loaded.entries[0].text, "use pnpm");
-
-        let (_, result) = manager
-            .update_memory(&sid, |memory| Ok(memory.apply_delete(&["m1".into()])))
-            .await
-            .unwrap();
-        assert_eq!(result.deleted, ["m1"]);
-        assert!(manager.load_memory(&sid).unwrap().entries.is_empty());
     }
 }
 

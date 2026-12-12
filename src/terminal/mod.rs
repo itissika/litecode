@@ -321,8 +321,6 @@ impl TerminalHub {
             opts.rows.max(1),
             Some(on_data),
             Some(on_exit),
-            &[],
-            false,
         )?);
         self.sessions.lock().expect("sessions lock").insert(
             id.clone(),
@@ -377,6 +375,13 @@ impl TerminalHub {
         session.resize(cols.max(1), rows.max(1))
     }
 
+    pub fn has_session(&self, id: &str) -> bool {
+        self.sessions
+            .lock()
+            .expect("sessions lock")
+            .contains_key(id)
+    }
+
     pub fn close(&self, caller: &ConnectionId, id: &str) -> TerminalResult<()> {
         let entry = {
             let mut sessions = self.sessions.lock().expect("sessions lock");
@@ -388,9 +393,23 @@ impl TerminalHub {
             }
             sessions.remove(id).expect("terminal disappeared while locked")
         };
-        entry.exit_sent.store(true, Ordering::Release);
         let _ = entry.session.kill();
         entry.session.try_reap();
+        let code = entry.session.exit_code();
+        if !entry.exit_sent.swap(true, Ordering::AcqRel) {
+            let tx = self
+                .connections
+                .lock()
+                .expect("connections lock")
+                .get(caller)
+                .cloned();
+            if let Some(tx) = tx {
+                let _ = tx.send(TerminalEvent {
+                    id: id.to_string(),
+                    kind: TerminalEventKind::Exit { code },
+                });
+            }
+        }
         Ok(())
     }
 }

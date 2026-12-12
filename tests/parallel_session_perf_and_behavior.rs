@@ -26,7 +26,6 @@ use litecode::runtime::RuntimeHandle;
 use litecode::session::data::command::{MutationId, SessionMutation};
 use litecode::session::event::{EventDraft, EventType};
 use litecode::session::manager::SessionManager;
-use litecode::session::task_state::{PlanRef, TaskReminders};
 use litecode::types::{assistant_text, user_text};
 use tempfile::TempDir;
 
@@ -113,8 +112,7 @@ async fn resume_session_must_not_hold_records_lock_across_io() {
     let db_path = dir.path().join("sessions.db");
     let db_str = db_path.to_string_lossy().to_string();
 
-    // Seed two sessions on disk: sid1 has a stale active plan (triggers SaveTaskState
-    // write during resume_session); sid2 is a clean session.
+    // Seed two sessions on disk so both start cold on the fresh manager.
     let (sid1, sid2) = {
         let seed_mgr = SessionManager::new_for_test(Arc::new(TurnGuard::new()), db_str.clone());
         let s1 = seed_mgr
@@ -125,36 +123,29 @@ async fn resume_session_must_not_hold_records_lock_across_io() {
             .open_session("/proj", "default", Some("test/test-primary-model"))
             .await
             .expect("create sid2");
-        let rev1 = seed_mgr.data().revision(&s1).await.expect("rev1");
-        seed_mgr
-            .data()
-            .mutate(SessionMutation::SaveTaskState {
-                session_id: s1.clone(),
-                expected_revision: rev1,
-                operation_id: MutationId::new(),
-                state: TaskReminders {
-                    todos: vec![],
-                    active_plan: Some(PlanRef::new("nonexistent-stale-plan")),
-                },
-            })
-            .await
-            .expect("seed stale plan");
         (s1, s2)
     };
 
-    // Open a fresh SessionManager so both sessions are cold (absent from `records`).
+    // Open a fresh SessionManager, warm sid1, then pause the SQLite writer while
+    // sid1 issues a real kernel mutation (SaveContextMeter) and verify sid2's
+    // cold ensure_entry does not block on records lock across I/O.
     let mgr = Arc::new(SessionManager::new_for_test(
         Arc::new(TurnGuard::new()),
         db_str,
     ));
+    mgr.ensure_entry(&sid1).await.expect("warm sid1");
     let hooks = mgr.data().hooks();
     hooks.pause();
 
     let mgr_bg = Arc::clone(&mgr);
     let sid1_bg = sid1.clone();
-    let t1 = tokio::spawn(async move { mgr_bg.ensure_entry(&sid1_bg).await });
+    let t1 = tokio::spawn(async move {
+        mgr_bg
+            .save_context_meter(&sid1_bg, &litecode::session::SessionContextMeter::default())
+            .await
+    });
 
-    // Wait until sid1's SaveTaskState write actually reached the paused writer.
+    // Wait until sid1's SaveContextMeter write actually reached the paused writer.
     let hooks_wait = Arc::clone(&hooks);
     tokio::task::spawn_blocking(move || hooks_wait.wait_until_parked())
         .await
@@ -276,8 +267,10 @@ async fn perf_and_behavior_20_parallel_sessions_write_burst() {
                 )
                 .await
                 .expect("insert detail rows");
-                // 2) task state update
-                m.save_task_state(&sid).await.expect("save task state");
+                // 2) context meter update
+                m.save_context_meter(&sid, &litecode::session::SessionContextMeter::default())
+                    .await
+                    .expect("save context meter");
                 // 3) thinking tier / metadata write
                 let tier = if step % 2 == 0 {
                     litecode::platform_knobs::ThinkingTier::High

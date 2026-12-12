@@ -1587,7 +1587,6 @@ pub async fn handle_jsonrpc(
                 return false;
             };
             let mind_snap = crate::serve::mcp_projection::read_mind_session_snapshot(
-                session.runtime.workspace_root(),
                 &session.runtime.mcp_pool,
                 &sid,
             )

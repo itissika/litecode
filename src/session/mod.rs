@@ -56,8 +56,6 @@ pub use surface::{
     Surface, SurfaceOp, derive_messages, derive_transcript_items, fold_surface,
     project_working_payloads,
 };
-pub use task_state::{
-    PlanRef, TaskReminders, TodoItem, TodoStatus, prune_stale_active_plan, render_todos,
-};
+pub use task_state::{TodoItem, TodoStatus};
 pub use working::{CompactedView, CompactionCheckpoint, WorkingPayload, WorkingRow, project_items};
 pub use workspace_lock::{WorkspaceLock, WorkspaceWriteLease};

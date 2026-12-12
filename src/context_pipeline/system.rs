@@ -339,6 +339,7 @@ mod tests {
     #[test]
     fn builtin_prompts_match_locked_golden_digests() {
         let ctx = fixture_ctx();
+        let mut mismatches = Vec::new();
         for (id, role) in BUILTIN_ROLES {
             let config = cfg(role, &format!("builtin:{id}"));
             let nocontext = build_system_prompt(id, &config, None);
@@ -349,19 +350,23 @@ mod tests {
                 .map(|row| (row.1, row.2, row.3, row.4))
                 .unwrap_or_else(|| panic!("{id} missing from LOCKED_GOLDEN"));
 
-            assert_eq!(nocontext.len(), want_len, "{id} nocontext length");
-            assert_eq!(
-                fnv1a64(nocontext.as_bytes()),
-                want_fnv,
-                "{id} nocontext digest"
-            );
-            assert_eq!(withcontext.len(), want_len_ctx, "{id} withcontext length");
-            assert_eq!(
-                fnv1a64(withcontext.as_bytes()),
-                want_fnv_ctx,
-                "{id} withcontext digest"
-            );
+            let got_len = nocontext.len();
+            let got_fnv = fnv1a64(nocontext.as_bytes());
+            let got_len_ctx = withcontext.len();
+            let got_fnv_ctx = fnv1a64(withcontext.as_bytes());
+            if (got_len, got_fnv, got_len_ctx, got_fnv_ctx)
+                != (want_len, want_fnv, want_len_ctx, want_fnv_ctx)
+            {
+                mismatches.push(format!(
+                    "({id:?}, {got_len}, 0x{got_fnv:016x}, {got_len_ctx}, 0x{got_fnv_ctx:016x}),"
+                ));
+            }
         }
+        assert!(
+            mismatches.is_empty(),
+            "golden prompt digest drift:\n{}",
+            mismatches.join("\n")
+        );
     }
 
     /// `(id, nocontext len, nocontext fnv, withcontext len, withcontext fnv)`
@@ -370,45 +375,45 @@ mod tests {
     const LOCKED_GOLDEN: [(&str, usize, u64, usize, u64); 6] = [
         (
             "default",
-            6973,
-            0x0d7a_e28f_fb0d_b1e5,
-            7083,
-            0x2255_36ee_ebba_54bb,
+            7064,
+            0x6556_c7ec_134e_714f,
+            7174,
+            0x5b9f_6762_54ea_da75,
         ),
         (
             "plan",
-            6178,
-            0x9c03_a378_aa52_97c2,
-            6288,
-            0x7644_b881_d971_ede0,
+            6267,
+            0x28ce_5e28_7ccd_1d6b,
+            6377,
+            0x2bc0_a99b_f06c_69a1,
         ),
         (
             "orchestrator",
-            6462,
-            0x7619_a9d6_ea97_7488,
-            6572,
-            0x918e_6d16_f72c_f3f6,
+            6495,
+            0x3264_2ff4_38f8_081f,
+            6605,
+            0xbbeb_e647_66b1_4dc5,
         ),
         (
             "explore",
-            4106,
-            0xef39_e233_eebe_3f5a,
-            4106,
-            0xef39_e233_eebe_3f5a,
+            4153,
+            0xf0bd_2913_1469_bda0,
+            4153,
+            0xf0bd_2913_1469_bda0,
         ),
         (
             "general",
-            4245,
-            0xd673_0c9c_7106_122a,
-            4355,
-            0x88eb_339f_e386_2e88,
+            4320,
+            0x7b69_a1a8_52ff_fadf,
+            4430,
+            0x75e4_0cc0_9726_6985,
         ),
         (
             "verification",
-            6311,
-            0xbbe5_5ca1_421a_b06e,
-            6421,
-            0x9b06_bb58_c0cf_a3fc,
+            6352,
+            0x4937_2dd1_382e_8159,
+            6462,
+            0x7753_8dcc_0705_d4ff,
         ),
     ];
 

@@ -148,8 +148,14 @@ fn check_arguments(
     for item in object.named_children(&mut object_cursor) {
         let key = match item.kind() {
             "pair" => match item.child_by_field_name("key") {
-                Some(key) if matches!(key.kind(), "property_identifier" | "string") => {
-                    node_text(key, src)
+                Some(key) if key.kind() == "property_identifier" => node_text(key, src),
+                Some(key) if key.kind() == "string" => {
+                    let raw = node_text(key, src);
+                    raw.strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                        .unwrap_or(&raw)
+                        .to_string()
                 }
                 // A computed key means the shape is not provable.
                 _ => return,

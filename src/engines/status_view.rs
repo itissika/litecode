@@ -114,11 +114,10 @@ impl WorkspaceEngines {
             .is_some_and(|m| crate::engines::code_search::needs_rebuild(m) || !vectors_ready);
         let index_view =
             crate::engines::code_search::resolve_index_view(workspace_root, retrieval_status.state);
-        let session_status = crate::engines::session_search::session_index_status(workspace_root);
-        let status = merge_retrieval_status(index_view.status, session_status);
+        let status = index_view.status;
         let code_work = crate::engines::code_search::index_work_from_disk(workspace_root);
-        let session_work = crate::engines::session_search::session_work_from_disk(workspace_root);
-        let work = super::merge_index_work(code_work.clone(), session_work.clone());
+        let session_work = crate::engines::code_search::IndexWork::None;
+        let work = code_work.clone();
         let retrieval_error = retrieval_status
             .error
             .clone()
@@ -232,50 +231,8 @@ fn retrieval_progress_at(workspace_root: &Path, status: &EngineStatus) -> Retrie
             model_ready,
         },
     );
-    RetrievalProgress::merge(code, session_corpus_progress(workspace_root, status))
-}
-
-/// Session corpus progress, reported by `session_search` itself (WP-135; the
-/// temporary ready/needs_rebuild adapter is removed). Same engine facts as the
-/// code leg: a stopped engine is `failed` only when desired.
-fn session_corpus_progress(workspace_root: &Path, status: &EngineStatus) -> CorpusProgress {
-    crate::engines::session_search::session_corpus_progress(
-        workspace_root,
-        crate::engines::session_search::SessionEngineFacts {
-            desired: status.desired,
-            state: status.state,
-        },
-    )
-}
-
-/// Legacy `index.status` merge (deprecated field, unchanged semantics).
-fn status_rank(status: crate::engines::code_search::IndexStatus) -> u8 {
-    use crate::engines::code_search::IndexStatus;
-    match status {
-        IndexStatus::Building => 6,
-        IndexStatus::Refreshing => 5,
-        IndexStatus::Failed => 4,
-        IndexStatus::NeedsRebuild => 3,
-        IndexStatus::Stale => 2,
-        IndexStatus::Absent => 1,
-        IndexStatus::Ready => 0,
-    }
-}
-
-fn merge_retrieval_status(
-    code: crate::engines::code_search::IndexStatus,
-    session: crate::engines::code_search::IndexStatus,
-) -> crate::engines::code_search::IndexStatus {
-    use crate::engines::code_search::IndexStatus;
-    let session = match session {
-        IndexStatus::Absent => IndexStatus::Ready,
-        other => other,
-    };
-    if status_rank(code) >= status_rank(session) {
-        code
-    } else {
-        session
-    }
+    // Session search now runs on-demand inside `mind-mcp`; no local disk index to track.
+    RetrievalProgress::merge(code, CorpusProgress::ready(0, 0))
 }
 
 /// Engine usable flag: worker liveness, not index completeness.

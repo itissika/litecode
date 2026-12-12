@@ -26,7 +26,6 @@ use litecode::tool::Tool;
 use litecode::tool::ToolPipeline;
 use litecode::tool::output::DEFAULT_SPILL_THRESHOLD;
 use litecode::tool::trait_::ToolExecutionContext;
-use litecode::tool::write_lock::process_write_lock;
 use litecode::tools::code::{CodeTool, CodeToolHost};
 use litecode::tools::subagent::{SubagentHub, SubagentLaunchTool, SubagentStopTool};
 use litecode::types::{
@@ -288,7 +287,6 @@ async fn pipeline_runs_two_launches_concurrently() {
         "default",
         deny_permission_sink(),
         sessions.data_root_path(),
-        process_write_lock(),
         Some(sessions.reader()),
     ));
     let code_tool = Arc::new(CodeTool::new(vec![tool as Arc<dyn Tool>], host));
@@ -301,7 +299,6 @@ async fn pipeline_runs_two_launches_concurrently() {
         CancellationToken::new(),
         sessions.data_root_path(),
         DEFAULT_SPILL_THRESHOLD,
-        process_write_lock(),
         Some(sessions.reader()),
     ));
     let mut pipeline = ToolPipeline::new(Arc::clone(&runtime_ctx));

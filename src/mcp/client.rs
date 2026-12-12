@@ -69,6 +69,7 @@ pub struct McpStdioClient {
     alive: Arc<AtomicBool>,
     request_timeout_ms: AtomicU64,
     notifications_tx: broadcast::Sender<McpServerNotification>,
+    has_host_bridge: bool,
     tasks: Mutex<Vec<AbortHandle>>,
 }
 
@@ -91,6 +92,7 @@ impl McpStdioClient {
         bridge: Option<Arc<dyn McpHostBridge>>,
         pool_notify_tx: Option<broadcast::Sender<McpServerNotification>>,
     ) -> Result<Self> {
+        let has_host_bridge = bridge.is_some();
         let mut cmd = Command::new(command);
         cmd.args(args)
             .envs(env)
@@ -291,6 +293,7 @@ impl McpStdioClient {
             alive,
             request_timeout_ms: AtomicU64::new(DEFAULT_MCP_REQUEST_TIMEOUT.as_millis() as u64),
             notifications_tx,
+            has_host_bridge,
             tasks: Mutex::new(tasks),
         })
     }
@@ -461,12 +464,14 @@ impl McpStdioClient {
         if self.initialized.load(Ordering::Acquire) {
             return Ok(json!({ "alreadyInitialized": true }));
         }
+        let mut capabilities = serde_json::Map::new();
+        capabilities.insert("roots".into(), json!({ "listChanged": true }));
+        if self.has_host_bridge {
+            capabilities.insert("elicitation".into(), json!({}));
+        }
         let params = json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {
-                "roots": { "listChanged": true },
-                "elicitation": {}
-            },
+            "capabilities": Value::Object(capabilities),
             "clientInfo": {
                 "name": "litecode",
                 "version": env!("CARGO_PKG_VERSION")
@@ -1036,6 +1041,7 @@ for raw in sys.stdin:
             .call_tool_with_options(
                 "sleep_echo",
                 json!({"ms": 5000, "tag": "cancel-me"}),
+                None,
                 Some(Duration::from_secs(10)),
                 Some(&cancel),
             )

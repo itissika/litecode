@@ -252,7 +252,7 @@ fn notify_ping_and_search_not_blocked_by_inflight_refresh() {
     // before the >1s refresh completes.
     let search_start = Instant::now();
     let hits = client
-        .search("seed_preempt_target", None, 5)
+        .search("seed_preempt_target", Some("seed.rs"), 5)
         .expect("search during refresh");
     let search_elapsed = search_start.elapsed();
     assert!(

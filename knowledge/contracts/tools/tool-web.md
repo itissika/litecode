@@ -1,28 +1,23 @@
 ```node
 node : tool-web
 status : enabled
-summary : webfetch 逐跳公网 SSRF 门闸（放行 fake-ip），websearch 只读检索。
+summary : MCP-First 架构下内核不再内置 webfetch/websearch，网络检索由外部 MCP 服务接入并统一走 MCP 授权与输出整形。
 domain : tools
 x : 2394
 y : 918
 ```
 
-**背景：** `webfetch` 直接请求模型给出的任意 URL，若缺少出站地址校验与重定向重验会把内网当公网拉取；`websearch` 面向固定搜索端点执行只读检索，二者同属无状态可选内置网络工具但风险模型不同，需一并钉死边界。
+**背景：** 在 MCP-First 重构完成后，原进程内内置的 `webfetch` / `websearch` 已从内核移除；网络抓取与检索能力统一通过标准 MCP 服务接入，避免内核承担第三方网络协议与 SSRF 适配维护成本。
 
-**目标一句话：** `webfetch` 仅允许公网 `http(s)` 并逐跳重验且钉死解析 IP 防 SSRF/DNS rebinding，`websearch` 经配置端点做只读检索，二者统一走公共授权与输出出口。
+**目标一句话：** 内核不内置直连公网工具，外部网络 MCP 工具统一通过 `McpConnectionPool` 接入，并受公共 `PermissionEngine`（基于 MCP `annotations`）与 `run_code` 输出整形约束。
 
 **必须做到：**
-- **公网出站门闸**：`webfetch` 经 `resolve_and_validate_public_http_url` 仅放行 `http`/`https` 且必须带主机；拒绝 RFC1918 私网、loopback、unspecified、link-local、`fe80`、ULA、CGNAT `100.64/10` 及映射到非公网 IPv4 的 IPv6 地址。
-- **TUN fake-ip 显式放行**：将 `198.18.0.0/15`（RFC 2544 benchmarking，常见 TUN fake-ip 网段）视为可通过出站门，使代理环境下的公网域名解析正常可用，同时不放松上述真私网/回环/CGNAT 拦截。
-- **逐跳重验与 IP 钉死**：`fetch_hops` 禁用客户端自动重定向（最多 10 跳），每跳 `Location` 重新解析校验，并通过 `client_for_validated_hop` 将已验 IP 钉在客户端（`resolve_to_addrs`）避免二次 DNS 解析引入 rebinding 窗口；响应正文按 `MAX_OUTPUT_BYTES`（100_000 字节）截断。
-- **只读搜索适配**：`websearch` 为只读网络检索工具，按配置的 Exa 端点执行查询（`DEFAULT_TOP_K` = 10、`MAX_TOP_K` = 100），不经 URL 出站门，返回结构化搜索结果并复用公共超时与输出整形。
+- **统一经 MCP 连接池接入**：任何网络检索/抓取工具均作为标准 MCP 服务配置，由 [McpConnectionPool](src/mcp/pool.rs#McpConnectionPool) 托管生命周期与调用超时。
+- **统一注解授权与输出整形**：外部网络工具默认携带 `openWorldHint` / 注解由 [PermissionEngine.evaluate_tool_with_annotations](src/permission/engine.rs#PermissionEngine.evaluate_tool_with_annotations) 裁决，返回值经 [render_model_view](src/tools/code/render.rs#render_model_view) 统一截断与落盘。
 
 **绝对不做：**
-- 允许 `webfetch` 访问非 `http(s)` 协议、真私网/回环/link-local/ULA/CGNAT 地址，或开启自动重定向跳过逐跳校验。
-- 把 `webfetch` 局部出站门当作工作区沙箱或权限 floor 的替代品。
-- 在 `webfetch` 或 `websearch` 内自造授权裁决或结果信号方言。
+- 在主进程内核重新引入绕过 MCP 协议的内置 HTTP/搜索工具。
+- 跳过权限注解评估或结果大小限制直接向模型回灌原始网页正文。
 
 **靠什么：**
-- 依据：[resolve_and_validate_public_http_url](src/tools/webfetch.rs#resolve_and_validate_public_http_url)、[validate_public_http_url](src/tools/webfetch.rs#validate_public_http_url)、[client_for_validated_hop](src/tools/webfetch.rs#client_for_validated_hop)、[fetch_hops](src/tools/webfetch.rs#fetch_hops)、[is_non_public_ip](src/tools/webfetch.rs#is_non_public_ip)、[is_non_public_ipv4](src/tools/webfetch.rs#is_non_public_ipv4)、[is_ipv4_shared](src/tools/webfetch.rs#is_ipv4_shared)、[MAX_OUTPUT_BYTES](src/tools/webfetch.rs#MAX_OUTPUT_BYTES)、[WebFetchTool.Tool.call_inner](src/tools/webfetch.rs#WebFetchTool.Tool.call_inner)、[WebSearchTool.Tool.call_inner](src/tools/websearch.rs#WebSearchTool.Tool.call_inner)、[WebSearchTool.search_outcome](src/tools/websearch.rs#WebSearchTool.search_outcome)、[DEFAULT_TOP_K](src/tools/websearch.rs#DEFAULT_TOP_K)、[MAX_TOP_K](src/tools/websearch.rs#MAX_TOP_K)
-- 上层：[tools](knowledge/domains/tools.md)
-- 相关：[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-authorization](knowledge/contracts/tools/tool-authorization.md)、[tool-adapters](knowledge/contracts/tools/tool-adapters.md)
+- 依据：[McpConnectionPool](src/mcp/pool.rs#McpConnectionPool)、[PermissionEngine.evaluate_tool_with_annotations](src/permission/engine.rs#PermissionEngine.evaluate_tool_with_annotations)、[render_model_view](src/tools/code/render.rs#render_model_view)

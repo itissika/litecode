@@ -423,25 +423,143 @@ async fn post_retrieval_search(
     if body.query.trim().is_empty() {
         return open_error(StatusCode::BAD_REQUEST, "query is required".into());
     }
+    if body.corpus.trim().eq_ignore_ascii_case("session") {
+        return match search_sessions_via_mind_mcp(&state, &body).await {
+            Ok(page) => Json(ApiOk {
+                ok: true,
+                data: crate::engines::HumanSearchResponse {
+                    text: Vec::new(),
+                    semantic: None,
+                    session_page: Some(page),
+                },
+            })
+            .into_response(),
+            Err(e) => open_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+    }
     let engines = state.workspace_engines.clone();
     match tokio::task::spawn_blocking(move || engines.human_search(&root, &body)).await {
-        Ok(Ok(mut data)) => {
-            if let Some(page) = data.session_page.as_mut() {
-                for group in &mut page.groups {
-                    group.bot_name = state
-                        .service
-                        .bot_owner_for_session(&group.session_id)
-                        .map(|owner| owner.name);
-                }
-            }
-            Json(ApiOk { ok: true, data }).into_response()
-        }
+        Ok(Ok(data)) => Json(ApiOk { ok: true, data }).into_response(),
         Ok(Err(e)) => open_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         Err(e) => open_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("search task join: {e}"),
         ),
     }
+}
+
+async fn search_sessions_via_mind_mcp(
+    state: &ServeState,
+    body: &crate::engines::code_search::HumanSearchRequest,
+) -> std::result::Result<crate::engines::SessionSearchPage, String> {
+    #[derive(serde::Deserialize)]
+    struct MindHit {
+        #[serde(default)]
+        session: String,
+        #[serde(default)]
+        session_id: String,
+        #[serde(default)]
+        trashed: bool,
+        #[serde(default)]
+        created_time: i64,
+        #[serde(default)]
+        updated_time: i64,
+        #[serde(default)]
+        line: u32,
+        #[serde(default)]
+        seq: i64,
+        #[serde(default)]
+        summary: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct MindSearchData {
+        #[serde(default)]
+        hits: Vec<MindHit>,
+        #[serde(default)]
+        truncated: bool,
+    }
+
+    let rt = state.runtime.read().expect("runtime lock").clone();
+    rt.ensure_builtin_mind_running()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let offset = body.offset.unwrap_or(0);
+    let limit = body.top_k.unwrap_or(50).clamp(1, 50);
+    let args = serde_json::json!({
+        "query": body.query,
+        "offset": offset,
+        "limit": limit,
+        "include_semantic": body.include_semantic,
+    });
+    let raw = rt
+        .mcp_pool
+        .call_running_tool_with_meta(
+            crate::mcp::BUILTIN_MIND_POOL_KEY,
+            "session_search",
+            args,
+            None,
+            30,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let structured = raw
+        .get("structuredContent")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let data: MindSearchData =
+        serde_json::from_value(structured).map_err(|e| format!("parse mind session_search: {e}"))?;
+
+    let returned_count = data.hits.len();
+    let mut group_order: Vec<String> = Vec::new();
+    let mut groups_map: std::collections::HashMap<String, crate::engines::SessionSearchGroup> =
+        std::collections::HashMap::new();
+
+    for hit in data.hits {
+        let sid = if !hit.session_id.is_empty() {
+            hit.session_id
+        } else {
+            hit.session
+        };
+        if sid.is_empty() {
+            continue;
+        }
+        let entry = groups_map.entry(sid.clone()).or_insert_with(|| {
+            group_order.push(sid.clone());
+            crate::engines::SessionSearchGroup {
+                bot_name: state
+                    .service
+                    .bot_owner_for_session(&sid)
+                    .map(|owner| owner.name),
+                trashed: hit.trashed,
+                created_time: hit.created_time,
+                updated_time: hit.updated_time,
+                path: format!(".litecode/sessions/{sid}.txt"),
+                match_count: 0,
+                hits: Vec::new(),
+                session_id: sid,
+            }
+        });
+        entry.match_count += 1;
+        entry.hits.push(crate::engines::SessionSearchHitRow {
+            line: hit.line,
+            seq: hit.seq,
+            summary: hit.summary,
+        });
+    }
+
+    let groups: Vec<crate::engines::SessionSearchGroup> = group_order
+        .into_iter()
+        .filter_map(|sid| groups_map.remove(&sid))
+        .collect();
+
+    Ok(crate::engines::SessionSearchPage {
+        groups,
+        offset,
+        next_offset: offset.saturating_add(returned_count),
+        has_more: data.truncated,
+    })
 }
 
 async fn post_lsp_install(

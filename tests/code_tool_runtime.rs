@@ -8,7 +8,6 @@ use litecode::context_pipeline::Context;
 use litecode::permission::{PermissionEngine, deny_permission_sink};
 use litecode::tool::Tool;
 use litecode::tool::executor::run_tool;
-use litecode::tool::write_lock::process_write_lock;
 use litecode::tools::code::{CodeTool, CodeToolHost};
 use litecode::types::{FunctionToolCall, ToolErrorKind, ToolSignalLevel};
 
@@ -66,7 +65,6 @@ async fn code_tool_captures_logs_and_enforces_output_ledger() {
         "default",
         deny_permission_sink(),
         data_root.clone(),
-        process_write_lock(),
         None,
     ));
     let code: Arc<dyn Tool> = Arc::new(CodeTool::new(bundle, host));
@@ -97,7 +95,6 @@ inspect({ ok: true });
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;
@@ -140,7 +137,6 @@ inspect({ ok: true });
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;
@@ -179,7 +175,6 @@ inspect({ ok: true });
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;
@@ -219,7 +214,6 @@ async fn code_tool_has_no_process_filesystem_or_module_surface() {
         "default",
         deny_permission_sink(),
         data_root.clone(),
-        process_write_lock(),
         None,
     ));
     let code: Arc<dyn Tool> = Arc::new(CodeTool::new(vec![Arc::new(MockReadTool::default())], host));
@@ -258,7 +252,6 @@ inspect({
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;
@@ -297,7 +290,6 @@ async fn fixed_run_timeout_keeps_the_log_tail() {
         "default",
         deny_permission_sink(),
         data_root.clone(),
-        process_write_lock(),
         None,
     ));
     let code: Arc<dyn Tool> = Arc::new(
@@ -329,7 +321,6 @@ async fn fixed_run_timeout_keeps_the_log_tail() {
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;

@@ -1,19 +1,37 @@
+//! One read policy for every knowledge entry point.
+//!
+//! The turn note, `knowledge check`, `/symbol-refs`, `/api/workspace/knowledge`
+//! and user-message expansion all decide "does this cited path exist, and can
+//! it be read as text" here, so they cannot disagree (KR-INV-2, B4/B5).
+//!
+//! - Names match the on-disk directory entry exactly, segment by segment,
+//!   case-sensitive on every OS, with no Win32 trailing-dot/space trimming
+//!   (KR-PATH-4).
+//! - Symlinks are followed; the resolved target must stay inside the
+//!   workspace (KR-LINK-1).
+//! - Text = a regular file of at most [`MAX_TEXT_BYTES`] that decodes as UTF-8
+//!   (KR-READ-1).
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::mentions::is_workspace_file_ref;
 
+/// Same cap as the workspace file API.
 pub const MAX_TEXT_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
+    /// Not a legal workspace path, or no exact on-disk entry (or a broken link).
     Missing,
+    /// A symlink on the way resolves outside the workspace.
     Escape,
     Dir,
     File,
 }
 
+/// What a stat saw. Equal stamps mean the cached parse is still valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Stamp {
     pub kind: Kind,
@@ -29,6 +47,7 @@ impl Stamp {
     };
 }
 
+/// Why an existing path is not readable text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unreadable {
     Directory,
@@ -54,6 +73,7 @@ pub enum TextRead {
     Text(String),
 }
 
+/// Directory listings for one pass. Exact-name checks list each parent once.
 #[derive(Default)]
 pub struct Listings {
     dirs: HashMap<PathBuf, Option<HashMap<String, bool>>>,
@@ -61,6 +81,7 @@ pub struct Listings {
 }
 
 impl Listings {
+    /// `Some(is_symlink)` when `dir` holds an entry named exactly `name`.
     fn entry(&mut self, dir: &Path, name: &str) -> Option<bool> {
         let listing = self
             .dirs
@@ -89,6 +110,7 @@ fn list_dir(dir: &Path) -> Option<HashMap<String, bool>> {
     Some(names)
 }
 
+/// Exact-name stat of a cited workspace path.
 pub fn lookup(workspace: &Path, rel: &str, listings: &mut Listings) -> Stamp {
     if !is_workspace_file_ref(rel) {
         return Stamp::MISSING;
@@ -126,6 +148,7 @@ pub fn lookup(workspace: &Path, rel: &str, listings: &mut Listings) -> Stamp {
     }
 }
 
+/// Read a cited path under the single policy. Returns the stamp it read under.
 pub fn read_text(workspace: &Path, rel: &str, listings: &mut Listings) -> (Stamp, TextRead) {
     let stamp = lookup(workspace, rel, listings);
     let read = match stamp.kind {
@@ -147,6 +170,16 @@ pub fn read_text(workspace: &Path, rel: &str, listings: &mut Listings) -> (Stamp
     (stamp, read)
 }
 
+/// One-shot [`read_text`] for callers outside a pass.
+pub fn read_text_once(workspace: &Path, rel: &str) -> TextRead {
+    read_text(workspace, rel, &mut Listings::default()).1
+}
+
+/// Lines in a text as the line-range rules count them (KR-RANGE-2):
+/// `str::lines`, so a final newline does not add an empty line.
 pub fn line_count(text: &str) -> u32 {
     u32::try_from(text.lines().count()).unwrap_or(u32::MAX)
 }
+
+#[cfg(test)]
+mod tests {}

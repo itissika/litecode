@@ -47,8 +47,7 @@ pub fn definition() -> ToolDefinition {
                 "timeout_ms": {
                     "type": "integer",
                     "minimum": MIN_TIMEOUT_MS,
-                    "maximum": MAX_TIMEOUT_MS,
-                    "description": "Foreground wait timeout in milliseconds before auto-promoting to background (default: 60000)."
+                    "description": "Foreground wait timeout in milliseconds before auto-promoting to background (default: 60000, clamped to 300000)."
                 },
                 "background": {
                     "type": "boolean",

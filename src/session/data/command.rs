@@ -8,8 +8,6 @@ use crate::session::data::sqlite::session::{
     ProviderUsageSeries, SessionApply, SessionContextMeter,
 };
 use crate::session::event::Seq;
-use crate::session::memory::SessionMemory;
-use crate::session::task_state::TaskReminders;
 use crate::session::working::WorkingRow;
 use crate::types::Item;
 
@@ -285,20 +283,6 @@ pub enum SessionMutation {
         /// checkpoints and callers that predate provider attribution.
         provider_id: Option<String>,
     },
-    SaveTaskState {
-        session_id: String,
-        expected_revision: u64,
-        operation_id: MutationId,
-        state: TaskReminders,
-    },
-    /// Receipt-only side state, like `SaveTaskState`: bounded memory entries
-    /// never produce transcript rows.
-    SaveMemory {
-        session_id: String,
-        expected_revision: u64,
-        operation_id: MutationId,
-        memory: SessionMemory,
-    },
     SaveContextMeter {
         session_id: String,
         expected_revision: u64,
@@ -407,8 +391,6 @@ impl SessionMutation {
             | Self::SealInProgress { operation_id, .. }
             | Self::CommitTurnDelta { operation_id, .. }
             | Self::Compact { operation_id, .. }
-            | Self::SaveTaskState { operation_id, .. }
-            | Self::SaveMemory { operation_id, .. }
             | Self::SaveContextMeter { operation_id, .. }
             | Self::RecordProviderUsage { operation_id, .. }
             | Self::SavePendingPermissions { operation_id, .. }
@@ -446,8 +428,6 @@ impl SessionMutation {
             | Self::SealInProgress { session_id, .. }
             | Self::CommitTurnDelta { session_id, .. }
             | Self::Compact { session_id, .. }
-            | Self::SaveTaskState { session_id, .. }
-            | Self::SaveMemory { session_id, .. }
             | Self::SaveContextMeter { session_id, .. }
             | Self::RecordProviderUsage { session_id, .. }
             | Self::SavePendingPermissions { session_id, .. }
@@ -505,12 +485,6 @@ impl SessionMutation {
                 expected_revision, ..
             }
             | Self::CommitTurnDelta {
-                expected_revision, ..
-            }
-            | Self::SaveTaskState {
-                expected_revision, ..
-            }
-            | Self::SaveMemory {
                 expected_revision, ..
             }
             | Self::SaveContextMeter {

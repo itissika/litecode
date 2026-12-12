@@ -7,6 +7,7 @@ pub mod grep;
 pub mod lsp;
 pub mod read;
 pub mod stop;
+pub mod wait;
 pub mod write;
 
 use std::path::PathBuf;
@@ -107,6 +108,7 @@ impl ToolRegistry {
                 grep::definition(),
                 exec::definition(),
                 stop::definition(),
+                wait::definition(),
             ],
         }
     }
@@ -140,6 +142,7 @@ impl ToolRegistry {
             "grep" => Ok(grep::execute(args, ctx).await),
             "exec" => Ok(exec::execute(args, ctx).await),
             "stop" => Ok(stop::execute(args, ctx).await),
+            "wait" => Ok(wait::execute(args, ctx).await),
             "go_to_definition"
             | "find_references"
             | "hover"

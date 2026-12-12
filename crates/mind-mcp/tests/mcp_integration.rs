@@ -1089,3 +1089,109 @@ async fn real_stdio_binary_end_to_end() {
         .unwrap();
     assert!(status.success(), "mind-mcp exited with {status}");
 }
+
+
+#[tokio::test]
+async fn multi_session_meta_session_id_isolation() {
+    let dir = TempDir::new().unwrap();
+    let mut h = Harness::spawn(base_config(dir.path()));
+    h.initialize(json!({})).await;
+
+    for uri in [
+        "mind://sessions/sess-alpha/todo",
+        "mind://sessions/sess-alpha/memory",
+        "mind://sessions/sess-beta/todo",
+        "mind://sessions/sess-beta/memory",
+    ] {
+        h.send(json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "resources/subscribe",
+            "params": { "uri": uri }
+        }))
+        .await;
+        let _ = h.recv_until_id(100).await;
+    }
+
+    // Write distinct todos & memories for sess-alpha and sess-beta concurrently.
+    h.send(json!({
+        "jsonrpc": "2.0",
+        "id": 101,
+        "method": "tools/call",
+        "params": {
+            "name": "todo_write",
+            "arguments": { "todos": [{ "content": "alpha task", "status": "in_progress" }] },
+            "_meta": { "session_id": "sess-alpha" }
+        }
+    }))
+    .await;
+    h.send(json!({
+        "jsonrpc": "2.0",
+        "id": 102,
+        "method": "tools/call",
+        "params": {
+            "name": "todo_write",
+            "arguments": { "todos": [{ "content": "beta task", "status": "pending" }] },
+            "_meta": { "session_id": "sess-beta" }
+        }
+    }))
+    .await;
+    h.send(json!({
+        "jsonrpc": "2.0",
+        "id": 103,
+        "method": "tools/call",
+        "params": {
+            "name": "memory_upsert",
+            "arguments": { "entries": [{ "text": "alpha-only secret" }] },
+            "_meta": { "session_id": "sess-alpha" }
+        }
+    }))
+    .await;
+    h.send(json!({
+        "jsonrpc": "2.0",
+        "id": 104,
+        "method": "tools/call",
+        "params": {
+            "name": "memory_upsert",
+            "arguments": { "entries": [{ "text": "beta-only secret" }] },
+            "_meta": { "session_id": "sess-beta" }
+        }
+    }))
+    .await;
+
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut notified_uris = std::collections::HashSet::new();
+    while seen_ids.len() < 4 {
+        let f = h.recv().await;
+        if let Some(id) = f.get("id").and_then(Value::as_i64) {
+            assert_eq!(f["result"]["isError"], false, "tool {id} failed: {f}");
+            seen_ids.insert(id);
+        } else if f.get("method").and_then(Value::as_str) == Some("notifications/resources/updated") {
+            if let Some(u) = f["params"]["uri"].as_str() {
+                notified_uris.insert(u.to_string());
+            }
+        }
+    }
+
+    // Verify resources/read returns strictly isolated per-session state.
+    for (req_id, uri, must_have, must_not_have) in [
+        (201, "mind://sessions/sess-alpha/todo", "alpha task", "beta task"),
+        (202, "mind://sessions/sess-beta/todo", "beta task", "alpha task"),
+        (203, "mind://sessions/sess-alpha/memory", "alpha-only secret", "beta-only secret"),
+        (204, "mind://sessions/sess-beta/memory", "beta-only secret", "alpha-only secret"),
+    ] {
+        h.send(json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": "resources/read",
+            "params": { "uri": uri }
+        }))
+        .await;
+        let (resp, _) = h.recv_until_id(req_id).await;
+        let text = resp["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(text.contains(must_have), "{uri} missing '{must_have}': {text}");
+        assert!(!text.contains(must_not_have), "{uri} leaked '{must_not_have}': {text}");
+    }
+
+    h.shutdown().await;
+}

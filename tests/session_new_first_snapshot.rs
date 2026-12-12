@@ -45,8 +45,6 @@ fn test_state(
             paths: WorkspacePaths::for_workspace(&project, "test"),
             workspace_tool_readiness: Default::default(),
             workspace_mcp_servers: Default::default(),
-            workspace_custom_tools: Default::default(),
-            workspace_custom_suites: Default::default(),
         };
         litecode::config::workspace::workspace_with_disk_readiness(&ws)
     };

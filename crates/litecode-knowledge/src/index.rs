@@ -29,10 +29,9 @@ use super::status::{self, Note};
 use super::validate::{
     self, CheckNode, Facts, FileFact, Issue, RefResult, Severity, SymbolFact, TextFact,
 };
-use crate::engines::code_search::enclosing::{
+use super::enclosing::{
     ScopeEntry, ScopeMatch, list_scopes, match_scopes, supports_scopes,
 };
-use crate::telemetry::latency;
 
 /// Full background sweep period: the backstop for paths the watcher does not
 /// report (watcher excludes, repos above the workspace, lagged bus).
@@ -189,8 +188,6 @@ impl Engine {
 
     /// Bring cached facts up to date for `hint` and resolve everything.
     pub fn refresh(&mut self, hint: &Hint) -> Content {
-        let mut stages = latency::Stages::new("knowledge_index.refresh", None);
-        let before = self.counters;
         self.counters.refreshes += 1;
         let corpus_touched = !self.corpus_loaded
             || hint.full
@@ -198,9 +195,7 @@ impl Engine {
         if corpus_touched {
             self.reload_corpus();
         }
-        stages.mark("corpus");
         self.sweep_files(hint);
-        stages.mark("stat");
         let corpus = std::mem::replace(&mut self.corpus, Corpus::empty());
         let cites = std::mem::take(&mut self.cites);
         let resolution = {
@@ -215,21 +210,8 @@ impl Engine {
         };
         self.corpus = corpus;
         self.cites = cites;
-        stages.mark("resolve");
         self.prune();
-        let content = self.content(resolution, true);
-        stages.mark("assemble");
-        if latency::enabled() {
-            let c = self.counters;
-            stages.note("full", hint.full);
-            stages.note("hinted_paths", hint.paths.len());
-            stages.note("nodes", self.corpus.nodes.len());
-            stages.note("md_parses", c.md_parses - before.md_parses);
-            stages.note("stats", c.stats - before.stats);
-            stages.note("file_reads", c.file_reads - before.file_reads);
-            stages.note("ts_parses", c.ts_parses - before.ts_parses);
-        }
-        content
+        self.content(resolution, true)
     }
 
     // ---------------------------------------------------------- corpus
@@ -1012,12 +994,10 @@ impl KnowledgeIndex {
 
     fn run(self: Arc<Self>) {
         {
-            let _lap = latency::lap("knowledge_index.preview");
             let content = self.engine.lock().expect("knowledge engine").preview();
             self.publish(content);
         }
         {
-            let _lap = latency::lap("knowledge_index.build");
             self.refresh_now();
         }
         loop {
@@ -1144,21 +1124,28 @@ pub fn fresh_content(workspace: &Path) -> Arc<Content> {
 /// then read the latest complete snapshot; `None` while it is not ready
 /// (the first turn simply skips the note). Without one (CLI / tests), one
 /// from-scratch pass.
+pub struct KnowledgeSnapshot {
+    pub corpus: Corpus,
+    pub issues: Vec<Issue>,
+}
+
+/// One-shot workspace inspection returning the parsed corpus and resolved issues.
+pub fn inspect_workspace(workspace: &Path) -> KnowledgeSnapshot {
+    let mut engine = Engine::new(workspace);
+    let content = engine.refresh(&Hint::full());
+    KnowledgeSnapshot {
+        corpus: engine.corpus,
+        issues: content.issues,
+    }
+}
+
 pub fn turn_note(workspace: &Path) -> Option<Note> {
-    let mut stages = latency::Stages::new("knowledge_status.note", None);
     let Some(index) = registered(workspace) else {
         let content = compute_once(workspace);
-        stages.mark("oneshot");
         return content.note;
     };
-    stages.mark("lookup");
-    let fresh = index.wait_fresh(TURN_WAIT);
-    stages.mark("wait_fresh");
+    let _fresh = index.wait_fresh(TURN_WAIT);
     let snapshot = index.snapshot();
-    stages.mark("snapshot_read");
-    stages.note("fresh", fresh);
-    stages.note("ready", snapshot.content.ready);
-    stages.note("version", snapshot.version);
     if !snapshot.content.ready {
         return None;
     }

@@ -21,6 +21,6 @@ y : 2070
 - 在终端关闭、连接断开或工作区卸载时遗留存活子进程、reader 线程或未清理的后台作业。
 
 **靠什么：**
-- 依据：[TerminalHub](src/terminal/mod.rs#TerminalHub)、[TerminalHub.shutdown_all](src/terminal/mod.rs#TerminalHub.shutdown_all)、[AgentJobRegistry.shutdown_all](src/terminal/agent_jobs.rs#AgentJobRegistry.shutdown_all)、[PtySession.spawn_interactive](src/terminal/pty.rs#PtySession.spawn_interactive)、[PtySession.Drop](src/terminal/pty.rs#PtySession.Drop)、[death_list_src_pty_symbols_only_in_terminal_module](tests/terminal_bypass_death_list.rs#death_list_src_pty_symbols_only_in_terminal_module)、[death_list_no_node_pty_in_desktop_or_web_package_json](tests/terminal_bypass_death_list.rs#death_list_no_node_pty_in_desktop_or_web_package_json)
+- 依据：[TerminalHub](src/terminal/mod.rs#TerminalHub)、[TerminalHub.shutdown_all](src/terminal/mod.rs#TerminalHub.shutdown_all)、[AgentJobRegistry.shutdown_all](crates/coding-mcp/src/jobs.rs#JobRegistry.kill_all)、[PtySession.spawn_interactive](src/terminal/pty.rs#PtySession.spawn_interactive)、[PtySession.Drop](src/terminal/pty.rs#PtySession.Drop)、[death_list_src_pty_symbols_only_in_terminal_module](tests/terminal_bypass_death_list.rs#death_list_src_pty_symbols_only_in_terminal_module)、[death_list_no_node_pty_in_desktop_or_web_package_json](tests/terminal_bypass_death_list.rs#death_list_no_node_pty_in_desktop_or_web_package_json)
 - 上层：[workspace](knowledge/domains/workspace.md)
 - 相关：[workspace-hosting](knowledge/contracts/workspace/workspace-hosting.md)、[process-lifetime](knowledge/contracts/workspace/process-lifetime.md)

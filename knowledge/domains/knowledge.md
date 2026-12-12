@@ -23,7 +23,7 @@ h : 420
 - 跳过磁盘核验，把已经漂移或失效的路径与符号当成有效引用保留。
 
 **靠什么：**
-- 依据：[mod.rs](src/knowledge/mod.rs)、[spec_tests.rs](src/knowledge/spec_tests.rs)、[cases.json](tests/fixtures/knowledge_refs/cases.json)
+- 依据：[mod.rs](crates/litecode-knowledge/src/lib.rs)、[spec_tests.rs](crates/litecode-knowledge/src/spec_tests.rs)、[cases.json](tests/fixtures/knowledge_refs/cases.json)
 - 上层：[product-brief](knowledge/product-brief.md)
 - 下层：[knowledge-ref-authority](knowledge/contracts/knowledge/knowledge-ref-authority.md)、[knowledge-parse](knowledge/contracts/knowledge/knowledge-parse.md)、[knowledge-index](knowledge/contracts/knowledge/knowledge-index.md)、[knowledge-ref-resolve](knowledge/contracts/knowledge/knowledge-ref-resolve.md)、[knowledge-tool](knowledge/contracts/knowledge/knowledge-tool.md)
 - 相关：[knowledge-client-view](knowledge/contracts/client-ux/knowledge-client-view.md)、[tools](knowledge/domains/tools.md)

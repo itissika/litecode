@@ -26,7 +26,7 @@ h : 480
 - 靠不断堆砌新内置工具凑数解决工程问题，或把垂直业务硬编码进默认 `run_code` 内核面。
 
 **靠什么：**
-- 依据：[mod.rs](src/tools/mod.rs)、[code.rs](src/tools/code.rs)、[render.rs](src/tools/code/render.rs)、[lsp_feedback.rs](src/tools/lsp_feedback.rs)、[custom.rs](src/tools/custom.rs)、[tools.rs](src/config/global_db/tools.rs)
+- 依据：[mod.rs](src/tools/mod.rs)、[code.rs](src/tools/code.rs)、[render.rs](src/tools/code/render.rs)、[lsp_feedback.rs](crates/coding-mcp/src/tools/lsp.rs)、[custom.rs](src/mcp/pool.rs)、[tools.rs](src/config/global_db/tools.rs)
 - 上层：[agent](knowledge/domains/agent.md)
 - 下层：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-authorization](knowledge/contracts/tools/tool-authorization.md)、[tool-result-delivery](knowledge/contracts/tools/tool-result-delivery.md)、[tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)、[tool-adapters](knowledge/contracts/tools/tool-adapters.md)、[tool-web](knowledge/contracts/tools/tool-web.md)
 - 相关：[why](knowledge/why.md)、[subagent-lifecycle](knowledge/contracts/agent/subagent-lifecycle.md)、[retrieval-contract](knowledge/contracts/workspace/retrieval-contract.md)

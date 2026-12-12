@@ -1324,8 +1324,8 @@ async fn daemon_cold_registry_boot_and_background_sessions_endpoint() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_default_workspace_engine_and_aggregated_tool_surfaces() {
-    use litecode::config::schema::{CustomToolDefinition, ToolSchema};
-    use litecode::config::workspace::{WorkspaceCustomToolsFile, write_workspace_custom_tools};
+    use litecode::config::schema::McpServerDefinition;
+    use litecode::config::workspace::{WorkspaceMcpFile, write_workspace_mcp};
 
     let env = Env::start().await;
     let id_a = env.mount(&env.root_a).await;
@@ -1375,25 +1375,15 @@ async fn daemon_default_workspace_engine_and_aggregated_tool_surfaces() {
     );
 
     // A workspace definition reaches the aggregate tagged with its own owner.
-    let mut file = WorkspaceCustomToolsFile::default();
-    file.tools.insert(
+    let mut file = WorkspaceMcpFile::default();
+    file.servers.insert(
         "ws_probe".into(),
-        CustomToolDefinition {
-            name: "ws_probe".into(),
-            description: "workspace scoped".into(),
-            schema: ToolSchema {
-                schema_type: "object".into(),
-                properties: json!({}),
-                required: Vec::new(),
-            },
+        McpServerDefinition {
             command: "echo".into(),
-            args: Vec::new(),
-            timeout: 120,
-            rules: Vec::new(),
-            suite: None,
+            ..Default::default()
         },
     );
-    write_workspace_custom_tools(&env.root_a, &file).expect("workspace custom tool write");
+    write_workspace_mcp(&env.root_a, &file).expect("workspace mcp write");
 
     let tools = env.api.get("/api/settings/available-tools").await;
     assert_eq!(tools.status, 200, "{:?}", tools.body);
@@ -1412,7 +1402,7 @@ async fn daemon_default_workspace_engine_and_aggregated_tool_surfaces() {
     );
     let scoped = cards
         .iter()
-        .find(|card| card["id"] == json!("ws_probe"))
+        .find(|card| card["id"] == json!("mcp_ws_probe"))
         .unwrap_or_else(|| panic!("workspace card missing: {:?}", tools.body));
     assert_eq!(scoped["origin_scope"], json!("workspace"), "{scoped}");
     assert_eq!(scoped["workspace_id"], json!(id_a), "{scoped}");

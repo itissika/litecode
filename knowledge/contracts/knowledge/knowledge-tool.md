@@ -22,6 +22,6 @@ y : 1170
 - 绕过工作区写服务直接裸写磁盘，或直接创建绕过审校流程的 `enabled` 节点。
 
 **靠什么：**
-- 依据：[KnowledgeListTool](src/tools/knowledge.rs#KnowledgeListTool)、[KnowledgeCheckTool](src/tools/knowledge.rs#KnowledgeCheckTool)、[KnowledgeRefsTool](src/tools/knowledge.rs#KnowledgeRefsTool)、[KnowledgeCreateTool](src/tools/knowledge.rs#KnowledgeCreateTool)、[KnowledgeIndex.notify_paths](src/knowledge/index.rs#KnowledgeIndex.notify_paths)
+- 依据：[KnowledgeListTool](crates/mind-mcp/src/tools/knowledge.rs#run_list)、[KnowledgeCheckTool](crates/mind-mcp/src/tools/knowledge.rs#run_check)、[KnowledgeRefsTool](crates/mind-mcp/src/tools/knowledge.rs#run_refs)、[KnowledgeCreateTool](crates/mind-mcp/src/tools/knowledge.rs#run_create)、[KnowledgeIndex.notify_paths](crates/litecode-knowledge/src/index.rs#KnowledgeIndex.notify_paths)
 - 上层：[knowledge](knowledge/domains/knowledge.md)
 - 相关：[tools](knowledge/domains/tools.md)、[knowledge-index](knowledge/contracts/knowledge/knowledge-index.md)

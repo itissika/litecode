@@ -44,7 +44,7 @@ fn legacy_role_rule_rows_are_repaired_on_load() {
     assert!(!explore.tools.contains_key("todo"));
     assert!(explore.allowed_subagents.is_empty());
     assert!(
-        explore.tools.contains_key("read"),
+        explore.tools.contains_key("mcp_coding"),
         "legit bindings must survive the repair"
     );
 }
@@ -115,7 +115,8 @@ fn config_global_db_migration_and_seed() {
     );
     assert!(settings.agents.get("default").unwrap().model_ref.is_empty());
     let default_tools = &settings.agents.get("default").unwrap().tools;
-    assert!(default_tools.contains_key("read"));
+    assert!(default_tools.contains_key("mcp_coding"));
+    assert!(default_tools.contains_key("mcp_mind"));
     assert!(
         default_tools.contains_key("subagent_tools"),
         "default seed must bind one subagent capability"
@@ -123,14 +124,6 @@ fn config_global_db_migration_and_seed() {
     assert!(
         !default_tools.contains_key("subagent_launch"),
         "subagent members are not separate bindings"
-    );
-    assert!(
-        default_tools.contains_key("exec"),
-        "default seed must bind exec"
-    );
-    assert!(
-        default_tools.contains_key("memory"),
-        "default seed must bind the memory card"
     );
     assert!(
         !default_tools.contains_key("memory.list"),
@@ -142,8 +135,8 @@ fn config_global_db_migration_and_seed() {
             .get("explore")
             .unwrap()
             .tools
-            .contains_key("memory"),
-        "memory is primary-root-only"
+            .contains_key("subagent_tools"),
+        "subagent_tools is primary-root-only"
     );
     assert!(
         !default_tools.contains_key("bash"),

@@ -34,7 +34,7 @@ use litecode::session::working::WorkingRow;
 use litecode::session::{
     ContextDelivery, ContextEventBody, Seq, SessionService, WakePolicy,
 };
-use litecode::terminal::{TerminalHub, install_bash_context_provider};
+use litecode::terminal::TerminalHub;
 use litecode::workspace::WorkspaceService;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -90,7 +90,6 @@ impl Fixture {
             root.join("sessions.db").to_string_lossy().to_string(),
         ));
         let service = Arc::new(SessionService::new(Arc::clone(&sessions)));
-        install_bash_context_provider(&terminal.jobs, Arc::clone(&service), root.clone());
         let sid = sessions
             .open_session_sync(&root.display().to_string(), "default", None)
             .expect("open session");
@@ -127,18 +126,20 @@ impl Fixture {
     }
 
     fn seed_bash_exit(&self) {
-        self.terminal
-            .jobs
-            .insert_finished_pipe_job(
-                "bg_v2_000001",
-                &self.sid,
-                "",
-                "echo hi",
-                &self.root,
-                Some(0),
-                false,
-            )
-            .expect("finished pipe job");
+        self.service.deliver_context(
+            &self.sid,
+            ContextDelivery::Event {
+                body: ContextEventBody {
+                    source: "coding".into(),
+                    event_id: "coding:job_exit:bg_v2_000001".into(),
+                    text: "source: coding.exec\njob_id: bg_v2_000001\nstatus: exited\nexit_code: 0\ncommand: echo hi".into(),
+                    visible: true,
+                    display: None,
+                },
+                replace_key: None,
+                wake: WakePolicy::WakeIfWatched,
+            },
+        );
     }
 
     fn seed_subagent_completion(&self) {

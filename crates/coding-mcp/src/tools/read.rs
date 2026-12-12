@@ -81,8 +81,7 @@ pub fn definition() -> ToolDefinition {
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": MAX_LINE_LIMIT,
-                    "description": "Maximum number of lines to return (default: 2000, max: 5000)."
+                    "description": "Maximum number of lines to return (default: 2000, clamped to 5000)."
                 },
                 "encoding": {
                     "type": "string",
@@ -96,14 +95,15 @@ pub fn definition() -> ToolDefinition {
         output_schema: json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string" },
-                "kind": { "type": "string", "enum": ["text", "binary", "image"] },
-                "offset": { "type": "integer", "minimum": 1 },
-                "total_lines": { "type": "integer", "minimum": 0 },
-                "has_more": { "type": "boolean" },
-                "truncated_lines": { "type": "integer", "minimum": 0 },
+                "path": { "type": "string", "description": "Display path of the file." },
+                "kind": { "type": "string", "enum": ["text", "binary", "image"], "description": "Discriminator: 'text' populates lines/offset/total_lines/has_more; 'binary' populates encoding/bytes/data; 'image' populates mime_type/bytes/width/height." },
+                "offset": { "type": "integer", "minimum": 1, "description": "kind='text' only: 1-based starting line number." },
+                "total_lines": { "type": "integer", "minimum": 0, "description": "kind='text' only: total lines in file (or lines scanned when streaming a >20MB file)." },
+                "has_more": { "type": "boolean", "description": "kind='text' only: true if more lines follow." },
+                "truncated_lines": { "type": "integer", "minimum": 0, "description": "kind='text' only: count of lines truncated to 1500 chars." },
                 "lines": {
                     "type": "array",
+                    "description": "kind='text' only: array of {line, text} objects.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -114,12 +114,12 @@ pub fn definition() -> ToolDefinition {
                         "additionalProperties": false
                     }
                 },
-                "encoding": { "type": "string", "enum": ["utf8", "base64"] },
-                "bytes": { "type": "integer", "minimum": 0 },
-                "data": { "type": "string" },
-                "mime_type": { "type": "string" },
-                "width": { "type": "integer", "minimum": 1 },
-                "height": { "type": "integer", "minimum": 1 },
+                "encoding": { "type": "string", "enum": ["utf8", "base64"], "description": "kind='binary' only: always 'base64'." },
+                "bytes": { "type": "integer", "minimum": 0, "description": "kind='binary' or 'image' only: file size in bytes." },
+                "data": { "type": "string", "description": "kind='binary' only: base64-encoded file bytes (absent for kind='text')." },
+                "mime_type": { "type": "string", "description": "kind='image' only: detected image MIME type." },
+                "width": { "type": "integer", "minimum": 1, "description": "kind='image' only: image width in pixels." },
+                "height": { "type": "integer", "minimum": 1, "description": "kind='image' only: image height in pixels." },
                 "clamped": {
                     "type": "array",
                     "items": {
@@ -182,7 +182,12 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let shown_path = display_path(&ctx.workspace_root, &resolved);
     let cancel = ctx.cancel.clone();
 
-    let io_res = tokio::task::spawn_blocking(move || {
+    let explicit_range = args.get("limit").is_some_and(|v| !v.is_null())
+        || args.get("offset").is_some_and(|v| !v.is_null())
+        || args.get("start_line").is_some_and(|v| !v.is_null());
+    let stream_large_text = encoding == "utf8" && explicit_range;
+
+    let io_res = tokio::task::spawn_blocking(move || -> std::io::Result<Option<ReadPayload>> {
         let meta = std::fs::metadata(&resolved)?;
         if meta.is_dir() {
             return Err(std::io::Error::new(
@@ -191,21 +196,54 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             ));
         }
         if meta.len() > MAX_FILE_BYTES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "file exceeds maximum supported size ({} > {} bytes)",
-                    meta.len(),
-                    MAX_FILE_BYTES
-                ),
-            ));
+            if !stream_large_text {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "file exceeds maximum supported size ({} > {} bytes); pass explicit offset/limit to read a bounded line slice",
+                        meta.len(),
+                        MAX_FILE_BYTES
+                    ),
+                ));
+            }
+            return read_large_text_slice(&resolved, offset, limit, &cancel);
         }
-        read_file_cancellable(&resolved, &cancel)
+        Ok(read_file_cancellable(&resolved, &cancel)?.map(ReadPayload::FullBytes))
     })
     .await;
 
     let bytes = match io_res {
-        Ok(Ok(Some(bytes))) => bytes,
+        Ok(Ok(Some(ReadPayload::FullBytes(bytes)))) => bytes,
+        Ok(Ok(Some(ReadPayload::StreamedLines {
+            lines,
+            total_lines,
+            has_more,
+            truncated_lines,
+        }))) => {
+            let mut summary = String::new();
+            for item in &lines {
+                summary.push_str(&format!("{}: {}\n", item.line, item.text));
+            }
+            if lines.is_empty() {
+                summary.push_str(&format!("(empty range; scanned_lines={total_lines})"));
+            } else if has_more {
+                summary.push_str(&format!("... (more lines in file; scanned_lines={total_lines})"));
+            }
+            let out = ReadTextOutput {
+                path: shown_path,
+                kind: "text",
+                offset,
+                total_lines,
+                has_more,
+                truncated_lines,
+                lines,
+                clamped,
+            };
+            return ToolCallOutcome::ok(
+                summary.trim_end_matches('\n'),
+                serde_json::to_value(out).unwrap(),
+            );
+        }
         Ok(Ok(None)) => return ToolCallOutcome::err("read cancelled"),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             return ToolCallOutcome::err(format!("file not found: {shown_path}"));
@@ -321,4 +359,78 @@ fn cap_line(line: &str) -> (String, bool) {
     } else {
         (kept, false)
     }
+}
+
+
+enum ReadPayload {
+    FullBytes(Vec<u8>),
+    StreamedLines {
+        lines: Vec<ReadLine>,
+        total_lines: usize,
+        has_more: bool,
+        truncated_lines: usize,
+    },
+}
+
+fn read_large_text_slice(
+    path: &std::path::Path,
+    offset: usize,
+    limit: usize,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> std::io::Result<Option<ReadPayload>> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path)?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut raw_buf = Vec::new();
+    let mut lines = Vec::new();
+    let mut truncated_lines = 0usize;
+    let mut line_no = 0usize;
+    let mut bytes_read: u64 = 0;
+    let mut has_more = false;
+    let target_end = offset.saturating_add(limit).saturating_sub(1);
+
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        raw_buf.clear();
+        let n = reader.read_until(b'\n', &mut raw_buf)?;
+        if n == 0 {
+            break;
+        }
+        bytes_read = bytes_read.saturating_add(n as u64);
+        line_no += 1;
+        if line_no > target_end {
+            has_more = true;
+            break;
+        }
+        if line_no >= offset {
+            if raw_buf.ends_with(b"\n") {
+                raw_buf.pop();
+                if raw_buf.ends_with(b"\r") {
+                    raw_buf.pop();
+                }
+            }
+            let text_cow = String::from_utf8_lossy(&raw_buf);
+            let (text, was_truncated) = cap_line(&text_cow);
+            if was_truncated {
+                truncated_lines += 1;
+            }
+            lines.push(ReadLine {
+                line: line_no,
+                text,
+            });
+        }
+        if bytes_read >= MAX_FILE_BYTES {
+            has_more = true;
+            break;
+        }
+    }
+
+    Ok(Some(ReadPayload::StreamedLines {
+        lines,
+        total_lines: line_no,
+        has_more,
+        truncated_lines,
+    }))
 }

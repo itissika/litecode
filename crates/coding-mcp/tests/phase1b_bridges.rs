@@ -297,7 +297,7 @@ async fn attach_lsp_and_retrieval_ipc_end_to_end() {
     // All 15 tools advertised (7 core + 7 LSP + code_search).
     let tools = client.list_tools(2).await;
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 15, "{names:?}");
+    assert_eq!(names.len(), 16, "{names:?}");
     assert!(names.contains(&"go_to_definition"));
     assert!(names.contains(&"workspace_symbol"));
     assert!(names.contains(&"code_search"));
@@ -471,7 +471,7 @@ async fn standalone_embed_mode_zero_cold_spawn_and_graceful_fallback() {
     // Without retrieval IPC, code_search is omitted cleanly (14 tools: 7 core + 7 LSP).
     let tools = client.list_tools(2).await;
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 14, "{names:?}");
+    assert_eq!(names.len(), 15, "{names:?}");
     assert!(!names.contains(&"code_search"));
 
     // Writing a file while LSP is cold must NOT cold-spawn and must omit diagnostics.

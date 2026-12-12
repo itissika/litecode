@@ -8,9 +8,7 @@ use tempfile::TempDir;
 
 use litecode::config::ConfigManager;
 use litecode::config::global_db;
-use litecode::config::schema::{
-    CustomToolDefinition, GlobalSettings, McpServerDefinition, ToolSchema,
-};
+use litecode::config::schema::{GlobalSettings, McpServerDefinition};
 use litecode::provider_catalog::ProviderCatalog;
 
 /// Provider id every integration fixture catalog declares.
@@ -218,34 +216,6 @@ pub fn default_test_global() -> GlobalSettings {
     let db = dir.path().join("litecode.db");
     let mut settings = ConfigManager::load_global_from(&db).expect("seed");
     insert_test_llm_registry(&mut settings, "sk-test");
-    settings
-}
-
-/// Build global settings with a custom tool and default-agent binding.
-#[allow(dead_code)] // kept for removed-suite / future fixtures
-pub fn build_global_with_custom_tool(
-    name: &str,
-    command: &str,
-    args: Vec<String>,
-    schema: ToolSchema,
-) -> GlobalSettings {
-    let mut settings = default_test_global();
-    let def = CustomToolDefinition {
-        name: name.into(),
-        description: String::new(),
-        schema,
-        command: command.into(),
-        args,
-        timeout: 120,
-        rules: Vec::new(),
-        suite: None,
-    };
-    settings.custom_tools.push(def);
-    if let Some(agent) = settings.agents.get_mut("default") {
-        agent
-            .tools
-            .insert(name.into(), super::bindings::binding_all_for(name));
-    }
     settings
 }
 

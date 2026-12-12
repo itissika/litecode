@@ -20,9 +20,34 @@ impl WorkerSpawnConfig {
     }
 
     /// Default spawn config using current executable + subcommand (e.g. `code-search-worker`).
+    /// When running inside a `cargo test` binary under `target/<profile>/deps/`, resolves the
+    /// sibling `litecode` binary (or `CARGO_BIN_EXE_litecode`) so worker subcommands work in tests.
     pub fn current_exe_subcommand(subcommand: &str) -> Result<Self> {
-        let exe = std::env::current_exe()
+        let mut exe = std::env::current_exe()
             .map_err(|e| Error::ToolExecution(format!("worker spawn: current_exe: {e}")))?;
+        if exe
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            == Some("deps")
+        {
+            if let Some(bin) = std::env::var_os("CARGO_BIN_EXE_litecode") {
+                let candidate = PathBuf::from(bin);
+                if candidate.is_file() {
+                    exe = candidate;
+                }
+            } else if let Some(target_dir) = exe.parent().and_then(|d| d.parent()) {
+                let bin_name = if cfg!(windows) {
+                    "litecode.exe"
+                } else {
+                    "litecode"
+                };
+                let candidate = target_dir.join(bin_name);
+                if candidate.is_file() {
+                    exe = candidate;
+                }
+            }
+        }
         Ok(Self {
             exe,
             args: vec![subcommand.to_string()],

@@ -8,7 +8,7 @@ pub mod config;
 pub mod context_pipeline;
 pub mod engines;
 pub mod ide_base;
-pub mod knowledge;
+pub use litecode_knowledge as knowledge;
 pub mod llm;
 pub use litecode_lsp as lsp;
 pub mod mcp;

@@ -6,6 +6,7 @@ description = "Standalone bidirectional MCP 2025-06-18+ server for cognitive, wo
 license = "MIT"
 
 [dependencies]
+litecode-knowledge = { path = "../litecode-knowledge" }
 tokio = { version = "1", features = [
   "rt",
   "rt-multi-thread",
@@ -31,16 +32,6 @@ url = "2"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tree-sitter = "0.25"
-tree-sitter-rust = "0.23"
-tree-sitter-typescript = "0.23"
-tree-sitter-javascript = "0.23"
-tree-sitter-python = "0.23"
-tree-sitter-go = "0.23"
-tree-sitter-c = "0.24"
-tree-sitter-cpp = "0.23"
-tree-sitter-java = "0.23"
-tree-sitter-c-sharp = "0.23"
 
 [dev-dependencies]
 tempfile = "3"

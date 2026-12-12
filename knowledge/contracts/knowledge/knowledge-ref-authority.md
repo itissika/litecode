@@ -22,6 +22,6 @@ y : 414
 - 跳过磁盘核验，把已失效或漂移的路径与符号继续当作有效引用放行。
 
 **靠什么：**
-- 依据：[compute_once](src/knowledge/index.rs#compute_once)、[spec_tests.rs](src/knowledge/spec_tests.rs)、[cases.json](tests/fixtures/knowledge_refs/cases.json)
+- 依据：[compute_once](crates/litecode-knowledge/src/index.rs#compute_once)、[spec_tests.rs](crates/litecode-knowledge/src/spec_tests.rs)、[cases.json](tests/fixtures/knowledge_refs/cases.json)
 - 上层：[knowledge](knowledge/domains/knowledge.md)
 - 相关：[knowledge-client-view](knowledge/contracts/client-ux/knowledge-client-view.md)、[knowledge-index](knowledge/contracts/knowledge/knowledge-index.md)、[knowledge-ref-resolve](knowledge/contracts/knowledge/knowledge-ref-resolve.md)

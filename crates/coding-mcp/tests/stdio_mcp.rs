@@ -127,6 +127,7 @@ async fn initialize_and_tools_list_conformance() {
             "grep",
             "exec",
             "stop",
+            "wait",
             "go_to_definition",
             "find_references",
             "hover",
@@ -161,7 +162,7 @@ async fn initialize_and_tools_list_conformance() {
         .collect();
     assert_eq!(
         names_off,
-        vec!["read", "write", "apply_edits", "glob", "grep", "exec", "stop"]
+        vec!["read", "write", "apply_edits", "glob", "grep", "exec", "stop", "wait"]
     );
     h_off.shutdown().await;
 }
@@ -646,4 +647,199 @@ async fn lsp_bridge_called_once_per_modified_file_in_apply_edits() {
     let _ = tokio::time::timeout(Duration::from_secs(3), server_task)
         .await
         .expect("server shuts down cleanly on EOF");
+}
+
+
+#[tokio::test]
+async fn writable_dir_restricts_writes_outside_plan_dir_and_allows_inside() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::create_dir_all(ws.join(".litecode/plan")).unwrap();
+    std::fs::write(ws.join("src/lib.rs"), "pub fn orig() {}\n").unwrap();
+
+    let mut client = StdioHarness::spawn(ws, &["--policy", "safe", "--writable-dir", ".litecode/plan"]).await;
+    client.initialize(json!({})).await;
+
+    // Outside --writable-dir must be rejected.
+    let denied = client
+        .call_tool(
+            10,
+            "write",
+            json!({ "path": "src/outside.rs", "content": "pub fn nope() {}\n" }),
+        )
+        .await;
+    assert_eq!(denied["result"]["isError"], true, "outside write must fail: {denied}");
+    assert!(!ws.join("src/outside.rs").exists());
+
+    // Inside --writable-dir must succeed.
+    let allowed = client
+        .call_tool(
+            11,
+            "write",
+            json!({ "path": ".litecode/plan/demo.md", "content": "# Plan\n" }),
+        )
+        .await;
+    assert_eq!(allowed["result"]["isError"], false, "plan write must succeed: {allowed}");
+    assert_eq!(
+        std::fs::read_to_string(ws.join(".litecode/plan/demo.md")).unwrap(),
+        "# Plan\n"
+    );
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn coding_jobs_resource_subscribe_read_tail_and_stop() {
+    let dir = TempDir::new().unwrap();
+    let mut client = StdioHarness::spawn(dir.path(), &["--policy", "all"]).await;
+    client.initialize(json!({})).await;
+
+    client
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "resources/subscribe",
+            "params": { "uri": "coding://jobs" }
+        }))
+        .await;
+    let sub_resp = client.recv().await;
+    assert_eq!(sub_resp["id"], 20);
+
+    client
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "exec",
+                "arguments": { "cmd": "echo JOB_MARKER && sleep 30", "background": true },
+                "_meta": { "session_id": "sess-jobs-1" }
+            }
+        }))
+        .await;
+
+    let mut saw_notify = false;
+    let mut exec_resp = Value::Null;
+    for _ in 0..4 {
+        let frame = client.recv().await;
+        if frame.get("method").and_then(Value::as_str) == Some("notifications/resources/updated")
+            && frame["params"]["uri"] == "coding://jobs"
+        {
+            saw_notify = true;
+        } else if frame.get("id").and_then(Value::as_i64) == Some(21) {
+            exec_resp = frame;
+        }
+        if saw_notify && !exec_resp.is_null() {
+            break;
+        }
+    }
+    assert!(saw_notify, "expected notifications/resources/updated for coding://jobs");
+    let job_id = exec_resp["result"]["structuredContent"]["job_id"]
+        .as_str()
+        .expect("job_id in structuredContent")
+        .to_string();
+
+    // Read coding://jobs list
+    client
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "resources/read",
+            "params": { "uri": "coding://jobs" }
+        }))
+        .await;
+    let list_resp = loop {
+        let f = client.recv().await;
+        if f.get("id").and_then(Value::as_i64) == Some(22) {
+            break f;
+        }
+    };
+    let jobs_text = list_resp["result"]["contents"][0]["text"].as_str().unwrap();
+    let jobs_json: Value = serde_json::from_str(jobs_text).unwrap();
+    let jobs = jobs_json["jobs"].as_array().unwrap();
+    assert!(
+        jobs.iter()
+            .any(|j| j["job_id"] == job_id && j["session_id"] == "sess-jobs-1" && j["alive"] == true),
+        "coding://jobs must contain live job scoped to sess-jobs-1: {jobs:?}"
+    );
+
+    // Read coding://jobs/{job_id} tail
+    client
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "resources/read",
+            "params": { "uri": format!("coding://jobs/{job_id}") }
+        }))
+        .await;
+    let tail_resp = loop {
+        let f = client.recv().await;
+        if f.get("id").and_then(Value::as_i64) == Some(23) {
+            break f;
+        }
+    };
+    let tail_text = tail_resp["result"]["contents"][0]["text"].as_str().unwrap();
+    let tail_json: Value = serde_json::from_str(tail_text).unwrap();
+    assert_eq!(tail_json["alive"], true);
+
+    // Stop job
+    let stop_resp = client.call_tool(24, "stop", json!({ "job_id": job_id })).await;
+    assert_eq!(stop_resp["result"]["isError"], false, "stop must succeed: {stop_resp}");
+
+    client.shutdown().await;
+}
+
+
+#[tokio::test]
+async fn wait_sleep_and_background_job_and_clamp_boundaries() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("sample.txt"), "a\nb\nc\nmatch\nd\ne\n").unwrap();
+    let mut h = StdioHarness::spawn(dir.path(), &["--lsp", "off"]).await;
+    h.initialize(json!({})).await;
+
+    // 1. Pure short sleep via coding.wait
+    let sleep_res = h.call_tool(10, "wait", json!({ "seconds": 0.05 })).await;
+    assert_eq!(sleep_res["result"]["isError"], json!(false), "{sleep_res}");
+    assert_eq!(sleep_res["result"]["structuredContent"]["jobs"], json!([]));
+    assert!(sleep_res["result"]["structuredContent"]["waited_ms"].as_u64().unwrap() >= 30);
+
+    // 2. Background exec + wait on job_id
+    let bg = h
+        .call_tool(
+            11,
+            "exec",
+            json!({ "cmd": "sleep 0.6 && echo wait_done_ok", "background": true }),
+        )
+        .await;
+    assert_eq!(bg["result"]["isError"], json!(false), "{bg}");
+    let job_id = bg["result"]["structuredContent"]["job_id"].as_str().unwrap().to_string();
+
+    let waited = h
+        .call_tool(
+            12,
+            "wait",
+            json!({ "job_ids": [job_id], "mode": "all", "timeout_ms": 5000 }),
+        )
+        .await;
+    assert_eq!(waited["result"]["isError"], json!(false), "{waited}");
+    assert_eq!(waited["result"]["structuredContent"]["timed_out"], json!(false));
+    let job_row = &waited["result"]["structuredContent"]["jobs"][0];
+    assert_eq!(job_row["status"], json!("exited"));
+    assert_eq!(job_row["exit_code"], json!(0));
+    assert!(job_row["tail"].as_str().unwrap_or("").contains("wait_done_ok"));
+
+    // 3. grep after > 10 clamps cleanly instead of erroring
+    let gr = h
+        .call_tool(
+            13,
+            "grep",
+            json!({ "pattern": "match", "path": "sample.txt", "after": 12 }),
+        )
+        .await;
+    assert_eq!(gr["result"]["isError"], json!(false), "{gr}");
+    assert_eq!(gr["result"]["structuredContent"]["clamped"][0]["parameter"], json!("after"));
+    assert_eq!(gr["result"]["structuredContent"]["clamped"][0]["applied"], json!(10));
+
+    h.shutdown().await;
 }

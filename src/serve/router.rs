@@ -26,7 +26,6 @@ use crate::session::manager::EMPTY_SESSION_TTL;
 use crate::workspace::{restart_watcher, workspace_router};
 
 /// How often the idle tick checks the session corpus for drift.
-const SESSION_INDEX_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 /// Silent incremental code-index pass (WP-079 `code_index_tick`).
 const CODE_INDEX_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -267,6 +266,13 @@ pub(crate) async fn spawn_workspace_upkeep(
 ) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
     restart_watcher(&state.watcher, state.workspace.clone()).await?;
     let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    {
+        let mcp_pool = state.runtime.read().expect("runtime lock").mcp_pool.clone();
+        handles.push(crate::serve::mcp_projection::spawn_mcp_projection_bridge(
+            mcp_pool,
+            Arc::clone(&state.service),
+        ));
+    }
     // Resident knowledge index: builds in the background, follows the change bus.
     let knowledge = crate::knowledge::index::start(state.workspace.sandbox().root());
     {
@@ -322,30 +328,6 @@ pub(crate) async fn spawn_workspace_upkeep(
     }
     handles.push(spawn_empty_session_gc(state.service.clone()));
     // Idle maintenance of both session indexes; never on the search path.
-    {
-        let engines = state.workspace_engines.clone();
-        let turn_guard = state.turn_guard.clone();
-        let settled = state.service.clone();
-        handles.push(tokio::spawn(async move {
-            settled.wait_startup_settled().await;
-            let mut tick = tokio::time::interval(SESSION_INDEX_TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                if let Some(reader) = engines.session_reader() {
-                    crate::engines::session_search::spawn_sparse_maintenance(&reader);
-                }
-                if turn_guard.is_turn_in_progress() {
-                    continue;
-                }
-                let engines = engines.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = engines.consume_session_index_work();
-                })
-                .await;
-            }
-        }));
-    }
     // Periodic incremental code-index pass; never rebuilds, safe during turns.
     {
         let engines = state.workspace_engines.clone();

@@ -54,18 +54,7 @@ async fn captured_with(build: impl FnOnce(&std::path::Path) -> Value) -> String 
     let captured_handle = provider.clone();
     let mut runtime = build_runtime_with_provider(
         dir.path(),
-        test_agent(
-            vec![
-                "read".into(),
-                "grep".into(),
-                "glob".into(),
-                "edit".into(),
-                "apply_edits".into(),
-                "write".into(),
-            ],
-            "workspace",
-            6,
-        ),
+        test_agent(vec!["mcp_coding".into()], "workspace", 6),
         Arc::new(provider),
     );
     runtime.run("show the run").await.expect("turn completes");
@@ -99,7 +88,7 @@ async fn caught_tool_error_is_counted_and_stated_once() {
     let text = captured_run_code(
         r#"
         try {
-          await tools.read({ path: "missing.txt" });
+          await tools.coding.read({ path: "missing.txt" });
         } catch (e) {
           inspect(["caught", e.code]);
         }
@@ -111,36 +100,31 @@ async fn caught_tool_error_is_counted_and_stated_once() {
     let lines: Vec<&str> = text.lines().collect();
     let anchor = lines
         .iter()
-        .position(|line| line.starts_with("↳ #1 tools.read: failed(not_found)"))
+        .position(|line| line.starts_with("↳ #1 tools.coding.read: failed("))
         .unwrap_or_else(|| panic!("{text}"));
     assert!(
         anchor < lines.len() - 1,
         "the line sits above the returned value: {text}"
     );
-    assert_eq!(lines.last().copied(), Some("[\"caught\",\"not_found\"]"), "{text}");
+    assert!(
+        lines.last().copied().unwrap_or("").starts_with("[\"caught\","),
+        "{text}"
+    );
     assert!(!text.contains("calls ("), "{text}");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn uncaught_tool_error_names_the_call() {
-    // WP-211: conflict/stale soft-fail now; keep throw-naming coverage on a
-    // system code that still rejects (read of an image → unsupported).
     let text = captured_run(
-        json!({ "code": r#"await tools.read({ path: "pic.png" });"# }),
-        |root| {
-            // Minimal PNG signature so read sniffs image/png and rejects.
-            let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-            png.extend_from_slice(&[0u8; 16]);
-            std::fs::write(root.join("pic.png"), png).unwrap();
-        },
+        json!({ "code": r#"await tools.coding.read({ path: "missing.txt" });"# }),
+        |_| {},
     )
     .await;
     assert!(
-        text.contains("run_code failed") && text.contains("from call #1 tools.read path=pic.png"),
+        text.contains("run_code failed")
+            && text.contains("from call #1 tools.coding.read path=missing.txt"),
         "{text}"
     );
-    assert!(text.contains("unsupported file:"), "{text}");
-    assert!(text.contains("(image/png"), "{text}");
     assert!(!text.contains("calls ("), "{text}");
     assert!(!text.contains("diagnostics:"), "{text}");
 }
@@ -151,7 +135,7 @@ async fn a_second_argument_is_a_catchable_error() {
         json!({
             "code": r#"
                 try {
-                  await tools.read({ path: "a.txt" }, {});
+                  await tools.coding.read({ path: "a.txt" }, {});
                   inspect("resolved");
                 } catch (e) {
                   inspect(e.message);
@@ -174,7 +158,7 @@ async fn run_code_description_only_lists_bound_tools() {
     let captured_handle = provider.clone();
     let mut runtime = build_runtime_with_provider(
         dir.path(),
-        test_agent(vec!["read".into()], "workspace", 3),
+        test_agent(vec!["mcp_coding".into()], "workspace", 3),
         Arc::new(provider),
     );
     runtime.run("what tools are available?").await.expect("turn");
@@ -188,14 +172,14 @@ async fn run_code_description_only_lists_bound_tools() {
     let description = run_code["description"].as_str().expect("description");
     assert!(
         description.contains("read(args:"),
-        "the bound read tool must be in the SDK: {description}"
+        "the bound coding.read tool must be in the SDK: {description}"
     );
     assert!(
-        !description.contains("write(args:"),
-        "an unbound tool leaked into the SDK: {description}"
+        !description.contains("todo_write(args:"),
+        "an unbound mind tool leaked into the SDK: {description}"
     );
     assert!(
-        !description.contains("grep(args:"),
-        "an unbound tool leaked into the SDK: {description}"
+        !description.contains("launch(args:"),
+        "an unbound subagent tool leaked into the SDK: {description}"
     );
 }

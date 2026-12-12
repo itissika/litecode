@@ -180,7 +180,6 @@ impl ServeState {
         }
         // WP-091 R8: parent status_changed via Runtime's TurnStatusHook.
         crate::client_protocol::status_track::install_parent_status_hook(&service);
-        workspace_engines.set_session_reader(sessions.reader());
         subagent_hub.attach_service(Arc::clone(&service));
         crate::runtime::context_wake::install_context_wake(
             Arc::clone(&runtime),
@@ -192,13 +191,6 @@ impl ServeState {
             Arc::clone(&service),
             project.clone(),
         );
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let mcp_pool = runtime.read().expect("runtime lock").mcp_pool.clone();
-            let _ = crate::serve::mcp_projection::spawn_mcp_projection_bridge(
-                mcp_pool,
-                Arc::clone(&service),
-            );
-        }
         Ok(Self {
             workspace_id,
             workspace_root,

@@ -54,8 +54,6 @@ fn test_state(
             paths: WorkspacePaths::for_workspace(&project, &workspace_id),
             workspace_tool_readiness: Default::default(),
             workspace_mcp_servers: Default::default(),
-            workspace_custom_tools: Default::default(),
-            workspace_custom_suites: Default::default(),
         };
         litecode::config::workspace::workspace_with_disk_readiness(&workspace)
     };
@@ -416,8 +414,6 @@ async fn set_session_model_persists_selectable_catalog_ref() {
         paths: paths.clone(),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
     };
     let resolved = ConfigManager::resolve(settings, workspace.clone(), common::catalog_for_db(&db));
     let workspace_engines = Arc::new(WorkspaceEngines::new());
@@ -645,32 +641,20 @@ async fn scope_query_is_rejected_before_any_global_write() {
     // A stale `?scope=workspace` caller must fail loud, never write global state.
     let writer = SettingsWriter::with_path(&db_path, Arc::new(TurnGuard::new()));
     writer
-        .write_custom_tool(
+        .write_mcp_server(
             "scoped_probe",
-            litecode::config::schema::CustomToolDefinition {
-                name: "scoped_probe".into(),
-                description: "must survive a rejected scoped call".into(),
-                schema: litecode::config::schema::ToolSchema {
-                    schema_type: "object".into(),
-                    properties: serde_json::json!({}),
-                    required: Vec::new(),
-                },
+            litecode::config::schema::McpServerDefinition {
                 command: "echo".into(),
-                args: Vec::new(),
-                timeout: 120,
-                rules: Vec::new(),
-                suite: None,
+                ..Default::default()
             },
         )
-        .expect("seed global custom tool");
+        .expect("seed global mcp server");
 
     let (state, web_dist) = test_state(ws.path().to_path_buf(), db_path.clone());
     let addr = spawn_server(state, web_dist).await;
     let client = test_http_client();
 
     for (method, path) in [
-        ("GET", "/api/settings/custom-tools?scope=workspace"),
-        ("GET", "/api/settings/custom-suites?scope=global"),
         ("GET", "/api/settings/mcp-servers?scope=workspace"),
         ("GET", "/api/settings/available-tools?scope=workspace"),
     ] {
@@ -696,199 +680,32 @@ async fn scope_query_is_rejected_before_any_global_write() {
     // The delete a stale workspace page would send did NOT touch global state.
     let delete = client
         .delete(format!(
-            "http://{addr}/api/settings/custom-tools/scoped_probe?scope=workspace"
+            "http://{addr}/api/settings/mcp-servers/scoped_probe?scope=workspace"
         ))
         .send()
         .await
         .expect("scoped delete");
     assert_eq!(delete.status(), 400);
     let surviving: Value = client
-        .get(format!("http://{addr}/api/settings/custom-tools"))
+        .get(format!("http://{addr}/api/settings/mcp-servers"))
         .send()
         .await
-        .expect("custom tools")
+        .expect("mcp servers")
         .json()
         .await
         .expect("json");
     assert!(
-        surviving["tools"]
+        surviving["servers"]
             .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "scoped_probe")),
+            .is_some_and(|servers| servers.iter().any(|s| s["id"] == "scoped_probe")),
         "a rejected scoped delete must not remove the global definition: {surviving}"
     );
 }
 
 #[tokio::test]
-async fn available_tools_includes_code_only_custom_tool() {
-    use litecode::config::schema::{CustomToolDefinition, ToolSchema};
-
-    let ws = TempDir::new().expect("ws");
-    let db_dir = TempDir::new().expect("db");
-    let db_path = db_dir.path().join("litecode.db");
-    seed_global_db(&db_path);
-
-    let writer = SettingsWriter::with_path(&db_path, Arc::new(TurnGuard::new()));
-    writer
-        .write_custom_tool(
-            "code_probe",
-            CustomToolDefinition {
-                name: "code_probe".into(),
-                description: "code probe".into(),
-                schema: ToolSchema {
-                    schema_type: "object".into(),
-                    properties: serde_json::json!({}),
-                    required: Vec::new(),
-                },
-                command: "echo".into(),
-                args: Vec::new(),
-                timeout: 120,
-                rules: Vec::new(),
-                suite: None,
-            },
-        )
-        .expect("write custom code tool");
-
-    let (state, web_dist) = test_state(ws.path().to_path_buf(), db_path.clone());
-    let addr = spawn_server(state, web_dist).await;
-    let client = test_http_client();
-    let payload: Value = client
-        .get(format!("http://{addr}/api/settings/available-tools"))
-        .send()
-        .await
-        .expect("available tools")
-        .json()
-        .await
-        .expect("available tools json");
-
-    let card = payload["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .find(|tool| tool["id"] == "code_probe")
-        .expect("custom tool card");
-    assert_eq!(card["kind"], "custom", "{payload}");
-    assert!(
-        payload["code_rejections"]
-            .as_array()
-            .is_some_and(Vec::is_empty),
-        "a valid code custom tool must not be rejected: {payload}"
-    );
-}
-
-#[tokio::test]
-async fn custom_tools_payload_accepts_names_that_map_to_the_same_pascal_case() {
-    use litecode::config::schema::{CustomToolDefinition, ToolSchema};
-
-    let ws = TempDir::new().expect("ws");
-    let db_dir = TempDir::new().expect("db");
-    let db_path = db_dir.path().join("litecode.db");
-    seed_global_db(&db_path);
-    let writer = SettingsWriter::with_path(&db_path, Arc::new(TurnGuard::new()));
-    for name in ["foo_bar", "foo__bar"] {
-        writer
-            .write_custom_tool(
-                name,
-                CustomToolDefinition {
-                    name: name.into(),
-                    description: "collision probe".into(),
-                    schema: ToolSchema {
-                        schema_type: "object".into(),
-                        properties: serde_json::json!({}),
-                        required: Vec::new(),
-                    },
-                    command: "echo".into(),
-                    args: Vec::new(),
-                    timeout: 120,
-                    rules: Vec::new(),
-                    suite: None,
-                },
-            )
-            .expect("write code custom tool");
-    }
-
-    let (state, web_dist) = test_state(ws.path().to_path_buf(), db_path);
-    let addr = spawn_server(state, web_dist).await;
-    let payload: Value = test_http_client()
-        .get(format!("http://{addr}/api/settings/custom-tools"))
-        .send()
-        .await
-        .expect("custom tools")
-        .json()
-        .await
-        .expect("custom tools json");
-    let rejected = payload["code_rejections"]
-        .as_array()
-        .expect("code rejections array");
-    assert!(rejected.is_empty(), "{payload}");
-    let cards = payload["tools"].as_array().expect("global tools array");
-    assert!(
-        cards.iter().any(|tool| tool["name"] == "foo_bar"),
-        "{payload}"
-    );
-    assert!(
-        cards.iter().any(|tool| tool["name"] == "foo__bar"),
-        "{payload}"
-    );
-}
-
-#[tokio::test]
-async fn available_tools_lists_a_custom_tool_saved_through_settings_http() {
-    let ws = TempDir::new().expect("ws");
-    let db_dir = TempDir::new().expect("db");
-    let db_path = db_dir.path().join("litecode.db");
-    seed_global_db(&db_path);
-
-    let (state, web_dist) = test_state(ws.path().to_path_buf(), db_path);
-    let addr = spawn_server(state, web_dist).await;
-    let client = test_http_client();
-    let definition = serde_json::json!({
-        "name": "http_probe",
-        "description": "saved through settings",
-        "command": "echo",
-        "args": [],
-        "timeout": 120,
-        "rules": [],
-        "schema": {
-            "type": "object",
-            "properties": {},
-            "required": []
-        }
-    });
-
-    let response = client
-        .put(format!(
-            "http://{addr}/api/settings/custom-tools/http_probe"
-        ))
-        .json(&definition)
-        .send()
-        .await
-        .expect("put custom tool");
-    assert!(
-        response.status().is_success(),
-        "custom tool write failed: {}",
-        response.status()
-    );
-
-    let payload: Value = client
-        .get(format!("http://{addr}/api/settings/available-tools"))
-        .send()
-        .await
-        .expect("available tools")
-        .json()
-        .await
-        .expect("available tools json");
-    assert!(
-        payload["tools"]
-            .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["id"] == "http_probe")),
-        "saved custom tool must appear immediately: {payload}"
-    );
-}
-
-#[tokio::test]
 async fn available_tools_reads_an_external_workspace_definition_without_a_settings_write() {
-    use litecode::config::schema::{CustomToolDefinition, ToolSchema};
-    use litecode::config::workspace::{WorkspaceCustomToolsFile, write_workspace_custom_tools};
+    use litecode::config::schema::McpServerDefinition;
+    use litecode::config::workspace::{WorkspaceMcpFile, write_workspace_mcp};
 
     let ws = TempDir::new().expect("ws");
     let db_dir = TempDir::new().expect("db");
@@ -911,29 +728,19 @@ async fn available_tools_reads_an_external_workspace_definition_without_a_settin
     assert!(
         !before["tools"]
             .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["id"] == "disk_probe")),
-        "fixture must start without disk_probe: {before}"
+            .is_some_and(|tools| tools.iter().any(|tool| tool["id"] == "mcp_disk_probe")),
+        "fixture must start without mcp_disk_probe: {before}"
     );
 
-    let mut file = WorkspaceCustomToolsFile::default();
-    file.tools.insert(
+    let mut file = WorkspaceMcpFile::default();
+    file.servers.insert(
         "disk_probe".into(),
-        CustomToolDefinition {
-            name: "disk_probe".into(),
-            description: "external definition".into(),
-            schema: ToolSchema {
-                schema_type: "object".into(),
-                properties: serde_json::json!({}),
-                required: Vec::new(),
-            },
+        McpServerDefinition {
             command: "echo".into(),
-            args: Vec::new(),
-            timeout: 120,
-            rules: Vec::new(),
-            suite: None,
+            ..Default::default()
         },
     );
-    write_workspace_custom_tools(ws.path(), &file).expect("external custom tool write");
+    write_workspace_mcp(ws.path(), &file).expect("external workspace mcp write");
 
     let after: Value = client
         .get(&url)
@@ -946,7 +753,7 @@ async fn available_tools_reads_an_external_workspace_definition_without_a_settin
     assert!(
         after["tools"]
             .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["id"] == "disk_probe")),
+            .is_some_and(|tools| tools.iter().any(|tool| tool["id"] == "mcp_disk_probe")),
         "external definition must appear without a settings write: {after}"
     );
 }

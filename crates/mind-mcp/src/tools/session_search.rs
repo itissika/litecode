@@ -50,6 +50,15 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "minimum": 1,
                     "maximum": MAX_LIMIT,
                     "description": "Maximum hits returned (default 20, clamped to 1..=50)."
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Pagination offset into ranked hits (default 0)."
+                },
+                "include_semantic": {
+                    "type": "boolean",
+                    "description": "Whether to attach semantic hits via EmbedBroker when available (default true)."
                 }
             },
             "required": ["query"],
@@ -64,9 +73,13 @@ pub fn definitions() -> Vec<ToolDefinition> {
                         "type": "object",
                         "properties": {
                             "session": { "type": "string" },
+                            "session_id": { "type": "string" },
                             "trashed": { "type": "boolean" },
+                            "created_time": { "type": "integer" },
+                            "updated_time": { "type": "integer" },
                             "age": { "type": "string" },
                             "line": { "type": "integer", "minimum": 1 },
+                            "seq": { "type": "integer" },
                             "role": { "type": "string" },
                             "via": { "type": "string" },
                             "summary": { "type": "string" }
@@ -155,6 +168,20 @@ pub async fn run_search(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         }
     };
 
+    let offset = match args.get("offset") {
+        None | Some(Value::Null) => 0usize,
+        Some(v) => match v.as_u64() {
+            Some(n) => n as usize,
+            None => return ToolCallOutcome::err("'offset' must be a non-negative integer"),
+        },
+    };
+
+    let include_semantic = match args.get("include_semantic") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return ToolCallOutcome::err("'include_semantic' must be a boolean"),
+    };
+
     let active = ctx
         .active_session_id
         .as_deref()
@@ -187,6 +214,8 @@ pub async fn run_search(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             session_ref: session_scope.as_deref(),
             active_session_id: active.as_deref(),
             limit,
+            offset,
+            include_semantic,
             embed_ipc: embed_ipc.as_deref(),
             embed_token: embed_token.as_deref(),
         })

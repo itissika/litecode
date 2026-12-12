@@ -19,7 +19,6 @@ use litecode::runtime::observer::CompactionTrigger;
 use litecode::session::event::spine_working_payload;
 use litecode::session::manager::SessionManager;
 use litecode::session::surface::project_working_pairs;
-use litecode::session::task_state::TaskReminders;
 use litecode::session::{WorkingRow, fold_surface};
 use litecode::types::{Item, LitecodeError, item_text_preview, user_text};
 
@@ -47,8 +46,6 @@ fn light_workspace(dir: &std::path::Path) -> WorkspaceState {
         paths: litecode::config::WorkspacePaths::for_workspace(dir, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
     }
 }
 
@@ -746,17 +743,6 @@ async fn compact_reminder_rides_on_checkpoint_not_extra_user_detail() {
     let (db_path, sid, sessions) = setup_workspace_and_session(dir.path(), "default").await;
     let seed = long_stage_seed();
     sessions.insert_detail_rows(&sid, &seed).await.unwrap();
-    sessions
-        .with_entry_task_state_mut(&sid, |state| {
-            state.todos.push(litecode::session::task_state::TodoItem {
-                id: "t1".into(),
-                content: "keep shipping".into(),
-                status: litecode::session::task_state::TodoStatus::InProgress,
-                priority: None,
-            });
-            Ok(())
-        })
-        .unwrap();
 
     let ctx = test_context(dir.path());
     let pipeline = ContextPipeline::new(10_000, ctx.clone(), dir.path().to_path_buf())

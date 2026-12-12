@@ -5,7 +5,6 @@
 //! - `coding://jobs` & `coding://jobs/{job_id}` -> `BashJobs` / `bash/tail` / `bash/kill` + `ContextBox` exit wake
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
@@ -28,29 +27,6 @@ pub struct MindSessionSnapshot {
     pub todos: Vec<TodoItem>,
     pub active_plan_path: Option<String>,
     pub memory: Vec<MemoryEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct MindFileState {
-    #[serde(default)]
-    todos: Vec<TodoItem>,
-    #[serde(default)]
-    active_plan: Option<MindFilePlan>,
-    #[serde(default)]
-    memory: MindFileMemory,
-}
-
-#[derive(Debug, Deserialize)]
-struct MindFilePlan {
-    relative_path: String,
-    #[serde(default)]
-    slug: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct MindFileMemory {
-    #[serde(default)]
-    entries: Vec<MemoryEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -306,71 +282,14 @@ fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn sanitize_mind_session_key(session_id: &str) -> String {
-    let trimmed = session_id.trim();
-    if trimmed.is_empty() {
-        return "default".into();
-    }
-    let clean: String = trimmed
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(96)
-        .collect();
-    if clean.is_empty() {
-        "default".into()
-    } else {
-        clean
-    }
-}
-
-/// Read persisted mind-mcp state for a session on cold hydrate (before `mind-mcp`
-/// is spawned) or synchronously inside `SessionController::snapshot`.
-pub fn load_mind_session_snapshot_sync(
-    workspace_root: &Path,
-    session_id: &str,
-) -> MindSessionSnapshot {
-    let path = workspace_root
-        .join(".litecode")
-        .join("mind")
-        .join(format!("{}.json", sanitize_mind_session_key(session_id)));
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return MindSessionSnapshot::default();
-    };
-    let Ok(parsed) = serde_json::from_str::<MindFileState>(&raw) else {
-        return MindSessionSnapshot::default();
-    };
-    let active_plan_path = parsed.active_plan.and_then(|plan| {
-        let candidate = if !plan.relative_path.is_empty() {
-            plan.relative_path
-        } else if !plan.slug.is_empty() {
-            format!(".litecode/plan/{}.md", plan.slug)
-        } else {
-            return None;
-        };
-        workspace_root.join(&candidate).is_file().then_some(candidate)
-    });
-    MindSessionSnapshot {
-        todos: parsed.todos,
-        active_plan_path,
-        memory: parsed.memory.entries,
-    }
-}
-
-/// Async hydrate via standard MCP `resources/read` when `mind-mcp` is running,
-/// falling back to the persisted mind file on cold open.
+/// Async hydrate via standard MCP `resources/read` from `mind-mcp`.
+/// Kernel never reads `mind-mcp`'s private storage files directly.
 pub async fn read_mind_session_snapshot(
-    workspace_root: &Path,
     pool: &McpConnectionPool,
     session_id: &str,
 ) -> MindSessionSnapshot {
     if pool.snapshot(BUILTIN_MIND_POOL_KEY).await.status != crate::mcp::McpRunState::Running {
-        return load_mind_session_snapshot_sync(workspace_root, session_id);
+        return MindSessionSnapshot::default();
     }
     let todo_uri = format!("mind://sessions/{session_id}/todo");
     let plan_uri = format!("mind://sessions/{session_id}/plan");

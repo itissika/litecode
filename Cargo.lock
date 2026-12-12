@@ -1992,6 +1992,7 @@ dependencies = [
  "image",
  "jieba-rs",
  "libc",
+ "litecode-knowledge",
  "litecode-lsp",
  "litecode-retrieval",
  "ndarray",
@@ -2037,6 +2038,28 @@ dependencies = [
  "uuid",
  "windows-sys 0.59.0",
  "zip",
+]
+
+[[package]]
+name = "litecode-knowledge"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]
@@ -2252,6 +2275,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "litecode-knowledge",
  "petname",
  "regex",
  "rusqlite",
@@ -2264,16 +2288,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "tree-sitter",
- "tree-sitter-c",
- "tree-sitter-c-sharp",
- "tree-sitter-cpp",
- "tree-sitter-go",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
  "ulid",
  "url",
 ]

@@ -22,6 +22,6 @@ y : 450
 - 为同一条引用同时吐出多条相互矛盾的状态结论。
 
 **靠什么：**
-- 依据：[resolve](src/knowledge/validate.rs#resolve)、[validate_with](src/knowledge/validate.rs#validate_with)、[lookup](src/knowledge/fsref.rs#lookup)、[read_text](src/knowledge/fsref.rs#read_text)、[resolution_follows_the_spec](src/knowledge/spec_tests.rs#resolution_follows_the_spec)
+- 依据：[resolve](crates/litecode-knowledge/src/validate.rs#resolve)、[validate_with](crates/litecode-knowledge/src/validate.rs#validate_with)、[lookup](crates/litecode-knowledge/src/fsref.rs#lookup)、[read_text](crates/litecode-knowledge/src/fsref.rs#read_text)、[resolution_follows_the_spec](crates/litecode-knowledge/src/spec_tests.rs#resolution_follows_the_spec)
 - 上层：[knowledge](knowledge/domains/knowledge.md)
 - 相关：[knowledge-ref-authority](knowledge/contracts/knowledge/knowledge-ref-authority.md)、[knowledge-parse](knowledge/contracts/knowledge/knowledge-parse.md)

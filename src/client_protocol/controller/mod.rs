@@ -483,15 +483,6 @@ impl Projection {
         } else {
             snap.provider_billed_tokens = None;
         }
-        let data_root = self.service.data_root_path();
-        let ws_root = data_root.parent().unwrap_or(data_root.as_path());
-        let mind = crate::serve::mcp_projection::load_mind_session_snapshot_sync(
-            ws_root,
-            &self.session_id,
-        );
-        snap.todos = mind.todos;
-        snap.active_plan_path = mind.active_plan_path;
-        snap.memory = mind.memory;
         // Memory-only queue, but still part of the snapshot: a rebuilt panel
         // (subscribed while idle after a cancel) must see it.
         snap.pending_messages = self.service.pending_messages_snapshot(&self.session_id);
@@ -1118,7 +1109,6 @@ impl SessionController {
         let mut snapshot = proj.snapshot(&project_str, &binding);
         // (Re)subscribe is the client's sync point for MCP-backed mind & coding job state.
         let mind_snap = crate::serve::mcp_projection::read_mind_session_snapshot(
-            self.runtime.workspace_root(),
             &self.runtime.mcp_pool,
             session_id,
         )

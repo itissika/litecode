@@ -96,14 +96,10 @@ impl CapabilityCatalog {
                 if !capability.scope.allows(profile.role, depth) {
                     return false;
                 }
-                match profile.tools.get(&capability.id) {
-                    Some(binding) => binding.enabled,
-                    // Auto-mounted core MCP servers (`coding`, `mind`) default on unless explicitly disabled.
-                    None => matches!(
-                        capability.id.as_str(),
-                        BUILTIN_CODING_CAPABILITY_ID | BUILTIN_MIND_CAPABILITY_ID
-                    ),
-                }
+                profile
+                    .tools
+                    .get(&capability.id)
+                    .is_some_and(|binding| binding.enabled)
             })
             .collect()
     }

@@ -1038,7 +1038,7 @@ mod tests {
         let raw = fs::read_to_string(events_path(ws.path())).unwrap();
         assert!(raw.contains("\"api_key\""));
         assert!(raw.contains("\"payload\""));
-        assert!(raw.contains("\"tool_origin\":\"custom\""));
+        assert!(raw.contains("\"tool_origin\":\"mcp\""));
         let events = read_events(ws.path());
         assert_eq!(
             events[0]["error_brief"].as_str().unwrap().chars().count(),
@@ -1048,13 +1048,13 @@ mod tests {
 
     #[test]
     fn tool_origin_classification() {
-        assert_eq!(classify_tool_origin(Some("custom.my_tool"), false, false), "custom");
-        assert_eq!(classify_tool_origin(Some("CustomTool"), false, false), "custom");
-        assert_eq!(classify_tool_origin(Some("anything"), true, false), "custom");
-        assert_eq!(classify_tool_origin(Some("mcp.github.list"), false, false), "mcp");
-        assert_eq!(classify_tool_origin(Some("mcp__fs__read"), false, false), "mcp");
-        assert_eq!(classify_tool_origin(Some("read"), false, false), "builtin");
-        assert_eq!(classify_tool_origin(Some("read"), false, true), "ctx");
+        assert_eq!(classify_tool_origin(Some("coding.read"), false, false), "mcp");
+        assert_eq!(classify_tool_origin(Some("mind.todo_write"), false, false), "mcp");
+        assert_eq!(classify_tool_origin(Some("github.list"), false, false), "mcp");
+        assert_eq!(classify_tool_origin(Some("run_code"), false, false), "builtin");
+        assert_eq!(classify_tool_origin(Some("subagent.launch"), false, false), "builtin");
+        assert_eq!(classify_tool_origin(Some("bot.send"), false, false), "builtin");
+        assert_eq!(classify_tool_origin(Some("coding.read"), false, true), "ctx");
         assert_eq!(classify_tool_origin(None, false, false), "ctx");
     }
 
