@@ -9,7 +9,7 @@ use crate::fs_util::{display_path, resolve_path, sort_paths_deterministically};
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
 use crate::tools::{ClampNote, ToolContext, clamp_i64};
 
-pub const DEFAULT_GLOB_LIMIT: usize = 1_000;
+pub const DEFAULT_GLOB_LIMIT: usize = 500;
 pub const MAX_GLOB_LIMIT: usize = 5_000;
 
 #[derive(Serialize)]
@@ -42,7 +42,7 @@ pub fn definition() -> ToolDefinition {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of paths to return (default: 1000, clamped to 1..=5000)."
+                    "description": "Maximum number of paths to return (default: 500, clamped to 1..=5000)."
                 },
                 "no_ignore": {
                     "type": "boolean",
@@ -88,20 +88,21 @@ pub fn definition() -> ToolDefinition {
     }
 }
 
-pub struct PathGlob {
+const MAX_BRACE_EXPANSIONS: usize = 64;
+
+struct CompiledPattern {
     raw: String,
     primary: Pattern,
     stripped_doublestar: Option<Pattern>,
     basename_only: bool,
 }
 
-impl PathGlob {
-    pub fn compile(raw: &str) -> Result<Self, String> {
-        let norm = normalize_glob(raw);
+impl CompiledPattern {
+    fn compile(norm: String, raw_input: &str) -> Result<Self, String> {
         if norm.is_empty() {
             return Err("glob pattern must not be empty".into());
         }
-        let primary = Pattern::new(&norm).map_err(|e| format!("invalid glob '{raw}': {e}"))?;
+        let primary = Pattern::new(&norm).map_err(|e| format!("invalid glob '{raw_input}': {e}"))?;
         let stripped_doublestar = norm
             .strip_prefix("**/")
             .and_then(|rest| Pattern::new(rest).ok());
@@ -114,7 +115,7 @@ impl PathGlob {
         })
     }
 
-    pub fn matches(&self, rel_slash: &str) -> bool {
+    fn matches(&self, rel_slash: &str) -> bool {
         let opts = MatchOptions {
             case_sensitive: true,
             require_literal_separator: false,
@@ -139,6 +140,124 @@ impl PathGlob {
         }
         false
     }
+}
+
+pub struct PathGlob {
+    variants: Vec<CompiledPattern>,
+}
+
+impl PathGlob {
+    pub fn compile(raw: &str) -> Result<Self, String> {
+        let norm = normalize_glob(raw);
+        if norm.is_empty() {
+            return Err("glob pattern must not be empty".into());
+        }
+        let expanded = expand_braces(&norm, raw)?;
+        let mut variants = Vec::with_capacity(expanded.len());
+        for pat in expanded {
+            variants.push(CompiledPattern::compile(pat, raw)?);
+        }
+        Ok(Self { variants })
+    }
+
+    pub fn matches(&self, rel_slash: &str) -> bool {
+        self.variants.iter().any(|v| v.matches(rel_slash))
+    }
+}
+
+/// Split a comma-separated glob list without splitting inside `{...}` braces.
+pub fn split_glob_list(raw: &str) -> Result<Vec<&str>, String> {
+    let mut parts = Vec::new();
+    let mut depth: usize = 0;
+    let mut start: usize = 0;
+    for (idx, ch) in raw.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                if depth == 0 {
+                    return Err(format!("invalid glob '{raw}': unmatched '}}'"));
+                }
+                depth -= 1;
+            }
+            ',' if depth == 0 => {
+                let seg = raw[start..idx].trim();
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return Err(format!("invalid glob '{raw}': unclosed '{{'"));
+    }
+    let tail = raw[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    Ok(parts)
+}
+
+fn expand_braces(pattern: &str, raw_input: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    expand_braces_into(pattern, raw_input, &mut out)?;
+    Ok(out)
+}
+
+fn expand_braces_into(pattern: &str, raw_input: &str, out: &mut Vec<String>) -> Result<(), String> {
+    let Some(open) = pattern.find('{') else {
+        if pattern.contains('}') {
+            return Err(format!("invalid glob '{raw_input}': unmatched '}}'"));
+        }
+        if out.len() >= MAX_BRACE_EXPANSIONS {
+            return Err(format!(
+                "invalid glob '{raw_input}': brace expansion exceeds {MAX_BRACE_EXPANSIONS} patterns"
+            ));
+        }
+        out.push(pattern.to_string());
+        return Ok(());
+    };
+
+    if pattern[..open].contains('}') {
+        return Err(format!("invalid glob '{raw_input}': unmatched '}}'"));
+    }
+
+    let mut depth: usize = 0;
+    let mut close: Option<usize> = None;
+    let mut commas = Vec::new();
+    for (rel_idx, ch) in pattern[open..].char_indices() {
+        let abs_idx = open + rel_idx;
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(abs_idx);
+                    break;
+                }
+            }
+            ',' if depth == 1 => commas.push(abs_idx),
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return Err(format!("invalid glob '{raw_input}': unclosed '{{'"));
+    };
+
+    let prefix = &pattern[..open];
+    let suffix = &pattern[close + 1..];
+    let mut seg_start = open + 1;
+    for comma in commas.into_iter().chain(std::iter::once(close)) {
+        let alt = &pattern[seg_start..comma];
+        let mut candidate = String::with_capacity(prefix.len() + alt.len() + suffix.len());
+        candidate.push_str(prefix);
+        candidate.push_str(alt);
+        candidate.push_str(suffix);
+        expand_braces_into(&candidate, raw_input, out)?;
+        seg_start = comma + 1;
+    }
+    Ok(())
 }
 
 pub fn normalize_glob(raw: &str) -> String {
@@ -303,4 +422,39 @@ fn walk_glob(
         }
     }
     Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathGlob, split_glob_list};
+
+    #[test]
+    fn path_glob_expands_braces_and_nested_braces() {
+        let g = PathGlob::compile("*.{ts,tsx,css}").unwrap();
+        assert!(g.matches("src/App.tsx"));
+        assert!(g.matches("src/a.ts"));
+        assert!(g.matches("theme/settings.css"));
+        assert!(!g.matches("src/lib.rs"));
+
+        let nested = PathGlob::compile("src/**/*.{spec,{unit,e2e}.test}.{ts,tsx}").unwrap();
+        assert!(nested.matches("src/a/foo.spec.ts"));
+        assert!(nested.matches("src/a/foo.unit.test.tsx"));
+        assert!(nested.matches("src/a/foo.e2e.test.ts"));
+        assert!(!nested.matches("src/a/foo.int.test.ts"));
+    }
+
+    #[test]
+    fn split_glob_list_keeps_brace_commas_intact() {
+        let parts = split_glob_list("*.{ts,tsx}, !*.{test,spec}.ts, src/**/*.css").unwrap();
+        assert_eq!(parts, vec!["*.{ts,tsx}", "!*.{test,spec}.ts", "src/**/*.css"]);
+    }
+
+    #[test]
+    fn brace_errors_are_rejected_explicitly() {
+        assert!(split_glob_list("*.{ts,tsx").is_err());
+        assert!(split_glob_list("*.ts,tsx}").is_err());
+        assert!(PathGlob::compile("*.{ts,tsx").is_err());
+        assert!(PathGlob::compile("a}b").is_err());
+        assert!(PathGlob::compile("{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}").is_err());
+    }
 }

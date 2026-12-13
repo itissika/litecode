@@ -15,8 +15,8 @@ y : 486
 - **统一渲染与专项版式**：扁平对象数组（列数 ≤ 16、单行不嵌套）渲染为 `key[N]{列,列}:` 表，否则退回 compact JSON，单元格仅在有歧义时加引号；字符串数组 ≤ 2 条短串留 inline JSON，3 条及以上或长/多行串逐行原样输出；`read` 渲染为 `lines:` 原样行块（空时 `(empty)`）；`exec_command` 正常且非空时直接给 `output`（省 `exit_code: 0`），非零写 `exit_code: N`，后台态（`exit_code: null`）仅空输出时写 `(running in background)`。
 - **提醒分档、投影去重与坐标**：普通提醒走 `reminder_line`（`↳ #N tools.x: 文本`，上限 `REMINDER_MAX_CHARS` = 120 字符，正常空结果不提醒），契约告警走 `warning_line`（上限 `WARNING_MAX_CHARS` = 400 字符）；`project_code_result` 把 `clamped` 与分页元数据移入 `metadata` 仅在提醒呈现一次（后台 `job_id` 同时保留在 `data` 供同轮 `stop_command` 使用）；坐标统一 1-based 行号、0-based 命中 offset、`L12`/`L12-15`/`{path}:L12`、行号列表最多 8 个超限补 `(and N more)`、续页 `More hits: pass offset=N.`、列号不进视图。
 - **信号单次合成与幂等**：`Error` 拼 `Error: 正文`、`Ok` 原样、`Warning` 正文在前可附独立状态行，`Hint` 专供 LSP 且独立成块、`appendix` 紧随其后；`composed` 标记保证 `finalize_signals` 幂等；嵌套在 `run_code` 内的 `ToolCaller::Code` 在 `present_for_caller` 跳过合成，交外层统一收口。
-- **工具语义截断不落盘**：允许工具按业务粒度截断——`read` 默认 2000/上限 5000 行、单行 1500 字符；`grep` 默认 40/上限 100 条、单行 500 字符、8K token 护栏；`glob` 默认 1000/上限 5000 条；`exec_command` 单次按 `CODE_DEFAULT_MAX_OUTPUT_BYTES`（1 MiB）截取，后台日志写 `.litecode/run/<job>.stdout`（上限 `FILE_MAX` = 8 MiB）并在退出时发 `bash_exit` 通知。
-- **`run_code` 唯一落盘点**：模型视图硬预算 `RUN_CODE_VIEW_MAX_BYTES`（20_480 字节），先扣 header、manifest 与提醒预算；超限时按 50/50 首尾行对齐切分、中段留 `… lines A-B omitted`，全文一次性落盘 `.litecode/run/run_code_<nonce>.txt` 并在提示行给出路径与精确缺口行号；写盘失败只报缺口，执行器检测到超预算仅打日志不二次落盘。
+- **工具语义截断不落盘**：允许工具按业务粒度截断——`read` 默认 2000 行 / 64 KiB 软上限、上限 5000 行、单行 1500 字符；`grep` 默认 40/上限 100 条、单行 500 字符、32 KB 护栏；`glob` 默认 500/上限 5000 条；`exec_command` 单次捕获上限 `MAX_CAPTURE_BYTES`（512 KiB），后台日志写 `.litecode/run/<job>.stdout` 并在退出时发 `bash_exit` 通知。
+- **`run_code` 唯一落盘点**：模型视图硬预算 `RUN_CODE_VIEW_MAX_BYTES`（131_072 字节 = 128 KiB），先扣 header、manifest 与提醒预算；超限时按 50/50 首尾行对齐切分、中段留 `… lines A-B omitted`，全文一次性落盘 `.litecode/run/run_code_<nonce>.txt` 并在提示行给出路径与精确缺口行号；写盘失败只报缺口，执行器检测到超预算仅打日志不二次落盘。
 
 **绝对不做：**
 - 在工具正文手写 `Error:` / `Warning:` / `Hint:`、把非 LSP 指引塞进 `Hint`，或在出口之外重复拼接前缀。

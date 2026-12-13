@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use grep::regex::RegexMatcherBuilder;
+use grep::matcher::Matcher;
+use grep::regex::{RegexMatcher, RegexMatcherBuilder};
 use grep::searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::WalkBuilder;
 use serde::Serialize;
@@ -12,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::bridges::ScopeEnricher;
 use crate::fs_util::{display_path, path_sort_key, resolve_path};
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
-use crate::tools::glob::PathGlob;
+use crate::tools::glob::{PathGlob, split_glob_list};
 use crate::tools::{ClampNote, ToolContext, clamp_i64};
 
 pub const DEFAULT_GREP_LIMIT: usize = 40;
@@ -65,7 +66,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "grep".into(),
         title: "Search File Contents".into(),
-        description: "Fast ripgrep-based bounded content search across files, returning flat hits with optional context and enclosing scope breadcrumbs.".into(),
+        description: "Fast bounded content search respecting .gitignore (set no_ignore: true to search ignored paths like build outputs). Returns hits sorted by path with optional context and enclosing scope.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -80,7 +81,7 @@ pub fn definition() -> ToolDefinition {
                 },
                 "glob": {
                     "type": "string",
-                    "description": "Comma-separated include/exclude file globs (prefix with '!' to exclude, e.g. '*.rs,!target/**')."
+                    "description": "Comma-separated include/exclude globs relative to path; supports {a,b} braces and '!' exclusion (e.g. '*.{ts,tsx},!*.test.*')."
                 },
                 "ignore_case": {
                     "type": "boolean",
@@ -89,6 +90,10 @@ pub fn definition() -> ToolDefinition {
                 "literal": {
                     "type": "boolean",
                     "description": "Treat pattern as a literal string rather than regex (default: false)."
+                },
+                "no_ignore": {
+                    "type": "boolean",
+                    "description": "If true, search gitignored files and node_modules (default: false)."
                 },
                 "limit": {
                     "type": "integer",
@@ -165,6 +170,7 @@ struct GrepArgs {
     has_glob: bool,
     ignore_case: bool,
     literal: bool,
+    no_ignore: bool,
     limit: usize,
     before: usize,
     after: usize,
@@ -186,6 +192,11 @@ fn parse_args(args: &Value) -> Result<GrepArgs, String> {
         Some(Value::Bool(b)) => *b,
         _ => return Err("parameter 'literal' must be a boolean".into()),
     };
+    let no_ignore = match args.get("no_ignore") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("parameter 'no_ignore' must be a boolean".into()),
+    };
     let path = match args.get("path") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.trim().is_empty() => None,
@@ -201,7 +212,7 @@ fn parse_args(args: &Value) -> Result<GrepArgs, String> {
         Some(Value::String(raw)) if raw.trim().is_empty() => {}
         Some(Value::String(raw)) => {
             has_glob = true;
-            for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            for part in split_glob_list(raw)? {
                 if let Some(neg) = part.strip_prefix('!') {
                     exclude.push(PathGlob::compile(neg)?);
                 } else {
@@ -239,6 +250,7 @@ fn parse_args(args: &Value) -> Result<GrepArgs, String> {
         has_glob,
         ignore_case,
         literal,
+        no_ignore,
         limit,
         before,
         after,
@@ -323,6 +335,7 @@ fn run_grep(
         .build();
 
     let target = opts.limit + 1;
+    let trim_single_line = opts.before == 0 && opts.after == 0;
     let mut hits: Vec<RawHit> = Vec::new();
     for (abs_path, display) in &candidates {
         if cancel.is_cancelled() {
@@ -336,6 +349,8 @@ fn run_grep(
             abs_path: abs_path.clone(),
             display: display.clone(),
             remaining,
+            trim_single_line,
+            matcher: &matcher,
             cancel,
             pending_before: Vec::new(),
             hits: Vec::new(),
@@ -438,18 +453,22 @@ fn collect_candidates(
     builder
         .hidden(false)
         .parents(true)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .ignore(true)
+        .git_ignore(!opts.no_ignore)
+        .git_global(!opts.no_ignore)
+        .git_exclude(!opts.no_ignore)
+        .ignore(!opts.no_ignore)
         .require_git(false);
-    builder.filter_entry(|entry| {
+    let skip_noisy = !opts.no_ignore;
+    builder.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
         }
         if entry.file_type().is_some_and(|ft| ft.is_dir()) {
             let name = entry.file_name().to_string_lossy();
-            if name == ".git" || name == "node_modules" || name == ".litecode" {
+            if name == ".git" || name == ".litecode" {
+                return false;
+            }
+            if skip_noisy && name == "node_modules" {
                 return false;
             }
         }
@@ -498,6 +517,8 @@ struct FileSink<'a> {
     abs_path: PathBuf,
     display: String,
     remaining: usize,
+    trim_single_line: bool,
+    matcher: &'a RegexMatcher,
     cancel: &'a CancellationToken,
     pending_before: Vec<ContextLine>,
     hits: Vec<RawHit>,
@@ -511,7 +532,22 @@ impl Sink for FileSink<'_> {
             return Ok(false);
         }
         let line = mat.line_number().unwrap_or(1) as u32;
-        let text = cap_match_line(&String::from_utf8_lossy(mat.bytes()));
+        let bytes = mat.bytes();
+        let text = match std::str::from_utf8(bytes) {
+            Ok(valid) => {
+                let range = self
+                    .matcher
+                    .find(bytes)
+                    .ok()
+                    .flatten()
+                    .map(|m| (m.start(), m.end()));
+                cap_match_line_centered(valid, range, self.trim_single_line)
+            }
+            Err(_) => {
+                let lossy = String::from_utf8_lossy(bytes);
+                cap_match_line_centered(&lossy, None, self.trim_single_line)
+            }
+        };
         let before = std::mem::take(&mut self.pending_before);
         self.hits.push(RawHit {
             abs_path: self.abs_path.clone(),
@@ -534,7 +570,7 @@ impl Sink for FileSink<'_> {
             return Ok(false);
         }
         let line = ctx.line_number().unwrap_or(1) as u32;
-        let text = cap_match_line(&String::from_utf8_lossy(ctx.bytes()));
+        let text = cap_match_line_centered(&String::from_utf8_lossy(ctx.bytes()), None, false);
         match ctx.kind() {
             grep::searcher::SinkContextKind::Before => {
                 self.pending_before.push(ContextLine { line, text });
@@ -555,15 +591,103 @@ impl Sink for FileSink<'_> {
     }
 }
 
-fn cap_match_line(raw: &str) -> String {
-    let trimmed = raw.trim_end_matches(['\r', '\n']);
-    let mut chars = trimmed.chars();
-    let kept: String = chars.by_ref().take(MAX_MATCH_LINE_CHARS).collect();
-    let omitted = chars.count();
-    if omitted > 0 {
-        format!("{kept}... [+{omitted} chars]")
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn cap_match_line_centered(
+    raw: &str,
+    match_byte_range: Option<(usize, usize)>,
+    trim: bool,
+) -> String {
+    let line = raw.trim_end_matches(['\r', '\n']);
+    let (text, range) = if trim {
+        let trimmed_start = line.trim_start();
+        let leading = line.len() - trimmed_start.len();
+        let trimmed = trimmed_start.trim_end();
+        let adjusted = match_byte_range.map(|(s, e)| {
+            let ns = s.saturating_sub(leading).min(trimmed.len());
+            let ne = e.saturating_sub(leading).min(trimmed.len()).max(ns);
+            (ns, ne)
+        });
+        (trimmed, adjusted)
     } else {
-        kept
+        (line, match_byte_range)
+    };
+
+    if text.len() <= MAX_MATCH_LINE_CHARS || text.chars().nth(MAX_MATCH_LINE_CHARS).is_none() {
+        return text.to_string();
+    }
+
+    let Some((raw_start, raw_end)) = range else {
+        let mut chars = text.chars();
+        let kept: String = chars.by_ref().take(MAX_MATCH_LINE_CHARS).collect();
+        let omitted = chars.count();
+        return format!("{kept}... [+{omitted} chars]");
+    };
+
+    let m_start = floor_char_boundary(text, raw_start.min(text.len()));
+    let m_end = ceil_char_boundary(text, raw_end.clamp(m_start, text.len()));
+    let match_chars = text[m_start..m_end].chars().count();
+    let rem = MAX_MATCH_LINE_CHARS.saturating_sub(match_chars);
+    let mut left_want = rem / 2;
+    let right_want = rem - left_want;
+    let avail_after = text[m_end..].chars().take(right_want).count();
+    if avail_after < right_want {
+        left_want += right_want - avail_after;
+    }
+
+    let win_start = if left_want == 0 {
+        m_start
+    } else {
+        let mut start = 0;
+        for (seen, (byte_idx, _)) in text[..m_start].char_indices().rev().enumerate() {
+            start = byte_idx;
+            if seen + 1 == left_want {
+                break;
+            }
+        }
+        start
+    };
+
+    let win_end = text[win_start..]
+        .char_indices()
+        .nth(MAX_MATCH_LINE_CHARS)
+        .map_or(text.len(), |(rel, _)| win_start + rel);
+
+    let kept = &text[win_start..win_end];
+    let left_omitted = if win_start > 0 {
+        text[..win_start].chars().count()
+    } else {
+        0
+    };
+    let right_omitted = if win_end < text.len() {
+        text[win_end..].chars().count()
+    } else {
+        0
+    };
+
+    match (left_omitted > 0, right_omitted > 0) {
+        (true, true) => format!("[+{left_omitted} chars] ...{kept}... [+{right_omitted} chars]"),
+        (true, false) => format!("[+{left_omitted} chars] ...{kept}"),
+        (false, true) => format!("{kept}... [+{right_omitted} chars]"),
+        (false, false) => kept.to_string(),
     }
 }
 
@@ -609,4 +733,52 @@ fn format_block_row(line: u32, marker: char, text: &str) -> String {
 
 fn serialized_bytes(rows: &[GrepHitRow]) -> usize {
     serde_json::to_string(rows).map_or(0, |s| s.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_MATCH_LINE_CHARS, cap_match_line_centered};
+
+    #[test]
+    fn cap_match_line_centers_on_deep_match() {
+        let prefix = "a".repeat(2000);
+        let needle = ".settings-card{display:flex}";
+        let suffix = "b".repeat(2000);
+        let line = format!("{prefix}{needle}{suffix}");
+        let start = prefix.len();
+        let end = start + needle.len();
+
+        let out = cap_match_line_centered(&line, Some((start, end)), true);
+        assert!(out.contains(needle), "{out}");
+        assert!(out.starts_with("[+"), "{out}");
+        assert!(out.ends_with("chars]"), "{out}");
+    }
+
+    #[test]
+    fn cap_match_line_handles_end_match_and_utf8() {
+        let prefix = "汉".repeat(700);
+        let needle = "目标token";
+        let line = format!("{prefix}{needle}");
+        let start = prefix.len();
+        let end = line.len();
+
+        let out = cap_match_line_centered(&line, Some((start, end)), true);
+        assert!(out.contains(needle), "{out}");
+        assert!(out.starts_with("[+"), "{out}");
+        assert!(!out.ends_with("chars]"), "{out}");
+    }
+
+    #[test]
+    fn cap_match_line_trims_only_when_requested() {
+        let line = "      <div className=\"settings-card\">   \n";
+        assert_eq!(
+            cap_match_line_centered(line, Some((22, 35)), true),
+            "<div className=\"settings-card\">"
+        );
+        assert_eq!(
+            cap_match_line_centered(line, Some((22, 35)), false),
+            "      <div className=\"settings-card\">   "
+        );
+        assert_eq!(MAX_MATCH_LINE_CHARS, 500);
+    }
 }

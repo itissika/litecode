@@ -27,7 +27,7 @@ use crate::ptc::{FailureKind, ResourceKind, SourceLocation};
 use crate::types::utf8::prefix_utf8;
 
 /// Hard cap for the model-facing `run_code` view, including omission notes.
-pub const RUN_CODE_VIEW_MAX_BYTES: usize = 20_480;
+pub const RUN_CODE_VIEW_MAX_BYTES: usize = 131_072;
 
 const HEADER_CAP: usize = 1024;
 const HEAD_MESSAGE_CAP: usize = 240;
@@ -398,7 +398,27 @@ fn generic_shape_reminders(object: &serde_json::Map<String, Value>, out: &mut Ve
         out.push(format!("bg job_id={job_id}{log_part}"));
     }
     if object.get("truncated").and_then(Value::as_bool) == Some(true) {
-        out.push("results were truncated; more exist".to_string());
+        let ctx_omitted = object.get("context_omitted").and_then(Value::as_bool) == Some(true);
+        let output_capped = object.get("output_capped").and_then(Value::as_bool) == Some(true);
+        let msg = match (ctx_omitted, output_capped) {
+            (true, true) => "results were truncated; context omitted and hits capped by size budget",
+            (true, false) => "results were truncated; context omitted to fit size budget",
+            (false, true) => "results were truncated; hits capped by size budget",
+            (false, false) => "results were truncated; more exist",
+        };
+        out.push(msg.to_string());
+    }
+    match object.get("empty_reason").and_then(Value::as_str) {
+        Some("glob_no_files") => {
+            out.push("glob matched 0 files (globs are relative to path)".to_string());
+        }
+        Some("no_files") => {
+            out.push(
+                "0 searchable files under path (check .gitignore or pass no_ignore: true)"
+                    .to_string(),
+            );
+        }
+        _ => {}
     }
     if let Some(items) = object.get("truncated_children").and_then(Value::as_array) {
         for item in items {
@@ -1813,6 +1833,36 @@ mod tests {
                 }),
                 vec!["item #1 (a.txt): LSP: m"],
             ),
+            (
+                "coding.grep",
+                json!({ "hits": [], "truncated": false, "empty_reason": "glob_no_files" }),
+                vec!["glob matched 0 files (globs are relative to path)"],
+            ),
+            (
+                "coding.grep",
+                json!({ "hits": [], "truncated": false, "empty_reason": "no_files" }),
+                vec!["0 searchable files under path (check .gitignore or pass no_ignore: true)"],
+            ),
+            (
+                "coding.grep",
+                json!({ "hits": [], "truncated": false, "empty_reason": "no_match" }),
+                vec![],
+            ),
+            (
+                "coding.grep",
+                json!({ "hits": [], "truncated": true, "context_omitted": true, "output_capped": false }),
+                vec!["results were truncated; context omitted to fit size budget"],
+            ),
+            (
+                "coding.grep",
+                json!({ "hits": [], "truncated": true, "context_omitted": false, "output_capped": true }),
+                vec!["results were truncated; hits capped by size budget"],
+            ),
+            (
+                "coding.grep",
+                json!({ "hits": [], "truncated": true, "context_omitted": true, "output_capped": true }),
+                vec!["results were truncated; context omitted and hits capped by size budget"],
+            ),
         ];
         for (tool, value, expected) in cases {
             let lines = reminders_for_call(tool, &value);
@@ -2328,7 +2378,7 @@ mod tests {
 
     #[test]
     fn one_budget_covers_the_whole_view() {
-        assert_eq!(RUN_CODE_VIEW_MAX_BYTES, 20_480);
+        assert_eq!(RUN_CODE_VIEW_MAX_BYTES, 131_072);
     }
 
     #[test]
@@ -2441,7 +2491,7 @@ mod tests {
     #[test]
     fn over_budget_stream_keeps_head_and_tail_and_marks_the_cut() {
         let mut report = base_report();
-        let body = "word ".repeat(20_000);
+        let body = "word ".repeat(40_000);
         report.entries = vec![
             inspect_one(json!("HEAD_STREAM_SENTINEL")),
             inspect_one(json!(body)),
@@ -2495,7 +2545,7 @@ mod tests {
     #[test]
     fn oversized_entry_keeps_head_and_tail() {
         let mut report = base_report();
-        let body = format!("HEAD{}\n{}TAIL", "m".repeat(60_000), "n".repeat(60_000));
+        let body = format!("HEAD{}\n{}TAIL", "m".repeat(90_000), "n".repeat(90_000));
         report.entries = vec![inspect_one(json!(body))];
         let out = render_model_view(&report);
         assert!(out.len() <= RUN_CODE_VIEW_MAX_BYTES, "{} bytes", out.len());
@@ -2840,7 +2890,7 @@ mod tests {
         let mut report = base_report();
         report.failure_kind = Some(FailureKind::OutputLimit);
         report.failure_text = Some("output exceeded 1048576 bytes".into());
-        report.entries = vec![inspect_one(json!("中".repeat(40_000)))];
+        report.entries = vec![inspect_one(json!("中".repeat(60_000)))];
         let text = render_model_view(&report);
         assert!(text.contains("[output limit reached]"), "{text}");
         assert!(text.len() <= RUN_CODE_VIEW_MAX_BYTES, "{}", text.len());
@@ -2945,7 +2995,7 @@ mod tests {
     #[test]
     fn large_table_spills_complete_rows_and_keeps_head_and_tail() {
         let dir = tempfile::tempdir().unwrap();
-        let rows: Vec<Value> = (0..5_000)
+        let rows: Vec<Value> = (0..8_000)
             .map(|i| serde_json::json!({"path": format!("src/mod_{i}/file.rs"), "line": i}))
             .collect();
         let mut report = base_report();
@@ -2953,14 +3003,14 @@ mod tests {
         let text = render_model_view_in(&report, Some(dir.path()));
         assert!(text.len() <= RUN_CODE_VIEW_MAX_BYTES, "{}", text.len());
         assert!(text.contains("↳ output clipped (lines "), "{text}");
-        assert!(text.contains("[5000]{path,line}:\nsrc/mod_0/file.rs,0"), "{text}");
-        assert!(text.contains("src/mod_4999/file.rs,4999"), "{text}");
+        assert!(text.contains("[8000]{path,line}:\nsrc/mod_0/file.rs,0"), "{text}");
+        assert!(text.contains("src/mod_7999/file.rs,7999"), "{text}");
         let rel_marker = ".litecode/run/run_code_";
         let start = text.find(rel_marker).expect("spill path in upfloat notice");
         let end = text[start..].find(".txt").unwrap() + start + 4;
         let rel = &text[start..end];
         let spilled = std::fs::read_to_string(dir.path().join(rel)).unwrap();
-        assert!(spilled.contains("src/mod_2500/file.rs,2500"));
+        assert!(spilled.contains("src/mod_4000/file.rs,4000"));
     }
 
     #[test]

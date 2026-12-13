@@ -227,6 +227,49 @@ async fn read_write_text_binary_and_png_image() {
         .unwrap();
     assert_eq!(decoded, raw_bin);
 
+    // Default utf8 read on binary returns non-fatal metadata instead of erroring.
+    let rb_meta = h
+        .call_tool(130, "read", json!({ "path": "blob.bin" }))
+        .await;
+    assert_eq!(rb_meta["result"]["isError"], false, "{rb_meta}");
+    assert_eq!(rb_meta["result"]["structuredContent"]["kind"], "binary");
+    assert_eq!(rb_meta["result"]["structuredContent"]["encoding"], "none");
+    assert_eq!(rb_meta["result"]["structuredContent"]["data"], "");
+    assert_eq!(rb_meta["result"]["structuredContent"]["bytes"], raw_bin.len());
+    assert!(
+        rb_meta["result"]["structuredContent"]["notice"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Binary file"),
+        "{rb_meta}"
+    );
+
+    // Text read >64 KiB stops early at line boundary with has_more=true.
+    let big_content = (1..=800)
+        .map(|i| format!("line_{i:04}: {}", "x".repeat(120)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(dir.path().join("big.txt"), &big_content).unwrap();
+    let rbig = h.call_tool(131, "read", json!({ "path": "big.txt" })).await;
+    assert_eq!(rbig["result"]["isError"], false, "{rbig}");
+    let sc_big = &rbig["result"]["structuredContent"];
+    assert_eq!(sc_big["has_more"], true);
+    assert_eq!(sc_big["total_lines"], 800);
+    let first_count = sc_big["lines"].as_array().unwrap().len();
+    assert!(first_count > 100 && first_count < 800, "first_count={first_count}");
+    let rbig2 = h
+        .call_tool(
+            132,
+            "read",
+            json!({ "path": "big.txt", "offset": first_count + 1 }),
+        )
+        .await;
+    assert_eq!(rbig2["result"]["structuredContent"]["has_more"], false);
+    assert_eq!(
+        rbig2["result"]["structuredContent"]["lines"].as_array().unwrap().len(),
+        800 - first_count
+    );
+
     // Minimal valid 1x1 PNG image (IHDR with 1x1 dims).
     let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     h.call_tool(
@@ -719,6 +762,104 @@ async fn wait_sleep_and_background_job_and_clamp_boundaries() {
     assert_eq!(gr["result"]["isError"], json!(false), "{gr}");
     assert_eq!(gr["result"]["structuredContent"]["clamped"][0]["parameter"], json!("after"));
     assert_eq!(gr["result"]["structuredContent"]["clamped"][0]["applied"], json!(10));
+
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn grep_braces_no_ignore_centered_truncation_and_trim() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    std::fs::create_dir(dir.path().join(".litecode")).unwrap();
+    std::fs::write(dir.path().join(".gitignore"), "dist/\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::create_dir_all(dir.path().join("dist")).unwrap();
+    std::fs::write(dir.path().join(".litecode/secret.txt"), "needle_hit\n").unwrap();
+    std::fs::write(
+        dir.path().join("src/App.tsx"),
+        "  export function App() {\n      return \"needle_hit\";\n  }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/App.test.tsx"), "needle_hit\n").unwrap();
+    std::fs::write(dir.path().join("src/style.css"), ".needle_hit { color: red; }\n").unwrap();
+    std::fs::write(dir.path().join("src/note.md"), "needle_hit\n").unwrap();
+    let minified = format!(
+        "@font-face{{{}}}.needle_hit{{display:flex}}{}",
+        "x".repeat(900),
+        "y".repeat(900)
+    );
+    std::fs::write(dir.path().join("dist/bundle.css"), minified).unwrap();
+
+    let mut h = StdioHarness::spawn(dir.path(), &[]).await;
+    h.initialize(json!({})).await;
+
+    // 1. Brace glob with exclusion matches tsx + css, skips test.tsx and md, trims single-line indent
+    let res = h
+        .call_tool(
+            40,
+            "grep",
+            json!({
+                "pattern": "needle_hit",
+                "path": "src",
+                "glob": "*.{tsx,css},!*.{test,spec}.tsx"
+            }),
+        )
+        .await;
+    assert_eq!(res["result"]["isError"], json!(false), "{res}");
+    let hits = res["result"]["structuredContent"]["hits"].as_array().unwrap();
+    let paths: Vec<&str> = hits.iter().map(|r| r["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, vec!["src/App.tsx", "src/style.css"]);
+    assert_eq!(hits[0]["text"], json!("return \"needle_hit\";"));
+
+    // 2. Context mode keeps leading indentation
+    let ctx_res = h
+        .call_tool(
+            41,
+            "grep",
+            json!({ "pattern": "needle_hit", "path": "src/App.tsx", "before": 1 }),
+        )
+        .await;
+    let ctx_text = ctx_res["result"]["structuredContent"]["hits"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(ctx_text.contains("2:       return \"needle_hit\";"), "{ctx_text}");
+
+    // 3. Unclosed brace errors instead of silently returning empty
+    let bad = h
+        .call_tool(
+            42,
+            "grep",
+            json!({ "pattern": "needle_hit", "glob": "*.{tsx,css" }),
+        )
+        .await;
+    assert_eq!(bad["result"]["isError"], json!(true), "{bad}");
+
+    // 4. no_ignore: true searches dist/ with centered truncation, still skips .litecode
+    let dist = h
+        .call_tool(
+            43,
+            "grep",
+            json!({ "pattern": "needle_hit", "glob": "dist/*.css", "no_ignore": true }),
+        )
+        .await;
+    assert_eq!(dist["result"]["isError"], json!(false), "{dist}");
+    let dist_hits = dist["result"]["structuredContent"]["hits"].as_array().unwrap();
+    assert_eq!(dist_hits.len(), 1);
+    let dist_text = dist_hits[0]["text"].as_str().unwrap();
+    assert!(dist_text.contains(".needle_hit{display:flex}"), "{dist_text}");
+    assert!(dist_text.starts_with("[+"), "{dist_text}");
+
+    let all_no_ignore = h
+        .call_tool(44, "grep", json!({ "pattern": "needle_hit", "no_ignore": true }))
+        .await;
+    let all_paths: Vec<&str> = all_no_ignore["result"]["structuredContent"]["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert!(all_paths.contains(&"dist/bundle.css"), "{all_paths:?}");
+    assert!(!all_paths.iter().any(|p| p.contains(".litecode")), "{all_paths:?}");
 
     h.shutdown().await;
 }

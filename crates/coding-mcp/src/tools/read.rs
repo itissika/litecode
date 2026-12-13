@@ -12,6 +12,7 @@ use crate::tools::{ClampNote, ToolContext, clamp_i64};
 
 pub const DEFAULT_LINE_LIMIT: usize = 2_000;
 pub const MAX_LINE_LIMIT: usize = 5_000;
+pub const DEFAULT_READ_SOFT_BYTES: usize = 65_536;
 pub const MAX_LINE_CHARS: usize = 1_500;
 pub const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -41,6 +42,8 @@ struct ReadBinaryOutput {
     encoding: &'static str,
     bytes: usize,
     data: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -59,7 +62,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "read".into(),
         title: "Read File".into(),
-        description: "Read a UTF-8 text file with 1-based line paging, a binary file as base64, or an image.".into(),
+        description: "Read a UTF-8 text file with 1-based line paging (soft-capped at ~64 KiB per call; check has_more), an image, or raw binary with encoding='base64' (non-UTF-8 files under default utf8 return metadata without error).".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -74,7 +77,7 @@ pub fn definition() -> ToolDefinition {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of lines to return (default: 2000, clamped to 1..=5000)."
+                    "description": "Maximum number of lines to return (default: 2000, clamped to 1..=5000; also soft-capped at ~64 KiB)."
                 },
                 "encoding": {
                     "type": "string",
@@ -130,9 +133,10 @@ pub fn definition() -> ToolDefinition {
                     "properties": {
                         "path": { "type": "string" },
                         "kind": { "const": "binary" },
-                        "encoding": { "const": "base64" },
+                        "encoding": { "type": "string", "enum": ["base64", "none"] },
                         "bytes": { "type": "integer", "minimum": 0 },
-                        "data": { "type": "string", "description": "Base64-encoded file bytes." }
+                        "data": { "type": "string", "description": "Base64-encoded file bytes (empty when encoding is 'none')." },
+                        "notice": { "type": "string", "description": "Present when a non-UTF-8 file was skipped under default utf8 mode." }
                     },
                     "required": ["path", "kind", "encoding", "bytes", "data"],
                     "additionalProperties": false
@@ -269,6 +273,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             encoding: "base64",
             bytes: bytes.len(),
             data: encoded,
+            notice: None,
         };
         let summary = format!("Read binary file {shown_path} ({} bytes, base64).", bytes.len());
         return ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap());
@@ -307,29 +312,49 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
 
     let decoded = match decode_utf8_bytes(&bytes) {
         Ok(d) => d,
-        Err(err) => return ToolCallOutcome::err(decode_error_message(err, &shown_path)),
+        Err(err) => {
+            let notice = decode_error_message(err, &shown_path);
+            let out = ReadBinaryOutput {
+                path: shown_path.clone(),
+                kind: "binary",
+                encoding: "none",
+                bytes: bytes.len(),
+                data: String::new(),
+                notice: Some(notice.clone()),
+            };
+            let summary = format!("{notice} ({} bytes).", bytes.len());
+            return ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap());
+        }
     };
 
     let all_lines: Vec<&str> = decoded.text.lines().collect();
     let total_lines = all_lines.len();
     let mut lines = Vec::new();
     let mut truncated_lines = 0usize;
+    let mut text_bytes = 0usize;
     let covered_end = if offset > total_lines {
         total_lines
     } else {
         let start = offset - 1;
         let end = (start + limit).min(total_lines);
+        let mut reached = start;
         for (idx, raw) in all_lines[start..end].iter().enumerate() {
             let (text, was_truncated) = cap_line(raw);
+            let line_cost = text.len() + 12;
+            if !lines.is_empty() && text_bytes + line_cost > DEFAULT_READ_SOFT_BYTES {
+                break;
+            }
             if was_truncated {
                 truncated_lines += 1;
             }
+            text_bytes += line_cost;
             lines.push(ReadLine {
                 line: start + idx + 1,
                 text,
             });
+            reached = start + idx + 1;
         }
-        end
+        reached
     };
     let has_more = covered_end < total_lines;
 
@@ -393,6 +418,7 @@ fn read_large_text_slice(
     let mut raw_buf = Vec::new();
     let mut lines = Vec::new();
     let mut truncated_lines = 0usize;
+    let mut text_bytes = 0usize;
     let mut line_no = 0usize;
     let mut bytes_read: u64 = 0;
     let mut has_more = false;
@@ -422,9 +448,15 @@ fn read_large_text_slice(
             }
             let text_cow = String::from_utf8_lossy(&raw_buf);
             let (text, was_truncated) = cap_line(&text_cow);
+            let line_cost = text.len() + 12;
+            if !lines.is_empty() && text_bytes + line_cost > DEFAULT_READ_SOFT_BYTES {
+                has_more = true;
+                break;
+            }
             if was_truncated {
                 truncated_lines += 1;
             }
+            text_bytes += line_cost;
             lines.push(ReadLine {
                 line: line_no,
                 text,

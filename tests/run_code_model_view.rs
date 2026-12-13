@@ -70,7 +70,7 @@ async fn captured_with(build: impl FnOnce(&std::path::Path) -> Value) -> String 
 #[tokio::test(flavor = "current_thread")]
 async fn large_result_is_budgeted_in_the_request() {
     let text = captured_run_code(r#"inspect("START_SENTINEL" + "A".repeat(200000) + "END_SENTINEL");"#).await;
-    assert!(text.len() <= 20_480, "{}", text.len());
+    assert!(text.len() <= litecode::tools::code::RUN_CODE_VIEW_MAX_BYTES, "{}", text.len());
     assert!(!text.starts_with("[blob:"), "{text}");
     assert!(!text.starts_with("run_code"), "{text}");
     assert!(text.contains("START_SENTINEL"), "{text}");
