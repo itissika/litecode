@@ -46,6 +46,7 @@ fn test_state(project: PathBuf) -> (ServeState, common::TestServeFixture, PathBu
         paths: WorkspacePaths::for_workspace(&project, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
+        layer: Default::default(),
     };
     let agent = test_agent(vec![], "default", 50);
     let resolved = test_resolved("default", &agent.tools);

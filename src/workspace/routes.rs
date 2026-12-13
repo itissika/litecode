@@ -480,7 +480,7 @@ async fn search_sessions_via_mind_mcp(
     }
 
     let rt = state.runtime.read().expect("runtime lock").clone();
-    rt.ensure_builtin_mind_running()
+    rt.ensure_builtin_retrieval_running()
         .await
         .map_err(|e| e.to_string())?;
 
@@ -495,7 +495,7 @@ async fn search_sessions_via_mind_mcp(
     let raw = rt
         .mcp_pool
         .call_running_tool_with_meta(
-            crate::mcp::BUILTIN_MIND_POOL_KEY,
+            crate::mcp::BUILTIN_RETRIEVAL_POOL_KEY,
             "session_search",
             args,
             None,

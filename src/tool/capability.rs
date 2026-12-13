@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::config::binding_scope::{BindingScope, scope_of};
 use crate::config::global_db::tools::{
-    BUILTIN_CODING_CAPABILITY_ID, BUILTIN_MIND_CAPABILITY_ID, mcp_catalog_id,
+    BUILTIN_CODING_CAPABILITY_ID, BUILTIN_MIND_CAPABILITY_ID, BUILTIN_RETRIEVAL_CAPABILITY_ID,
+    mcp_catalog_id,
 };
 use crate::config::resolved::ResolvedConfig;
 use crate::config::schema::{
@@ -151,7 +152,9 @@ fn push_mcp(catalog: &mut CapabilityCatalog, resolved: &ResolvedConfig, server_i
     let id = mcp_catalog_id(server_id);
     let is_builtin = matches!(
         id.as_str(),
-        BUILTIN_CODING_CAPABILITY_ID | BUILTIN_MIND_CAPABILITY_ID
+        BUILTIN_CODING_CAPABILITY_ID
+            | BUILTIN_MIND_CAPABILITY_ID
+            | BUILTIN_RETRIEVAL_CAPABILITY_ID
     );
     let origin = if is_builtin {
         ToolOrigin::Builtin
@@ -217,6 +220,7 @@ pub fn capability_catalog(resolved: &ResolvedConfig) -> CapabilityCatalog {
         .collect();
     servers.entry(crate::mcp::BUILTIN_CODING_SERVER_ID.into()).or_insert(());
     servers.entry(crate::mcp::BUILTIN_MIND_SERVER_ID.into()).or_insert(());
+    servers.entry(crate::mcp::BUILTIN_RETRIEVAL_SERVER_ID.into()).or_insert(());
 
     for server_id in servers.keys() {
         push_mcp(&mut catalog, resolved, server_id);

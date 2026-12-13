@@ -107,9 +107,17 @@ pub fn is_workspace_mcp_rel(rel: &str) -> bool {
     workspace_rel_key(rel) == WORKSPACE_MCP_REL
 }
 
-/// Workspace MCP definition file (not `excludes.json`).
+/// Any declarative config path under `.litecode/` that should hot-reload the workspace layer.
 pub fn is_workspace_tool_defs_rel(rel: &str) -> bool {
-    is_workspace_mcp_rel(rel)
+    let key = workspace_rel_key(rel);
+    matches!(
+        key,
+        ".litecode/mcp.json"
+            | ".litecode/settings.json"
+            | ".litecode/apps.json"
+    ) || key.starts_with(".litecode/rules/")
+        || key.starts_with(".litecode/skills/")
+        || key.starts_with(".litecode/plugins/")
 }
 
 fn read_json_file<T: Default + serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -260,9 +268,15 @@ pub fn workspace_with_disk_readiness(workspace: &WorkspaceState) -> WorkspaceSta
     let mut workspace = workspace.clone();
     workspace.workspace_tool_readiness =
         workspace_readiness_from_engines(&workspace.workspace_root);
-    if let Ok(mcp) = load_workspace_mcp_defs(&workspace.workspace_root) {
-        workspace.workspace_mcp_servers = mcp;
+    let layer_result = crate::config::layer::load_layer(
+        &workspace.workspace_root.join(".litecode"),
+        crate::config::layer::LayerSource::Workspace,
+    );
+    for err in &layer_result.errors {
+        tracing::warn!(path = %err.path, error = %err.message, "ignoring invalid workspace config file");
     }
+    workspace.workspace_mcp_servers = layer_result.config.mcp_servers.clone();
+    workspace.layer = layer_result.config;
     workspace
 }
 
@@ -384,7 +398,14 @@ pub fn load_workspace_state(override_path: Option<&Path>) -> Result<WorkspaceSta
     let workspace_id = super::workspace_identity::ensure_workspace_identity(&workspace_root)?;
     let paths = WorkspacePaths::for_workspace(&workspace_root, &workspace_id);
     let workspace_tool_readiness = workspace_readiness_from_engines(&workspace_root);
-    let workspace_mcp_servers = load_workspace_mcp_defs(&workspace_root).unwrap_or_default();
+    let layer_result = crate::config::layer::load_layer(
+        &workspace_root.join(".litecode"),
+        crate::config::layer::LayerSource::Workspace,
+    );
+    for err in &layer_result.errors {
+        tracing::warn!(path = %err.path, error = %err.message, "ignoring invalid workspace config file");
+    }
+    let workspace_mcp_servers = layer_result.config.mcp_servers.clone();
     Ok(WorkspaceState {
         workspace_root: workspace_root.clone(),
         workspace_id,
@@ -393,6 +414,7 @@ pub fn load_workspace_state(override_path: Option<&Path>) -> Result<WorkspaceSta
         paths,
         workspace_tool_readiness,
         workspace_mcp_servers,
+        layer: layer_result.config,
     })
 }
 

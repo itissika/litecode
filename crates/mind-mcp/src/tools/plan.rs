@@ -17,7 +17,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "plan_create".into(),
             title: "Create Workspace Plan".into(),
-            description: "Request user approval (via MCP elicitation/create) and atomically create a workspace plan markdown file under .litecode/plan/<slug>.md, updating mind://plan/active.".into(),
+            description: "Request user approval and create a workspace plan markdown file under .litecode/plan/<slug>.md.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -51,7 +51,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "plan_finish".into(),
             title: "Finish Active Plan".into(),
-            description: "Clear the active workspace plan pointer and notify mind://plan/active subscribers.".into(),
+            description: "Clear the active workspace plan pointer.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {},

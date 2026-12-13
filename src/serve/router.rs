@@ -266,6 +266,14 @@ pub(crate) async fn spawn_workspace_upkeep(
 ) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
     restart_watcher(&state.watcher, state.workspace.clone()).await?;
     let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    if let Ok(global_watcher) =
+        crate::config::global_watcher::GlobalConfigWatcher::start(Arc::clone(&state.settings_writer))
+    {
+        handles.push(tokio::spawn(async move {
+            let _keep_alive = global_watcher;
+            std::future::pending::<()>().await;
+        }));
+    }
     {
         let mcp_pool = state.runtime.read().expect("runtime lock").mcp_pool.clone();
         handles.push(crate::serve::mcp_projection::spawn_mcp_projection_bridge(

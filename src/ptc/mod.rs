@@ -22,7 +22,6 @@ mod boundary;
 mod budget;
 mod calls;
 mod engine;
-mod fs;
 mod heap;
 mod json;
 mod output;
@@ -264,12 +263,6 @@ pub struct ExecuteRequest {
     /// cancels them. This is wall time and is not charged to `budget`.
     pub grace: Duration,
     pub cancel: CancellationToken,
-    /// Workspace root for the read-only `fs.ls/stat/exists` probes
-    /// (WP-210 I). `None` leaves `fs` undefined.
-    pub fs_root: Option<std::path::PathBuf>,
-    /// Whether `fs.ls/stat/exists` may probe outside `fs_root` (mirrors the
-    /// caller's `read` permission mode: `true` for ALL, `false` for SAFE).
-    pub fs_allow_outside_workspace: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

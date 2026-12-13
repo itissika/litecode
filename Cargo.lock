@@ -489,7 +489,6 @@ dependencies = [
  "ignore",
  "libc",
  "litecode-lsp",
- "litecode-retrieval",
  "regex",
  "serde",
  "serde_json",
@@ -2278,7 +2277,6 @@ dependencies = [
  "litecode-knowledge",
  "petname",
  "regex",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -3006,6 +3004,25 @@ dependencies = [
  "wasm-streams",
  "web-sys",
  "webpki-roots",
+]
+
+[[package]]
+name = "retrieval-mcp"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "litecode-retrieval",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

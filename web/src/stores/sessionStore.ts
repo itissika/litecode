@@ -23,6 +23,7 @@ import { noteSessionFinished, useUnreadStore } from "./unreadStore";
 import { useMessageStore } from "./messageStore";
 import type { FolderScope } from "../lib/botFolders";
 import { openSessionPanel } from "../lib/sessionPanelNav";
+import { queueComposerDraft } from "./composerDraft";
 import { deleteRejectedMessage, rpcErrorCode } from "../lib/sessionErrors";
 import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
 import i18n from "../i18n";
@@ -166,7 +167,7 @@ interface SessionStore extends SessionState {
   ) => void;
   onOperationResult: (op: OperationResult, wsId?: string) => void;
 
-  newSession: (workspaceId?: string) => void;
+  newSession: (workspaceId?: string, initialDraft?: string) => void;
   deleteSession: (id: string, wsId?: string) => void;
   trashSession: (id: string, wsId?: string) => void;
   restoreSession: (id: string, wsId?: string) => void;
@@ -814,7 +815,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
 
     onOperationResult,
 
-    newSession: (workspaceId) => {
+    newSession: (workspaceId, initialDraft) => {
       const { pendingSessionOp } = get();
       if (pendingSessionOp !== null) return;
       const targetWs = wireWorkspaceId(workspaceId);
@@ -826,6 +827,9 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         .then((result) => {
           set({ pendingSessionOp: null, statusMessage: null });
           if (result.session_id) {
+            if (initialDraft) {
+              queueComposerDraft(result.session_id, initialDraft);
+            }
             openSessionPanel(result.session_id, undefined, targetWs);
           }
         })

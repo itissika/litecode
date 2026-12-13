@@ -240,6 +240,7 @@ export type McpTransport =
   | { type: "app"; app_id: string; path: string; headers?: Record<string, string> };
 
 export interface McpServerDefinition {
+  enabled?: boolean;
   command?: string;
   args?: string[];
   env?: Record<string, string>;
@@ -735,4 +736,137 @@ export async function loadSettingsAgentIds(): Promise<string[]> {
   });
   storeAgentIds(unique.length > 0 ? unique : ["default"]);
   return unique.length > 0 ? unique : ["default"];
+}
+
+
+// ---- Isomorphic Declarative Layer API (settings.json models, rules, skills, plugins) ----
+
+export type LayerSource = "builtin" | "global" | "workspace";
+
+export interface LayerRuleItem {
+  id: string;
+  path: string;
+  paths: string[];
+  always: boolean;
+  source: LayerSource;
+  overridden: boolean;
+}
+
+export interface LayerSkillItem {
+  id: string;
+  name: string;
+  description: string;
+  path: string;
+  source: LayerSource;
+  overridden: boolean;
+}
+
+export interface LayerPluginItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  path: string;
+  source: LayerSource;
+  mcp_count: number;
+  apps_count: number;
+  rules_count: number;
+  skills_count: number;
+}
+
+export interface LayerErrorItem {
+  source: string;
+  path: string;
+  message: string;
+}
+
+export interface LayerAgentInfo {
+  id: string;
+  role: "primary" | "subagent";
+  description: string;
+  model_ref: string;
+  effective_model_ref: string;
+  inherited: boolean;
+}
+
+export interface LayerExtensionItem {
+  kind: "mcp" | "app" | "rule" | "skill";
+  id: string;
+  summary: string;
+  config: string;
+  path: string;
+}
+
+export interface LayerExtensionGroup {
+  id: string;
+  name: string;
+  description: string;
+  source: LayerSource;
+  enabled: boolean;
+  toggleable: boolean;
+  path: string;
+  items: LayerExtensionItem[];
+}
+
+export interface LayerResponse {
+  scope: "global" | "workspace";
+  dir: string;
+  global_dir?: string;
+  agents: LayerAgentInfo[];
+  models: Record<string, string>;
+  effective_models: Record<string, string>;
+  extensions: LayerExtensionGroup[];
+  rules: LayerRuleItem[];
+  skills: LayerSkillItem[];
+  plugins: LayerPluginItem[];
+  errors: LayerErrorItem[];
+}
+
+function layerBaseUrl(workspaceId?: string | null): string {
+  return workspaceId
+    ? `/api/workspaces/${encodeURIComponent(workspaceId)}/settings/layer`
+    : "/api/settings/layer";
+}
+
+export async function fetchLayer(
+  workspaceId?: string | null,
+): Promise<LayerResponse> {
+  const res = await apiFetch(layerBaseUrl(workspaceId));
+  if (!res.ok) {
+    throw new Error(`Failed to load config layer (${res.status})`);
+  }
+  return (await res.json()) as LayerResponse;
+}
+
+export async function putLayerModels(
+  models: Record<string, string>,
+  workspaceId?: string | null,
+): Promise<void> {
+  const res = await apiFetch(`${layerBaseUrl(workspaceId)}/models`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ models }),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(text || `Failed to save models (${res.status})`);
+  }
+}
+
+export async function setLayerPluginEnabled(
+  id: string,
+  enabled: boolean,
+  workspaceId?: string | null,
+): Promise<void> {
+  const res = await apiFetch(
+    `${layerBaseUrl(workspaceId)}/plugins/${encodeURIComponent(id)}/enabled`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(text || `Failed to update plugin (${res.status})`);
+  }
 }

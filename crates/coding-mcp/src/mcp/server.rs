@@ -19,17 +19,9 @@ use crate::mcp::protocol::{
 };
 use crate::tools::{ToolContext, ToolRegistry};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Policy {
-    All,
-    Safe,
-}
-
 #[derive(Clone)]
 pub struct ServerConfig {
     pub workspace_root: PathBuf,
-    pub policy: Policy,
-    pub writable_dirs: Vec<PathBuf>,
     pub bridges: Bridges,
 }
 
@@ -266,7 +258,6 @@ impl McpServer {
         });
 
         let workspace_root = Arc::new(RwLock::new(self.config.workspace_root.clone()));
-        let writable_dirs = Arc::new(self.config.writable_dirs.clone());
         let client_caps = Arc::new(RwLock::new(ClientCapabilities::default()));
         let in_flight: Arc<Mutex<HashMap<RequestId, CancellationToken>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -488,8 +479,6 @@ impl McpServer {
                             let tools = Arc::clone(&self.tools);
                             let jobs = Arc::clone(&self.jobs);
                             let bridges = self.config.bridges.clone();
-                            let policy = self.config.policy;
-                            let writable_dirs = Arc::clone(&writable_dirs);
                             let ws = Arc::clone(&workspace_root);
                             let req_handle = requester.clone();
                             let tx = out_tx.clone();
@@ -505,8 +494,6 @@ impl McpServer {
                                         let root = ws.read().unwrap().clone();
                                         let ctx = ToolContext {
                                             workspace_root: root,
-                                            policy,
-                                            writable_dirs,
                                             session_id,
                                             bridges,
                                             jobs,

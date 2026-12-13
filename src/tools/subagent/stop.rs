@@ -118,10 +118,19 @@ impl Tool for SubagentStopTool {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
-                    "id": { "type": "string" }
+                    "id": { "type": "string", "description": "Child subagent session ID." }
                 }
             }),
-            output_schema: None,
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                    "status": { "type": "string", "enum": ["stopped", "nothing_running"] },
+                    "reason": { "type": "string", "description": "Present when nothing was running." },
+                    "output": { "type": "string", "description": "Last completed turn output, if any." }
+                },
+                "additionalProperties": false
+            })),
         })
     }
 

@@ -265,6 +265,11 @@ export function parseWorkspaceDest(destRaw: string): ParsedWorkspaceDest | null 
   const colon = schemeColonIndex(dest);
   if (colon >= 0) {
     const scheme = dest.slice(0, colon);
+    if (scheme.toLowerCase() === "skill") {
+      const skillId = safeDecodeURI(dest.slice(colon + 1)).trim();
+      if (!skillId) return null;
+      return { kind: "file", path: `skill:${skillId}`, symbol: null, lines: null, badLines: null };
+    }
     if (scheme.toLowerCase() === "file") {
       dest = dest.slice(colon + 1);
     } else if (scheme.length >= 2) {

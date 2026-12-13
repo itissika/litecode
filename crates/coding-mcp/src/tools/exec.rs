@@ -1,13 +1,9 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::fs_util::{display_path, resolve_path};
+use crate::fs_util::resolve_path;
 use crate::jobs::ExecOutcome;
-use crate::mcp::protocol::{
-    ElicitationDecision, ToolAnnotations, ToolCallOutcome, ToolDefinition,
-};
-use crate::mcp::server::Policy;
-use crate::safety;
+use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
 use crate::tools::{ClampNote, ToolContext, clamp_i64};
 
 pub const MIN_TIMEOUT_MS: i64 = 100;
@@ -46,8 +42,7 @@ pub fn definition() -> ToolDefinition {
                 },
                 "timeout_ms": {
                     "type": "integer",
-                    "minimum": MIN_TIMEOUT_MS,
-                    "description": "Foreground wait timeout in milliseconds before auto-promoting to background (default: 60000, clamped to 300000)."
+                    "description": "Foreground wait timeout in ms before auto-promoting to background (default: 60000, clamped to 100..=300000)."
                 },
                 "background": {
                     "type": "boolean",
@@ -118,29 +113,13 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         _ => return ToolCallOutcome::err("parameter 'workdir' must be a string"),
     };
     if !cwd.exists() {
-        return ToolCallOutcome::err(format!("workdir does not exist: {}", cwd.display()));
+        return ToolCallOutcome::err(format!(
+            "workdir does not exist: {} — omit workdir to use workspace root, or verify the path first",
+            cwd.display()
+        ));
     }
     if !cwd.is_dir() {
         return ToolCallOutcome::err(format!("workdir is not a directory: {}", cwd.display()));
-    }
-
-    if ctx.policy == Policy::Safe && !safety::is_readonly_command(&cmd) {
-        let shown_dir = display_path(&ctx.workspace_root, &cwd);
-        match ctx
-            .client
-            .elicit_command_approval(&cmd, &shown_dir, ctx.session_id.as_deref(), &ctx.cancel)
-            .await
-        {
-            ElicitationDecision::Accepted => {}
-            ElicitationDecision::Declined => {
-                return ToolCallOutcome::err("command execution declined by user");
-            }
-            ElicitationDecision::Unsupported => {
-                return ToolCallOutcome::err(
-                    "command requires confirmation under --policy=safe, but client does not support elicitation",
-                );
-            }
-        }
     }
 
     match ctx

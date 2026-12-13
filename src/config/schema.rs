@@ -218,8 +218,18 @@ fn is_default_mcp_tool_timeout(value: &u64) -> bool {
     *value == DEFAULT_MCP_TOOL_TIMEOUT_SECS
 }
 
+fn default_true_mcp() -> bool {
+    true
+}
+
+fn is_true_mcp(v: &bool) -> bool {
+    *v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerDefinition {
+    #[serde(default = "default_true_mcp", skip_serializing_if = "is_true_mcp")]
+    pub enabled: bool,
     #[serde(default)]
     pub command: String,
     #[serde(default)]
@@ -236,6 +246,7 @@ pub struct McpServerDefinition {
 impl Default for McpServerDefinition {
     fn default() -> Self {
         Self {
+            enabled: true,
             command: String::new(),
             args: Vec::new(),
             env: HashMap::new(),
@@ -317,6 +328,10 @@ pub struct GlobalSettings {
     pub log: LogSettings,
     #[serde(default)]
     pub retrieval: GlobalRetrievalSettings,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rules: std::collections::BTreeMap<String, crate::config::layer::RuleDoc>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub skills: std::collections::BTreeMap<String, crate::config::layer::SkillEntry>,
 }
 
 impl GlobalSettings {

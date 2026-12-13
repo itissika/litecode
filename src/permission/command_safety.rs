@@ -1,4 +1,4 @@
-//! Lightweight command safety classification for `--policy safe`.
+//! Kernel-side shell command read-only classification for SAFE permission mode.
 
 const READONLY_COMMANDS: &[&str] = &[
     "ls", "dir", "cat", "head", "tail", "grep", "rg", "wc", "file", "stat", "pwd", "echo",

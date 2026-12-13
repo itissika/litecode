@@ -48,7 +48,8 @@ function emptyProbe(
 describe("SECTION_DOCUMENTS", () => {
   it("has exactly one LLM document and never asks for adapters/providers/models", () => {
     expect(SECTION_DOCUMENTS.connection).toEqual(["summary", "llm"]);
-    expect(SECTION_DOCUMENTS.agents).toContain("llm");
+    expect(SECTION_DOCUMENTS.models).toContain("llm");
+    expect(SECTION_DOCUMENTS.extensions).toEqual([]);
     // Global Engines is the daemon substrate, not a settings document.
     expect(SECTION_DOCUMENTS.engines).toEqual([]);
     const allDocs = Object.values(SECTION_DOCUMENTS).flat();
@@ -105,21 +106,8 @@ describe("sectionNeedsSkeleton", () => {
     ).toBe(false);
   });
 
-  it("skeletons Agents until llm + mcp are loaded", () => {
-    expect(sectionNeedsSkeleton("agents", emptyProbe({ agents: {} }))).toBe(
-      true,
-    );
-    expect(
-      sectionNeedsSkeleton(
-        "agents",
-        emptyProbe({
-          agents: {},
-          docClock: { agents: 1, mcp: 1 },
-          llm: llmDoc,
-          availableTools: [],
-        }),
-      ),
-    ).toBe(false);
+  it("never skeletons Extensions (layer data loads inside section)", () => {
+    expect(sectionNeedsSkeleton("extensions", emptyProbe())).toBe(false);
   });
 
   it("never skeletons the global Engines page", () => {

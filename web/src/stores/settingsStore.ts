@@ -658,13 +658,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         return { docClock, byWorkspace };
       });
 
-      if (catalogChanged && get().open && get().section === "agents") {
-        void loadGlobalDocuments(["availableTools"], {
-          forceRevisioned: true,
-        }).catch(() => {
-          // The stale clock stays invalid; the next page load retries.
-        });
-      }
+
     },
 
     noteWorkspaceReady: async () => {

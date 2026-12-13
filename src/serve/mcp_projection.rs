@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::mcp::{
-    BUILTIN_CODING_POOL_PREFIX, BUILTIN_MIND_POOL_KEY, McpConnectionPool, McpServerNotification,
+    BUILTIN_CODING_POOL_KEY, BUILTIN_MIND_POOL_KEY, McpConnectionPool, McpServerNotification,
 };
 use crate::runtime::observer::InternalEvent;
 use crate::session::SessionService;
@@ -323,9 +323,7 @@ pub async fn read_coding_jobs_snapshot(
     pool: &McpConnectionPool,
     session_id: &str,
 ) -> BashJobsSnapshot {
-    let keys = pool
-        .running_keys_with_prefix(BUILTIN_CODING_POOL_PREFIX)
-        .await;
+    let keys = if pool.snapshot(BUILTIN_CODING_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CODING_POOL_KEY.to_string()] } else { Vec::new() };
     let mut jobs_wire = Vec::new();
     for key in keys {
         if let Some(val) = read_resource_json(pool, &key, "coding://jobs").await
@@ -352,9 +350,7 @@ pub async fn read_coding_job_tail(
     pool: &McpConnectionPool,
     job_id: &str,
 ) -> Option<CodingJobTail> {
-    let keys = pool
-        .running_keys_with_prefix(BUILTIN_CODING_POOL_PREFIX)
-        .await;
+    let keys = if pool.snapshot(BUILTIN_CODING_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CODING_POOL_KEY.to_string()] } else { Vec::new() };
     let uri = format!("coding://jobs/{job_id}");
     for key in keys {
         if let Some(val) = read_resource_json(pool, &key, &uri).await
@@ -371,9 +367,7 @@ pub async fn stop_coding_job(
     pool: &McpConnectionPool,
     job_id: &str,
 ) -> Option<(bool, Option<i32>)> {
-    let keys = pool
-        .running_keys_with_prefix(BUILTIN_CODING_POOL_PREFIX)
-        .await;
+    let keys = if pool.snapshot(BUILTIN_CODING_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CODING_POOL_KEY.to_string()] } else { Vec::new() };
     for key in keys {
         let uri = format!("coding://jobs/{job_id}");
         if read_resource_json(pool, &key, &uri).await.is_none() {

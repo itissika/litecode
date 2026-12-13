@@ -120,12 +120,11 @@ impl PermissionEngine {
 
     /// Annotation-driven generic gate for MCP and kernel tools.
     ///
-    /// Single-authority boundary:
-    /// - Built-in `coding.exec` enforces fine-grained read-only classification inside
-    ///   `coding-mcp --policy safe` via MCP `elicitation/create` (no duplicate host ask,
-    ///   and `explore` subagents can run read-only commands without false blocks).
+    /// Single-authority kernel gate for all built-in and external MCP tools:
     /// - `plan` mode restricts `write`/`apply_edits` strictly to `.litecode/plan/`.
-    /// - All other tools under `Safe` are gated by standard MCP `annotations`.
+    /// - Under `Safe`, read-only tools (by annotation) and read-only shell commands
+    ///   (`cmd`/`command` classified by `command_safety`) are allowed automatically.
+    /// - Destructive/mutating tools under `Safe` prompt the user (primary) or deny (subagent).
     pub fn evaluate_tool_with_annotations(
         &self,
         tool_name: &str,
@@ -169,15 +168,6 @@ impl PermissionEngine {
             };
         }
 
-        // `coding.exec` owns its own fine-grained `--policy safe` command classifier +
-        // standard MCP `elicitation/create` confirmation, avoiding double prompts.
-        if tool_name == "coding.exec" {
-            return EvalResult {
-                rule_id: "coding_exec_delegated".into(),
-                action: PermissionAction::Allow,
-            };
-        }
-
         if let Some(ann) = annotations
             && preset == Some(ToolPreset::Safe)
         {
@@ -188,6 +178,17 @@ impl PermissionEngine {
                 };
             }
             if ann.destructive_hint == Some(true) || ann.read_only_hint == Some(false) {
+                if let Some(cmd) = args
+                    .get("cmd")
+                    .or_else(|| args.get("command"))
+                    .and_then(Value::as_str)
+                    && super::command_safety::is_readonly_command(cmd)
+                {
+                    return EvalResult {
+                        rule_id: "command_readonly".into(),
+                        action: PermissionAction::Allow,
+                    };
+                }
                 let action = if self.view == PermissionView::Subagent {
                     PermissionAction::Deny
                 } else {
@@ -326,17 +327,23 @@ mod tests {
                 .action,
             PermissionAction::Ask
         );
-        // `coding.exec` delegates fine-grained readonly/elicitation to coding-mcp --policy safe.
+        // Kernel classifies shell commands under SAFE mode uniformly for all exec MCP tools.
         assert_eq!(
             engine
                 .evaluate_tool_with_annotations("coding.exec", &serde_json::json!({"cmd": "git status"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Allow
         );
+        assert_eq!(
+            engine
+                .evaluate_tool_with_annotations("coding.exec", &serde_json::json!({"cmd": "rm -rf foo"}), dir.path(), Some(&rw))
+                .action,
+            PermissionAction::Ask
+        );
     }
 
     #[test]
-    fn subagent_safe_denies_destructive_but_delegates_coding_exec() {
+    fn subagent_safe_allows_readonly_shell_and_denies_mutating_shell() {
         let (dir, engine) = engine_for("explore", AgentRole::Subagent, ToolPreset::Safe, 1);
         let rw = McpToolAnnotations {
             read_only_hint: Some(false),
@@ -354,6 +361,12 @@ mod tests {
                 .evaluate_tool_with_annotations("coding.exec", &serde_json::json!({"cmd": "git status"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Allow
+        );
+        assert_eq!(
+            engine
+                .evaluate_tool_with_annotations("coding.exec", &serde_json::json!({"cmd": "rm -rf foo"}), dir.path(), Some(&rw))
+                .action,
+            PermissionAction::Deny
         );
     }
 

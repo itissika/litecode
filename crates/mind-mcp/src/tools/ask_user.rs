@@ -33,7 +33,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
         name: "ask_user".into(),
         title: "Ask User Structured Questions".into(),
-        description: "Ask the human one or more structured multiple-choice questions via MCP elicitation/create (every question also allows custom free-text input).".into(),
+        description: "Ask the human one or more structured multiple-choice questions (every question also allows custom free-text input).".into(),
         input_schema: json!({
             "type": "object",
             "properties": {

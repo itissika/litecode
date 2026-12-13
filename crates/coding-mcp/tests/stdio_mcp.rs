@@ -13,7 +13,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio_util::sync::CancellationToken;
 
 use coding_mcp::bridges::{BoxFuture, Bridges, FileDiagnostic, LspBridge};
-use coding_mcp::mcp::server::{McpServer, Policy, ServerConfig};
+use coding_mcp::mcp::server::{McpServer, ServerConfig};
 
 fn bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_coding-mcp"))
@@ -434,118 +434,37 @@ async fn exec_timeout_promotes_to_background_and_stop_kills_it() {
 }
 
 #[tokio::test]
-async fn bidirectional_roots_and_safe_policy_elicitation() {
-    let initial_dir = TempDir::new().unwrap();
-    let roots_dir = TempDir::new().unwrap();
-    std::fs::write(roots_dir.path().join("from_root.txt"), "root-value\n").unwrap();
-    std::fs::write(roots_dir.path().join("victim.txt"), "keep me\n").unwrap();
+async fn bidirectional_roots_updates_workspace_dynamically() {
+    let initial_dir = tempfile::tempdir().unwrap();
+    let roots_dir = tempfile::tempdir().unwrap();
+    std::fs::write(roots_dir.path().join("hello.txt"), "from-roots").unwrap();
 
-    let mut h = StdioHarness::spawn(initial_dir.path(), &["--policy", "safe"]).await;
+    let mut h = StdioHarness::spawn(initial_dir.path(), &[]).await;
+    h.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": { "roots": { "listChanged": true } },
+            "clientInfo": { "name": "test-client", "version": "0.1" }
+        }
+    })).await;
+    let _ = h.recv().await;
+    h.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
+    h.send(&json!({ "jsonrpc": "2.0", "method": "notifications/roots/list_changed" })).await;
 
-    // Advertise roots + elicitation capabilities.
-    let init = h
-        .initialize(json!({
-            "roots": { "listChanged": true },
-            "elicitation": {}
-        }))
-        .await;
-    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-
-    // Server should immediately request roots/list after notifications/initialized.
     let roots_req = h.recv().await;
     assert_eq!(roots_req["method"], "roots/list");
-    let roots_uri = url::Url::from_directory_path(roots_dir.path())
-        .unwrap()
-        .to_string();
     h.send(&json!({
         "jsonrpc": "2.0",
         "id": roots_req["id"],
-        "result": { "roots": [{ "uri": roots_uri, "name": "workspace" }] }
-    }))
-    .await;
+        "result": { "roots": [{ "uri": format!("file://{}", roots_dir.path().display()) }] }
+    })).await;
 
-    // Read relative path: must resolve against roots_dir!
-    let r = h
-        .call_tool(300, "read", json!({ "path": "from_root.txt" }))
-        .await;
-    assert_eq!(r["result"]["isError"], false, "{r}");
-    assert_eq!(
-        r["result"]["structuredContent"]["lines"][0]["text"],
-        "root-value"
-    );
-
-    // Readonly command in safe mode must NOT trigger elicitation.
-    let ro = h
-        .call_tool(301, "exec", json!({ "cmd": "echo safe_ok" }))
-        .await;
-    assert_eq!(ro["result"]["isError"], false);
-
-    // Destructive command -> elicitation/create -> DECLINE.
-    h.send(&json!({
-        "jsonrpc": "2.0",
-        "id": 302,
-        "method": "tools/call",
-        "params": { "name": "exec", "arguments": { "cmd": "rm victim.txt" } }
-    }))
-    .await;
-    let elicit_req = h.recv().await;
-    assert_eq!(elicit_req["method"], "elicitation/create");
-    h.send(&json!({
-        "jsonrpc": "2.0",
-        "id": elicit_req["id"],
-        "result": { "action": "decline" }
-    }))
-    .await;
-    let declined_resp = h.recv().await;
-    assert_eq!(declined_resp["id"], 302);
-    assert_eq!(declined_resp["result"]["isError"], true);
-    assert!(roots_dir.path().join("victim.txt").exists());
-
-    // Destructive command -> elicitation/create -> ACCEPT.
-    h.send(&json!({
-        "jsonrpc": "2.0",
-        "id": 303,
-        "method": "tools/call",
-        "params": { "name": "exec", "arguments": { "cmd": "rm victim.txt" } }
-    }))
-    .await;
-    let elicit_req2 = h.recv().await;
-    assert_eq!(elicit_req2["method"], "elicitation/create");
-    h.send(&json!({
-        "jsonrpc": "2.0",
-        "id": elicit_req2["id"],
-        "result": { "action": "accept", "content": { "approved": true } }
-    }))
-    .await;
-    let accepted_resp = h.recv().await;
-    assert_eq!(accepted_resp["id"], 303);
-    assert_eq!(accepted_resp["result"]["isError"], false);
-    assert!(!roots_dir.path().join("victim.txt").exists());
-
-    // Verify safe policy blocks attached redirection and `find -delete` when client lacks elicitation.
-    let mut safe_no_cap = StdioHarness::spawn(roots_dir.path(), &["--policy", "safe"]).await;
-    safe_no_cap.initialize(json!({})).await;
-    std::fs::write(roots_dir.path().join("keep_from_find.txt"), "keep\n").unwrap();
-    let redir = safe_no_cap
-        .call_tool(
-            400,
-            "exec",
-            json!({ "cmd": "echo pwned>redir_should_not_exist.txt" }),
-        )
-        .await;
-    assert_eq!(redir["result"]["isError"], true);
-    assert!(!roots_dir.path().join("redir_should_not_exist.txt").exists());
-    let find_del = safe_no_cap
-        .call_tool(
-            401,
-            "exec",
-            json!({ "cmd": "find . -name keep_from_find.txt -delete" }),
-        )
-        .await;
-    assert_eq!(find_del["result"]["isError"], true);
-    assert!(roots_dir.path().join("keep_from_find.txt").exists());
-    safe_no_cap.shutdown().await;
-
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let res = h.call_tool(2, "read", json!({ "path": "hello.txt" })).await;
+    assert_eq!(res["result"]["structuredContent"]["lines"][0]["text"], "from-roots");
     h.shutdown().await;
 }
 
@@ -600,8 +519,6 @@ async fn lsp_bridge_called_once_per_modified_file_in_apply_edits() {
 
     let server = McpServer::new(ServerConfig {
         workspace_root: dir.path().to_path_buf(),
-        policy: Policy::All,
-        writable_dirs: Vec::new(),
         bridges,
     });
     let server_task = tokio::spawn(async move { server.serve(BufReader::new(s_read), s_write).await });
@@ -650,49 +567,11 @@ async fn lsp_bridge_called_once_per_modified_file_in_apply_edits() {
 }
 
 
-#[tokio::test]
-async fn writable_dir_restricts_writes_outside_plan_dir_and_allows_inside() {
-    let dir = TempDir::new().unwrap();
-    let ws = dir.path();
-    std::fs::create_dir_all(ws.join("src")).unwrap();
-    std::fs::create_dir_all(ws.join(".litecode/plan")).unwrap();
-    std::fs::write(ws.join("src/lib.rs"), "pub fn orig() {}\n").unwrap();
-
-    let mut client = StdioHarness::spawn(ws, &["--policy", "safe", "--writable-dir", ".litecode/plan"]).await;
-    client.initialize(json!({})).await;
-
-    // Outside --writable-dir must be rejected.
-    let denied = client
-        .call_tool(
-            10,
-            "write",
-            json!({ "path": "src/outside.rs", "content": "pub fn nope() {}\n" }),
-        )
-        .await;
-    assert_eq!(denied["result"]["isError"], true, "outside write must fail: {denied}");
-    assert!(!ws.join("src/outside.rs").exists());
-
-    // Inside --writable-dir must succeed.
-    let allowed = client
-        .call_tool(
-            11,
-            "write",
-            json!({ "path": ".litecode/plan/demo.md", "content": "# Plan\n" }),
-        )
-        .await;
-    assert_eq!(allowed["result"]["isError"], false, "plan write must succeed: {allowed}");
-    assert_eq!(
-        std::fs::read_to_string(ws.join(".litecode/plan/demo.md")).unwrap(),
-        "# Plan\n"
-    );
-
-    client.shutdown().await;
-}
 
 #[tokio::test]
 async fn coding_jobs_resource_subscribe_read_tail_and_stop() {
     let dir = TempDir::new().unwrap();
-    let mut client = StdioHarness::spawn(dir.path(), &["--policy", "all"]).await;
+    let mut client = StdioHarness::spawn(dir.path(), &[]).await;
     client.initialize(json!({})).await;
 
     client

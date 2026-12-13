@@ -196,6 +196,8 @@ async fn catalog_and_bind_exposes_echo_and_round_trips() {
         workspace_paths: litecode::config::WorkspacePaths::for_legacy_root(ws.path()),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let host = Arc::new(litecode::tools::code::CodeToolHost::new(
         permission,
@@ -331,106 +333,75 @@ async fn execute_stays_pending_while_hang_blocks_on_hub() {
 
 
 #[tokio::test]
-async fn concurrent_coding_policy_pool_keys_never_kill_each_other() {
+async fn builtin_coding_singleton_and_retrieval_mcp_work_cleanly() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ws = dir.path();
-    std::fs::create_dir_all(ws.join(".litecode/plan")).unwrap();
+    std::fs::create_dir_all(ws.join(".litecode")).unwrap();
 
-    let all_defs = litecode::mcp::builtin_mcp_server_defs(
+    let defs = litecode::mcp::builtin_mcp_server_defs(
         ws,
-        &litecode::mcp::BuiltinMcpEndpoints {
-            coding_policy: litecode::config::schema::ToolPreset::All,
-            plan_mode: false,
-            ..Default::default()
-        },
-    );
-    let safe_defs = litecode::mcp::builtin_mcp_server_defs(
-        ws,
-        &litecode::mcp::BuiltinMcpEndpoints {
-            coding_policy: litecode::config::schema::ToolPreset::Safe,
-            plan_mode: false,
-            ..Default::default()
-        },
-    );
-    let plan_defs = litecode::mcp::builtin_mcp_server_defs(
-        ws,
-        &litecode::mcp::BuiltinMcpEndpoints {
-            coding_policy: litecode::config::schema::ToolPreset::Safe,
-            plan_mode: true,
-            ..Default::default()
-        },
+        &litecode::mcp::BuiltinMcpEndpoints::default(),
     );
 
-    let (all_key, all_def) = all_defs.get("coding").cloned().expect("coding-mcp binary");
-    let (safe_key, safe_def) = safe_defs.get("coding").cloned().expect("coding-mcp binary");
-    let (plan_key, plan_def) = plan_defs.get("coding").cloned().expect("coding-mcp binary");
-    assert_ne!(all_key, safe_key);
-    assert_ne!(all_key, plan_key);
-    assert_ne!(safe_key, plan_key);
+    let (coding_key, coding_def) = defs.get("coding").cloned().expect("coding-mcp binary");
+    let (retrieval_key, retrieval_def) = defs
+        .get("retrieval")
+        .cloned()
+        .expect("retrieval-mcp binary");
+    assert_eq!(coding_key, litecode::mcp::BUILTIN_CODING_POOL_KEY);
+    assert_eq!(retrieval_key, litecode::mcp::BUILTIN_RETRIEVAL_POOL_KEY);
 
     let pool = Arc::new(McpConnectionPool::new());
-    pool.start(&all_key, &all_def, Some(ws.to_path_buf()))
+    pool.start(&coding_key, &coding_def, Some(ws.to_path_buf()))
         .await
-        .expect("start all");
+        .expect("start coding singleton");
 
-    // Spawn a background job on `all`.
+    // Spawn a background job on the coding singleton.
     let exec_res = pool
         .call_running_tool_with_meta(
-            &all_key,
+            &coding_key,
             "exec",
             serde_json::json!({ "cmd": "sleep 20", "background": true }),
-            Some(serde_json::json!({ "session_id": "sess-all" })),
+            Some(serde_json::json!({ "session_id": "sess-singleton" })),
             15,
         )
         .await
-        .expect("bg exec on all");
+        .expect("bg exec");
     let job_id = exec_res["structuredContent"]["job_id"]
         .as_str()
         .expect("job_id")
         .to_string();
 
-    // Starting `safe` and `plan` concurrently must NOT kill `all` or its background job.
-    pool.start(&safe_key, &safe_def, Some(ws.to_path_buf()))
+    // Starting the retrieval singleton concurrently must NOT disturb coding or its job.
+    pool.start(&retrieval_key, &retrieval_def, Some(ws.to_path_buf()))
         .await
-        .expect("start safe");
-    pool.start(&plan_key, &plan_def, Some(ws.to_path_buf()))
-        .await
-        .expect("start plan");
+        .expect("start retrieval singleton");
 
-    assert!(pool.child_alive(&all_key).await, "all server must stay alive");
-    assert!(pool.child_alive(&safe_key).await, "safe server must stay alive");
-    assert!(pool.child_alive(&plan_key).await, "plan server must stay alive");
+    assert!(pool.child_alive(&coding_key).await, "coding server must stay alive");
+    assert!(
+        pool.child_alive(&retrieval_key).await,
+        "retrieval server must stay alive"
+    );
 
-    let snap = litecode::serve::mcp_projection::read_coding_jobs_snapshot(&pool, "sess-all").await;
+    let snap =
+        litecode::serve::mcp_projection::read_coding_jobs_snapshot(&pool, "sess-singleton").await;
     assert!(
         snap.jobs.iter().any(|j| j.id == job_id),
-        "all background job must survive starting safe/plan: {:?}",
+        "coding background job must survive starting retrieval: {:?}",
         snap.jobs
     );
 
-    // `plan` rejects writes outside `.litecode/plan`, while `all` allows them.
-    let plan_write = pool
+    // coding-mcp is policy-free (kernel enforces permissions); direct writes succeed.
+    let write_res = pool
         .call_running_tool(
-            &plan_key,
-            "write",
-            serde_json::json!({ "path": "outside.txt", "content": "nope" }),
-            15,
-        )
-        .await
-        .expect("plan write call");
-    assert_eq!(plan_write["isError"], true);
-    assert!(!ws.join("outside.txt").exists());
-
-    let all_write = pool
-        .call_running_tool(
-            &all_key,
+            &coding_key,
             "write",
             serde_json::json!({ "path": "allowed.txt", "content": "ok" }),
             15,
         )
         .await
-        .expect("all write call");
-    assert_eq!(all_write["isError"], false);
+        .expect("write call");
+    assert_eq!(write_res["isError"], false);
     assert_eq!(std::fs::read_to_string(ws.join("allowed.txt")).unwrap(), "ok");
 
     let _ = litecode::serve::mcp_projection::stop_coding_job(&pool, &job_id).await;

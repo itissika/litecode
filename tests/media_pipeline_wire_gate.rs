@@ -192,6 +192,8 @@ async fn wire_capture_proves_strict_single_request_tool_drop_after_send_and_zero
             workspace_paths: litecode::config::WorkspacePaths::for_legacy_root(tmp.path()),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         },
         data_root.clone(),
     );

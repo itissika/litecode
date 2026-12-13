@@ -1,5 +1,4 @@
 pub mod apply_edits;
-pub mod code_search;
 pub mod edit_matcher;
 pub mod exec;
 pub mod glob;
@@ -20,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::bridges::Bridges;
 use crate::jobs::JobRegistry;
 use crate::mcp::protocol::{ERR_INVALID_PARAMS, JsonRpcError, ToolCallOutcome, ToolDefinition};
-use crate::mcp::server::{ClientRequester, Policy};
+use crate::mcp::server::ClientRequester;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ClampNote {
@@ -57,8 +56,6 @@ pub fn clamp_i64(
 
 pub struct ToolContext {
     pub workspace_root: PathBuf,
-    pub policy: Policy,
-    pub writable_dirs: Arc<Vec<PathBuf>>,
     pub session_id: Option<String>,
     pub bridges: Bridges,
     pub jobs: Arc<JobRegistry>,
@@ -66,32 +63,6 @@ pub struct ToolContext {
     pub client: ClientRequester,
 }
 
-impl ToolContext {
-    /// When `--writable-dir` restrictions are configured, enforce that `resolved`
-    /// lies strictly inside one of the allowed directories.
-    pub fn check_writable(&self, resolved: &std::path::Path) -> Result<(), String> {
-        if self.writable_dirs.is_empty() {
-            return Ok(());
-        }
-        let target = crate::fs_util::strip_verbatim(crate::fs_util::normalize_lexical(resolved));
-        for allowed in self.writable_dirs.iter() {
-            let base = crate::fs_util::strip_verbatim(crate::fs_util::normalize_lexical(allowed));
-            if target != base && target.starts_with(&base) {
-                return Ok(());
-            }
-        }
-        let shown = crate::fs_util::display_path(&self.workspace_root, resolved);
-        let allowed_list = self
-            .writable_dirs
-            .iter()
-            .map(|d| crate::fs_util::display_path(&self.workspace_root, d))
-            .collect::<Vec<_>>()
-            .join(", ");
-        Err(format!(
-            "permission denied: '{shown}' is outside allowed writable directories ({allowed_list})"
-        ))
-    }
-}
 
 pub struct ToolRegistry {
     definitions: Vec<ToolDefinition>,
@@ -117,9 +88,6 @@ impl ToolRegistry {
         let mut reg = Self::core_seven();
         if bridges.lsp.is_enabled() {
             reg.definitions.extend(lsp::definitions());
-        }
-        if bridges.retrieval.is_enabled() {
-            reg.definitions.push(code_search::definition());
         }
         reg
     }
@@ -153,9 +121,6 @@ impl ToolRegistry {
                 if ctx.bridges.lsp.is_enabled() =>
             {
                 Ok(lsp::execute(name, args, ctx).await)
-            }
-            "code_search" if ctx.bridges.retrieval.is_enabled() => {
-                Ok(code_search::execute(args, ctx).await)
             }
             _ => Err(JsonRpcError::new(
                 ERR_INVALID_PARAMS,

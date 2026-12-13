@@ -17,6 +17,7 @@ import {
 
 const EMPTY_MCP_JSON = `{
   "id": "filesystem",
+  "enabled": true,
   "command": "npx",
   "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/folder"],
   "env": {},
@@ -28,6 +29,7 @@ function prettyServer(item: McpServerItem): string {
   return JSON.stringify(
     {
       id: item.id,
+      enabled: item.enabled !== false,
       command: item.command,
       args: item.args ?? [],
       env: item.env ?? {},
@@ -272,7 +274,7 @@ export function McpServersSection(
       items={servers}
       itemId={(server) => server.id}
       itemSummary={(server) =>
-        `${server.status ?? t("settings.mcp.stopped")}${server.command ? ` · ${server.command}` : ""}`
+        `${server.enabled === false ? `${t("common.off")} · ` : ""}${server.status ?? t("settings.mcp.stopped")}${server.command ? ` · ${server.command}` : ""}`
       }
       actionsDisabled={saveBlocked || isPersistBusy(persistStatus)}
       embedded={props.embedded}

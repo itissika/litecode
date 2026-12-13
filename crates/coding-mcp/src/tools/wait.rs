@@ -36,23 +36,20 @@ pub fn definition() -> ToolDefinition {
                 },
                 "seconds": {
                     "type": "number",
-                    "minimum": 0,
-                    "description": "Convenience wait duration in seconds (clamped to 300s). Overrides default timeout when provided."
+                    "description": "Convenience wait duration in seconds (clamped to 0..=300). Overrides default timeout when provided."
                 },
                 "timeout_ms": {
                     "type": "integer",
-                    "minimum": 0,
-                    "description": "Maximum wait time in milliseconds (default: 30000 when job_ids given, 1000 for pure sleep; clamped to 300000)."
+                    "description": "Maximum wait time in ms (default: 30000 with job_ids, 1000 for sleep; clamped to 0..=300000)."
                 },
                 "mode": {
                     "type": "string",
                     "enum": ["any", "all"],
-                    "description": "When multiple job_ids are passed: 'any' returns as soon as any job exits (default); 'all' waits until all exit or timeout."
+                    "description": "For multiple job_ids: 'any' returns on first exit (default); 'all' waits until all exit or timeout."
                 },
                 "tail_bytes": {
                     "type": "integer",
-                    "minimum": 0,
-                    "description": "Maximum trailing log bytes to include per job (default: 8192, clamped to 65536; 0 omits tail)."
+                    "description": "Max trailing log bytes per job (default: 8192, clamped to 0..=65536; 0 omits tail)."
                 }
             },
             "additionalProperties": false

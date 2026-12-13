@@ -267,12 +267,24 @@ impl Tool for SubagentSendTool {
                 "type": "object",
                 "required": ["id", "message"],
                 "properties": {
-                    "id": { "type": "string" },
-                    "message": { "type": "string" },
-                    "mode": { "type": "string", "enum": ["queue", "steer", "stop_and_send"] }
+                    "id": { "type": "string", "description": "Child subagent session ID." },
+                    "message": { "type": "string", "description": "Follow-up prompt for the child." },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["queue", "steer", "stop_and_send"],
+                        "description": "Delivery mode when busy (default 'queue')."
+                    }
                 }
             }),
-            output_schema: None,
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                    "status": { "type": "string", "enum": ["started", "queued", "steered"] },
+                    "position": { "type": "integer", "description": "1-based queue position when status='queued'." }
+                },
+                "additionalProperties": false
+            })),
         })
     }
 

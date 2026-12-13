@@ -17,8 +17,8 @@ import type {
 export type GlobalSettingsSection =
   | "connection"
   | "models"
-  | "agents"
   | "mcp"
+  | "extensions"
   | "engines"
   | "advanced";
 
@@ -28,8 +28,8 @@ export type SettingsSection = GlobalSettingsSection | "workspace";
 export const GLOBAL_SECTIONS: readonly GlobalSettingsSection[] = [
   "connection",
   "models",
-  "agents",
   "mcp",
+  "extensions",
   "engines",
   "advanced",
 ];
@@ -64,8 +64,8 @@ export const SECTION_DOCUMENTS: Record<
   // reads the projection those credentials unlock.
   connection: ["summary", "llm"],
   models: ["summary", "llm"],
-  agents: ["llm", "availableTools", "agents", "mcp"],
   mcp: ["mcp"],
+  extensions: [],
   // Global Engines is the shared substrate (`GET /api/daemon/engines`), not a
   // settings document.
   engines: [],
@@ -95,8 +95,8 @@ export type McpRuntimeMap = Record<string, McpRuntimeItem>;
 
 export type PersistDocKey =
   | "llm"
-  | "agents"
   | "mcp"
+  | "extensions"
   | "log"
   | "excludes"
   | "engines";

@@ -20,21 +20,10 @@ struct Cli {
     #[arg(long, env = "LITECODE_SESSION_ID")]
     session_id: Option<String>,
 
-    /// Optional path to LiteCode sessions.db (defaults to <workspace>/.litecode/sessions.db).
-    #[arg(long, env = "LITECODE_SESSIONS_DB")]
-    sessions_db: Option<PathBuf>,
-
     /// Optional state directory for mind-owned session files (defaults to <workspace>/.litecode/mind).
     #[arg(long, env = "LITECODE_MIND_STATE_DIR")]
     state_dir: Option<PathBuf>,
 
-    /// Optional EmbedBroker TCP address for semantic session search.
-    #[arg(long, env = "LITECODE_EMBED_ADDR")]
-    embed_ipc: Option<String>,
-
-    /// Optional EmbedBroker auth token.
-    #[arg(long, env = "LITECODE_EMBED_TOKEN")]
-    embed_token: Option<String>,
 }
 
 #[tokio::main]
@@ -53,10 +42,7 @@ async fn main() -> std::io::Result<()> {
     let config = ServerConfig {
         workspace_root,
         session_id: cli.session_id,
-        sessions_db: cli.sessions_db,
         state_dir: cli.state_dir,
-        embed_ipc: cli.embed_ipc,
-        embed_token: cli.embed_token,
     };
 
     let server = McpServer::new(config);

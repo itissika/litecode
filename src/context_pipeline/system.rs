@@ -98,8 +98,102 @@ fn splice_harness_with_role(
 fn splice_workspace_docs(body: String, ctx: Option<&Context>) -> String {
     let agents_md = ctx.and_then(|c| c.agents_md.as_deref()).unwrap_or("");
     let claude_md = ctx.and_then(|c| c.claude_md.as_deref()).unwrap_or("");
-    let body = splice_instruction_file(&body, "AGENTS.md", agents_md);
-    splice_instruction_file(&body, "CLAUDE.md", claude_md)
+    let mut body = splice_instruction_file(&body, "AGENTS.md", agents_md);
+    body = splice_instruction_file(&body, "CLAUDE.md", claude_md);
+    if let Some(c) = ctx {
+        body = splice_rules(body, &c.rules);
+        body = splice_skills(body, &c.skills);
+    }
+    body
+}
+
+fn splice_rules(
+    body: String,
+    rules: &std::collections::BTreeMap<String, crate::config::layer::RuleDoc>,
+) -> String {
+    if rules.is_empty() {
+        return body;
+    }
+    let mut sections = Vec::new();
+    let mut scoped_index = Vec::new();
+    for rule in rules.values() {
+        if rule.always {
+            let trimmed = rule.body.trim();
+            if !trimmed.is_empty() {
+                sections.push(format!(
+                    "<rule id=\"{}\" source=\"{}\">\n{}\n</rule>",
+                    rule.id,
+                    rule.source.as_str(),
+                    trimmed
+                ));
+            }
+        } else {
+            scoped_index.push(format!(
+                "- `{}` (paths: {}, source: {}, file: `{}`)",
+                rule.id,
+                rule.paths.join(", "),
+                rule.source.as_str(),
+                rule.path.display()
+            ));
+        }
+    }
+    if !scoped_index.is_empty() {
+        sections.push(format!(
+            "<scoped_rules>
+Read the matching rule file when working on these paths:
+{}
+</scoped_rules>",
+            scoped_index.join("
+")
+        ));
+    }
+    if sections.is_empty() {
+        return body;
+    }
+    format!("{body}
+
+<rules>
+{}
+</rules>
+", sections.join("
+
+"))
+}
+
+fn splice_skills(
+    body: String,
+    skills: &std::collections::BTreeMap<String, crate::config::layer::SkillEntry>,
+) -> String {
+    if skills.is_empty() {
+        return body;
+    }
+    let lines: Vec<String> = skills
+        .values()
+        .map(|s| {
+            let desc = if s.description.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", s.description)
+            };
+            format!(
+                "- `{}` ({}){} — read `{}` when relevant",
+                s.name,
+                s.source.as_str(),
+                desc,
+                s.path.display()
+            )
+        })
+        .collect();
+    format!(
+        "{body}
+
+<available_skills>
+{}
+</available_skills>
+",
+        lines.join("
+")
+    )
 }
 
 /// The editable block of the system prompt.
@@ -143,6 +237,8 @@ mod tests {
             )),
             agents_md: agents_md.map(str::to_string),
             claude_md: claude_md.map(str::to_string),
+            rules: Default::default(),
+            skills: Default::default(),
         }
     }
 
@@ -435,6 +531,8 @@ mod tests {
             cwd,
             agents_md: Some("AGENTS_FIXTURE".to_string()),
             claude_md: Some("CLAUDE_FIXTURE".to_string()),
+            rules: Default::default(),
+            skills: Default::default(),
         }
     }
 

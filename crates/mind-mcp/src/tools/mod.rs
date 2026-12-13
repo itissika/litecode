@@ -2,7 +2,6 @@ pub mod ask_user;
 pub mod knowledge;
 pub mod memory;
 pub mod plan;
-pub mod session_search;
 pub mod todo;
 
 use std::path::PathBuf;
@@ -20,9 +19,6 @@ pub struct ToolContext {
     pub workspace_root: PathBuf,
     pub state_session_id: String,
     pub active_session_id: Option<String>,
-    pub sessions_db: PathBuf,
-    pub embed_ipc: Option<String>,
-    pub embed_token: Option<String>,
     pub store: Arc<MindStore>,
     pub notifier: ResourceNotifier,
     pub cancel: CancellationToken,
@@ -41,7 +37,6 @@ impl ToolRegistry {
         defs.extend(todo::definitions());
         defs.extend(memory::definitions());
         defs.extend(ask_user::definitions());
-        defs.extend(session_search::definitions());
         Self { defs }
     }
 
@@ -67,7 +62,6 @@ impl ToolRegistry {
             "memory_upsert" => memory::run_upsert(args, ctx).await,
             "memory_delete" => memory::run_delete(args, ctx).await,
             "ask_user" => ask_user::run_ask_user(args, ctx).await,
-            "session_search" => session_search::run_search(args, ctx).await,
             _ => {
                 return Err(JsonRpcError::new(
                     ERR_INVALID_PARAMS,

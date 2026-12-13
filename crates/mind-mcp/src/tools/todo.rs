@@ -8,7 +8,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
         name: "todo_write".into(),
         title: "Write Session Todo List".into(),
-        description: "Replace the current session's task checklist. Auto-clears when all items are completed, and pushes updates to mind://todo/current subscribers.".into(),
+        description: "Replace the current session's task checklist. Auto-clears when all items are completed.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {

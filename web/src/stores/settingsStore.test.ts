@@ -208,21 +208,12 @@ describe("ensureSectionLoaded", () => {
     );
   });
 
-  it("loads llm + agents when opening Agents", async () => {
-    mockedAgent.mockResolvedValue({
-      role: "primary",
-      model_ref: "",
-      system_prompt: "",
-      description: "",
-      tools: {},
-      allowed_subagents: [],
-    });
-    useSettingsStore.getState().openSettings("agents");
+  it("loads llm when opening Models", async () => {
+    useSettingsStore.getState().openSettings("models");
     await waitFor(() => {
-      expect(mockedAgentIds).toHaveBeenCalled();
+      expect(mockedLlm).toHaveBeenCalled();
     });
-    expect(mockedLlm).toHaveBeenCalled();
-    expect(mockedMcp).toHaveBeenCalled();
+    expect(mockedMcp).not.toHaveBeenCalled();
   });
 
   it("does not fetch a settings document for the global Engines page", async () => {
@@ -499,32 +490,19 @@ describe("watcher events", () => {
     expect(mockedWsMcp).not.toHaveBeenCalled();
   });
 
-  it("refreshes available tools when mcp.json changes on Agents", async () => {
+  it("invalidates availableTools clock when mcp.json changes", () => {
     useSettingsStore.setState({
       open: true,
-      section: "agents",
+      section: "mcp",
       availableTools: [],
       docClock: { availableTools: 1 },
     });
-    mockedTools.mockResolvedValue([
-      {
-        id: "mcp_disk",
-        kind: "mcp",
-        origin: "workspace",
-        permission_surface: "fixed",
-      },
-    ]);
 
     useSettingsStore
       .getState()
       .handleWorkspaceChange([".litecode/mcp.json"], "modified");
 
-    await waitFor(() => {
-      expect(mockedTools).toHaveBeenCalled();
-      expect(useSettingsStore.getState().availableTools).toEqual([
-        expect.objectContaining({ id: "mcp_disk" }),
-      ]);
-    });
+    expect(useSettingsStore.getState().docClock.availableTools).toBeUndefined();
   });
 });
 

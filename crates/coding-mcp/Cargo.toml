@@ -5,13 +5,8 @@ edition = "2024"
 description = "Standalone cross-harness MCP 2025-06-18 coding tool server"
 license = "MIT"
 
-[features]
-default = []
-embedded-retrieval = ["litecode-retrieval/semantic"]
-
 [dependencies]
 litecode-lsp = { path = "../litecode-lsp" }
-litecode-retrieval = { path = "../litecode-retrieval", default-features = false, features = ["ipc-client"] }
 tokio = { version = "1", features = [
   "rt",
   "rt-multi-thread",

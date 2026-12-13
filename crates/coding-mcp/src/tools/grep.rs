@@ -92,18 +92,15 @@ pub fn definition() -> ToolDefinition {
                 },
                 "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Maximum number of hits to return (default: 40, clamped to 100)."
+                    "description": "Maximum number of hits to return (default: 40, clamped to 1..=100)."
                 },
                 "before": {
                     "type": "integer",
-                    "minimum": 0,
-                    "description": "Number of context lines before each match (0..=10, clamped to 10)."
+                    "description": "Context lines before each match (default: 0, clamped to 0..=10)."
                 },
                 "after": {
                     "type": "integer",
-                    "minimum": 0,
-                    "description": "Number of context lines after each match (0..=10, clamped to 10)."
+                    "description": "Context lines after each match (default: 0, clamped to 0..=10)."
                 }
             },
             "required": ["pattern"],

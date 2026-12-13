@@ -39,6 +39,7 @@ fn light_workspace(dir: &std::path::Path) -> WorkspaceState {
         paths: litecode::config::WorkspacePaths::for_workspace(dir, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
+        layer: Default::default(),
     }
 }
 
@@ -149,6 +150,8 @@ async fn auto_compact_failure_restores_pipeline_working_set() {
         workspace_paths: paths,
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let pipeline =
         ContextPipeline::new(10_000, ctx, dir.path().to_path_buf()).with_keep_recent_tokens(1);

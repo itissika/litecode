@@ -45,6 +45,7 @@ async fn env() -> Env {
         paths: WorkspacePaths::for_workspace(&root, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
+        layer: Default::default(),
     };
     let settings = ConfigManager::load_global_from(&global_db).expect("global");
     let resolved = ConfigManager::resolve(
@@ -986,12 +987,6 @@ async fn agents_commit_reprojects_the_picker_without_reconnect() {
         .json()
         .await
         .expect("profile json");
-    assert!(
-        profile["tools"].get("mcp_demo").is_none(),
-        "`default` does not bind mcp_demo out of the box: {profile}"
-    );
-    profile["tools"]["mcp_demo"] = json!({ "enabled": true });
-
     let written = client
         .put(&url)
         .bearer_auth(TOKEN)
@@ -1001,7 +996,7 @@ async fn agents_commit_reprojects_the_picker_without_reconnect() {
         .expect("write default agent");
     assert!(
         written.status().is_success(),
-        "a built-in agent accepts a non-core tool write: {}",
+        "a built-in agent accepts a settings write: {}",
         written.status()
     );
 
@@ -1023,7 +1018,6 @@ async fn agents_commit_reprojects_the_picker_without_reconnect() {
         .await
         .expect("reread json");
     assert_eq!(after["builtin"], json!(true));
-    assert_eq!(after["tools"]["mcp_demo"]["enabled"], json!(true));
     assert_eq!(
         after["tools"]["mcp_coding"]["enabled"],
         json!(true),

@@ -66,24 +66,6 @@ fn root_is_object(schema: &Value) -> bool {
     }
 }
 
-fn pascal_case(name: &str) -> String {
-    let mut out = String::new();
-    let mut upper = true;
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            if upper {
-                out.extend(ch.to_uppercase());
-                upper = false;
-            } else {
-                out.push(ch);
-            }
-        } else {
-            upper = true;
-        }
-    }
-    if out.is_empty() { "Tool".into() } else { out }
-}
-
 fn property_key(name: &str) -> String {
     let valid = !name.is_empty()
         && name.chars().enumerate().all(|(index, ch)| {
@@ -107,21 +89,18 @@ fn literal_text(value: &Value) -> String {
     }
 }
 
-fn render_description(schema: &Map<String, Value>, indent: usize) -> String {
-    let Some(description) = schema.get("description").and_then(Value::as_str) else {
-        return String::new();
-    };
-    let description = description.trim();
-    if description.is_empty() {
-        return String::new();
+fn inline_description(schema: &Map<String, Value>) -> Option<String> {
+    let description = schema.get("description").and_then(Value::as_str)?;
+    let collapsed: Vec<&str> = description
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if collapsed.is_empty() {
+        None
+    } else {
+        Some(collapsed.join(" "))
     }
-    let pad = " ".repeat(indent);
-    let mut out = format!("{pad}/**\n");
-    for line in description.lines() {
-        out.push_str(&format!("{pad} * {}\n", line.trim()));
-    }
-    out.push_str(&format!("{pad} */\n"));
-    out
 }
 
 fn schema_to_ts(schema: &Value, indent: usize) -> String {
@@ -176,7 +155,11 @@ fn schema_to_ts_inner(
                 .map(|variant| schema_to_ts_inner(variant, indent, depth + 1, ctx))
                 .collect::<Vec<_>>()
                 .join(" | ");
-            return format!("({rendered})");
+            return if depth == 0 {
+                rendered
+            } else {
+                format!("({rendered})")
+            };
         }
     }
     if let Some(variants) = object.get("allOf").and_then(Value::as_array)
@@ -276,18 +259,32 @@ fn render_object_type(
             break;
         }
         let child = &properties[name];
-        out.push_str(&render_description(
-            child.as_object().unwrap_or(&Map::new()),
-            child_indent,
-        ));
+        let desc = child.as_object().and_then(inline_description);
+        let rendered_ty = schema_to_ts_inner(child, child_indent, depth + 1, ctx);
+        let is_multiline = rendered_ty.contains('\n');
+        if is_multiline
+            && let Some(comment) = desc.as_deref()
+        {
+            out.push_str(&pad);
+            out.push_str("// ");
+            out.push_str(comment);
+            out.push('\n');
+        }
         out.push_str(&pad);
         out.push_str(&property_key(name));
         if !required.contains(name.as_str()) {
             out.push('?');
         }
         out.push_str(": ");
-        out.push_str(&schema_to_ts_inner(child, child_indent, depth + 1, ctx));
-        out.push_str(";\n");
+        out.push_str(&rendered_ty);
+        out.push(';');
+        if !is_multiline
+            && let Some(comment) = desc.as_deref()
+        {
+            out.push_str(" // ");
+            out.push_str(comment);
+        }
+        out.push('\n');
     }
     if truncated || additional == Some(&Value::Bool(true)) {
         out.push_str(&pad);
@@ -302,31 +299,15 @@ fn render_object_type(
     out
 }
 
-fn select_type_names(name: &str, reserved: &BTreeSet<String>) -> (String, String) {
-    let base = pascal_case(name);
-    for suffix in 0..1000 {
-        let stem = if suffix == 0 {
-            base.clone()
-        } else {
-            format!("{base}{suffix}")
-        };
-        let input = format!("{stem}Input");
-        let data = format!("{stem}Data");
-        if !reserved.contains(&input) && !reserved.contains(&data) {
-            return (input, data);
-        }
-    }
-    (
-        format!("{base}FallbackInput"),
-        format!("{base}FallbackData"),
-    )
-}
-
 /// Build the isolated JS fragment and schemas for one runtime tool.
+///
+/// Input and output types are rendered inline inside the method signature so
+/// callers can read each tool's complete contract in a single glance without
+/// jumping between hoisted `type ...Input` / `type ...Data` blocks.
 pub fn build_dynamic_tool(
     name: &str,
     spec: DynamicCodeSpec,
-    reserved_types: &BTreeSet<String>,
+    _reserved_types: &BTreeSet<String>,
 ) -> Result<DynamicTool, String> {
     let path: Vec<String> = name.split('.').map(str::to_string).collect();
     let method = path
@@ -340,24 +321,13 @@ pub fn build_dynamic_tool(
         "custom".into()
     };
 
-    let (input_type, data_type) = select_type_names(name, reserved_types);
-    let mut types = BTreeMap::new();
     let lowered_input = if root_is_object(&spec.input_schema) {
         schema_to_ts(&spec.input_schema, 0)
     } else {
         "Record<string, unknown>".into()
     };
-    types.insert(input_type.clone(), format!("type {input_type} = {lowered_input};"));
-
-    let mut type_deps = vec![input_type.clone()];
     let return_type = if let Some(output_schema) = &spec.output_schema {
-        let lowered_output = schema_to_ts(output_schema, 0);
-        types.insert(
-            data_type.clone(),
-            format!("type {data_type} = {lowered_output};"),
-        );
-        type_deps.push(data_type.clone());
-        data_type
+        schema_to_ts(output_schema, 0)
     } else {
         "unknown".to_string()
     };
@@ -367,12 +337,12 @@ pub fn build_dynamic_tool(
         path,
         suite,
         doc: spec.description,
-        signature: format!("{member}(args: {input_type}): Promise<{return_type}>;"),
-        type_deps,
+        signature: format!("{member}(args: {lowered_input}): Promise<{return_type}>;"),
+        type_deps: Vec::new(),
     };
     Ok(DynamicTool {
         fragment,
-        types,
+        types: BTreeMap::new(),
         input_schema: spec.input_schema,
         output_schema: spec.output_schema,
     })
@@ -400,25 +370,24 @@ mod tests {
         let untyped = build_dynamic_tool("echo", spec(None), &BTreeSet::new()).expect("untyped tool");
         assert_eq!(
             untyped.fragment.signature,
-            "echo(args: EchoInput): Promise<unknown>;"
+            "echo(args: {\n  text: string;\n}): Promise<unknown>;"
         );
+        assert!(untyped.types.is_empty());
         assert!(untyped.output_schema.is_none());
 
         let output = serde_json::json!({
             "type": "object",
-            "properties": {"files": {"type": "integer"}},
+            "properties": {"files": {"type": "integer", "description": "Matched file count."}},
             "required": ["files"],
             "additionalProperties": false
         });
         let tool = build_dynamic_tool("echo", spec(Some(output.clone())), &BTreeSet::new())
             .expect("dynamic tool");
-        assert_eq!(
-            tool.fragment.signature,
-            "echo(args: EchoInput): Promise<EchoData>;"
-        );
+        assert!(tool.fragment.signature.starts_with("echo(args: {\n  text: string;\n}): Promise<{"));
+        assert!(tool.fragment.signature.contains("files: number; // Matched file count."));
         assert!(!tool.fragment.signature.contains("ToolResult"));
+        assert!(tool.types.is_empty());
         assert_eq!(tool.output_schema, Some(output));
-        assert!(tool.types["EchoData"].contains("files"));
     }
 
     #[test]
@@ -448,9 +417,80 @@ mod tests {
             "required": ["root"]
         });
         let tool = build_dynamic_tool("mcp_graph.walk", s, &BTreeSet::new()).expect("tolerant");
-        let ts = &tool.types["McpGraphWalkInput"];
+        let ts = &tool.fragment.signature;
         assert!(ts.contains("id: string;"), "{ts}");
         assert!(ts.contains("a: number;"), "{ts}");
         assert!(ts.contains("b?: boolean;"), "{ts}");
+    }
+
+    #[test]
+    fn one_of_discriminated_union_and_inline_comments_render_compactly() {
+        let s = DynamicCodeSpec {
+            description: "Read a UTF-8 text file with 1-based line paging, a binary file as base64, or an image.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to the file (relative to workspace or absolute)." },
+                    "offset": { "type": "integer", "description": "1-based starting line number (default: 1, clamped >= 1)." },
+                    "limit": { "type": "integer", "description": "Maximum number of lines to return (default: 2000, clamped to 1..=5000)." },
+                    "encoding": { "type": "string", "enum": ["utf8", "base64"], "description": "Read mode: 'utf8' (default; auto-detects images) or 'base64'." }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            output_schema: Some(serde_json::json!({
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "kind": { "const": "text" },
+                            "offset": { "type": "integer", "description": "1-based starting line number." },
+                            "total_lines": { "type": "integer" },
+                            "has_more": { "type": "boolean" },
+                            "lines": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": { "line": { "type": "integer" }, "text": { "type": "string" } },
+                                    "required": ["line", "text"]
+                                }
+                            }
+                        },
+                        "required": ["path", "kind", "offset", "total_lines", "has_more", "lines"]
+                    },
+                    {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "kind": { "const": "binary" },
+                            "encoding": { "const": "base64" },
+                            "bytes": { "type": "integer" },
+                            "data": { "type": "string", "description": "Base64-encoded file bytes." }
+                        },
+                        "required": ["path", "kind", "encoding", "bytes", "data"]
+                    },
+                    {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "kind": { "const": "image" },
+                            "mime_type": { "type": "string" },
+                            "bytes": { "type": "integer" },
+                            "width": { "type": "integer" },
+                            "height": { "type": "integer" }
+                        },
+                        "required": ["path", "kind", "mime_type", "bytes"]
+                    }
+                ]
+            })),
+        };
+        let tool = build_dynamic_tool("coding.read", s, &BTreeSet::new()).expect("read");
+        assert!(tool.types.is_empty());
+        assert!(tool.fragment.signature.contains("path: string; // Path to the file"));
+        assert!(tool.fragment.signature.contains("kind: \"text\";"));
+        assert!(tool.fragment.signature.contains("} | {"));
+        assert!(!tool.fragment.signature.contains("/**"));
+        println!("=== RENDERED coding.read ===\n// {}\n{}", tool.fragment.doc, tool.fragment.signature);
     }
 }

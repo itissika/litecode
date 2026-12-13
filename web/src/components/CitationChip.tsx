@@ -1,4 +1,4 @@
-import { X } from "@phosphor-icons/react";
+import { Sparkle, X } from "@phosphor-icons/react";
 import { useEffect, useMemo, type MouseEvent } from "react";
 
 import { KNOWLEDGE_PRIVATE_ROOT, KNOWLEDGE_PUBLIC_ROOT } from "../lib/knowledge/load";
@@ -81,7 +81,8 @@ export function CitationChip({
 }) {
   const dockWsId = useDockWorkspaceId();
   const wsScope = dockWsId || undefined;
-  const barePath = isBarePathCitation(citation);
+  const isSkill = citation.path.startsWith("skill:");
+  const barePath = !isSkill && isBarePathCitation(citation);
   const maybeKnowledge = barePath && looksLikeKnowledgePath(citation.path);
 
   useEffect(() => {
@@ -144,6 +145,35 @@ export function CitationChip({
             (citation.line != null && citation.line >= 1 ? String(citation.line) : null),
         })
       : null;
+
+  if (isSkill) {
+    const skillId = citation.path.slice("skill:".length);
+    const skillLabel = (label ?? citation.label ?? "").trim() || skillId;
+    return (
+      <span
+        className={`knowledge-token knowledge-token-normal${nodrag ? " nodrag" : ""}`}
+        title={`Skill: ${skillId}`}
+        data-citation-source={`[${skillLabel}](${citation.path})`}
+      >
+        <Sparkle size={11} weight="fill" className="mr-1 shrink-0 text-(--_dk-accent)" aria-hidden />
+        <span className="knowledge-token-label">{skillLabel}</span>
+        {onRemove ? (
+          <button
+            type="button"
+            className="knowledge-token-remove nodrag"
+            aria-label={`Remove ${skillLabel}`}
+            onMouseDown={stopChipEvent}
+            onClick={(event) => {
+              stopChipEvent(event);
+              onRemove();
+            }}
+          >
+            <X size={10} weight="bold" />
+          </button>
+        ) : null}
+      </span>
+    );
+  }
 
   return (
     <ImageChipPreview

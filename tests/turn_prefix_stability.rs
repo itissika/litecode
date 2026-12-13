@@ -213,6 +213,7 @@ fn light_workspace(dir: &std::path::Path) -> litecode::config::WorkspaceState {
         paths: litecode::config::WorkspacePaths::for_workspace(dir, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
+        layer: Default::default(),
     }
 }
 
@@ -225,6 +226,8 @@ fn test_context(cwd: &std::path::Path) -> Context {
         workspace_paths: paths,
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     }
 }
 

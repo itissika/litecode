@@ -17,7 +17,7 @@ Apps 面板分两类应用：
 
 - 工作区：`.litecode/apps.json`
 - 全局：Windows 为 `%LOCALAPPDATA%\litecode\apps.json`，macOS / Linux 为 `~/.local/share/litecode/apps.json`
-- 合并优先级：内置 > 全局 > 工作区；重复 ID 会丢弃低优先级条目并报错。
+- 合并优先级：**工作区 > 全局 > 内置**（工作区可覆盖同名全局/内置 App；支持由 `plugins/<id>/plugin.json` 贡献）。
 
 外置进程示例：
 

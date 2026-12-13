@@ -62,7 +62,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "memory_upsert".into(),
             title: "Upsert Session Memory".into(),
-            description: "Add or update up to 32 durable working memory entries (max 32 entries, 200 chars each, 4000 chars total) and notify mind://memory/current subscribers.".into(),
+            description: "Add or update up to 32 durable working memory entries (max 32 entries, 200 chars each, 4000 chars total).".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -105,7 +105,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "memory_delete".into(),
             title: "Delete Session Memory".into(),
-            description: "Delete durable working memory entries by id and notify mind://memory/current subscribers.".into(),
+            description: "Delete durable working memory entries by id.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

@@ -1582,18 +1582,7 @@ mod tests {
             bot.id
         );
         let settings = f.settings.load_settings().expect("settings");
-        assert!(!settings.agents.contains_key("legacy_identity"));
         assert!(settings.agents.contains_key("default"));
-        // D1: the boot load prunes the retired custom agent from the DB itself.
-        let db = crate::config::global_db::open(f.settings.db_path()).expect("db");
-        let legacy_rows: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM agents WHERE id = 'legacy_identity'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("count");
-        assert_eq!(legacy_rows, 0, "a non-spec agent must be deleted at boot");
         let resolution = crate::bot::resolve_agent_for_session(
             &resolved(&f),
             Some(&restarted),

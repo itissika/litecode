@@ -65,28 +65,33 @@ fn spec_binding(preset: Option<ToolPreset>) -> AgentToolBinding {
 const PRIMARY_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("mcp_coding", Some(ToolPreset::All)),
     ("mcp_mind", None),
+    ("mcp_retrieval", None),
     ("subagent_tools", None),
 ];
 
 const PLAN_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("mcp_coding", Some(ToolPreset::Safe)),
     ("mcp_mind", None),
+    ("mcp_retrieval", None),
     ("subagent_tools", None),
 ];
 
 const GENERAL_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("mcp_coding", Some(ToolPreset::All)),
     ("mcp_mind", None),
+    ("mcp_retrieval", None),
 ];
 
 const EXPLORE_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("mcp_coding", Some(ToolPreset::Safe)),
     ("mcp_mind", None),
+    ("mcp_retrieval", None),
 ];
 
 const VERIFICATION_CORE: &[(&str, Option<ToolPreset>)] = &[
     ("mcp_coding", Some(ToolPreset::All)),
     ("mcp_mind", None),
+    ("mcp_retrieval", None),
 ];
 
 const WEB_OPTIONAL: &[(&str, Option<ToolPreset>)] = &[];
@@ -162,6 +167,30 @@ pub fn builtin_agent(id: &str) -> Option<&'static BuiltinAgentSpec> {
 /// Whether `id` names a built-in agent.
 pub fn is_builtin_agent(id: &str) -> bool {
     builtin_agent(id).is_some()
+}
+
+
+/// Materialize the compiled-in built-in agent specs as the base `Builtin` layer.
+pub fn default_builtin_agent_profiles() -> std::collections::HashMap<String, crate::config::schema::AgentProfile> {
+    let mut out = std::collections::HashMap::new();
+    for spec in builtin_agents() {
+        let mut tools = std::collections::HashMap::new();
+        for (tool_id, binding) in spec.core_bindings().chain(spec.default_optional_bindings()) {
+            tools.insert(tool_id.to_string(), binding);
+        }
+        out.insert(
+            spec.id.to_string(),
+            crate::config::schema::AgentProfile {
+                role: spec.role,
+                model_ref: String::new(),
+                system_prompt: spec.prompt_marker(),
+                description: spec.description.to_string(),
+                tools,
+                allowed_subagents: spec.allowed_subagents.iter().map(|s| (*s).to_string()).collect(),
+            },
+        );
+    }
+    out
 }
 
 #[cfg(test)]

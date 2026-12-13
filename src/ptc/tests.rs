@@ -78,8 +78,6 @@ async fn run_with(
         wall_budget: None,
         grace,
         cancel,
-        fs_root: None,
-        fs_allow_outside_workspace: false,
     })
     .await
 }
@@ -123,63 +121,22 @@ async fn a_proxy_of_a_plain_object_is_presented() {
     assert_eq!(value_of(&outcome), &json!({ "a": 1 }));
 }
 
-/// `fs.ls` keeps its value pure (`{ entries }`) and surfaces truncation via the
-/// run's upfloat warnings channel, matching `glob` / `grep` / `read`.
 #[tokio::test]
-async fn fs_ls_surfaces_truncation_as_upfloat_warning() {
-    let dir = tempfile::tempdir().unwrap();
-    for index in 0..(crate::ptc::fs::LS_CAP + 1) {
-        std::fs::write(dir.path().join(format!("f{index:04}.txt")), "x").unwrap();
+async fn removed_globals_return_actionable_hints() {
+    for (expr, expected_hint) in [
+        ("setTimeout(() => {}, 10);", "tools.coding.wait"),
+        ("fs.ls('.');", "tools.coding.read"),
+        ("libs.stats.sum([1, 2]);", "standard JavaScript"),
+    ] {
+        let outcome = run(expr, Vec::new()).await;
+        let msg = outcome
+            .failure
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected failure for {expr}"))
+            .message
+            .clone();
+        assert!(msg.contains(expected_hint), "expr={expr} msg={msg}");
     }
-    let outcome = execute(ExecuteRequest {
-        source: "inspect(fs.ls(\".\"));".into(),
-        namespaces: Vec::new(),
-        limits: limits(),
-        budget: Duration::from_secs(5),
-        wall_budget: None,
-        grace: Duration::from_millis(200),
-        cancel: CancellationToken::new(),
-        fs_root: Some(dir.path().to_path_buf()),
-        fs_allow_outside_workspace: false,
-    })
-    .await;
-    let value = value_of(&outcome);
-    assert!(value.get("truncated").is_none(), "{value}");
-    assert_eq!(value["entries"].as_array().unwrap().len(), crate::ptc::fs::LS_CAP);
-    assert!(
-        outcome
-            .warnings
-            .iter()
-            .any(|w| w.contains("fs.ls(\".\")") && w.contains("showing first 500 of 501 entries")),
-        "warnings={:?}",
-        outcome.warnings
-    );
-}
-
-#[tokio::test]
-async fn fs_ls_and_stat_throw_error_on_missing_or_outside() {
-    let dir = tempfile::tempdir().unwrap();
-    let outcome = execute(ExecuteRequest {
-        source: r#"
-            const out = {};
-            try { fs.ls("nope"); } catch (e) { out.ls = [e instanceof Error, e.code]; }
-            try { fs.stat("../"); } catch (e) { out.stat = [e instanceof Error, e.code]; }
-            inspect(out);
-        "#
-        .into(),
-        namespaces: Vec::new(),
-        limits: limits(),
-        budget: Duration::from_secs(5),
-        wall_budget: None,
-        grace: Duration::from_millis(200),
-        cancel: CancellationToken::new(),
-        fs_root: Some(dir.path().to_path_buf()),
-        fs_allow_outside_workspace: false,
-    })
-    .await;
-    let value = value_of(&outcome);
-    assert_eq!(value["ls"], json!([true, "not_found"]), "{value}");
-    assert_eq!(value["stat"], json!([true, "permission"]), "{value}");
 }
 
 fn failure_kind(outcome: &Outcome) -> FailureKind {
@@ -926,8 +883,6 @@ async fn wall_budget_stops_paused_host_wait_while_active_budget_stays_frozen() {
         wall_budget: Some(Duration::from_millis(120)),
         grace: Duration::from_millis(50),
         cancel: CancellationToken::new(),
-        fs_root: None,
-        fs_allow_outside_workspace: false,
     })
     .await;
     let failure = outcome.failure.as_ref().expect("wall timeout");

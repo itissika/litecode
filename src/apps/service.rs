@@ -13,7 +13,7 @@ use super::catalog::{self, BuiltinApp, InstallSpec};
 use super::install::{self, InstallMarker};
 use super::model::{
     AppCategory, AppDefinition, AppMcpSpec, AppSource, AppStatus, LaunchSpec, PortSpec,
-    RegistryError, definition_hash, parse_registry_file, trust_preview, validate_definition, validate_id,
+    RegistryError, definition_hash, trust_preview, validate_definition, validate_id,
 };
 use super::runtime::{self, AppRuntime, LaunchContext};
 use crate::config::global_db;
@@ -109,9 +109,11 @@ impl AppService {
     }
 
     pub fn validate_workspace_file(workspace_root: &Path) -> Vec<RegistryError> {
-        let (mut apps, mut errors) = (BTreeMap::new(), Vec::new());
-        load_registry_file(workspace_root.join(".litecode/apps.json"), AppSource::Workspace, &mut apps, &mut errors);
-        errors
+        crate::config::layer::load_layer(
+            &workspace_root.join(".litecode"),
+            crate::config::layer::LayerSource::Workspace,
+        )
+        .app_errors
     }
 
     pub fn live_instance(&self, app_id: &str) -> Option<(u32, u16)> { self.runtime.live_instance(app_id) }
@@ -243,8 +245,22 @@ impl AppService {
             }
             apps.insert(id.clone(), AppEntry { id, definition: b.definition.clone(), source: AppSource::Builtin, builtin: Some(b) });
         }
-        load_registry_file(self.global_data.join("apps.json"), AppSource::Global, &mut apps, &mut errors);
-        load_registry_file(self.workspace_root.join(".litecode/apps.json"), AppSource::Workspace, &mut apps, &mut errors);
+        let global_layer = crate::config::layer::load_layer(
+            &self.global_data,
+            crate::config::layer::LayerSource::Global,
+        );
+        errors.extend(global_layer.app_errors);
+        for (id, definition) in global_layer.config.apps {
+            apps.insert(id.clone(), AppEntry { id, definition, source: AppSource::Global, builtin: None });
+        }
+        let ws_layer = crate::config::layer::load_layer(
+            &self.workspace_root.join(".litecode"),
+            crate::config::layer::LayerSource::Workspace,
+        );
+        errors.extend(ws_layer.app_errors);
+        for (id, definition) in ws_layer.config.apps {
+            apps.insert(id.clone(), AppEntry { id, definition, source: AppSource::Workspace, builtin: None });
+        }
         (apps, errors)
     }
 
@@ -347,28 +363,6 @@ impl AppService {
     }
 }
 
-fn load_registry_file(path: PathBuf, source: AppSource, apps: &mut BTreeMap<String, AppEntry>, errors: &mut Vec<RegistryError>) {
-    if !path.exists() { return; }
-    let file = path.to_string_lossy().to_string();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) => { errors.push(RegistryError::error(source.as_str(), &file, None, format!("read registry: {e}"))); return; }
-    };
-    let parsed = match parse_registry_file(&text) {
-        Ok(p) => p,
-        Err(m) => { errors.push(RegistryError::error(source.as_str(), &file, None, m)); return; }
-    };
-    for (id, msg) in parsed.errors { errors.push(RegistryError::error(source.as_str(), &file, id, msg)); }
-    for (id, definition) in parsed.apps {
-        if let Err(m) = validate_id(&id).and_then(|()| validate_definition(&definition, source)) {
-            errors.push(RegistryError::error(source.as_str(), &file, Some(id), m));
-        } else if apps.contains_key(&id) {
-            errors.push(RegistryError::error(source.as_str(), &file, Some(id), "duplicate app id".into()));
-        } else {
-            apps.insert(id.clone(), AppEntry { id, definition, source, builtin: None });
-        }
-    }
-}
 
 fn read_live_marker(install_dir: &Path) -> Option<InstallMarker> {
     let mut m = install::read_marker(install_dir);
@@ -421,5 +415,57 @@ mod tests {
         let pb = svc_b.allocate_process_port("nocodb", &spec).unwrap();
         assert_eq!(p1, p2);
         assert_ne!(p1, pb);
+    }
+
+    #[test]
+    fn workspace_and_global_apps_override_builtin_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("litecode.db");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join(".litecode")).unwrap();
+
+        let global_apps = serde_json::json!({
+            "version": 2,
+            "apps": {
+                "gallery": {
+                    "name": "Global Gallery",
+                    "category": "image",
+                    "icon": "image",
+                    "launch": { "kind": "static", "dir": "." }
+                },
+                "custom-tool": {
+                    "name": "Global Custom",
+                    "category": "general",
+                    "icon": "box",
+                    "launch": { "kind": "static", "dir": "." }
+                }
+            }
+        });
+        std::fs::write(dir.path().join("apps.json"), global_apps.to_string()).unwrap();
+
+        let ws_apps = serde_json::json!({
+            "version": 2,
+            "apps": {
+                "custom-tool": {
+                    "name": "Workspace Custom",
+                    "category": "general",
+                    "icon": "box",
+                    "launch": { "kind": "static", "dir": "." }
+                }
+            }
+        });
+        std::fs::write(ws.join(".litecode/apps.json"), ws_apps.to_string()).unwrap();
+
+        let svc = AppService::new(ws, db);
+        let list = svc.list();
+        assert!(list.registry_errors.is_empty(), "{:?}", list.registry_errors);
+
+        let gallery = list.apps.iter().find(|a| a.id == "gallery").unwrap();
+        assert_eq!(gallery.name, "Global Gallery");
+        assert_eq!(gallery.source, AppSource::Global);
+
+        let custom = list.apps.iter().find(|a| a.id == "custom-tool").unwrap();
+        assert_eq!(custom.name, "Workspace Custom");
+        assert_eq!(custom.source, AppSource::Workspace);
     }
 }

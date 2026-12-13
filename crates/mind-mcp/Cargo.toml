@@ -22,7 +22,6 @@ tokio-util = { version = "0.7", features = ["rt"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 clap = { version = "4", features = ["derive", "env"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
 regex = "1"
 sha2 = "0.10"
 petname = "2"

@@ -131,9 +131,7 @@ impl ConfigManager {
         override_path: Option<&Path>,
     ) -> Result<ResolvedConfig> {
         let catalog = provider_catalog::shared_for_db(db_path)?;
-        global_db::with_conn(db_path, |conn| {
-            global_db::repair_agent_models_on_boot(conn, &catalog)
-        })?;
+        global_db::repair_agent_models_on_boot(db_path, &catalog)?;
         let global = Self::load_global_from(db_path)?;
         Self::validate_structural(&global)?;
         let workspace = workspace::load_workspace_state(override_path)?;

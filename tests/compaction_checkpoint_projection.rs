@@ -134,6 +134,8 @@ async fn second_compaction_reuses_one_checkpoint_prefix() {
             ),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         },
         sessions.data_root_path(),
     );

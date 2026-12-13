@@ -169,6 +169,7 @@ async fn put_mcp(
     }
 
     let def = McpServerDefinition {
+        enabled: true,
         command: String::new(),
         args: Vec::new(),
         env: HashMap::new(),

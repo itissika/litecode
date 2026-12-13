@@ -5,6 +5,8 @@ pub mod gate;
 pub mod git_install;
 pub mod global_db;
 pub mod guides;
+pub mod global_watcher;
+pub mod layer;
 pub mod log_filter;
 pub mod manager;
 pub mod path;

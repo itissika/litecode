@@ -14,6 +14,8 @@ fn test_context(dir: &std::path::Path) -> Context {
         workspace_paths: litecode::config::WorkspacePaths::for_legacy_root(dir),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     }
 }
 

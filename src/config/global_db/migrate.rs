@@ -6,7 +6,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 /// Current schema epoch. Any other non-zero `user_version` is incompatible:
 /// `global_db::open` deletes and rebuilds the file instead of migrating it.
-pub const CURRENT_USER_VERSION: i32 = 10;
+pub const CURRENT_USER_VERSION: i32 = 11;
 
 pub fn migrate(conn: &Connection) -> Result<()> {
     let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -23,8 +23,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     }
 
     Err(LitecodeError::Config(format!(
-        "incompatible global DB user_version {version} (expected {CURRENT_USER_VERSION}); \
-         `global_db::open` deletes and rebuilds the file"
+        "incompatible global DB user_version {version} (expected {CURRENT_USER_VERSION});          `global_db::open` deletes and rebuilds the file"
     )))
 }
 
@@ -53,20 +52,25 @@ mod tests {
         migrate(&conn).unwrap();
 
         assert_eq!(user_version(&conn), CURRENT_USER_VERSION);
+        assert!(table_exists(&conn, "meta"));
         assert!(table_exists(&conn, "provider_credentials"));
-        assert!(
-            !table_exists(&conn, "providers") && !table_exists(&conn, "models"),
-            "a fresh install must not create the legacy LLM tables"
-        );
-
-        let col: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('agent_tools') WHERE name='allowed_tools_json'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(col, 1);
+        assert!(table_exists(&conn, "app_trust"));
+        assert!(table_exists(&conn, "app_ports"));
+        for removed in [
+            "agents",
+            "agent_tools",
+            "mcp_servers",
+            "disabled_models",
+            "log_settings",
+            "auth",
+            "providers",
+            "models",
+        ] {
+            assert!(
+                !table_exists(&conn, removed),
+                "declarative table '{removed}' must not exist in global DB"
+            );
+        }
     }
 
     #[test]

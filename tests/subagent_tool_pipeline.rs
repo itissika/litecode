@@ -280,6 +280,8 @@ async fn pipeline_runs_two_launches_concurrently() {
         workspace_paths: resolved.paths().clone(),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let host = Arc::new(CodeToolHost::new(
         permission.clone(),

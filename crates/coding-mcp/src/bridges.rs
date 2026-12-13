@@ -158,66 +158,6 @@ pub struct NoopLspBridge;
 
 impl LspBridge for NoopLspBridge {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodeSearchRequest {
-    pub query: String,
-    pub include_pattern: Option<String>,
-    pub top_k: usize,
-    pub min_score: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodeSearchHit {
-    pub path: String,
-    pub anchor_line: u32,
-    pub start_line: u32,
-    pub end_line: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub symbol: Option<String>,
-    pub via: String,
-    pub dense_similarity: f64,
-    pub text: String,
-    pub snippet: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodeSearchResponse {
-    pub hits: Vec<CodeSearchHit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sync_pct: Option<u8>,
-}
-
-/// Pluggable retrieval bridge aligned with Phase 1B `crates/litecode-retrieval`.
-pub trait RetrievalBridge: Send + Sync {
-    /// Controls whether `code_search` is advertised in `tools/list`.
-    fn is_enabled(&self) -> bool {
-        false
-    }
-
-    fn search<'a>(
-        &'a self,
-        _req: CodeSearchRequest,
-        _cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<CodeSearchResponse, BridgeError>> {
-        Box::pin(std::future::ready(Err(BridgeError::Unavailable(
-            "retrieval bridge not configured".into(),
-        ))))
-    }
-
-    fn notify_files_changed<'a>(
-        &'a self,
-        _paths: &'a [PathBuf],
-        _deleted: bool,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(std::future::ready(()))
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct NoopRetrievalBridge;
-
-impl RetrievalBridge for NoopRetrievalBridge {}
-
 /// Pluggable enclosing-scope enricher for `grep` hits.
 pub trait ScopeEnricher: Send + Sync {
     fn enclosing_scope(&self, path: &str, content: &str, line_1based: u32) -> Option<String>;
@@ -422,7 +362,6 @@ fn leading_indent(line: &str) -> usize {
 #[derive(Clone)]
 pub struct Bridges {
     pub lsp: Arc<dyn LspBridge>,
-    pub retrieval: Arc<dyn RetrievalBridge>,
     pub scope_enricher: Arc<dyn ScopeEnricher>,
 }
 
@@ -430,7 +369,6 @@ impl Default for Bridges {
     fn default() -> Self {
         Self {
             lsp: Arc::new(NoopLspBridge),
-            retrieval: Arc::new(NoopRetrievalBridge),
             scope_enricher: Arc::new(LightweightScopeEnricher),
         }
     }

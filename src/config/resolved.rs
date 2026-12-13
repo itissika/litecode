@@ -1,6 +1,6 @@
-//! Resolved configuration: `GlobalSettings` ∪ `WorkspaceState` ∪ provider catalog.
+//! Resolved configuration: `Workspace > Global > Builtin` ∪ provider catalog.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::provider_catalog::ProviderCatalog;
 
+use super::layer::{LayerConfig, RuleDoc, SkillEntry};
 use super::schema::{
     AgentProfile, GlobalSettings, LogSettings, McpServerDefinition, ToolOrigin, ToolReadiness,
 };
@@ -36,7 +37,7 @@ impl WorkspacePaths {
     }
 }
 
-/// Workspace-layer state — paths, contract, workspace-scoped tool readiness.
+/// Workspace-layer state — paths, contract, declarative layer, workspace-scoped tool readiness.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceState {
     pub workspace_root: PathBuf,
@@ -51,6 +52,8 @@ pub struct WorkspaceState {
     pub workspace_tool_readiness: HashMap<String, ToolReadiness>,
     #[serde(default)]
     pub workspace_mcp_servers: HashMap<String, McpServerDefinition>,
+    #[serde(default)]
+    pub layer: LayerConfig,
 }
 
 impl WorkspaceState {
@@ -62,6 +65,7 @@ impl WorkspaceState {
         "paths",
         "workspace_tool_readiness",
         "workspace_mcp_servers",
+        "layer",
     ];
 
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
@@ -75,6 +79,7 @@ impl WorkspaceState {
             agents_md: String::new(),
             workspace_tool_readiness: HashMap::new(),
             workspace_mcp_servers: HashMap::new(),
+            layer: LayerConfig::default(),
         }
     }
 
@@ -88,6 +93,7 @@ impl WorkspaceState {
             paths,
             workspace_tool_readiness: HashMap::new(),
             workspace_mcp_servers: HashMap::new(),
+            layer: LayerConfig::default(),
         }
     }
 }
@@ -98,6 +104,18 @@ pub struct ResolvedConfig {
     workspace: WorkspaceState,
     #[serde(skip)]
     catalog: Arc<ProviderCatalog>,
+    #[serde(skip)]
+    merged_agents: HashMap<String, AgentProfile>,
+    #[serde(skip)]
+    merged_rules: BTreeMap<String, RuleDoc>,
+    #[serde(skip)]
+    merged_skills: BTreeMap<String, SkillEntry>,
+    #[serde(skip)]
+    merged_disabled_models: HashSet<String>,
+    #[serde(skip)]
+    merged_log: LogSettings,
+    #[serde(skip)]
+    merged_retrieval_enabled: bool,
 }
 
 impl PartialEq for ResolvedConfig {
@@ -106,6 +124,80 @@ impl PartialEq for ResolvedConfig {
             && self.workspace == other.workspace
             && Arc::ptr_eq(&self.catalog, &other.catalog)
     }
+}
+
+fn compute_merged(
+    global: &GlobalSettings,
+    workspace: &WorkspaceState,
+) -> (
+    HashMap<String, AgentProfile>,
+    BTreeMap<String, RuleDoc>,
+    BTreeMap<String, SkillEntry>,
+    HashSet<String>,
+    LogSettings,
+    bool,
+) {
+    let mut merged_mcp = global.mcp_servers.clone();
+    for (id, def) in &workspace.workspace_mcp_servers {
+        merged_mcp.insert(id.clone(), def.clone());
+    }
+    let merged_agents = super::global_db::apply_layer_to_builtin_agents(
+        global.agents.clone(),
+        &workspace.layer.settings.models,
+        &merged_mcp,
+    );
+
+    let mut merged_rules = global.rules.clone();
+    for (id, rule) in &workspace.layer.rules {
+        merged_rules.insert(id.clone(), rule.clone());
+    }
+
+    let mut merged_skills = BTreeMap::new();
+    let readme_path = workspace.workspace_root.join(".litecode").join("README.md");
+    if readme_path.is_file() {
+        merged_skills.insert(
+            "customize-litecode".into(),
+            SkillEntry {
+                id: "customize-litecode".into(),
+                name: "customize-litecode".into(),
+                description: "How to customize LiteCode (global & workspace settings.json, mcp.json, apps.json, rules, skills, plugins) and validate with `litecode config validate`".into(),
+                path: readme_path,
+                source: super::layer::LayerSource::Builtin,
+            },
+        );
+    }
+    for (id, skill) in &global.skills {
+        merged_skills.insert(id.clone(), skill.clone());
+    }
+    for (id, skill) in &workspace.layer.skills {
+        merged_skills.insert(id.clone(), skill.clone());
+    }
+
+    let mut merged_disabled_models = global.disabled_models.clone();
+    merged_disabled_models.extend(workspace.layer.settings.disabled_models.iter().cloned());
+
+    let merged_log = if workspace.layer.settings.log != LogSettings::default() {
+        workspace.layer.settings.log.clone()
+    } else {
+        global.log.clone()
+    };
+
+    let merged_retrieval_enabled = workspace
+        .layer
+        .settings
+        .retrieval
+        .as_ref()
+        .map(|r| r.enabled)
+        .unwrap_or(global.retrieval.enabled);
+
+    (
+        merged_agents,
+        merged_rules,
+        merged_skills,
+        merged_disabled_models,
+        merged_log,
+        merged_retrieval_enabled,
+    )
 }
 
 impl ResolvedConfig {
@@ -130,10 +222,24 @@ impl ResolvedConfig {
         workspace: WorkspaceState,
         catalog: Arc<ProviderCatalog>,
     ) -> Self {
+        let (
+            merged_agents,
+            merged_rules,
+            merged_skills,
+            merged_disabled_models,
+            merged_log,
+            merged_retrieval_enabled,
+        ) = compute_merged(&global, &workspace);
         Self {
             global,
             workspace,
             catalog,
+            merged_agents,
+            merged_rules,
+            merged_skills,
+            merged_disabled_models,
+            merged_log,
+            merged_retrieval_enabled,
         }
     }
 
@@ -170,7 +276,7 @@ impl ResolvedConfig {
         crate::config::bridge::model_runnable(
             self.catalog.as_ref(),
             &self.global.provider_credentials,
-            &self.global.disabled_models,
+            &self.merged_disabled_models,
             reference,
         )
     }
@@ -185,14 +291,22 @@ impl ResolvedConfig {
     }
 
     pub fn agents(&self) -> &HashMap<String, AgentProfile> {
-        &self.global.agents
+        &self.merged_agents
+    }
+
+    pub fn rules(&self) -> &BTreeMap<String, RuleDoc> {
+        &self.merged_rules
+    }
+
+    pub fn skills(&self) -> &BTreeMap<String, SkillEntry> {
+        &self.merged_skills
     }
 
     pub fn fallback_model_ref(&self) -> Option<String> {
         crate::config::bridge::fallback_model_ref(
             self.catalog.as_ref(),
             &self.global.provider_credentials,
-            &self.global.disabled_models,
+            &self.merged_disabled_models,
         )
     }
 
@@ -258,11 +372,11 @@ impl ResolvedConfig {
     }
 
     pub fn log(&self) -> &LogSettings {
-        &self.global.log
+        &self.merged_log
     }
 
     pub fn global_retrieval_enabled(&self) -> bool {
-        self.global.retrieval.enabled
+        self.merged_retrieval_enabled
     }
 
     pub fn workspace_root(&self) -> &Path {
@@ -295,6 +409,20 @@ impl ResolvedConfig {
 
     pub fn replace_workspace(&mut self, workspace: WorkspaceState) {
         self.workspace = workspace;
+        let (
+            merged_agents,
+            merged_rules,
+            merged_skills,
+            merged_disabled_models,
+            merged_log,
+            merged_retrieval_enabled,
+        ) = compute_merged(&self.global, &self.workspace);
+        self.merged_agents = merged_agents;
+        self.merged_rules = merged_rules;
+        self.merged_skills = merged_skills;
+        self.merged_disabled_models = merged_disabled_models;
+        self.merged_log = merged_log;
+        self.merged_retrieval_enabled = merged_retrieval_enabled;
     }
 }
 
@@ -319,4 +447,80 @@ pub fn resolve(
     catalog: Arc<ProviderCatalog>,
 ) -> ResolvedConfig {
     ResolvedConfig::new(global, workspace, catalog)
+}
+
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    use crate::config::layer::{LayerSource, RuleDoc, SkillEntry};
+    use crate::config::schema::GlobalRetrievalSettings;
+
+    #[test]
+    fn workspace_overrides_global_across_all_dimensions() {
+        let mut global = GlobalSettings::default();
+        global.agents = crate::config::global_db::default_builtin_agent_profiles();
+        global.agents.get_mut("default").unwrap().model_ref = "global/model".into();
+        global.log.level = Some("info".into());
+        global.retrieval = GlobalRetrievalSettings { enabled: true };
+        global.disabled_models.insert("global/off".into());
+        global.rules.insert(
+            "style".into(),
+            RuleDoc {
+                id: "style".into(),
+                path: PathBuf::from("/global/rules/style.md"),
+                paths: vec![],
+                always: true,
+                body: "global rule".into(),
+                source: LayerSource::Global,
+            },
+        );
+        global.skills.insert(
+            "deploy".into(),
+            SkillEntry {
+                id: "deploy".into(),
+                name: "deploy".into(),
+                description: "global deploy".into(),
+                path: PathBuf::from("/global/skills/deploy/SKILL.md"),
+                source: LayerSource::Global,
+            },
+        );
+
+        let mut ws = WorkspaceState::new("/tmp/ws");
+        ws.layer
+            .settings
+            .models
+            .insert("default".into(), "workspace/model".into());
+        ws.layer.settings.log.level = Some("debug".into());
+        ws.layer.settings.retrieval = Some(GlobalRetrievalSettings { enabled: false });
+        ws.layer.settings.disabled_models.insert("ws/off".into());
+        ws.layer.rules.insert(
+            "style".into(),
+            RuleDoc {
+                id: "style".into(),
+                path: PathBuf::from("/tmp/ws/.litecode/rules/style.md"),
+                paths: vec![],
+                always: true,
+                body: "workspace rule".into(),
+                source: LayerSource::Workspace,
+            },
+        );
+        ws.layer.skills.insert(
+            "deploy".into(),
+            SkillEntry {
+                id: "deploy".into(),
+                name: "deploy".into(),
+                description: "workspace deploy".into(),
+                path: PathBuf::from("/tmp/ws/.litecode/skills/deploy/SKILL.md"),
+                source: LayerSource::Workspace,
+            },
+        );
+
+        let resolved = resolve_without_catalog(global, ws);
+        assert_eq!(resolved.agents()["default"].model_ref, "workspace/model");
+        assert_eq!(resolved.log().level.as_deref(), Some("debug"));
+        assert!(!resolved.global_retrieval_enabled());
+        assert_eq!(resolved.rules()["style"].body, "workspace rule");
+        assert_eq!(resolved.skills()["deploy"].description, "workspace deploy");
+    }
 }

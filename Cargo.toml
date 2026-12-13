@@ -15,6 +15,7 @@ members = [
   "crates/litecode-retrieval",
   "crates/coding-mcp",
   "crates/mind-mcp",
+  "crates/retrieval-mcp",
 ]
 
 [profile.release]

@@ -568,6 +568,8 @@ modalities = ["text"]
             workspace_paths: litecode::config::WorkspacePaths::for_legacy_root(Path::new(".")),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         },
         sessions.data_root_path(),
     );

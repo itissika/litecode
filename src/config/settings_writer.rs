@@ -380,6 +380,13 @@ impl SettingsWriter {
     /// Global commit fan-out: one global write lands on **every** mounted
     /// workspace, because a global doc is not owned by any single root.
     /// Workspace docs are ignored here (their own runtime answers them).
+    /// External disk edit under the global config directory: bump `global_revision`
+    /// and fan out a reload to all mounted workspaces.
+    pub fn notify_global_files_changed(&self) {
+        self.global_revision.fetch_add(1, Ordering::AcqRel);
+        self.reload_all_global(&[DocId::Agents, DocId::Log]);
+    }
+
     pub fn reload_all_global(&self, docs: &[DocId]) {
         let plan = DocId::apply_plan(docs);
         let log_dirty = docs.contains(&DocId::Log);
@@ -530,8 +537,7 @@ impl SettingsWriter {
             }
         }
         ConfigManager::validate(&settings)?;
-        let conn = global_db::open(&self.db_path)?;
-        store::replace_all(&conn, &settings)?;
+        global_db::save_global(&self.db_path, &settings)?;
         publish();
         let generation = self.global_revision.fetch_add(1, Ordering::AcqRel) + 1;
         let revision = self.next_event_revision();
@@ -622,8 +628,7 @@ impl SettingsWriter {
             let global_changed = settings != base;
             if global_changed {
                 ConfigManager::validate(&settings)?;
-                let conn = global_db::open(&self.db_path)?;
-                store::replace_all(&conn, &settings)?;
+                global_db::save_global(&self.db_path, &settings)?;
             }
             Ok((settings, restart_required, global_changed))
         })();
@@ -1741,27 +1746,7 @@ max_output = 1024
 
     // ---- lockdown: the built-in agent set is closed ----
 
-    fn agent_tool_rows(
-        db: &std::path::Path,
-        agent_id: &str,
-    ) -> Vec<(String, bool, Option<String>)> {
-        let conn = crate::config::global_db::open(db).expect("db");
-        let mut stmt = conn
-            .prepare(
-                "SELECT tool_id, enabled, preset FROM agent_tools WHERE agent_id = ?1 ORDER BY tool_id",
-            )
-            .expect("stmt");
-        stmt.query_map([agent_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)? != 0,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })
-        .expect("rows")
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .expect("collect")
-    }
+
 
     #[test]
     fn write_agent_rejects_an_id_outside_the_spec() {
@@ -1857,19 +1842,14 @@ max_output = 1024
         );
         assert!(profile.tools["mcp_mind"].enabled);
 
-        // Non-core intent survives.
-        assert!(profile.tools["mcp_probe"].enabled);
-
-        // Only non-core rows reach the DB; the spec's core keys are dropped.
-        let row_ids: Vec<String> = agent_tool_rows(&db, "default")
-            .into_iter()
-            .map(|(tool_id, _, _)| tool_id)
-            .collect();
-        assert_eq!(
-            row_ids,
-            vec!["mcp_probe".to_string()],
-            "core bindings must not be persisted for a built-in agent"
-        );
+        // Model choice is persisted in settings.json; no agents.json is created.
+        let global_dir = crate::config::global_db::global_dir_for(&db);
+        assert!(!global_dir.join("agents.json").exists());
+        let sf = crate::config::layer::read_settings_file(
+            &global_dir.join(crate::config::layer::SETTINGS_FILE_NAME),
+        )
+        .expect("settings.json");
+        assert_eq!(sf.models.get("default").map(String::as_str), Some("main/default"));
     }
 
     // ---- dual write domain + per-workspace runtime registry ----

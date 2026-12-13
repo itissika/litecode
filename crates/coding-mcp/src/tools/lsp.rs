@@ -77,9 +77,9 @@ fn locations_output_schema() -> Value {
                     "additionalProperties": false
                 }
             },
-            "state": { "type": "string" },
-            "truncated": { "type": "boolean" },
-            "content_modified": { "type": "boolean" }
+            "state": { "type": "string", "description": "LSP readiness state (e.g. ready, indexing, unavailable)." },
+            "truncated": { "type": "boolean", "description": "True if results were capped." },
+            "content_modified": { "type": "boolean", "description": "True if the file changed while querying." }
         },
         "required": ["locations", "state", "truncated", "content_modified"],
         "additionalProperties": false
@@ -91,8 +91,8 @@ fn hover_output_schema() -> Value {
         "type": "object",
         "properties": {
             "markdown": { "type": "string" },
-            "state": { "type": "string" },
-            "content_modified": { "type": "boolean" }
+            "state": { "type": "string", "description": "LSP readiness state (e.g. ready, indexing, unavailable)." },
+            "content_modified": { "type": "boolean", "description": "True if the file changed while querying." }
         },
         "required": ["markdown", "state", "content_modified"],
         "additionalProperties": false
@@ -120,9 +120,9 @@ fn diagnostics_output_schema() -> Value {
                     "additionalProperties": false
                 }
             },
-            "state": { "type": "string" },
-            "truncated": { "type": "boolean" },
-            "content_modified": { "type": "boolean" }
+            "state": { "type": "string", "description": "LSP readiness state (e.g. ready, indexing, unavailable)." },
+            "truncated": { "type": "boolean", "description": "True if results were capped." },
+            "content_modified": { "type": "boolean", "description": "True if the file changed while querying." }
         },
         "required": ["items", "state", "truncated", "content_modified"],
         "additionalProperties": false
@@ -150,9 +150,9 @@ fn symbols_output_schema() -> Value {
                     "additionalProperties": false
                 }
             },
-            "state": { "type": "string" },
-            "truncated": { "type": "boolean" },
-            "content_modified": { "type": "boolean" }
+            "state": { "type": "string", "description": "LSP readiness state (e.g. ready, indexing, unavailable)." },
+            "truncated": { "type": "boolean", "description": "True if results were capped." },
+            "content_modified": { "type": "boolean", "description": "True if the file changed while querying." }
         },
         "required": ["symbols", "state", "truncated", "content_modified"],
         "additionalProperties": false

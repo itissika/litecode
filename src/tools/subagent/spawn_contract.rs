@@ -175,10 +175,7 @@ async fn spawn_env(explore_model: &str, catalog_toml: &str) -> SpawnEnv {
         .expect("test catalog"),
     );
     provider_catalog::pin(&db_path, catalog);
-    {
-        let conn = global_db::open(&db_path).unwrap();
-        global_db::store::replace_all(&conn, &global).unwrap();
-    }
+    global_db::save_global(&db_path, &global).unwrap();
 
     let workspace = WorkspaceState::new(dir.path());
     let catalog = provider_catalog::shared_for_db(&db_path).unwrap();

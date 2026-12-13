@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::tool::code_contract::{SdkFragments, SdkToolFragment};
 
-const SUITE_ORDER: &[&str] = &["coding", "mind", "subagent", "bot"];
+const SUITE_ORDER: &[&str] = &["coding", "retrieval", "mind", "subagent", "bot"];
 
 fn sort_fragments<'a>(
     fragments: &'a SdkFragments,
@@ -28,26 +28,17 @@ fn render_doc(doc: &str, indent: &str) -> String {
     if doc.is_empty() {
         return String::new();
     }
-    if !doc.contains('\n') {
-        return format!("{indent}/** {doc} */\n");
-    }
     let mut out = String::new();
-    out.push_str(indent);
-    out.push_str("/**\n");
     for line in doc.lines() {
         let line = line.trim();
         if line.is_empty() {
-            out.push_str(indent);
-            out.push_str(" *\n");
-        } else {
-            out.push_str(indent);
-            out.push_str(" * ");
-            out.push_str(line);
-            out.push('\n');
+            continue;
         }
+        out.push_str(indent);
+        out.push_str("// ");
+        out.push_str(line);
+        out.push('\n');
     }
-    out.push_str(indent);
-    out.push_str(" */\n");
     out
 }
 
@@ -141,7 +132,10 @@ fn render_tools_interface(
         out.push_str("interface ");
         out.push_str(&suite_interface_name(suite));
         out.push_str(" {\n");
-        for tool in nested_by_suite.get(suite).expect("ordered suite") {
+        for (idx, tool) in nested_by_suite.get(suite).expect("ordered suite").iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
             out.push_str(&render_tool(tool, "  "));
         }
         out.push_str("}\n\n");
@@ -238,11 +232,13 @@ fn render_ts(fragments: &SdkFragments, entries: &[&SdkToolFragment]) -> Result<S
         .collect();
     let tools = render_tools_interface(entries, &local_blocks)?;
     Ok(format!(
-        "{}\n\n{}\n\n{}\n\n{}\n\ndeclare const tools: Tools;\n",
+        "{}\n\n{}\n\ndeclare const tools: Tools;\n",
         fragments.declarations.trim(),
-        fragments.libs.trim(),
-        global_types,
-        tools.trim_end(),
+        [global_types.as_str(), tools.trim_end()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
     ))
 }
 

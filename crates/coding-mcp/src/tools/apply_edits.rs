@@ -90,7 +90,7 @@ pub fn definition() -> ToolDefinition {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "index": { "type": "integer", "minimum": 1 },
+                            "index": { "type": "integer", "minimum": 1, "description": "1-based index into the input edits array." },
                             "ok": { "type": "boolean" },
                             "path": { "type": "string" },
                             "reason": {
@@ -232,10 +232,6 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
                 results[*result_pos].diagnostics = diags;
             }
         }
-        ctx.bridges
-            .retrieval
-            .notify_files_changed(&changed_paths, false)
-            .await;
     }
 
     let total = results.len();
@@ -296,9 +292,6 @@ async fn apply_one_item(
         }
     };
     let shown_path = display_path(&ctx.workspace_root, &resolved);
-    if let Err(e) = ctx.check_writable(&resolved) {
-        return (Some(fail_item(index, &shown_path, "permission", e)), None);
-    }
     let cancel = ctx.cancel.clone();
     let spec_clone = spec.clone();
     let path_for_io = resolved.clone();

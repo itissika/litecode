@@ -117,6 +117,12 @@ enum Commands {
 enum ConfigCommands {
     /// Set a global settings key (writes to litecode.db)
     Set { key: String, value: String },
+    /// Validate global & workspace declarative config layers (settings, mcp, apps, rules, skills, plugins)
+    Validate {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Evaluation profiles: the scored surface in one file
     Profile {
         #[command(subcommand)]
@@ -948,6 +954,94 @@ pub fn run() -> anyhow::Result<()> {
                         std::process::exit(1);
                     }
                     Err(e) => return Err(e.into()),
+                }
+            }
+            ConfigCommands::Validate { json } => {
+                let db_path = crate::config::global_db::default_db_path();
+                let global_dir = crate::config::global_db::global_dir_for(&db_path);
+                let ws_root = ConfigManager::resolve_workspace_root(workspace_override(&cli))?;
+                let ws_dir = ws_root.join(".litecode");
+
+                let global_res = crate::config::layer::load_layer(
+                    &global_dir,
+                    crate::config::layer::LayerSource::Global,
+                );
+                let ws_res = crate::config::layer::load_layer(
+                    &ws_dir,
+                    crate::config::layer::LayerSource::Workspace,
+                );
+                let merged =
+                    crate::config::layer::merge_layers(&global_res.config, &ws_res.config);
+
+                let mut errors: Vec<serde_json::Value> = Vec::new();
+                for err in global_res.errors.iter().chain(ws_res.errors.iter()) {
+                    errors.push(serde_json::json!({
+                        "source": err.source.as_str(),
+                        "path": err.path,
+                        "message": err.message,
+                    }));
+                }
+                for err in global_res.app_errors.iter().chain(ws_res.app_errors.iter()) {
+                    errors.push(serde_json::json!({
+                        "source": err.source,
+                        "path": err.file,
+                        "app_id": err.app_id,
+                        "message": err.message,
+                    }));
+                }
+                if let Ok(global_settings) = ConfigManager::load_global_from(&db_path) {
+                    if let Err(e) = ConfigManager::validate(&global_settings) {
+                        errors.push(serde_json::json!({
+                            "source": "global",
+                            "path": global_dir.display().to_string(),
+                            "message": e.to_string(),
+                        }));
+                    }
+                }
+
+                let ok = errors.is_empty();
+                let report = serde_json::json!({
+                    "ok": ok,
+                    "global_dir": global_dir.display().to_string(),
+                    "workspace_dir": ws_dir.display().to_string(),
+                    "counts": {
+                        "mcp_servers": merged.mcp_servers.len(),
+                        "apps": merged.apps.len(),
+                        "rules": merged.rules.len(),
+                        "skills": merged.skills.len(),
+                        "models": merged.settings.models.len(),
+                    },
+                    "errors": errors,
+                });
+
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else if ok {
+                    println!(
+                        "OK: global ({}) + workspace ({}) valid — {} mcp, {} apps, {} rules, {} skills",
+                        global_dir.display(),
+                        ws_dir.display(),
+                        merged.mcp_servers.len(),
+                        merged.apps.len(),
+                        merged.rules.len(),
+                        merged.skills.len(),
+                    );
+                } else {
+                    eprintln!(
+                        "INVALID: {} config error(s) found:",
+                        report["errors"].as_array().map_or(0, Vec::len)
+                    );
+                    for err in report["errors"].as_array().into_iter().flatten() {
+                        eprintln!(
+                            "  [{}] {}: {}",
+                            err["source"].as_str().unwrap_or("?"),
+                            err["path"].as_str().unwrap_or("?"),
+                            err["message"].as_str().unwrap_or("?"),
+                        );
+                    }
+                }
+                if !ok {
+                    std::process::exit(1);
                 }
             }
             ConfigCommands::Profile { command } => {

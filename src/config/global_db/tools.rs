@@ -4,6 +4,7 @@ pub const BOT_TOOL_IDS: &[&str] = &["bot.create", "bot.list", "bot.send"];
 
 pub const BUILTIN_CODING_CAPABILITY_ID: &str = "mcp_coding";
 pub const BUILTIN_MIND_CAPABILITY_ID: &str = "mcp_mind";
+pub const BUILTIN_RETRIEVAL_CAPABILITY_ID: &str = "mcp_retrieval";
 
 pub fn core_configurable_tools() -> &'static [&'static str] {
     &[BUILTIN_CODING_CAPABILITY_ID]
@@ -12,6 +13,7 @@ pub fn core_configurable_tools() -> &'static [&'static str] {
 pub fn core_none_tools() -> &'static [&'static str] {
     &[
         BUILTIN_MIND_CAPABILITY_ID,
+        BUILTIN_RETRIEVAL_CAPABILITY_ID,
         crate::config::schema::SUBAGENT_CAPABILITY_ID,
     ]
 }

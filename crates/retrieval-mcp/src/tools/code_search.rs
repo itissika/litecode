@@ -1,17 +1,48 @@
+use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::bridges::CodeSearchRequest;
-use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
-use crate::tools::{ToolContext, clamp_i64};
+use litecode_retrieval::CodeSearchRequest;
 
-pub const DEFAULT_TOP_K: usize = 10;
-pub const MAX_TOP_K: usize = 30;
+use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
+use crate::tools::ToolContext;
+
+pub const DEFAULT_LIMIT: usize = 10;
+pub const MAX_LIMIT: usize = 30;
+
+#[derive(Serialize)]
+struct ClampNote {
+    parameter: String,
+    requested: i64,
+    applied: i64,
+}
+
+#[derive(Serialize)]
+struct OutputHit {
+    path: String,
+    anchor_line: u32,
+    start_line: u32,
+    end_line: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbol: Option<String>,
+    via: String,
+    dense_similarity: f64,
+    snippet: String,
+}
+
+#[derive(Serialize)]
+struct CodeSearchOutput {
+    hits: Vec<OutputHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    clamped: Vec<ClampNote>,
+}
 
 pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "code_search".into(),
         title: "Semantic Code Search".into(),
-        description: "Hybrid semantic + lexical code search across the workspace via the shared LiteCode retrieval engine.".into(),
+        description: "Hybrid semantic + lexical code search across the workspace.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -24,17 +55,13 @@ pub fn definition() -> ToolDefinition {
                     "type": "string",
                     "description": "Optional glob pattern restricting searched files (e.g. 'src/**/*.rs')."
                 },
-                "top_k": {
+                "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_TOP_K,
-                    "description": "Maximum number of hits to return (default: 10, max: 30)."
+                    "description": "Maximum number of hits to return (default: 10, clamped to 1..=30)."
                 },
                 "min_score": {
                     "type": "number",
-                    "minimum": 0.0,
-                    "maximum": 1.0,
-                    "description": "Optional minimum dense similarity threshold (0.0..=1.0)."
+                    "description": "Optional minimum dense similarity threshold (clamped to 0.0..=1.0)."
                 }
             },
             "required": ["query"],
@@ -55,7 +82,6 @@ pub fn definition() -> ToolDefinition {
                             "symbol": { "type": "string" },
                             "via": { "type": "string" },
                             "dense_similarity": { "type": "number" },
-                            "text": { "type": "string" },
                             "snippet": { "type": "string" }
                         },
                         "required": [
@@ -65,13 +91,25 @@ pub fn definition() -> ToolDefinition {
                             "end_line",
                             "via",
                             "dense_similarity",
-                            "text",
                             "snippet"
                         ],
                         "additionalProperties": false
                     }
                 },
-                "sync_pct": { "type": "integer", "minimum": 0, "maximum": 100 }
+                "sync_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+                "clamped": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "parameter": { "type": "string" },
+                            "requested": { "type": "integer" },
+                            "applied": { "type": "integer" }
+                        },
+                        "required": ["parameter", "requested", "applied"],
+                        "additionalProperties": false
+                    }
+                }
             },
             "required": ["hits"],
             "additionalProperties": false
@@ -92,7 +130,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "query" | "include_pattern" | "top_k" | "min_score"
+            "query" | "include_pattern" | "limit" | "min_score"
         ) {
             return ToolCallOutcome::err(format!("unknown parameter '{key}'"));
         }
@@ -108,16 +146,28 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         _ => return ToolCallOutcome::err("parameter 'include_pattern' must be a string"),
     };
     let mut clamped = Vec::new();
-    let top_k = match clamp_i64(&args, "top_k", 1, MAX_TOP_K as i64, &mut clamped) {
-        Ok(Some(v)) => v as usize,
-        Ok(None) => DEFAULT_TOP_K,
-        Err(e) => return ToolCallOutcome::err(e),
+    let top_k = match obj.get("limit") {
+        None | Some(Value::Null) => DEFAULT_LIMIT,
+        Some(v) => match v.as_i64() {
+            Some(n) => {
+                let c = n.clamp(1, MAX_LIMIT as i64);
+                if c != n {
+                    clamped.push(ClampNote {
+                        parameter: "limit".into(),
+                        requested: n,
+                        applied: c,
+                    });
+                }
+                c as usize
+            }
+            None => return ToolCallOutcome::err("parameter 'limit' must be an integer"),
+        },
     };
     let min_score = match obj.get("min_score") {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_f64() {
-            Some(f) if (0.0..=1.0).contains(&f) => Some(f),
-            _ => return ToolCallOutcome::err("parameter 'min_score' must be a number in 0.0..=1.0"),
+            Some(f) if f.is_finite() => Some(f.clamp(0.0, 1.0)),
+            _ => return ToolCallOutcome::err("parameter 'min_score' must be a finite number"),
         },
     };
 
@@ -127,7 +177,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         top_k,
         min_score,
     };
-    match ctx.bridges.retrieval.search(req, &ctx.cancel).await {
+    match ctx.retrieval.search(req, &ctx.cancel).await {
         Ok(resp) => {
             let summary = if resp.hits.is_empty() {
                 "No matching code hits found.".to_string()
@@ -144,7 +194,25 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            ToolCallOutcome::ok(summary, serde_json::to_value(resp).unwrap())
+            let out = CodeSearchOutput {
+                hits: resp
+                    .hits
+                    .into_iter()
+                    .map(|h| OutputHit {
+                        path: h.path,
+                        anchor_line: h.anchor_line,
+                        start_line: h.start_line,
+                        end_line: h.end_line,
+                        symbol: h.symbol,
+                        via: h.via,
+                        dense_similarity: h.dense_similarity,
+                        snippet: h.snippet,
+                    })
+                    .collect(),
+                sync_pct: resp.sync_pct,
+                clamped,
+            };
+            ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())
         }
         Err(err) => ToolCallOutcome::err(err.to_string()),
     }

@@ -27,6 +27,8 @@ fn context(root: &Path) -> Context {
         workspace_paths: crate::config::WorkspacePaths::for_legacy_root(root),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     }
 }
 

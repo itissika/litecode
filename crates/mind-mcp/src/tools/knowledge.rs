@@ -151,7 +151,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "knowledge_create".into(),
             title: "Create Knowledge Node".into(),
-            description: "Atomically create a new pending knowledge node markdown file and notify mind://knowledge/index subscribers.".into(),
+            description: "Atomically create a new pending knowledge node markdown file.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

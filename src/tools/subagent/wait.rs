@@ -225,10 +225,46 @@ impl Tool for SubagentWaitTool {
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "ids": { "type": "array", "items": { "type": "string" } }
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional child session IDs to wait for (defaults to all running children)."
+                    }
                 }
             }),
-            output_schema: None,
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["settled"],
+                "properties": {
+                    "settled": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "reason", "output"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "reason": { "type": "string" },
+                                "output": { "type": "string" },
+                                "responsibility": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "skipped": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "reason"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "reason": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
+            })),
         })
     }
 

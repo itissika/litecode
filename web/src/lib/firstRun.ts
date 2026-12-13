@@ -42,10 +42,10 @@ interface ExploreStep {
  */
 const EXPLORE_STEPS: ExploreStep[] = [
   {
-    id: "agents",
+    id: "models",
     emoji: "🧗",
-    md: "Review the default agent's prompt.",
-    section: "agents",
+    md: "Choose your default models.",
+    section: "models",
   },
 ];
 
@@ -141,7 +141,6 @@ function announceConfigured(): void {
     setClicksLocked(false);
     const settings = useSettingsStore.getState();
     if (!settings.open) return;
-    settings.setSelectedAgentId("default");
     void settings.setSection(step.section);
   }, KEY_STEER_DELAY_MS);
 }

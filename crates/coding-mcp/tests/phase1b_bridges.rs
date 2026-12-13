@@ -8,10 +8,6 @@ use litecode_lsp::{
     DiagnosticItem, FileDiagnostic, LocationItem, LspIpcServer, LspQueryRequest, LspQueryResponse,
     LspWorkspaceHandler, SymbolItem,
 };
-use litecode_retrieval::{
-    CodeSearchHit, CodeSearchRequest, CodeSearchResponse, RetrievalIpcServer,
-    RetrievalWorkspaceHandler,
-};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -226,45 +222,6 @@ impl LspWorkspaceHandler for FakeLspHandler {
     }
 }
 
-struct FakeRetrievalHandler {
-    notified_paths: Mutex<Vec<PathBuf>>,
-}
-
-impl RetrievalWorkspaceHandler for FakeRetrievalHandler {
-    fn search<'a>(
-        &'a self,
-        _workspace_root: &'a Path,
-        req: CodeSearchRequest,
-        _cancel: &'a CancellationToken,
-    ) -> litecode_retrieval::ipc::BoxFuture<'a, litecode_retrieval::Result<CodeSearchResponse>> {
-        let resp = CodeSearchResponse {
-            hits: vec![CodeSearchHit {
-                path: "src/lib.rs".into(),
-                anchor_line: 10,
-                start_line: 8,
-                end_line: 14,
-                symbol: Some("fn answer".into()),
-                via: "both".into(),
-                dense_similarity: 0.91,
-                text: format!("matched query: {}", req.query),
-                snippet: "pub fn answer() -> i32 { 42 }".into(),
-            }],
-            sync_pct: Some(100),
-        };
-        Box::pin(std::future::ready(Ok(resp)))
-    }
-
-    fn notify_fs_changes<'a>(
-        &'a self,
-        _workspace_root: &'a Path,
-        paths: Vec<PathBuf>,
-        _deleted: bool,
-    ) -> litecode_retrieval::ipc::BoxFuture<'a, ()> {
-        self.notified_paths.lock().unwrap().extend(paths);
-        Box::pin(std::future::ready(()))
-    }
-}
-
 #[tokio::test]
 async fn attach_lsp_and_retrieval_ipc_end_to_end() {
     let dir = TempDir::new().unwrap();
@@ -278,17 +235,9 @@ async fn attach_lsp_and_retrieval_ipc_end_to_end() {
         .expect("bind lsp ipc");
     let lsp_addr = lsp_server.addr().to_string();
 
-    let ret_handler = Arc::new(FakeRetrievalHandler {
-        notified_paths: Mutex::new(Vec::new()),
-    });
-    let ret_server = RetrievalIpcServer::bind_with_token(ret_handler.clone(), token.to_string())
-        .await
-        .expect("bind retrieval ipc");
-    let ret_addr = ret_server.addr().to_string();
-
     let mut client = StdioClient::spawn(
         dir.path(),
-        &["--lsp-ipc", &lsp_addr, "--retrieval-ipc", &ret_addr],
+        &["--lsp-ipc", &lsp_addr],
         &[("LITECODE_ENGINE_IPC_TOKEN", token)],
     )
     .await;
@@ -297,10 +246,9 @@ async fn attach_lsp_and_retrieval_ipc_end_to_end() {
     // All 15 tools advertised (7 core + 7 LSP + code_search).
     let tools = client.list_tools(2).await;
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 16, "{names:?}");
+    assert_eq!(names.len(), 15, "{names:?}");
     assert!(names.contains(&"go_to_definition"));
     assert!(names.contains(&"workspace_symbol"));
-    assert!(names.contains(&"code_search"));
     for tool in &tools {
         let name = tool["name"].as_str().unwrap();
         if matches!(
@@ -312,7 +260,6 @@ async fn attach_lsp_and_retrieval_ipc_end_to_end() {
                 | "document_symbol"
                 | "workspace_symbol"
                 | "go_to_implementation"
-                | "code_search"
         ) {
             assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
             assert_eq!(tool["annotations"]["destructiveHint"], false, "{tool}");
@@ -431,34 +378,8 @@ async fn attach_lsp_and_retrieval_ipc_end_to_end() {
         "src/lib.rs"
     );
 
-    // Exercise code_search over Retrieval IPC.
-    let cs = client
-        .call(
-            30,
-            "code_search",
-            json!({ "query": "compute answer", "top_k": 5 }),
-        )
-        .await;
-    assert_eq!(cs["result"]["isError"], false, "{cs}");
-    let sc = &cs["result"]["structuredContent"];
-    assert_eq!(sc["sync_pct"], 100);
-    assert_eq!(sc["hits"][0]["path"], "src/lib.rs");
-    assert_eq!(sc["hits"][0]["via"], "both");
-
-    // Verify write + apply_edits sent notify_fs_changes to RetrievalIpcServer.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while ret_handler.notified_paths.lock().unwrap().len() < 3 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        ret_handler.notified_paths.lock().unwrap().len() >= 3,
-        "expected notify_fs_changes for write+apply_edits: {:?}",
-        ret_handler.notified_paths.lock().unwrap()
-    );
-
     client.shutdown().await;
     drop(lsp_server);
-    drop(ret_server);
 }
 
 #[tokio::test]
@@ -472,7 +393,6 @@ async fn standalone_embed_mode_zero_cold_spawn_and_graceful_fallback() {
     let tools = client.list_tools(2).await;
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), 15, "{names:?}");
-    assert!(!names.contains(&"code_search"));
 
     // Writing a file while LSP is cold must NOT cold-spawn and must omit diagnostics.
     let w = client

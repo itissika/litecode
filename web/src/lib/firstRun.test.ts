@@ -127,8 +127,7 @@ describe("key edge", () => {
 
     vi.advanceTimersByTime(1);
     expect(areClicksLocked()).toBe(false);
-    expect(setSelectedAgentId).toHaveBeenCalledWith("default");
-    expect(setSection).toHaveBeenCalledWith("agents");
+    expect(setSection).toHaveBeenCalledWith("models");
 
     noteSummary(summary({ configured_provider_count: 2, active_model_count: 3 }));
     vi.advanceTimersByTime(KEY_STEER_DELAY_MS);
@@ -147,7 +146,7 @@ describe("key edge", () => {
     expect(toastIds()).toEqual([READY_TOAST_CHANNEL]);
     expect(areClicksLocked()).toBe(true);
     vi.advanceTimersByTime(KEY_STEER_DELAY_MS);
-    expect(setSection).toHaveBeenCalledWith("agents");
+    expect(setSection).toHaveBeenCalledWith("models");
   });
 
   it("never steers when the dialog is closed by then", () => {
@@ -203,6 +202,6 @@ describe("key edge", () => {
     expect(toastIds()).toEqual([READY_TOAST_CHANNEL]);
     expect(areClicksLocked()).toBe(true);
     vi.advanceTimersByTime(KEY_STEER_DELAY_MS);
-    expect(setSection).toHaveBeenCalledWith("agents");
+    expect(setSection).toHaveBeenCalledWith("models");
   });
 });

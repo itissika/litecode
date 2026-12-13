@@ -415,3 +415,58 @@ fn kernel_never_reads_mind_private_storage_or_writes_legacy_task_state() {
         assert_absent(&session, needle, "src/session/");
     }
 }
+
+
+#[test]
+fn global_db_only_owns_secrets_and_runtime_state() {
+    let src = src_root();
+    assert!(
+        !src.join("config/global_db/seed.rs").exists(),
+        "global_db/seed.rs must not exist; declarative config lives in isomorphic layer files"
+    );
+
+    let schema = fs::read_to_string(src.join("config/global_db/schema.sql"))
+        .expect("read global_db/schema.sql");
+    for forbidden_table in [
+        "CREATE TABLE IF NOT EXISTS agents",
+        "CREATE TABLE IF NOT EXISTS agent_tools",
+        "CREATE TABLE IF NOT EXISTS mcp_servers",
+        "CREATE TABLE IF NOT EXISTS disabled_models",
+        "CREATE TABLE IF NOT EXISTS log_settings",
+        "CREATE TABLE IF NOT EXISTS auth",
+    ] {
+        assert!(
+            !schema.contains(forbidden_table),
+            "global_db/schema.sql must not define declarative config table: {forbidden_table}"
+        );
+    }
+
+    let db_mod = production_part(
+        &fs::read_to_string(src.join("config/global_db/mod.rs"))
+            .expect("read global_db/mod.rs"),
+    );
+    for forbidden_sql in [
+        "FROM agents",
+        "INTO agents",
+        "FROM agent_tools",
+        "INTO agent_tools",
+        "FROM mcp_servers",
+        "INTO mcp_servers",
+        "FROM disabled_models",
+        "INTO disabled_models",
+        "FROM log_settings",
+        "INTO log_settings",
+        "FROM auth",
+        "INTO auth",
+    ] {
+        assert_absent(&db_mod, forbidden_sql, "src/config/global_db/mod.rs");
+    }
+
+    let layer_mod = production_part(
+        &fs::read_to_string(src.join("config/layer/mod.rs")).expect("read layer/mod.rs"),
+    );
+    for forbidden in ["AGENTS_FILE_NAME", "agents.json", "AgentsFile"] {
+        assert_absent(&layer_mod, forbidden, "src/config/layer/mod.rs");
+        assert_absent(&db_mod, forbidden, "src/config/global_db/mod.rs");
+    }
+}

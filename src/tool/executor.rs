@@ -1043,6 +1043,8 @@ mod tests {
             workspace_paths: crate::config::WorkspacePaths::for_legacy_root(dir.path()),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         };
         let sink = crate::permission::sinks::RecordingPermissionSink::from_reply(true, true);
         let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(SlowTool)];
@@ -1144,6 +1146,8 @@ mod tests {
             workspace_paths: crate::config::WorkspacePaths::for_legacy_root(dir.path()),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         };
         let sink = crate::permission::sinks::RecordingPermissionSink::from_reply(true, true);
         let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(CommitTool)];
@@ -1240,6 +1244,8 @@ mod tests {
             workspace_paths: crate::config::WorkspacePaths::for_legacy_root(dir.path()),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         };
         let sink = crate::permission::sinks::RecordingPermissionSink::from_reply(true, true);
         let tu = FunctionToolCall {
@@ -1371,6 +1377,8 @@ mod code_caller_contract_tests {
             workspace_paths: crate::config::WorkspacePaths::for_legacy_root(root),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         }
     }
 

@@ -310,7 +310,7 @@ impl RuntimeHandle {
         let _lap = crate::telemetry::latency::lap("sync_workspace_tool_readiness");
         let workspace = crate::config::workspace::workspace_with_disk_readiness(&self.workspace);
         self.workspace = workspace.clone();
-        *self.resolved.workspace_mut() = workspace;
+        self.resolved.replace_workspace(workspace);
     }
 
     pub fn db_path(&self) -> String {
@@ -339,11 +339,7 @@ impl RuntimeHandle {
             .engine_manager
             .embed_broker()
             .map(|broker| broker.endpoint());
-        let coding_policy = profile
-            .tools
-            .get("mcp_coding")
-            .and_then(|binding| binding.preset)
-            .unwrap_or(crate::config::schema::ToolPreset::All);
+        let _ = (agent_id, profile);
         let endpoints = crate::mcp::BuiltinMcpEndpoints {
             lsp_ipc_addr: ipc.as_ref().map(|e| e.lsp_addr.clone()),
             retrieval_ipc_addr: ipc.as_ref().map(|e| e.retrieval_addr.clone()),
@@ -351,10 +347,48 @@ impl RuntimeHandle {
             embed_addr: embed.as_ref().map(|(addr, _)| addr.clone()),
             embed_token: embed.map(|(_, tok)| tok),
             sessions_db: Some(self.workspace.paths.sessions_db.clone()),
-            coding_policy,
-            plan_mode: agent_id == "plan",
         };
         crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints)
+    }
+
+    /// Ensure workspace singleton `builtin:retrieval` (`retrieval-mcp`) is running in `mcp_pool`.
+    pub async fn ensure_builtin_retrieval_running(&self) -> Result<()> {
+        if self
+            .mcp_pool
+            .snapshot(crate::mcp::BUILTIN_RETRIEVAL_POOL_KEY)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+        {
+            return Ok(());
+        }
+        let ipc = self
+            .engine_ipc
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let embed = self
+            .engine_manager
+            .embed_broker()
+            .map(|broker| broker.endpoint());
+        let endpoints = crate::mcp::BuiltinMcpEndpoints {
+            retrieval_ipc_addr: ipc.as_ref().map(|e| e.retrieval_addr.clone()),
+            ipc_token: ipc.map(|e| e.token),
+            embed_addr: embed.as_ref().map(|(addr, _)| addr.clone()),
+            embed_token: embed.map(|(_, tok)| tok),
+            sessions_db: Some(self.workspace.paths.sessions_db.clone()),
+            ..Default::default()
+        };
+        let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints);
+        let Some((pool_key, def)) = defs.get(crate::mcp::BUILTIN_RETRIEVAL_SERVER_ID) else {
+            return Err(LitecodeError::ToolExecution(
+                "built-in retrieval-mcp binary not found".into(),
+            ));
+        };
+        self.mcp_pool
+            .get_or_create(pool_key, &def.command, &def.args, &def.env)
+            .await?;
+        Ok(())
     }
 
     /// Ensure workspace singleton `builtin:mind` (`mind-mcp`) is running in `mcp_pool`.
@@ -368,16 +402,7 @@ impl RuntimeHandle {
         {
             return Ok(());
         }
-        let embed = self
-            .engine_manager
-            .embed_broker()
-            .map(|broker| broker.endpoint());
-        let endpoints = crate::mcp::BuiltinMcpEndpoints {
-            embed_addr: embed.as_ref().map(|(addr, _)| addr.clone()),
-            embed_token: embed.map(|(_, tok)| tok),
-            sessions_db: Some(self.workspace.paths.sessions_db.clone()),
-            ..Default::default()
-        };
+        let endpoints = crate::mcp::BuiltinMcpEndpoints::default();
         let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints);
         let Some((pool_key, def)) = defs.get(crate::mcp::BUILTIN_MIND_SERVER_ID) else {
             return Err(LitecodeError::ToolExecution(
@@ -1137,15 +1162,7 @@ impl AgentRuntime {
                     .await;
             }
         }
-        let coding_policy = params
-            .resolution
-            .profile
-            .tools
-            .get("mcp_coding")
-            .and_then(|b| b.preset)
-            .unwrap_or(crate::config::schema::ToolPreset::All);
-        let coding_pool_key =
-            crate::mcp::builtin_coding_pool_key(coding_policy, params.agent_name == "plan");
+        let coding_pool_key = crate::mcp::BUILTIN_CODING_POOL_KEY;
         if params
             .runtime
             .mcp_pool

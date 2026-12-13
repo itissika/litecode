@@ -417,8 +417,6 @@ async fn drive(request: ExecuteRequest, handle: Handle) -> Outcome {
     let awaiting_promise = Arc::new(AtomicBool::new(false));
 
     let namespaces = request.namespaces.clone();
-    let fs_root = request.fs_root.clone();
-    let fs_allow_outside_workspace = request.fs_allow_outside_workspace;
     let installed = context
         .async_with({
             let calls = Arc::clone(&calls);
@@ -441,9 +439,6 @@ async fn drive(request: ExecuteRequest, handle: Handle) -> Outcome {
                     &faults,
                     &output,
                 )?;
-                if let Some(root) = &fs_root {
-                    install_fs(&ctx, root, fs_allow_outside_workspace, &faults)?;
-                }
                 let saved = save_prototypes(&ctx)?;
                 *protos.borrow_mut() = Some(saved);
                 Ok(())
@@ -861,7 +856,6 @@ fn install(
     faults: &Arc<Faults>,
     output: &Rc<RefCell<OutputLedger>>,
 ) -> Result<(), Failure> {
-    install_libs(ctx)?;
     install_inspect(ctx, output, flags, faults)?;
     let shared = Shared {
         handle: handle.clone(),
@@ -875,81 +869,6 @@ fn install(
         install_namespace(ctx, namespace, &shared)?;
     }
     hide_blocking_intrinsics(ctx)
-}
-
-fn install_libs(ctx: &Ctx<'_>) -> Result<(), Failure> {
-    let source = format!(
-        "(function() {{\n{}\nreturn makeLibs();\n}})()",
-        include_str!("libs.js")
-    );
-    let libs = eval_object(ctx, &source)?;
-    define_const(ctx, "libs", libs)
-}
-
-/// Read-only `fs` probes (WP-210 I). Synchronous, no write/rm/mv. Scope
-/// follows `allow_outside_workspace` (`SAFE` vs `ALL`). Results cross the
-/// boundary as JSON.
-fn install_fs<'js>(
-    ctx: &Ctx<'js>,
-    root: &std::path::Path,
-    allow_outside_workspace: bool,
-    faults: &Arc<Faults>,
-) -> Result<(), Failure> {
-    let object = Object::new(ctx.clone()).map_err(|error| Failure::internal(error.to_string()))?;
-    let fail = |error: rquickjs::Error| Failure::internal(error.to_string());
-    let path_arg =
-        |ctx: &Ctx<'_>, args: &Rest<Value<'_>>, name: &str| -> rquickjs::Result<String> {
-            match args.0.first().and_then(|value| value.as_string()) {
-                Some(text) if args.0.len() == 1 => text.to_string(),
-                _ => Err(boundary::throw_type(
-                    ctx,
-                    &format!("fs.{name} takes one path string"),
-                )),
-            }
-        };
-    for name in ["ls", "stat"] {
-        let root = root.to_path_buf();
-        let faults = Arc::clone(faults);
-        let function = Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, args: Rest<Value<'js>>| -> rquickjs::Result<Value<'js>> {
-                let raw = path_arg(&ctx, &args, name)?;
-                let result = if name == "ls" {
-                    super::fs::ls(&root, &raw, allow_outside_workspace).map(|(value, total)| {
-                        if let Some(total) = total {
-                            faults.warn(format!(
-                                "fs.ls({raw:?}): showing first {} of {total} entries",
-                                super::fs::LS_CAP
-                            ));
-                        }
-                        value
-                    })
-                } else {
-                    super::fs::stat(&root, &raw, allow_outside_workspace)
-                };
-                match result {
-                    Ok(value) => boundary::to_js(&ctx, super::json::Json::new(value))
-                        .map_err(|message| boundary::throw_message(&ctx, &message)),
-                    Err((code, message)) => Err(throw_coded_error(&ctx, code, &message)),
-                }
-            },
-        )
-        .and_then(|function| function.with_name(name))
-        .map_err(fail)?;
-        object.set(name, function).map_err(fail)?;
-    }
-    let root = root.to_path_buf();
-    let exists = Function::new(
-        ctx.clone(),
-        move |ctx: Ctx<'_>, args: Rest<Value<'_>>| -> rquickjs::Result<bool> {
-            let raw = path_arg(&ctx, &args, "exists")?;
-            Ok(super::fs::exists(&root, &raw, allow_outside_workspace))
-        },
-    )
-    .and_then(|function| function.with_name("exists"))
-    .map_err(fail)?;
-    object.set("exists", exists).map_err(fail)?;
-    define_const(ctx, "fs", object)
 }
 
 fn install_inspect<'js>(
@@ -1767,13 +1686,20 @@ fn classify_value<'js>(
         failure.uncaught_type_error = true;
         return ProgramEnd::Failure(failure.locate_runtime(source_lines));
     }
-    let message = if matches!(
-        thrown.message.as_str(),
-        "'console' is not defined" | "console is not defined"
-    ) {
-        "console is not defined — use inspect(value) to emit output".to_string()
-    } else {
-        thrown.message
+    let message = match thrown.message.as_str() {
+        "'console' is not defined" | "console is not defined" => {
+            "console is not defined — use inspect(value) to emit output".to_string()
+        }
+        "'setTimeout' is not defined" | "setTimeout is not defined" => {
+            "setTimeout is not defined — use await tools.coding.wait({ seconds }) to pause".to_string()
+        }
+        "'fs' is not defined" | "fs is not defined" => {
+            "fs is not defined — use await tools.coding.read / glob / exec for filesystem access".to_string()
+        }
+        "'libs' is not defined" | "libs is not defined" => {
+            "libs is not defined — use standard JavaScript helpers instead".to_string()
+        }
+        _ => thrown.message,
     };
     ProgramEnd::Failure(Failure::exception(message, thrown.stack).locate_runtime(source_lines))
 }

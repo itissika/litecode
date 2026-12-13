@@ -54,6 +54,8 @@ async fn code_tool_captures_logs_and_enforces_output_ledger() {
         workspace_paths: WorkspacePaths::for_legacy_root(root),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let data_root = root.join(".litecode");
     std::fs::create_dir_all(&data_root).unwrap();
@@ -204,6 +206,8 @@ async fn code_tool_has_no_process_filesystem_or_module_surface() {
         workspace_paths: WorkspacePaths::for_legacy_root(root),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let data_root = root.join(".litecode");
     std::fs::create_dir_all(&data_root).unwrap();
@@ -280,6 +284,8 @@ async fn fixed_run_timeout_keeps_the_log_tail() {
         workspace_paths: WorkspacePaths::for_legacy_root(root),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let data_root = root.join(".litecode");
     std::fs::create_dir_all(&data_root).unwrap();

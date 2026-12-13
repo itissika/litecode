@@ -109,9 +109,6 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         Ok(p) => p,
         Err(e) => return ToolCallOutcome::err(e),
     };
-    if let Err(e) = ctx.check_writable(&resolved) {
-        return ToolCallOutcome::err(e);
-    }
     let shown_path = display_path(&ctx.workspace_root, &resolved);
     let byte_len = bytes.len();
 
@@ -140,10 +137,6 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     } else {
         Vec::new()
     };
-    ctx.bridges
-        .retrieval
-        .notify_files_changed(std::slice::from_ref(&resolved), false)
-        .await;
 
     let summary = if diagnostics.is_empty() {
         format!("Wrote {byte_len} bytes to {shown_path}.")

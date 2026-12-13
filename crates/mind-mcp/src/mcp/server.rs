@@ -23,14 +23,8 @@ pub struct ServerConfig {
     pub workspace_root: PathBuf,
     /// Active session id passed via `--session-id` (or `None` when standalone).
     pub session_id: Option<String>,
-    /// Optional explicit SQLite sessions DB path (`--sessions-db`).
-    pub sessions_db: Option<PathBuf>,
     /// Optional explicit state directory (`--state-dir`); defaults to `<ws>/.litecode/mind`.
     pub state_dir: Option<PathBuf>,
-    /// Optional EmbedBroker TCP address (`--embed-ipc` / `LITECODE_EMBED_ADDR`).
-    pub embed_ipc: Option<String>,
-    /// Optional EmbedBroker auth token (`LITECODE_EMBED_TOKEN`).
-    pub embed_token: Option<String>,
 }
 
 impl ServerConfig {
@@ -43,11 +37,6 @@ impl ServerConfig {
             .to_string()
     }
 
-    pub fn resolved_sessions_db(&self, workspace_root: &std::path::Path) -> PathBuf {
-        self.sessions_db
-            .clone()
-            .unwrap_or_else(|| workspace_root.join(".litecode").join("sessions.db"))
-    }
 }
 
 struct PendingRoots {
@@ -355,7 +344,7 @@ impl McpServer {
                                     "name": "mind-mcp",
                                     "version": env!("CARGO_PKG_VERSION")
                                 },
-                                "instructions": "Standalone cognitive/workflow/knowledge/session-memory MCP server providing knowledge_*, plan_*, todo_write, memory_*, ask_user, and session_search with live mind:// resource subscriptions."
+                                "instructions": "Standalone cognitive/workflow/knowledge/session-memory MCP server providing knowledge_*, plan_*, todo_write, memory_*, and ask_user with live mind:// resource subscriptions."
                             });
                             let _ = out_tx.send(jsonrpc_result(req_id, result));
                         }
@@ -492,7 +481,7 @@ impl McpServer {
                                 let response = match parse_tool_call(&params) {
                                     Ok((name, args, meta_session_id)) => {
                                         let root = ws.read().unwrap().clone();
-                                        let sessions_db = cfg.resolved_sessions_db(&root);
+
                                         let active_session_id =
                                             meta_session_id.or_else(|| cfg.session_id.clone());
                                         let state_session_id = active_session_id
@@ -502,9 +491,7 @@ impl McpServer {
                                             workspace_root: root,
                                             state_session_id,
                                             active_session_id,
-                                            sessions_db,
-                                            embed_ipc: cfg.embed_ipc.clone(),
-                                            embed_token: cfg.embed_token.clone(),
+
                                             store,
                                             notifier: res_notifier,
                                             cancel: cancel.clone(),

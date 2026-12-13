@@ -59,7 +59,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "read".into(),
         title: "Read File".into(),
-        description: "Read a text file with 1-based line paging, a binary file as base64, or an image as an MCP image content block.".into(),
+        description: "Read a UTF-8 text file with 1-based line paging, a binary file as base64, or an image.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -70,18 +70,11 @@ pub fn definition() -> ToolDefinition {
                 },
                 "offset": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "1-based starting line number for text reads (default: 1)."
-                },
-                "start_line": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Alias for offset (1-based starting line)."
+                    "description": "1-based starting line number for text reads (default: 1, clamped >= 1)."
                 },
                 "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Maximum number of lines to return (default: 2000, clamped to 5000)."
+                    "description": "Maximum number of lines to return (default: 2000, clamped to 1..=5000)."
                 },
                 "encoding": {
                     "type": "string",
@@ -93,49 +86,71 @@ pub fn definition() -> ToolDefinition {
             "additionalProperties": false
         }),
         output_schema: json!({
-            "type": "object",
-            "properties": {
-                "path": { "type": "string", "description": "Display path of the file." },
-                "kind": { "type": "string", "enum": ["text", "binary", "image"], "description": "Discriminator: 'text' populates lines/offset/total_lines/has_more; 'binary' populates encoding/bytes/data; 'image' populates mime_type/bytes/width/height." },
-                "offset": { "type": "integer", "minimum": 1, "description": "kind='text' only: 1-based starting line number." },
-                "total_lines": { "type": "integer", "minimum": 0, "description": "kind='text' only: total lines in file (or lines scanned when streaming a >20MB file)." },
-                "has_more": { "type": "boolean", "description": "kind='text' only: true if more lines follow." },
-                "truncated_lines": { "type": "integer", "minimum": 0, "description": "kind='text' only: count of lines truncated to 1500 chars." },
-                "lines": {
-                    "type": "array",
-                    "description": "kind='text' only: array of {line, text} objects.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "line": { "type": "integer", "minimum": 1 },
-                            "text": { "type": "string" }
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "kind": { "const": "text" },
+                        "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line number." },
+                        "total_lines": { "type": "integer", "minimum": 0, "description": "Total lines in file (or lines scanned for >20MB files)." },
+                        "has_more": { "type": "boolean", "description": "True if more lines follow." },
+                        "truncated_lines": { "type": "integer", "minimum": 0, "description": "Count of lines truncated to 1500 chars." },
+                        "lines": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "line": { "type": "integer", "minimum": 1 },
+                                    "text": { "type": "string" }
+                                },
+                                "required": ["line", "text"],
+                                "additionalProperties": false
+                            }
                         },
-                        "required": ["line", "text"],
-                        "additionalProperties": false
-                    }
+                        "clamped": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "parameter": { "type": "string" },
+                                    "requested": { "type": "integer" },
+                                    "applied": { "type": "integer" }
+                                },
+                                "required": ["parameter", "requested", "applied"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["path", "kind", "offset", "total_lines", "has_more", "truncated_lines", "lines"],
+                    "additionalProperties": false
                 },
-                "encoding": { "type": "string", "enum": ["utf8", "base64"], "description": "kind='binary' only: always 'base64'." },
-                "bytes": { "type": "integer", "minimum": 0, "description": "kind='binary' or 'image' only: file size in bytes." },
-                "data": { "type": "string", "description": "kind='binary' only: base64-encoded file bytes (absent for kind='text')." },
-                "mime_type": { "type": "string", "description": "kind='image' only: detected image MIME type." },
-                "width": { "type": "integer", "minimum": 1, "description": "kind='image' only: image width in pixels." },
-                "height": { "type": "integer", "minimum": 1, "description": "kind='image' only: image height in pixels." },
-                "clamped": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "parameter": { "type": "string" },
-                            "requested": { "type": "integer" },
-                            "applied": { "type": "integer" }
-                        },
-                        "required": ["parameter", "requested", "applied"],
-                        "additionalProperties": false
-                    }
+                {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "kind": { "const": "binary" },
+                        "encoding": { "const": "base64" },
+                        "bytes": { "type": "integer", "minimum": 0 },
+                        "data": { "type": "string", "description": "Base64-encoded file bytes." }
+                    },
+                    "required": ["path", "kind", "encoding", "bytes", "data"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "kind": { "const": "image" },
+                        "mime_type": { "type": "string" },
+                        "bytes": { "type": "integer", "minimum": 0 },
+                        "width": { "type": "integer", "minimum": 1 },
+                        "height": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["path", "kind", "mime_type", "bytes"],
+                    "additionalProperties": false
                 }
-            },
-            "required": ["path", "kind"],
-            "additionalProperties": false
+            ]
         }),
         annotations: ToolAnnotations {
             read_only_hint: true,
@@ -159,12 +174,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     .to_string();
 
     let mut clamped = Vec::new();
-    let offset_param = if args.get("offset").is_some_and(|v| !v.is_null()) {
-        "offset"
-    } else {
-        "start_line"
-    };
-    let offset = match clamp_i64(&args, offset_param, 1, i64::MAX, &mut clamped) {
+    let offset = match clamp_i64(&args, "offset", 1, i64::MAX, &mut clamped) {
         Ok(Some(v)) => v as usize,
         Ok(None) => 1,
         Err(e) => return ToolCallOutcome::err(e),
@@ -183,8 +193,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let cancel = ctx.cancel.clone();
 
     let explicit_range = args.get("limit").is_some_and(|v| !v.is_null())
-        || args.get("offset").is_some_and(|v| !v.is_null())
-        || args.get("start_line").is_some_and(|v| !v.is_null());
+        || args.get("offset").is_some_and(|v| !v.is_null());
     let stream_large_text = encoding == "utf8" && explicit_range;
 
     let io_res = tokio::task::spawn_blocking(move || -> std::io::Result<Option<ReadPayload>> {

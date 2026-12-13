@@ -47,6 +47,7 @@ fn build_state(project: std::path::PathBuf, global_db_path: std::path::PathBuf) 
         paths: WorkspacePaths::for_workspace(&project, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
+        layer: Default::default(),
     };
     let settings = ConfigManager::load_global_from(&global_db_path).expect("load seeded global");
     let resolved = ConfigManager::resolve(

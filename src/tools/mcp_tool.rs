@@ -142,31 +142,6 @@ impl Tool for McpTool {
 }
 
 
-/// Derive the MCP RPC safety-net timeout from the server's configured base
-/// timeout and any per-call `timeout_ms` / `seconds` argument so MCP servers
-/// can self-manage long-running tool budgets without being cut short at 60s.
-fn effective_call_timeout_secs(base_secs: u64, input: &Value) -> u64 {
-    const MAX_MCP_CALL_TIMEOUT_SECS: u64 = 1_800;
-    const GRACE_SECS: u64 = 15;
-    let mut requested_secs: u64 = 0;
-    if let Some(ms) = input.get("timeout_ms").and_then(Value::as_f64) {
-        if ms.is_finite() && ms > 0.0 {
-            requested_secs = requested_secs.max((ms / 1000.0).ceil() as u64);
-        }
-    }
-    if let Some(secs) = input.get("seconds").and_then(Value::as_f64) {
-        if secs.is_finite() && secs > 0.0 {
-            requested_secs = requested_secs.max(secs.ceil() as u64);
-        }
-    }
-    let eff = if requested_secs > 0 {
-        base_secs.max(requested_secs.saturating_add(GRACE_SECS))
-    } else {
-        base_secs
-    };
-    eff.min(MAX_MCP_CALL_TIMEOUT_SECS)
-}
-
 fn hub_call(
     conn: &McpServerConnection,
     input: Value,
@@ -178,7 +153,7 @@ fn hub_call(
     let def = conn.def.clone();
     let server_cwd = conn.cwd.clone();
     let server_key = conn.server_name.clone();
-    let timeout_secs = effective_call_timeout_secs(def.call_timeout_secs(), &input);
+    let timeout_secs = def.call_timeout_secs();
     async move {
         match pool
             .call_on_hub(

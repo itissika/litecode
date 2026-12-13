@@ -18,7 +18,6 @@ use crate::tool::schema_validate::schema_validate;
 use crate::types::{ToolCallResult, ToolSignalLevel};
 
 const PRELUDE_DTS: &str = include_str!("../ptc/prelude.d.ts");
-const LIBS_DTS: &str = include_str!("../ptc/libs.d.ts");
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SdkToolFragment {
@@ -34,7 +33,6 @@ pub struct SdkFragments {
     pub version: u32,
     pub sdk_hash: String,
     pub declarations: String,
-    pub libs: String,
     pub types: BTreeMap<String, String>,
     #[serde(default)]
     pub type_suites: BTreeMap<String, String>,
@@ -47,7 +45,6 @@ impl SdkFragments {
             version: 1,
             sdk_hash: String::new(),
             declarations: PRELUDE_DTS.to_string(),
-            libs: LIBS_DTS.to_string(),
             types: BTreeMap::new(),
             type_suites: BTreeMap::new(),
             tools: BTreeMap::new(),
@@ -217,7 +214,8 @@ mod tests {
         assert!(surface.sdk.contains("interface CodingTools"));
         assert!(surface.sdk.contains("coding: CodingTools;"));
         assert!(surface.sdk.contains("declare function inspect"));
-        assert!(surface.sdk.contains("declare const libs"));
+        assert!(!surface.sdk.contains("declare const libs"));
+        assert!(!surface.sdk.contains("declare const fs"));
         assert!(surface.validate_input("coding.read", &serde_json::json!({"path": "a.rs"})).is_ok());
         assert!(surface.validate_input("coding.read", &serde_json::json!({})).is_err());
     }
