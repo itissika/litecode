@@ -142,6 +142,41 @@ fn default_true() -> bool {
     true
 }
 
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// Refuse semantic indexing on filesystem roots (`/`, `C:\`) or the user's home directory
+/// so a broad workspace like `--workspace ~` never embeds the entire home tree.
+pub fn is_unsafe_index_root(workspace_root: &Path) -> bool {
+    let canon = crate::lap::canon_abs_lossy(workspace_root);
+    if canon.parent().is_none() {
+        return true;
+    }
+    if let Some(home) = user_home_dir() {
+        let home_canon = crate::lap::canon_abs_lossy(&home);
+        #[cfg(windows)]
+        {
+            if canon
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&home_canon.to_string_lossy())
+            {
+                return true;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if canon == home_canon {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn user_litecode_dir() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("LITECODE_HOME") {
         let t = explicit.trim();
@@ -521,5 +556,17 @@ mod tests {
         assert_eq!(p2.lsp, None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_filesystem_root_and_home_as_index_root() {
+        #[cfg(windows)]
+        assert!(is_unsafe_index_root(Path::new("C:\\")));
+        #[cfg(not(windows))]
+        assert!(is_unsafe_index_root(Path::new("/")));
+        if let Some(home) = user_home_dir() {
+            assert!(is_unsafe_index_root(&home));
+            assert!(!is_unsafe_index_root(&home.join("some-project")));
+        }
     }
 }

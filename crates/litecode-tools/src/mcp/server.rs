@@ -21,7 +21,7 @@ use litecode_retrieval::{
 
 use crate::config::{
     CliOverrides, ENGINE_PROTOCOL_VERSION, EffectiveToolsConfig, embedding_model_ready,
-    read_global_tools_config, resolve_tools_config,
+    is_unsafe_index_root, read_global_tools_config, resolve_tools_config,
 };
 use crate::daemon::SharedEngineClient;
 use crate::jobs::JobRegistry;
@@ -508,7 +508,8 @@ impl McpServer {
                                 roots_gate.wait_if_in_flight(Duration::from_secs(2)).await;
                                 let root = ws.read().unwrap_or_else(|e| e.into_inner()).clone();
                                 let eff = resolve_tools_config(&root, &overrides);
-                                let code_search_ready = embedding_model_ready(&eff);
+                                let code_search_ready =
+                                    embedding_model_ready(&eff) && !is_unsafe_index_root(&root);
                                 let include_set_workspace = !ws_bound.load(Ordering::Acquire);
                                 let registry = ToolRegistry::from_config_with_options(
                                     &eff,
@@ -805,7 +806,7 @@ impl McpServer {
                                         let root =
                                             ws.read().unwrap_or_else(|e| e.into_inner()).clone();
                                         let eff = resolve_tools_config(&root, &overrides);
-                                        let code_search_ready = embedding_model_ready(&eff);
+                                        let code_search_ready = embedding_model_ready(&eff) && !is_unsafe_index_root(&root);
                                         let include_set_workspace =
                                             !ws_bound.load(Ordering::Acquire);
                                         let registry = Arc::new(
@@ -876,6 +877,7 @@ impl McpServer {
                                                         new_root.clone();
                                                     eng.set_workspace_root(new_root.clone());
                                                     ws_bound.store(true, Ordering::Release);
+                                                    notif.notify_tools_list_changed();
                                                     let ws_str = new_root.display().to_string();
                                                     Ok(ToolCallOutcome::ok(
                                                         format!("Activated workspace: {ws_str}"),

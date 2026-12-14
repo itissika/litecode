@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{
     CliOverrides, EffectiveToolsConfig, embedding_model_ready, engine_discovery_path,
-    engine_lock_path, read_global_tools_config, resolve_tools_config,
+    engine_lock_path, is_unsafe_index_root, read_global_tools_config, resolve_tools_config,
 };
 use crate::daemon::protocol::{
     ENGINE_PROTOCOL_VERSION, ERR_CANCELLED, ERR_INTERNAL, ERR_INVALID_INPUT, ERR_METHOD_NOT_FOUND,
@@ -111,7 +111,7 @@ impl WorkspaceSlot {
 
     fn ensure_retrieval_warming(&self, embed_endpoint: Option<(String, String)>) {
         let cfg = self.effective_config();
-        if !cfg.retrieval.enabled || !embedding_model_ready(&cfg) {
+        if is_unsafe_index_root(&self.root) || !cfg.retrieval.enabled || !embedding_model_ready(&cfg) {
             self.retrieval.stop();
             let mut st = self
                 .retrieval_state
@@ -167,7 +167,7 @@ impl WorkspaceSlot {
 
     fn trigger_refresh(&self, embed_endpoint: Option<(String, String)>) -> Value {
         let cfg = self.effective_config();
-        if !cfg.retrieval.enabled || !embedding_model_ready(&cfg) {
+        if is_unsafe_index_root(&self.root) || !cfg.retrieval.enabled || !embedding_model_ready(&cfg) {
             return json!({ "desired": false, "mode": "disabled" });
         }
         let already_warm = {
@@ -472,10 +472,10 @@ impl DaemonCore {
                 pid: embed_pid,
             },
             retrieval: RetrievalEngineDetailView {
-                enabled: cfg.retrieval.enabled,
+                enabled: cfg.retrieval.enabled && !is_unsafe_index_root(&slot.root),
                 global_enabled: global.retrieval.enabled,
                 model_ready,
-                available: cfg.retrieval.enabled && model_ready,
+                available: cfg.retrieval.enabled && model_ready && !is_unsafe_index_root(&slot.root),
                 state: format!("{:?}", ret_st.state).to_lowercase(),
                 error: ret_st.error,
                 worker_alive: slot.retrieval.worker_alive(),
@@ -1009,6 +1009,13 @@ async fn handle_retrieval_search(
     let query = req.query.trim().to_string();
     if query.is_empty() {
         return encode_err(id, ERR_INVALID_INPUT, "query must not be empty");
+    }
+    if is_unsafe_index_root(ws_root) {
+        return encode_err(
+            id,
+            ERR_UNAVAILABLE,
+            "code_search refuses to index home or filesystem root directory; switch to a project workspace first",
+        );
     }
     let slot = core.get_or_create_workspace(ws_root);
     let cfg = slot.effective_config();
