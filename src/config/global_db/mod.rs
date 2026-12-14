@@ -279,11 +279,6 @@ pub fn load_global_from_path(path: &Path) -> Result<GlobalSettings> {
         mcp_servers: layer_result.config.mcp_servers,
         auth: AuthSettings::default(),
         log: layer_result.config.settings.log,
-        retrieval: layer_result
-            .config
-            .settings
-            .retrieval
-            .unwrap_or_default(),
         rules: layer_result.config.rules,
         skills: layer_result.config.skills,
     })
@@ -316,7 +311,6 @@ pub fn save_global(path: &Path, settings: &GlobalSettings) -> Result<()> {
             models,
             log: settings.log.clone(),
             disabled_models: settings.disabled_models.clone(),
-            retrieval: Some(settings.retrieval.clone()),
         },
     )?;
     Ok(())

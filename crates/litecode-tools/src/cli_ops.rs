@@ -4,15 +4,15 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
-    CliOverrides, embedding_model_ready, engine_discovery_path, global_tools_config_path,
+    CliOverrides, engine_discovery_path, global_tools_config_path,
     resolve_tools_config, workspace_tools_config_path,
 };
 use crate::daemon::SharedEngineClient;
 
 pub async fn run_doctor(workspace_root: &Path, as_json: bool) -> anyhow::Result<()> {
     let cfg = resolve_tools_config(workspace_root, &CliOverrides::default());
-    let model_probe = litecode_retrieval::code_search::probe_embedding_model().ok();
-    let model_ready = embedding_model_ready(&cfg);
+    let model_probe = litecode_retrieval::probe_embedding_model();
+    let model_ready = litecode_retrieval::embedding_model_ready(cfg.retrieval.model_dir.as_deref());
     let cancel = CancellationToken::new();
     let daemon_status = SharedEngineClient::status_if_running(workspace_root, &cancel)
         .await
@@ -132,7 +132,7 @@ pub async fn run_daemon_stop(workspace_root: &Path) -> anyhow::Result<()> {
 
 pub async fn run_daemon_refresh(workspace_root: &Path) -> anyhow::Result<()> {
     let cancel = CancellationToken::new();
-    let client = SharedEngineClient::new(workspace_root.to_path_buf(), true);
+    let client = SharedEngineClient::new(workspace_root.to_path_buf(), CliOverrides::default());
     let v = client.refresh_retrieval(&cancel).await?;
     println!("{}", serde_json::to_string_pretty(&v)?);
     Ok(())

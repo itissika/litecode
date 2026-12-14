@@ -21,7 +21,7 @@ export function retrievalUsable(r: RetrievalEngineDetail): EngineUsable {
 
 export function lspUsable(l: LspEngineDetail): EngineUsable {
   if (!l.enabled) return "stopped";
-  return l.active ? "ready" : "warming";
+  return "ready";
 }
 
 type BarTone = "ok" | "pending" | "busy" | "failed" | "empty";

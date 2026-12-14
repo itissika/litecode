@@ -14,8 +14,14 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridges::Bridges;
+use litecode_retrieval::code_search::{CodeEngineFacts, code_corpus_progress};
+use litecode_retrieval::{
+    EmbedWorkerView, EngineStatusSnapshot, LspEngineDetailView, RetrievalEngineDetailView,
+};
+
 use crate::config::{
-    CliOverrides, EffectiveToolsConfig, embedding_model_ready, resolve_tools_config,
+    CliOverrides, ENGINE_PROTOCOL_VERSION, EffectiveToolsConfig, embedding_model_ready,
+    read_global_tools_config, resolve_tools_config,
 };
 use crate::daemon::SharedEngineClient;
 use crate::jobs::JobRegistry;
@@ -207,6 +213,13 @@ impl ResourceNotifier {
             ));
         }
     }
+
+    pub fn notify_tools_list_changed(&self) {
+        let _ = self.tx.send(jsonrpc_notification(
+            "notifications/tools/list_changed",
+            json!({}),
+        ));
+    }
 }
 
 struct DirectToolHost {
@@ -391,10 +404,9 @@ impl McpServer {
         let subscriptions: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
         let notifier = ResourceNotifier::new(out_tx.clone(), Arc::clone(&subscriptions));
 
-        let initial_cfg = resolve_tools_config(&self.config.workspace_root, &self.config.overrides);
         let engine = Arc::new(SharedEngineClient::new(
             self.config.workspace_root.clone(),
-            initial_cfg.lsp.enabled,
+            self.config.overrides.clone(),
         ));
         let mut bridges = Bridges::default();
         bridges.lsp = Arc::clone(&engine) as Arc<dyn crate::bridges::LspBridge>;
@@ -641,29 +653,44 @@ impl McpServer {
                                     }
                                     URI_ENGINE_STATUS => {
                                         let eff = resolve_tools_config(&root, &overrides);
+                                        let global = read_global_tools_config();
                                         let payload = match eng.status(&cancel).await {
                                             Ok(v) => v,
                                             Err(_) => {
-                                                let model = litecode_retrieval::code_search::probe_embedding_model().ok();
-                                                let model_ready = embedding_model_ready(&eff);
-                                                json!({
-                                                    "daemon_alive": false,
-                                                    "embedding_model": model,
-                                                    "embed_worker": { "alive": false, "pid": null },
-                                                    "retrieval": {
-                                                        "enabled": eff.retrieval.enabled,
-                                                        "model_ready": model_ready,
-                                                        "available": eff.retrieval.enabled && model_ready,
-                                                        "state": "cold",
-                                                        "worker_alive": false,
-                                                        "total": { "state": "idle", "done": 0, "total": 0 },
+                                                let model = litecode_retrieval::probe_embedding_model();
+                                                let model_ready = litecode_retrieval::embedding_model_ready(
+                                                    eff.retrieval.model_dir.as_deref(),
+                                                );
+                                                let progress = code_corpus_progress(
+                                                    &root,
+                                                    CodeEngineFacts {
+                                                        desired: eff.retrieval.enabled && model_ready,
+                                                        state: None,
+                                                        model_ready,
                                                     },
-                                                    "lsp": {
-                                                        "enabled": eff.lsp.enabled,
-                                                        "active": false,
-                                                        "pids": [],
-                                                    }
-                                                })
+                                                );
+                                                let mut retrieval = RetrievalEngineDetailView::cold(
+                                                    eff.retrieval.enabled,
+                                                    global.retrieval.enabled,
+                                                    model_ready,
+                                                );
+                                                retrieval.sync_pct = progress.percent();
+                                                retrieval.total = progress.clone();
+                                                retrieval.code = progress;
+                                                let mut lsp = LspEngineDetailView::cold(eff.lsp.enabled);
+                                                lsp.auto_install = eff.lsp.auto_install;
+                                                let snapshot = EngineStatusSnapshot {
+                                                    protocol_version: ENGINE_PROTOCOL_VERSION,
+                                                    daemon_pid: 0,
+                                                    embedding_model: model,
+                                                    embed_worker: EmbedWorkerView {
+                                                        alive: false,
+                                                        pid: None,
+                                                    },
+                                                    retrieval,
+                                                    lsp,
+                                                };
+                                                serde_json::to_value(snapshot).unwrap_or(Value::Null)
                                             }
                                         };
                                         resource_ok(
@@ -810,7 +837,11 @@ impl McpServer {
                                             .await
                                         } else if mode == ServerMode::Direct && name == "engine_reconcile" {
                                             match eng.reconcile(&cancel).await {
-                                                Ok(v) => Ok(ToolCallOutcome::ok(v.to_string(), v)),
+                                                Ok(v) => {
+                                                    notif.notify_uri(URI_ENGINE_STATUS);
+                                                    notif.notify_tools_list_changed();
+                                                    Ok(ToolCallOutcome::ok(v.to_string(), v))
+                                                }
                                                 Err(e) => Ok(ToolCallOutcome::err(e.to_string())),
                                             }
                                         } else if mode == ServerMode::Direct && name == "engine_refresh" {

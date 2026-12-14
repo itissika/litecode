@@ -114,8 +114,6 @@ pub struct ResolvedConfig {
     merged_disabled_models: HashSet<String>,
     #[serde(skip)]
     merged_log: LogSettings,
-    #[serde(skip)]
-    merged_retrieval_enabled: bool,
 }
 
 impl PartialEq for ResolvedConfig {
@@ -135,7 +133,6 @@ fn compute_merged(
     BTreeMap<String, SkillEntry>,
     HashSet<String>,
     LogSettings,
-    bool,
 ) {
     let mut merged_mcp = global.mcp_servers.clone();
     for (id, def) in &workspace.workspace_mcp_servers {
@@ -182,21 +179,12 @@ fn compute_merged(
         global.log.clone()
     };
 
-    let merged_retrieval_enabled = workspace
-        .layer
-        .settings
-        .retrieval
-        .as_ref()
-        .map(|r| r.enabled)
-        .unwrap_or(global.retrieval.enabled);
-
     (
         merged_agents,
         merged_rules,
         merged_skills,
         merged_disabled_models,
         merged_log,
-        merged_retrieval_enabled,
     )
 }
 
@@ -228,7 +216,6 @@ impl ResolvedConfig {
             merged_skills,
             merged_disabled_models,
             merged_log,
-            merged_retrieval_enabled,
         ) = compute_merged(&global, &workspace);
         Self {
             global,
@@ -239,7 +226,6 @@ impl ResolvedConfig {
             merged_skills,
             merged_disabled_models,
             merged_log,
-            merged_retrieval_enabled,
         }
     }
 
@@ -375,10 +361,6 @@ impl ResolvedConfig {
         &self.merged_log
     }
 
-    pub fn global_retrieval_enabled(&self) -> bool {
-        self.merged_retrieval_enabled
-    }
-
     pub fn workspace_root(&self) -> &Path {
         &self.workspace.workspace_root
     }
@@ -415,14 +397,12 @@ impl ResolvedConfig {
             merged_skills,
             merged_disabled_models,
             merged_log,
-            merged_retrieval_enabled,
         ) = compute_merged(&self.global, &self.workspace);
         self.merged_agents = merged_agents;
         self.merged_rules = merged_rules;
         self.merged_skills = merged_skills;
         self.merged_disabled_models = merged_disabled_models;
         self.merged_log = merged_log;
-        self.merged_retrieval_enabled = merged_retrieval_enabled;
     }
 }
 
@@ -454,7 +434,7 @@ pub fn resolve(
 mod merge_tests {
     use super::*;
     use crate::config::layer::{LayerSource, RuleDoc, SkillEntry};
-    use crate::config::schema::GlobalRetrievalSettings;
+
 
     #[test]
     fn workspace_overrides_global_across_all_dimensions() {
@@ -462,7 +442,6 @@ mod merge_tests {
         global.agents = crate::config::global_db::default_builtin_agent_profiles();
         global.agents.get_mut("default").unwrap().model_ref = "global/model".into();
         global.log.level = Some("info".into());
-        global.retrieval = GlobalRetrievalSettings { enabled: true };
         global.disabled_models.insert("global/off".into());
         global.rules.insert(
             "style".into(),
@@ -492,7 +471,6 @@ mod merge_tests {
             .models
             .insert("default".into(), "workspace/model".into());
         ws.layer.settings.log.level = Some("debug".into());
-        ws.layer.settings.retrieval = Some(GlobalRetrievalSettings { enabled: false });
         ws.layer.settings.disabled_models.insert("ws/off".into());
         ws.layer.rules.insert(
             "style".into(),
@@ -519,7 +497,6 @@ mod merge_tests {
         let resolved = resolve_without_catalog(global, ws);
         assert_eq!(resolved.agents()["default"].model_ref, "workspace/model");
         assert_eq!(resolved.log().level.as_deref(), Some("debug"));
-        assert!(!resolved.global_retrieval_enabled());
         assert_eq!(resolved.rules()["style"].body, "workspace rule");
         assert_eq!(resolved.skills()["deploy"].description, "workspace deploy");
     }

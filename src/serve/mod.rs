@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod daemon;
 pub mod mcp_projection;
+pub mod engine_rpc;
 pub mod engines_api;
 pub mod media;
 pub mod roster;

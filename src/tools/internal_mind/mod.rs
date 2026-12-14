@@ -31,41 +31,19 @@ pub fn spawn_in_process_mind(
 
 /// Read the live `embed_addr` / `embed_token` published by `litecode-tools engine-daemon`.
 pub fn discover_shared_embed_endpoint() -> Option<(String, String)> {
-    let path = if let Ok(explicit) = std::env::var("LITECODE_TOOLS_ENGINE_DISCOVERY") {
-        let t = explicit.trim();
-        if !t.is_empty() {
-            PathBuf::from(t)
-        } else {
-            default_discovery_path()?
-        }
-    } else {
-        default_discovery_path()?
-    };
-    let raw = std::fs::read_to_string(path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let addr = val
-        .get("embed_addr")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_string();
-    let token = val
-        .get("embed_token")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    Some((addr, token))
-}
-
-fn default_discovery_path() -> Option<PathBuf> {
-    if let Ok(home) = std::env::var("LITECODE_HOME") {
-        let t = home.trim();
-        if !t.is_empty() {
-            return Some(PathBuf::from(t).join("tools-engine.json"));
-        }
+    if !litecode_retrieval::tools_config::read_global_tools_config()
+        .retrieval
+        .enabled
+    {
+        return None;
     }
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| PathBuf::from(h).join(".litecode").join("tools-engine.json"))
+    let disc = litecode_retrieval::tools_config::EngineDiscovery::read_live(
+        &litecode_retrieval::tools_config::engine_discovery_path(),
+    )?;
+    let addr = disc.embed_addr?.trim().to_string();
+    if addr.is_empty() {
+        return None;
+    }
+    let token = disc.embed_token.unwrap_or_default().trim().to_string();
+    Some((addr, token))
 }

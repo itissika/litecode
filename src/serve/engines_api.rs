@@ -1,23 +1,26 @@
-//! Daemon-level engine status and global retrieval toggle (`/api/daemon/engines`),
-//! backed by standard MCP `tools://engine/status` + `~/.litecode/tools.json`.
+//! Daemon-level engine status and global config (`/api/daemon/engines`),
+//! backed directly by `~/.litecode/tools.json`, local model probe, and live `engine-daemon` RPC.
 
 use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
-use litecode_retrieval::{EmbedWorkerView, EmbeddingModelStatus, EngineStatusSnapshot};
+use axum::routing::{get, post, put};
+use litecode_retrieval::tools_config::{read_global_tools_config, write_global_tools_patch};
+use litecode_retrieval::{EmbedWorkerView, EmbeddingModelStatus, probe_embedding_model};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::config::schema::GlobalRetrievalSettings;
 use crate::serve::daemon::DaemonState;
+use crate::serve::engine_rpc;
 
 pub fn router() -> Router<DaemonState> {
     Router::new()
         .route("/engines", get(get_engines))
         .route("/engines/retrieval", put(put_global_retrieval))
+        .route("/engines/lsp", put(put_global_lsp))
+        .route("/engines/reconcile", post(post_global_reconcile))
 }
 
 #[derive(Serialize)]
@@ -34,108 +37,46 @@ struct ApiErr {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DaemonEnginesBody {
-    pub embedding_model: Option<EmbeddingModelStatus>,
+    pub embedding_model: EmbeddingModelStatus,
     pub embed_worker: EmbedWorkerView,
+    pub daemon_running: bool,
     pub retrieval_enabled: bool,
+    pub lsp_default_enabled: bool,
     pub retrieval_accepted: bool,
 }
 
 #[derive(Deserialize)]
-struct PutGlobalRetrievalBody {
+struct PutGlobalToggleBody {
     enabled: bool,
 }
 
-async fn read_core_engine_status(daemon: &DaemonState) -> Option<EngineStatusSnapshot> {
-    let mw = daemon.mounted_workspaces().into_iter().next()?;
-    let rt = mw.state.runtime.read().expect("runtime lock").clone();
-    if rt
-        .mcp_pool
-        .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
-        .await
-        .status
-        != crate::mcp::McpRunState::Running
-    {
-        return None;
-    }
-    let contents = rt
-        .mcp_pool
-        .read_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, "tools://engine/status")
-        .await
-        .ok()?;
-    let text = contents.into_iter().find_map(|c| c.text)?;
-    serde_json::from_str::<EngineStatusSnapshot>(&text).ok()
-}
-
-async fn build_daemon_engines(daemon: &DaemonState) -> DaemonEnginesBody {
-    let status = read_core_engine_status(daemon).await;
-    let retrieval_enabled = status
+async fn build_daemon_engines() -> DaemonEnginesBody {
+    let global = read_global_tools_config();
+    let live = engine_rpc::query_daemon_status().await;
+    let embedding_model = live
         .as_ref()
-        .map(|s| s.retrieval.enabled)
-        .unwrap_or_else(|| {
-            daemon
-                .mounted_workspaces()
-                .first()
-                .map(|mw| {
-                    mw.state
-                        .runtime
-                        .read()
-                        .expect("runtime lock")
-                        .resolved
-                        .global_retrieval_enabled()
-                })
-                .unwrap_or(true)
-        });
-    let embedding_model = status.as_ref().and_then(|s| s.embedding_model.clone());
-    let model_ready = embedding_model.as_ref().is_some_and(|m| m.ready);
-    let embed_worker = status
+        .map(|s| s.embedding_model.clone())
+        .unwrap_or_else(probe_embedding_model);
+    let embed_worker = live
         .as_ref()
         .map(|s| s.embed_worker.clone())
         .unwrap_or(EmbedWorkerView {
             alive: false,
             pid: None,
         });
+    let retrieval_enabled = global.retrieval.enabled;
+    let lsp_default_enabled = global.lsp.enabled;
     DaemonEnginesBody {
+        retrieval_accepted: retrieval_enabled && embedding_model.ready,
         embedding_model,
         embed_worker,
+        daemon_running: live.is_some(),
         retrieval_enabled,
-        retrieval_accepted: retrieval_enabled && model_ready,
+        lsp_default_enabled,
     }
 }
 
-async fn get_engines(State(daemon): State<DaemonState>) -> Response {
-    Json(ApiOk {
-        ok: true,
-        data: build_daemon_engines(&daemon).await,
-    })
-    .into_response()
-}
-
-async fn put_global_retrieval(
-    State(daemon): State<DaemonState>,
-    Json(body): Json<PutGlobalRetrievalBody>,
-) -> Response {
-    if let Err(err) = crate::config::workspace::sync_global_tools_json(body.enabled) {
-        tracing::warn!(%err, "failed to sync global ~/.litecode/tools.json");
-    }
-    match daemon
-        .settings_writer
-        .write_global_retrieval(GlobalRetrievalSettings {
-            enabled: body.enabled,
-        }) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-        }
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ApiErr {
-                    ok: false,
-                    error: err.to_string(),
-                }),
-            )
-                .into_response();
-        }
-    }
+async fn notify_running_cores_reconcile(daemon: &DaemonState) {
     for mw in daemon.mounted_workspaces() {
         let rt = mw.state.runtime.read().expect("runtime lock").clone();
         if rt
@@ -155,10 +96,73 @@ async fn put_global_retrieval(
                 )
                 .await;
         }
+        mw.state
+            .runtime
+            .write()
+            .expect("runtime lock")
+            .sync_workspace_tool_readiness();
     }
+}
+
+async fn get_engines(State(_daemon): State<DaemonState>) -> Response {
     Json(ApiOk {
         ok: true,
-        data: build_daemon_engines(&daemon).await,
+        data: build_daemon_engines().await,
+    })
+    .into_response()
+}
+
+async fn put_global_retrieval(
+    State(daemon): State<DaemonState>,
+    Json(body): Json<PutGlobalToggleBody>,
+) -> Response {
+    if let Err(err) = write_global_tools_patch(Some(body.enabled), None) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiErr {
+                ok: false,
+                error: err.to_string(),
+            }),
+        )
+            .into_response();
+    }
+    let _ = engine_rpc::reconcile_daemon_global().await;
+    notify_running_cores_reconcile(&daemon).await;
+    Json(ApiOk {
+        ok: true,
+        data: build_daemon_engines().await,
+    })
+    .into_response()
+}
+
+async fn put_global_lsp(
+    State(daemon): State<DaemonState>,
+    Json(body): Json<PutGlobalToggleBody>,
+) -> Response {
+    if let Err(err) = write_global_tools_patch(None, Some(body.enabled)) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiErr {
+                ok: false,
+                error: err.to_string(),
+            }),
+        )
+            .into_response();
+    }
+    notify_running_cores_reconcile(&daemon).await;
+    Json(ApiOk {
+        ok: true,
+        data: build_daemon_engines().await,
+    })
+    .into_response()
+}
+
+async fn post_global_reconcile(State(daemon): State<DaemonState>) -> Response {
+    let _ = engine_rpc::reconcile_daemon_global().await;
+    notify_running_cores_reconcile(&daemon).await;
+    Json(ApiOk {
+        ok: true,
+        data: build_daemon_engines().await,
     })
     .into_response()
 }

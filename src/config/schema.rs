@@ -291,22 +291,7 @@ pub struct LogSettings {
 }
 
 
-fn default_true_global() -> bool {
-    true
-}
 
-/// Global semantic retrieval switch owned by the daemon layer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GlobalRetrievalSettings {
-    #[serde(default = "default_true_global")]
-    pub enabled: bool,
-}
-
-impl Default for GlobalRetrievalSettings {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
 
 /// Global settings — provider credentials, agents, extensions, auth, log.
 ///
@@ -331,8 +316,6 @@ pub struct GlobalSettings {
     pub auth: AuthSettings,
     #[serde(default)]
     pub log: LogSettings,
-    #[serde(default)]
-    pub retrieval: GlobalRetrievalSettings,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub rules: std::collections::BTreeMap<String, crate::config::layer::RuleDoc>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

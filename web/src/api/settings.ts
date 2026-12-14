@@ -9,6 +9,8 @@ import type {
   LayerRuleItem as GeneratedLayerRuleItem,
   LayerSkillItem as GeneratedLayerSkillItem,
   LayerSource as GeneratedLayerSource,
+  WorkspaceEnginesConfig as GeneratedWorkspaceEnginesConfig,
+  WorkspaceEnginesPatch as GeneratedWorkspaceEnginesPatch,
 } from "./generated/contracts";
 
 export type AgentRole = "primary" | "subagent";
@@ -303,11 +305,8 @@ export interface RevisionResponse {
   docs: string[];
 }
 
-export interface WorkspaceEnginesDoc {
-  version: number;
-  lsp: { desired: boolean; servers: string[] };
-  retrieval: { desired: boolean };
-}
+export type WorkspaceEnginesDoc = GeneratedWorkspaceEnginesConfig;
+export type WorkspaceEnginesPatch = GeneratedWorkspaceEnginesPatch;
 
 interface ApiOk<T> {
   ok: true;
@@ -597,7 +596,7 @@ export async function getWorkspaceEngines(
 
 export async function putWorkspaceEngines(
   workspaceId: string,
-  body: WorkspaceEnginesDoc,
+  body: WorkspaceEnginesPatch,
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
     `${settingsBase(workspaceId)}/engines`,

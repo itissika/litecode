@@ -13,9 +13,7 @@ use litecode::config::schema::{McpServerDefinition, McpTransport, ToolOrigin};
 use litecode::config::settings_writer::{
     CatalogModelView, CustomCatalogView, LlmProviderView, LlmSettingsView, SettingsSummary,
 };
-use litecode::config::workspace::{
-    WorkspaceEnginesFile, WorkspaceLspState, WorkspaceRetrievalState,
-};
+
 use litecode::config::{
     ConfigManager, DocId, TurnGuard, WorkspacePaths, WorkspaceState, init_workspace,
 };
@@ -34,10 +32,11 @@ use litecode::workspace::{
     SessionSearchPage,
 };
 use litecode_retrieval::{
-    CorpusError, CorpusPhase, CorpusProgress, CorpusState, EmbedWorkerView, EmbeddingModelStatus,
-    EngineStatusSnapshot, FailReason, LspEngineDetailView, LspInstallProgressView,
-    LspInstallTaskView, ProgressEngine, RetrievalEngineDetailView, RetrievalEngineState, SearchHit,
-    WorkspaceEnginesDetail,
+    CorpusError, CorpusPhase, CorpusProgress, CorpusState, DaemonGlobalStatus, EmbedWorkerView,
+    EmbeddingModelStatus, EngineStatusSnapshot, FailReason, LspEngineDetailView,
+    LspInstallProgressView, LspInstallTaskView, ProgressEngine, RetrievalEngineDetailView,
+    RetrievalEngineState, SearchHit, WorkspaceEnginesConfig, WorkspaceEnginesDetail,
+    WorkspaceEnginesPatch,
 };
 use regex::Regex;
 use serde::de::DeserializeOwned;
@@ -67,6 +66,7 @@ fn render_ts_contracts() -> String {
         LspInstallTaskView::decl(&cfg),
         RetrievalEngineDetailView::decl(&cfg),
         LspEngineDetailView::decl(&cfg),
+        DaemonGlobalStatus::decl(&cfg),
         EngineStatusSnapshot::decl(&cfg),
         WorkspaceEnginesDetail::decl(&cfg),
         DaemonEnginesBody::decl(&cfg),
@@ -88,9 +88,8 @@ fn render_ts_contracts() -> String {
         LlmProviderView::decl(&cfg),
         CustomCatalogView::decl(&cfg),
         LlmSettingsView::decl(&cfg),
-        WorkspaceLspState::decl(&cfg),
-        WorkspaceRetrievalState::decl(&cfg),
-        WorkspaceEnginesFile::decl(&cfg),
+        WorkspaceEnginesConfig::decl(&cfg),
+        WorkspaceEnginesPatch::decl(&cfg),
         WorkspaceExcludesLists::decl(&cfg),
         WorkspaceExcludesView::decl(&cfg),
         ToolOrigin::decl(&cfg),
@@ -310,7 +309,59 @@ async fn live_http_envelopes_roundtrip_into_dtos() {
         .json()
         .await
         .unwrap();
-    let _: WorkspaceEnginesFile = decode_flat_ok(v, "GET /api/workspaces/{id}/settings/engines");
+    let ws_eng: WorkspaceEnginesConfig =
+        decode_flat_ok(v, "GET /api/workspaces/{id}/settings/engines");
+    assert_eq!(ws_eng.retrieval_override, None);
+    assert_eq!(ws_eng.lsp_override, None);
+
+    // Sparse patch write + clear back to inherit
+    let put_v: Value = client
+        .put(format!("{base}/api/workspaces/{ws_id}/settings/engines"))
+        .json(&serde_json::json!({ "retrieval_override": false, "lsp_override": false }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let _: RevisionBody = decode_flat_ok(put_v, "PUT /api/workspaces/{id}/settings/engines");
+    let after_put: Value = client
+        .get(format!("{base}/api/workspaces/{ws_id}/settings/engines"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ws_eng_off: WorkspaceEnginesConfig =
+        decode_flat_ok(after_put, "GET /api/workspaces/{id}/settings/engines (after put)");
+    assert_eq!(ws_eng_off.retrieval_override, Some(false));
+    assert!(!ws_eng_off.retrieval_enabled);
+    assert_eq!(ws_eng_off.lsp_override, Some(false));
+    assert!(!ws_eng_off.lsp_enabled);
+
+    let clear_v: Value = client
+        .put(format!("{base}/api/workspaces/{ws_id}/settings/engines"))
+        .json(&serde_json::json!({ "retrieval_override": null, "lsp_override": null }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let _: RevisionBody = decode_flat_ok(clear_v, "PUT /api/workspaces/{id}/settings/engines (clear)");
+    let after_clear: Value = client
+        .get(format!("{base}/api/workspaces/{ws_id}/settings/engines"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ws_eng_clear: WorkspaceEnginesConfig =
+        decode_flat_ok(after_clear, "GET /api/workspaces/{id}/settings/engines (after clear)");
+    assert_eq!(ws_eng_clear.retrieval_override, None);
+    assert_eq!(ws_eng_clear.lsp_override, None);
 
     let v: Value = client
         .get(format!("{base}/api/workspaces/{ws_id}/settings/excludes"))
@@ -352,7 +403,11 @@ async fn live_http_envelopes_roundtrip_into_dtos() {
         .json()
         .await
         .unwrap();
-    let _: DaemonEnginesBody = decode_nested_ok(v, "GET /api/daemon/engines");
+    let daemon_eng: DaemonEnginesBody = decode_nested_ok(v, "GET /api/daemon/engines");
+    assert!(
+        !daemon_eng.embedding_model.model_dir.is_empty(),
+        "GET /api/daemon/engines must always probe local embedding_model even when all workspace MCPs are cold"
+    );
 
     let v: Value = client
         .get(format!("{base}/api/workspace/lsp/probe"))

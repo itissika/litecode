@@ -173,6 +173,10 @@ impl EmbeddedLsp {
     }
 
     async fn ensure_command_runnable(&self, command: &str) -> Result<()> {
+        let program = program_from_command(command);
+        let server_id = deps::auto_installable_server_id(&program)
+            .unwrap_or(&program)
+            .to_string();
         if let Some(cached) = self
             .probed_commands
             .lock()
@@ -180,7 +184,11 @@ impl EmbeddedLsp {
             .get(command)
             .cloned()
         {
-            return cached.map_err(Error::Unavailable);
+            return cached.map_err(|reason| Error::ServerMissing {
+                command: command.to_string(),
+                server_id,
+                reason,
+            });
         }
 
         let cmd_owned = command.to_string();
@@ -203,7 +211,11 @@ impl EmbeddedLsp {
                 self.hub.add_configured_command(command.to_string())?;
                 Ok(())
             }
-            Err(msg) => Err(Error::Unavailable(msg)),
+            Err(reason) => Err(Error::ServerMissing {
+                command: command.to_string(),
+                server_id,
+                reason,
+            }),
         }
     }
 

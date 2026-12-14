@@ -148,7 +148,7 @@ async fn settings_write_blocked_during_turn() {
         .put(format!(
             "http://{addr}/api/workspaces/{workspace_id}/settings/engines"
         ))
-        .json(&serde_json::json!({ "version": 1 }))
+        .json(&serde_json::json!({ "lsp_override": false }))
         .send()
         .await
         .expect("put workspace");
@@ -528,9 +528,8 @@ async fn settings_retrieval_refresh_endpoint_accepts_when_cold() {
             "http://{addr}/api/workspaces/{workspace_id}/settings/engines"
         ))
         .json(&serde_json::json!({
-            "version": 1,
-            "lsp": { "desired": false, "servers": [] },
-            "retrieval": { "desired": true },
+            "lsp_override": false,
+            "retrieval_override": true,
         }))
         .send()
         .await

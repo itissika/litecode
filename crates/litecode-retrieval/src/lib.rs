@@ -11,8 +11,10 @@ pub mod engine_wire;
 pub mod error;
 pub mod lap;
 pub mod mem;
+pub mod model_probe;
 pub mod process;
 pub mod progress;
+pub mod tools_config;
 pub mod types;
 
 #[cfg(feature = "lexical")]
@@ -35,8 +37,13 @@ pub mod ipc;
 
 pub use engine_wire::{
     CodeSearchToolArgs, CodeSearchToolClamp, CodeSearchToolHit, CodeSearchToolOutput,
-    EmbedWorkerView, EmbeddingModelStatus, EngineStatusSnapshot, LspEngineDetailView,
-    LspInstallProgressView, LspInstallTaskView, RetrievalEngineDetailView, WorkspaceEnginesDetail,
+    DaemonGlobalStatus, EmbedWorkerView, EmbeddingModelStatus, EngineStatusSnapshot,
+    LspEngineDetailView, LspInstallProgressView, LspInstallTaskView, RetrievalEngineDetailView,
+    WorkspaceEnginesConfig, WorkspaceEnginesDetail, WorkspaceEnginesPatch,
+};
+pub use model_probe::{
+    BUNDLED_MODEL_REL, ONNX_Q8Q4_REL, embedding_model_ready, expected_model_dir,
+    is_model_dir_ready, litecode_bundles_dir, model_dir, probe_embedding_model,
 };
 pub use error::{Error, Result};
 pub use process::WorkerSpawnConfig;

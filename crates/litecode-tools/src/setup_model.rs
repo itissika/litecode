@@ -24,7 +24,7 @@ struct ComponentEntry {
 }
 
 pub async fn run_setup_model(base_url: Option<String>, target_dir: Option<PathBuf>) -> Result<()> {
-    let status = litecode_retrieval::code_search::probe_embedding_model()?;
+    let status = litecode_retrieval::probe_embedding_model();
     if target_dir.is_none() && status.ready {
         eprintln!("Embedding model is already installed at {}", status.model_dir);
         return Ok(());
@@ -109,7 +109,7 @@ pub async fn run_setup_model(base_url: Option<String>, target_dir: Option<PathBu
     archive.unpack(&dest_root)?;
     let _ = std::fs::remove_file(&tmp_path);
 
-    let verify = litecode_retrieval::code_search::probe_embedding_model()?;
+    let verify = litecode_retrieval::probe_embedding_model();
     if !verify.ready {
         eprintln!(
             "Archive unpacked under {}, verify model files at {}",
@@ -118,6 +118,8 @@ pub async fn run_setup_model(base_url: Option<String>, target_dir: Option<PathBu
         );
     } else {
         eprintln!("Embedding model ready at {}", verify.model_dir);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let _ = crate::daemon::SharedEngineClient::reconcile_global_if_running(&cancel).await;
     }
     Ok(())
 }

@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent,
@@ -29,7 +28,7 @@ import type { WorkspaceEnginesDoc } from "../../../../api/settings";
 import { useSettingsStore } from "../../../../stores/settingsStore";
 import { Switch } from "../../../../components/ui/Switch";
 import { useSettingsSaveBlocked } from "../shared";
-import { readScopeEngines, useScopeData } from "../scope";
+import { useScopeData } from "../scope";
 import {
   lspUsable,
   retrievalBar,
@@ -37,26 +36,15 @@ import {
   retrievalUsable,
   type EngineUsable,
 } from "./retrievalBar";
-import {
-  shouldHydrateDraftFromStore,
-  useDocPersist,
-  useSettingsPersist,
-} from "../persist";
 
 const DEFAULT_ENGINES: WorkspaceEnginesDoc = {
-  version: 1,
-  lsp: { desired: false, servers: [] },
-  retrieval: { desired: false },
+  retrieval_override: null,
+  lsp_override: null,
+  retrieval_enabled: true,
+  lsp_enabled: true,
+  global_retrieval_enabled: true,
+  global_lsp_enabled: true,
 };
-
-/** Persisted intent of one workspace (`engines.json`), never another's. */
-function snapshotEngines(workspaceId: string): WorkspaceEnginesDoc {
-  return readScopeEngines(workspaceId) ?? DEFAULT_ENGINES;
-}
-
-/* ------------------------------------------------------------------ */
-/* Retrieval section                                                   */
-/* ------------------------------------------------------------------ */
 
 function engineTag(usable: EngineUsable): {
   label: string;
@@ -101,6 +89,10 @@ function IconSquareButton({
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Retrieval section                                                   */
+/* ------------------------------------------------------------------ */
+
 function RetrievalSection({
   workspaceId,
   detail,
@@ -116,7 +108,6 @@ function RetrievalSection({
   const engines = useScopeData({ scope: "workspace", workspaceId }).engines ??
     DEFAULT_ENGINES;
   const saveEngines = useSettingsStore((s) => s.saveEngines);
-  // Per-workspace gate: Workspace B stays usable while Workspace A runs.
   const saveBlocked = useSettingsSaveBlocked(workspaceId);
   const [busy, setBusy] = useState(false);
   const run = async (action: () => Promise<unknown>) => {
@@ -129,43 +120,37 @@ function RetrievalSection({
     }
   };
 
-  /** Both the refresh and rebuild affordances go through the backend's decision. */
   const refreshIndex = () => {
     onRefreshRequested?.();
     void run(() => refreshRetrieval(workspaceId));
   };
 
-  const desired = engines.retrieval.desired;
   const globalEnabled = detail.global_enabled;
+  const desired = globalEnabled && (engines.retrieval_override ?? true);
   const globalAccepted = globalEnabled && detail.model_ready;
   const usable = retrievalUsable(detail);
-  const tag =
-    !globalEnabled
-      ? { label: t("settings.engines.stopped"), tone: "neutral" as const }
-      : desired && !detail.model_ready
-        ? { label: t("settings.engines.needsModel"), tone: "warn" as const }
-        : engineTag(usable);
+  const tag = !globalEnabled
+    ? { label: t("settings.engines.stopped"), tone: "neutral" as const }
+    : desired && !detail.model_ready
+      ? { label: t("settings.engines.needsModel"), tone: "warn" as const }
+      : engineTag(usable);
   const bar = retrievalBar(detail);
   const detailTip = retrievalTip(detail);
   const width = bar.indeterminate ? undefined : `${bar.pct ?? 0}%`;
   const rebuildNeeded = detail.total.state === "needs_rebuild";
   const refreshDisabled =
     busy ||
+    !globalEnabled ||
+    !desired ||
     bar.tone === "busy" ||
     usable === "warming" ||
     !detail.model_ready;
 
   const onToggleDesired = () => {
-    if (!globalAccepted) return;
-    void run(() =>
-      saveEngines(
-        {
-          ...snapshotEngines(workspaceId),
-          retrieval: { desired: !desired },
-        },
-        workspaceId,
-      ),
-    );
+    if (!globalEnabled) return;
+    // Sparse override: turning ON returns to global inherit (`null`), turning OFF writes explicit `false`.
+    const nextOverride = desired ? false : null;
+    void run(() => saveEngines({ retrieval_override: nextOverride }, workspaceId));
   };
 
   const toggleDisabled = busy || saveBlocked || !globalAccepted;
@@ -201,7 +186,11 @@ function RetrievalSection({
           </p>
         )}
 
-        {detail.model_ready ? null : (
+        {!globalEnabled ? (
+          <p className="text-dk-xs text-(--_dk-text-muted)">
+            {t("settings.engines.globalDisabledHint")}
+          </p>
+        ) : detail.model_ready ? null : (
           <div className="flex min-w-0 items-center gap-2 text-xs text-(--_dk-text-secondary)">
             <XCircle
               size={14}
@@ -268,7 +257,7 @@ function RetrievalSection({
 }
 
 /* ------------------------------------------------------------------ */
-/* LSP section                                                         */
+/* LSP section (single switch + IDE environment probe & installer)     */
 /* ------------------------------------------------------------------ */
 
 function ActionButton({
@@ -325,18 +314,14 @@ function InstallProgress({
 
 function LspServerCard({
   probe,
-  checked,
   installing,
-  onToggle,
   onInstall,
 }: {
   probe: LspServerProbe;
-  checked: boolean;
   installing?: {
     taskId: string;
     progress?: { downloaded_bytes: number; total_bytes?: number | null } | null;
   };
-  onToggle: () => void;
   onInstall: () => void;
 }) {
   const { t } = useTranslation();
@@ -350,16 +335,8 @@ function LspServerCard({
   return (
     <div
       className="tool-binding-card flex flex-col overflow-hidden"
-      data-enabled={checked ? "true" : "false"}
+      data-enabled={ready ? "true" : "false"}
     >
-      <button
-        type="button"
-        aria-pressed={checked}
-        disabled={!ready && !checked}
-        onClick={onToggle}
-        aria-label={t("settings.engines.serverAria", { id: probe.id, state: checked ? t("settings.agents.enabled") : t("settings.agents.disabled") })}
-        className="tool-binding-toggle"
-      />
       <div className="tool-binding-content flex flex-col">
         <div className="flex min-h-[60px] w-full items-start justify-between gap-2 p-3">
           <div className="min-w-0">
@@ -388,11 +365,23 @@ function LspServerCard({
               ) : null}
             </div>
           </div>
-          <span
-            className={`tag ${checked ? "tag-ok" : "tag-neutral"} tag-sm tag-outline`}
-          >
-            {checked ? t("common.on") : t("common.off")}
-          </span>
+          {ready ? (
+            <span
+              className="shrink-0 text-(--_dk-emerald-500)"
+              title={t("settings.engines.ready")}
+              aria-label={t("settings.engines.ready")}
+            >
+              <CheckCircle size={14} weight="fill" />
+            </span>
+          ) : (
+            <span
+              className="shrink-0 text-(--_dk-red-500)"
+              title={t("settings.engines.notInstalled")}
+              aria-label={t("settings.engines.notInstalled")}
+            >
+              <XCircle size={14} weight="fill" />
+            </span>
+          )}
         </div>
         <div className="tool-binding-foot flex shrink-0 items-center justify-between gap-2 px-3 py-2.5">
           <span
@@ -406,39 +395,20 @@ function LspServerCard({
               probe.status
             )}
           </span>
-          {ready ? (
-            <span
-              className="shrink-0 text-(--_dk-emerald-500)"
-              title={t("settings.engines.ready")}
-              aria-label={t("settings.engines.ready")}
-            >
-              <CheckCircle size={14} weight="fill" />
-            </span>
-          ) : (
+          {ready ? null : (
             <div className="tool-binding-action flex items-center gap-1.5">
-              <span
-                className="shrink-0 text-(--_dk-red-500)"
-                title={t("settings.engines.notInstalled")}
-                aria-label={t("settings.engines.notInstalled")}
-              >
-                <XCircle size={14} weight="fill" />
-              </span>
               {probe.official_url && (
                 <a
                   className="text-dk-xs text-(--_dk-accent-hover) underline"
                   href={probe.official_url}
                   target="_blank"
                   rel="noreferrer"
-                  onClick={(event) => event.stopPropagation()}
                 >
                   {t("settings.engines.guide")}
                 </a>
               )}
               <ActionButton
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void onInstall();
-                }}
+                onClick={() => void onInstall()}
                 disabled={Boolean(installing)}
               >
                 {t("settings.engines.install")}
@@ -465,11 +435,7 @@ function LspSection({
     DEFAULT_ENGINES;
   const saveEngines = useSettingsStore((s) => s.saveEngines);
   const saveBlocked = useSettingsSaveBlocked(workspaceId);
-  const { persistStatus, setPersistStatus } = useDocPersist("engines");
   const [probes, setProbes] = useState<LspServerProbe[]>([]);
-  const [selected, setSelected] = useState<Set<string>>(
-    new Set(engines.lsp.servers),
-  );
   const [installing, setInstalling] = useState<
     Record<
       string,
@@ -493,8 +459,6 @@ function LspSection({
     };
   }, []);
 
-  const selectedIds = useMemo(() => [...selected].sort(), [selected]);
-
   const load = useCallback(async () => {
     try {
       const next = await probeLspServers(workspaceId);
@@ -505,35 +469,10 @@ function LspSection({
       }
     }
   }, [workspaceId]);
+
   useEffect(() => {
     void load();
   }, [load]);
-  useEffect(() => {
-    if (!shouldHydrateDraftFromStore(persistStatus)) return;
-    setSelected(new Set(engines.lsp.servers));
-  }, [engines.lsp.servers, persistStatus]);
-
-  useSettingsPersist(selectedIds, {
-    workspaceId,
-    debounceMs: 0,
-    setStatus: setPersistStatus,
-    serialize: (ids) => ({ ok: ids }),
-    commit: async (ids) => {
-      const current = snapshotEngines(workspaceId);
-      await saveEngines(
-        {
-          ...current,
-          lsp: {
-            servers: ids,
-            desired: ids.length === 0 ? false : current.lsp.desired,
-          },
-        },
-        workspaceId,
-      );
-      refresh();
-    },
-    revert: () => setSelected(new Set(snapshotEngines(workspaceId).lsp.servers)),
-  });
 
   const install = async (id: string) => {
     if (!mountedRef.current) return;
@@ -588,35 +527,12 @@ function LspSection({
     }
   };
 
-  // Same control as semantic retrieval: one Switch on the persisted desire, not
-  // on runtime usable (warming never disables). Turning it on needs ≥1 installed
-  // AND enabled language server; turning it off is always allowed.
-  const hasRunnableServer = probes.some(
-    (probe) => selected.has(probe.id) && probe.status === "available",
-  );
-  const desired = engines.lsp.desired;
-  const toggleDisabled =
-    busy || saveBlocked || (!desired && !hasRunnableServer);
+  const desired = engines.lsp_enabled;
+  const toggleDisabled = busy || saveBlocked;
   const onToggleDesired = () => {
-    const current = snapshotEngines(workspaceId);
-    if (!desired && current.lsp.servers.length === 0) return;
-    void run(() =>
-      saveEngines(
-        { ...current, lsp: { ...current.lsp, desired: !desired } },
-        workspaceId,
-      ),
-    );
-  };
-
-  // Toggle a card. Gate: a not-installed (×) server cannot be enabled; it can
-  // only be turned off if already on. Persisted via useSettingsPersist.
-  const toggle = (probe: LspServerProbe) => {
-    const ready = probe.status === "available";
-    const checked = selected.has(probe.id);
-    if (!ready && !checked) return;
-    const next = new Set(selected);
-    next.has(probe.id) ? next.delete(probe.id) : next.add(probe.id);
-    setSelected(next);
+    const next = !desired;
+    const override = next === engines.global_lsp_enabled ? null : next;
+    void run(() => saveEngines({ lsp_override: override }, workspaceId));
   };
 
   const tag = engineTag(lspUsable(detail));
@@ -649,9 +565,7 @@ function LspSection({
           <LspServerCard
             key={probe.id}
             probe={probe}
-            checked={selected.has(probe.id)}
             installing={installing[probe.id]}
-            onToggle={() => toggle(probe)}
             onInstall={() => void install(probe.id)}
           />
         ))}
@@ -676,11 +590,9 @@ export function EngineView({
   onChanged,
   onRefreshRequested,
 }: {
-  /** Workspace whose `engines.json` and index this view reads. */
   workspaceId: string;
   detail: EnginesDetail;
   onChanged: () => void;
-  /** WP-136: refresh/rebuild clicked → caller polls at 1s for a few cycles. */
   onRefreshRequested?: () => void;
 }) {
   return (

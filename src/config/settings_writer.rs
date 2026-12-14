@@ -945,16 +945,6 @@ impl SettingsWriter {
         Some(trimmed.to_string())
     }
 
-    pub fn write_global_retrieval(
-        &self,
-        retrieval: crate::config::schema::GlobalRetrievalSettings,
-    ) -> Result<CommitAck> {
-        self.commit_partial(&[DocId::Retrieval], |settings| {
-            settings.retrieval = retrieval;
-            Ok(false)
-        })
-    }
-
     /// Replace the evaluator's scored surface for one built-in agent.
     ///
     /// This is the system channel of I6 / D7, not a setting: it is not exposed
@@ -1198,28 +1188,26 @@ impl SettingsWriter {
         )
     }
 
-    pub fn get_engines(&self, workspace_root: &Path) -> Result<workspace::WorkspaceEnginesFile> {
-        workspace::read_workspace_engines(workspace_root)
+    pub fn get_engines(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<litecode_retrieval::WorkspaceEnginesConfig> {
+        Ok(litecode_retrieval::tools_config::read_workspace_engines_config(workspace_root))
     }
 
     pub fn write_engines(
         &self,
         workspace_root: &Path,
-        file: workspace::WorkspaceEnginesFile,
+        patch: litecode_retrieval::WorkspaceEnginesPatch,
     ) -> Result<CommitAck> {
-        if file.lsp.desired && file.lsp.servers.is_empty() {
-            return Err(LitecodeError::Config(
-                "lsp engine requires at least one language server".into(),
-            ));
-        }
         let root = workspace_root.to_path_buf();
         self.commit_workspace_file(DocId::Engines, workspace_root, move || {
-            workspace::sync_workspace_tools_json(
+            litecode_retrieval::tools_config::write_workspace_tools_patch(
                 &root,
-                Some(file.retrieval.desired),
-                Some(file.lsp.desired),
-            )?;
-            workspace::write_workspace_engines(&root, &file)
+                patch.retrieval_override,
+                patch.lsp_override,
+            )
+            .map_err(|e| LitecodeError::Config(e.to_string()))
         })
     }
 

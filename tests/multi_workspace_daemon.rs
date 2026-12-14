@@ -572,7 +572,7 @@ async fn daemon_http_workspace_routing_and_isolation() {
 // ── 2. Per-workspace turn guard on two different write domains ──────────────
 
 fn engine_body() -> Value {
-    json!({ "version": 1, "lsp": { "desired": false, "servers": [] }, "retrieval": { "desired": false } })
+    json!({ "lsp_override": false, "retrieval_override": false })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

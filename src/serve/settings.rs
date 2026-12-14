@@ -4,7 +4,7 @@
 //!   install-wide definition (providers, models, agents, web engines, log level,
 //!   global custom tools/suites/MCP) plus the aggregated tool catalog.
 //! * [`workspace_router`] is mounted per workspace: workspace files only
-//!   (`engines.json`, `excludes.json`, `.litecode` custom tools/MCP).
+//!   (`tools.json`, `excludes.json`, `.litecode` custom tools/MCP).
 //!
 //! Scope is a URL dimension, never a `?scope=` query flag.
 
@@ -25,7 +25,7 @@ use ts_rs::TS;
 use crate::config::schema::{
     AgentProfile, AvailableStatus, LogSettings, McpServerDefinition, ToolOrigin,
 };
-use crate::config::workspace::WorkspaceEnginesFile;
+use litecode_retrieval::WorkspaceEnginesPatch;
 use crate::config::{CommitAck, ConfigManager, DocId, ResolvedConfig, WorkspaceState};
 use crate::mcp::{McpConnectionPool, McpRunState, McpServerSnapshot, McpToolSchema};
 use crate::serve::daemon::{DaemonState, MountedWorkspace};
@@ -1077,12 +1077,13 @@ async fn get_engines(State(state): State<ServeState>) -> Response {
 
 async fn put_engines(
     State(state): State<ServeState>,
-    Json(body): Json<WorkspaceEnginesFile>,
+    Json(body): Json<WorkspaceEnginesPatch>,
 ) -> Response {
     let root = workspace_root(&state);
     match state.settings_writer.write_engines(&root, body) {
         Ok(ack) => {
             reload_workspace_after_write(&state, &ack, "engines write");
+            let _ = crate::serve::engine_rpc::reconcile_workspace(&root).await;
             notify_core_reconcile(&state).await;
             ok_json(revision_body(ack))
         }

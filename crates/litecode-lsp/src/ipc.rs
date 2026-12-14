@@ -259,6 +259,7 @@ fn error_to_rpc(err: Error) -> (i32, String) {
     match err {
         Error::InvalidInput(m) => (ERR_INVALID_INPUT, m),
         Error::Unavailable(m) => (ERR_UNAVAILABLE, m),
+        Error::ServerMissing { reason, .. } => (ERR_UNAVAILABLE, reason),
         Error::Cancelled(m) => (ERR_CANCELLED, m),
         other => (ERR_INTERNAL, other.to_string()),
     }

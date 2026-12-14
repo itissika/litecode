@@ -132,6 +132,7 @@ pub struct EmbedBroker {
     active_pid: AtomicU32,
     conns: AtomicUsize,
     spawn_count: AtomicU64,
+    enabled: AtomicBool,
     stopping: AtomicBool,
     stop_mutex: Mutex<()>,
     stop_cv: Condvar,
@@ -179,6 +180,7 @@ impl EmbedBroker {
             active_pid: AtomicU32::new(0),
             conns: AtomicUsize::new(0),
             spawn_count: AtomicU64::new(0),
+            enabled: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
             stop_mutex: Mutex::new(()),
             stop_cv: Condvar::new(),
@@ -223,6 +225,35 @@ impl EmbedBroker {
 
     pub fn spawn_count(&self) -> u64 {
         self.spawn_count.load(Ordering::Acquire)
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Release);
+    }
+
+    /// Immediately drain pending tasks and terminate the active embed-worker child
+    /// while keeping the TCP listener alive for future re-enable.
+    pub fn stop_worker(&self) {
+        let drained: Vec<Task> = {
+            let mut q = lock(&self.queue);
+            let mut drained: Vec<Task> = q.high.drain(..).collect();
+            drained.extend(q.low.drain(..));
+            drained
+        };
+        for task in drained {
+            let _ = task.reply.send(Err(anyhow!("embedding disabled by global config")));
+        }
+        self.queue_cv.notify_all();
+        match self.worker.try_lock() {
+            Ok(mut slot) => slot.kill(),
+            Err(_) => {
+                let pid = self.active_pid.load(Ordering::Acquire);
+                if pid != 0 {
+                    terminate_pid(pid);
+                }
+            }
+        }
+        self.active_pid.store(0, Ordering::Release);
     }
 
     pub fn shutdown(&self) {
@@ -302,6 +333,9 @@ impl EmbedBroker {
         if self.stopping.load(Ordering::Acquire) {
             bail!("embed broker shutting down");
         }
+        if !self.enabled.load(Ordering::Acquire) {
+            bail!("embedding disabled by global config");
+        }
         slot.kill();
         let mut cmd = if let Some(cfg) = &self.spawn_config {
             let mut c = Command::new(&cfg.exe);
@@ -361,6 +395,9 @@ impl EmbedBroker {
     }
 
     fn submit(&self, priority: EmbedPriority, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
+        if !self.enabled.load(Ordering::Acquire) {
+            bail!("embedding disabled by global config");
+        }
         let (reply, wait) = mpsc::channel();
         {
             let mut q = lock(&self.queue);

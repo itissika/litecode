@@ -40,6 +40,7 @@ import {
   type McpServerDefinition,
   type SettingsSummary,
   type WorkspaceEnginesDoc,
+  type WorkspaceEnginesPatch,
   type WorkspaceExcludesLists,
 } from "../api/settings";
 import type { SettingsChanged } from "../api/types";
@@ -176,7 +177,7 @@ interface SettingsStore extends SettingsStoreState {
     workspaceId: string,
   ) => Promise<void>;
   saveEngines: (
-    file: WorkspaceEnginesDoc,
+    patch: WorkspaceEnginesPatch,
     workspaceId: string,
   ) => Promise<void>;
 }
@@ -933,23 +934,45 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         });
       }),
 
-    saveEngines: (file, workspaceId) =>
+    saveEngines: (patch, workspaceId) =>
       withWorkspaceTurnGuard(workspaceId, async () => {
-        const saved = await putWorkspaceEngines(workspaceId, file);
-        // Status cards refresh from the settings-changed event; never make a
-        // successful engine write fail because a follow-up GET did.
+        const saved = await putWorkspaceEngines(workspaceId, patch);
+        let refreshed: WorkspaceEnginesDoc | null = null;
+        try {
+          refreshed = await getWorkspaceEngines(workspaceId);
+        } catch {
+          // Keep optimistic merge if follow-up GET fails transiently.
+        }
         const bucket = bucketOf(get(), workspaceId);
+        const prev = bucket.engines ?? {
+          retrieval_override: null,
+          lsp_override: null,
+          retrieval_enabled: true,
+          lsp_enabled: true,
+          global_retrieval_enabled: true,
+          global_lsp_enabled: true,
+        };
+        const nextRetrievalOverride =
+          patch.retrieval_override !== undefined
+            ? patch.retrieval_override
+            : prev.retrieval_override;
+        const nextLspOverride =
+          patch.lsp_override !== undefined ? patch.lsp_override : prev.lsp_override;
+        const nextEngines: WorkspaceEnginesDoc = refreshed ?? {
+          ...prev,
+          retrieval_override: nextRetrievalOverride,
+          lsp_override: nextLspOverride,
+          retrieval_enabled:
+            prev.global_retrieval_enabled && (nextRetrievalOverride ?? true),
+          lsp_enabled: nextLspOverride ?? prev.global_lsp_enabled,
+        };
         set((state) => ({
           revision: saved.revision,
           byWorkspace: {
             ...state.byWorkspace,
             [workspaceId]: {
               ...bucket,
-              engines: {
-                version: file.version,
-                lsp: file.lsp,
-                retrieval: file.retrieval,
-              },
+              engines: nextEngines,
               docClock: stampClock(bucket.docClock, ["engines"], saved.revision),
             },
           },

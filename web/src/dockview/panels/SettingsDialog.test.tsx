@@ -21,8 +21,19 @@ vi.mock("../../api/workspace", async (importOriginal) => {
     ...actual,
     getEnginesDetail: vi.fn(() => new Promise(() => {})),
     getDaemonEngines: vi.fn(async () => ({
-      embedding_model: null,
+      embedding_model: {
+        model_dir: "C:\\models",
+        model_path: "C:\\models\\model.onnx",
+        tokenizer_path: "C:\\models\\tokenizer.json",
+        model_found: false,
+        tokenizer_found: false,
+        ready: false,
+      },
       embed_worker: { alive: false, pid: null },
+      daemon_running: false,
+      retrieval_enabled: true,
+      lsp_default_enabled: true,
+      retrieval_accepted: false,
     })),
   };
 });

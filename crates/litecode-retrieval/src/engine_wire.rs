@@ -70,13 +70,13 @@ fn default_true() -> bool {
 }
 
 impl RetrievalEngineDetailView {
-    pub fn cold(enabled: bool, global_enabled: bool) -> Self {
+    pub fn cold(enabled: bool, global_enabled: bool, model_ready: bool) -> Self {
         let idle = CorpusProgress::ready(0, 0);
         Self {
             enabled,
             global_enabled,
-            model_ready: false,
-            available: false,
+            model_ready,
+            available: enabled && global_enabled && model_ready,
             state: "cold".to_string(),
             error: None,
             worker_alive: false,
@@ -113,13 +113,25 @@ impl LspEngineDetailView {
     }
 }
 
+/// Workspace-less global status emitted by `litecode-tools engine-daemon` (`daemon/status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DaemonGlobalStatus {
+    pub protocol_version: u32,
+    pub daemon_pid: u32,
+    pub embedding_model: EmbeddingModelStatus,
+    pub embed_worker: EmbedWorkerView,
+    pub retrieval_global_enabled: bool,
+    pub lsp_global_enabled: bool,
+    #[serde(default)]
+    pub lsp_installs: BTreeMap<String, LspInstallTaskView>,
+}
+
 /// Full `tools://engine/status` resource snapshot emitted by `litecode-tools engine-daemon`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct EngineStatusSnapshot {
     pub protocol_version: u32,
     pub daemon_pid: u32,
-    #[serde(default)]
-    pub embedding_model: Option<EmbeddingModelStatus>,
+    pub embedding_model: EmbeddingModelStatus,
     pub embed_worker: EmbedWorkerView,
     pub retrieval: RetrievalEngineDetailView,
     pub lsp: LspEngineDetailView,
@@ -130,6 +142,52 @@ pub struct EngineStatusSnapshot {
 pub struct WorkspaceEnginesDetail {
     pub retrieval: RetrievalEngineDetailView,
     pub lsp: LspEngineDetailView,
+}
+
+/// Sparse workspace override + effective engine flags (`GET /api/workspaces/{id}/settings/engines`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WorkspaceEnginesConfig {
+    pub retrieval_override: Option<bool>,
+    pub lsp_override: Option<bool>,
+    pub retrieval_enabled: bool,
+    pub lsp_enabled: bool,
+    pub global_retrieval_enabled: bool,
+    pub global_lsp_enabled: bool,
+}
+
+/// Patch payload for `PUT /api/workspaces/{id}/settings/engines`.
+/// Outer `None` leaves untouched; `Some(None)` clears override back to global inherit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default, TS)]
+pub struct WorkspaceEnginesPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "boolean | null")]
+    pub retrieval_override: Option<Option<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "boolean | null")]
+    pub lsp_override: Option<Option<bool>>,
+}
+
+impl<'de> Deserialize<'de> for WorkspaceEnginesPatch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        let parse_field = |key: &str| -> Result<Option<Option<bool>>, D::Error> {
+            match raw.get(key) {
+                None => Ok(None),
+                Some(serde_json::Value::Null) => Ok(Some(None)),
+                Some(serde_json::Value::Bool(v)) => Ok(Some(Some(*v))),
+                Some(other) => Err(serde::de::Error::custom(format!(
+                    "expected boolean or null for {key}, got {other}"
+                ))),
+            }
+        };
+        Ok(Self {
+            retrieval_override: parse_field("retrieval_override")?,
+            lsp_override: parse_field("lsp_override")?,
+        })
+    }
 }
 
 /// Shared MCP `code_search` tool input payload.

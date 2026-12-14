@@ -82,6 +82,7 @@ pub fn builtin_mcp_server_defs(workspace_root: &Path) -> HashMap<String, (String
             ws_str,
             "--mode".to_string(),
             "direct".to_string(),
+            "--lsp-auto-install".to_string(),
         ];
         out.insert(
             BUILTIN_CORE_SERVER_ID.into(),

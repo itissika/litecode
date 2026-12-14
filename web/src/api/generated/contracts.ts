@@ -28,11 +28,13 @@ export type RetrievalEngineDetailView = { enabled: boolean, global_enabled: bool
 
 export type LspEngineDetailView = { enabled: boolean, auto_install: boolean, active: boolean, pids: Array<number>, installs: { [key in string]: LspInstallTaskView }, };
 
-export type EngineStatusSnapshot = { protocol_version: number, daemon_pid: number, embedding_model: EmbeddingModelStatus | null, embed_worker: EmbedWorkerView, retrieval: RetrievalEngineDetailView, lsp: LspEngineDetailView, };
+export type DaemonGlobalStatus = { protocol_version: number, daemon_pid: number, embedding_model: EmbeddingModelStatus, embed_worker: EmbedWorkerView, retrieval_global_enabled: boolean, lsp_global_enabled: boolean, lsp_installs: { [key in string]: LspInstallTaskView }, };
+
+export type EngineStatusSnapshot = { protocol_version: number, daemon_pid: number, embedding_model: EmbeddingModelStatus, embed_worker: EmbedWorkerView, retrieval: RetrievalEngineDetailView, lsp: LspEngineDetailView, };
 
 export type WorkspaceEnginesDetail = { retrieval: RetrievalEngineDetailView, lsp: LspEngineDetailView, };
 
-export type DaemonEnginesBody = { embedding_model: EmbeddingModelStatus | null, embed_worker: EmbedWorkerView, retrieval_enabled: boolean, retrieval_accepted: boolean, };
+export type DaemonEnginesBody = { embedding_model: EmbeddingModelStatus, embed_worker: EmbedWorkerView, daemon_running: boolean, retrieval_enabled: boolean, lsp_default_enabled: boolean, retrieval_accepted: boolean, };
 
 export type LspDepStatus = "available" | "missing" | "broken";
 
@@ -104,11 +106,9 @@ export type CustomCatalogView = { path: string, error: string | null, };
 
 export type LlmSettingsView = { catalog_path: string, revision: number, providers: Array<LlmProviderView>, active_models: Array<CatalogModelView>, custom_catalog: CustomCatalogView, };
 
-export type WorkspaceLspState = { desired: boolean, servers: Array<string>, };
+export type WorkspaceEnginesConfig = { retrieval_override: boolean | null, lsp_override: boolean | null, retrieval_enabled: boolean, lsp_enabled: boolean, global_retrieval_enabled: boolean, global_lsp_enabled: boolean, };
 
-export type WorkspaceRetrievalState = { desired: boolean, };
-
-export type WorkspaceEnginesFile = { version: number, lsp: WorkspaceLspState, retrieval: WorkspaceRetrievalState, };
+export type WorkspaceEnginesPatch = { retrieval_override?: boolean | null, lsp_override?: boolean | null, };
 
 export type WorkspaceExcludesLists = { files_exclude: Array<string>, search_exclude: Array<string>, watcher_exclude: Array<string>, 
 /**

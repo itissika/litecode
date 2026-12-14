@@ -1,16 +1,17 @@
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const ENGINE_PROTOCOL_VERSION: u32 = 1;
+pub use litecode_retrieval::tools_config::{ENGINE_PROTOCOL_VERSION, EngineDiscovery};
 
 pub const METHOD_AUTH: &str = "engine/auth";
 pub const METHOD_STATUS: &str = "engine/status";
 pub const METHOD_RECONCILE: &str = "engine/reconcile";
+pub const METHOD_DAEMON_STATUS: &str = "daemon/status";
+pub const METHOD_DAEMON_RECONCILE: &str = "daemon/reconcile";
 pub const METHOD_LSP_POST_WRITE: &str = "lsp/post_write";
 pub const METHOD_LSP_QUERY: &str = "lsp/query";
 pub const METHOD_LSP_INSTALL: &str = "lsp/install";
+pub const METHOD_LSP_INSTALL_STATUS: &str = "lsp/install_status";
 pub const METHOD_RETRIEVAL_SEARCH: &str = "retrieval/search";
 pub const METHOD_RETRIEVAL_NOTIFY_FS: &str = "retrieval/notify_fs_changes";
 pub const METHOD_RETRIEVAL_REFRESH: &str = "retrieval/refresh";
@@ -23,49 +24,6 @@ pub const ERR_UNAVAILABLE: i32 = -32001;
 pub const ERR_UNAUTHORIZED: i32 = -32003;
 pub const ERR_CANCELLED: i32 = -32800;
 pub const ERR_INTERNAL: i32 = -32000;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EngineDiscovery {
-    pub protocol_version: u32,
-    pub pid: u32,
-    pub addr: String,
-    pub token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embed_addr: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embed_token: Option<String>,
-}
-
-impl EngineDiscovery {
-    pub fn read_live(path: &Path) -> Option<Self> {
-        let raw = std::fs::read_to_string(path).ok()?;
-        let rec: Self = serde_json::from_str(&raw).ok()?;
-        if rec.protocol_version != ENGINE_PROTOCOL_VERSION {
-            return None;
-        }
-        if !litecode_retrieval::process::is_process_alive(rec.pid) {
-            return None;
-        }
-        Some(rec)
-    }
-
-    pub fn write_atomic(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        let payload = serde_json::to_vec_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(&tmp, payload)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp, path)?;
-        Ok(())
-    }
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RpcRequest {

@@ -7,9 +7,12 @@ use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use litecode_retrieval::tools_config::{
+    CliOverrides, read_global_tools_config, resolve_tools_config,
+};
 use litecode_retrieval::{
-    CodeSearchToolArgs, CodeSearchToolOutput, EngineStatusSnapshot, LspEngineDetailView,
-    LspInstallTaskView, RetrievalEngineDetailView, WorkspaceEnginesDetail,
+    CodeSearchToolArgs, CodeSearchToolOutput, LspEngineDetailView, LspInstallTaskView,
+    RetrievalEngineDetailView, WorkspaceEnginesDetail,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -288,56 +291,41 @@ async fn get_lsp_probe(State(state): State<ServeState>) -> Response {
     .into_response()
 }
 
-async fn read_engine_snapshot(state: &ServeState) -> Option<EngineStatusSnapshot> {
-    let rt = state.runtime.read().expect("runtime lock").clone();
-    if rt
-        .mcp_pool
-        .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
-        .await
-        .status
-        != crate::mcp::McpRunState::Running
-    {
-        return None;
-    }
-    let contents = rt
-        .mcp_pool
-        .read_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, "tools://engine/status")
-        .await
-        .ok()?;
-    let text = contents.into_iter().find_map(|c| c.text)?;
-    match serde_json::from_str::<EngineStatusSnapshot>(&text) {
-        Ok(snapshot) => Some(snapshot),
-        Err(err) => {
-            tracing::warn!(%err, "failed to deserialize tools://engine/status");
-            None
-        }
-    }
-}
-
 async fn get_engines_detail(State(state): State<ServeState>) -> Response {
-    let rt = state.runtime.read().expect("runtime lock").clone();
-    let global_enabled = rt.resolved.global_retrieval_enabled();
-    let ws_engines = state
-        .settings_writer
-        .get_engines(rt.workspace_root())
-        .ok();
-    let retrieval_desired = ws_engines
-        .as_ref()
-        .map(|e| e.retrieval.desired)
-        .unwrap_or(global_enabled);
-    let lsp_enabled = ws_engines.as_ref().map(|e| e.lsp.desired).unwrap_or(true);
-    let data = match read_engine_snapshot(&state).await {
+    let root = {
+        let rt = state.runtime.read().expect("runtime lock");
+        rt.workspace_root().to_path_buf()
+    };
+    let global = read_global_tools_config();
+    let eff = resolve_tools_config(
+        &root,
+        &CliOverrides {
+            enable_lsp_auto_install: true,
+            ..Default::default()
+        },
+    );
+    let data = match crate::serve::engine_rpc::query_workspace_status(&root).await {
         Some(mut snap) => {
-            snap.retrieval.global_enabled = global_enabled;
+            snap.retrieval.global_enabled = global.retrieval.enabled;
             WorkspaceEnginesDetail {
                 retrieval: snap.retrieval,
                 lsp: snap.lsp,
             }
         }
-        None => WorkspaceEnginesDetail {
-            retrieval: RetrievalEngineDetailView::cold(retrieval_desired, global_enabled),
-            lsp: LspEngineDetailView::cold(lsp_enabled),
-        },
+        None => {
+            let model_ready =
+                litecode_retrieval::embedding_model_ready(eff.retrieval.model_dir.as_deref());
+            let mut lsp = LspEngineDetailView::cold(eff.lsp.enabled);
+            lsp.auto_install = eff.lsp.auto_install;
+            WorkspaceEnginesDetail {
+                retrieval: RetrievalEngineDetailView::cold(
+                    eff.retrieval.enabled,
+                    global.retrieval.enabled,
+                    model_ready,
+                ),
+                lsp,
+            }
+        }
     };
     Json(ApiOk { ok: true, data }).into_response()
 }
@@ -685,7 +673,25 @@ async fn post_lsp_install(
             .into_response();
     }
 
+    if let Ok(task) = crate::serve::engine_rpc::start_lsp_install(&body.server_id).await {
+        return Json(ApiOk {
+            ok: true,
+            data: task,
+        })
+        .into_response();
+    }
+
     let rt = state.runtime.read().expect("runtime lock").clone();
+    if let Err(err) = rt.ensure_builtin_core_running().await {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiErr {
+                ok: false,
+                error: format!("litecode-tools lsp_install unavailable: {err}"),
+            }),
+        )
+            .into_response();
+    }
     let server_id = body.server_id.clone();
     match rt
         .mcp_pool
@@ -729,9 +735,15 @@ async fn get_lsp_install_status(
     State(state): State<ServeState>,
     Query(query): Query<LspInstallStatusQuery>,
 ) -> Response {
-    let task = read_engine_snapshot(&state)
-        .await
-        .and_then(|snap| snap.lsp.installs.get(&query.task_id).cloned());
+    let task = match crate::serve::engine_rpc::query_lsp_install_status(&query.task_id).await {
+        Some(t) => Some(t),
+        None => {
+            let root = state.runtime.read().expect("runtime lock").workspace_root().to_path_buf();
+            crate::serve::engine_rpc::query_workspace_status(&root)
+                .await
+                .and_then(|snap| snap.lsp.installs.get(&query.task_id).cloned())
+        }
+    };
     match task {
         Some(data) => Json(ApiOk { ok: true, data }).into_response(),
         None => (

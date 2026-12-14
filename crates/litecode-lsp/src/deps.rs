@@ -542,6 +542,21 @@ pub fn command_runnable_command(command: &str) -> Result<(), String> {
 pub fn command_runnable_command_in(command: &str, cwd: Option<&Path>) -> Result<(), String> {
     let program = program_from_command(command);
     if managed_binary_path(&program).is_some() {
+        if verify_managed_server(&program).is_ok() {
+            return Ok(());
+        }
+        // Managed install is broken; try PATH candidate before reporting failure.
+        if let Some(path) = resolve_path_candidate(&program) {
+            let parts = command_parts(command)?;
+            let bin = LanguageServerBinary {
+                path,
+                arguments: parts[1..].to_vec(),
+                env: None,
+            };
+            if run_version_probe(&bin, cwd).is_ok() {
+                return Ok(());
+            }
+        }
         return verify_managed_server(&program);
     }
     let binary = resolve_server_binary(command)?;

@@ -4,6 +4,7 @@ import { ArrowsClockwise, WarningCircle } from "@phosphor-icons/react";
 
 import {
   getDaemonEngines,
+  setGlobalLspDefaultEnabled,
   setGlobalRetrievalEnabled,
   type DaemonEngines,
 } from "../../../../api/workspace";
@@ -21,8 +22,8 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * Global engines page: the install-wide semantic retrieval substrate shared by
- * every workspace (embedding model and the single `embed-worker` process).
+ * Global engines page: install-wide embedding model, retrieval master gate
+ * (`embed-worker`), and default LSP preference for newly opened workspaces.
  */
 export function GlobalEnginesSection() {
   const { t } = useTranslation();
@@ -70,12 +71,26 @@ export function GlobalEnginesSection() {
   }
 
   const model = detail.embedding_model;
-  const modelReady = model?.ready === true;
-  const retrievalEnabled = detail.retrieval_enabled ?? true;
+  const modelReady = model.ready === true;
+  const retrievalEnabled = detail.retrieval_enabled;
+  const lspDefaultEnabled = detail.lsp_default_enabled;
   const worker = detail.embed_worker;
+
   const toggleGlobalRetrieval = () => {
     setToggling(true);
     void setGlobalRetrievalEnabled(!retrievalEnabled)
+      .then((next) => {
+        setDetail(next);
+        setError(null);
+        window.dispatchEvent(new Event(ENGINES_CHANGED_EVENT));
+      })
+      .catch((e) => setError(messageOf(e)))
+      .finally(() => setToggling(false));
+  };
+
+  const toggleGlobalLspDefault = () => {
+    setToggling(true);
+    void setGlobalLspDefaultEnabled(!lspDefaultEnabled)
       .then((next) => {
         setDetail(next);
         setError(null);
@@ -117,17 +132,15 @@ export function GlobalEnginesSection() {
               />
             ) : (
               <p className="text-dk-xs text-(--_dk-text-secondary)">
-                {t("settings.engines.embedNeeded")}
+                {t("settings.engines.cliSetupHint")}
               </p>
             )}
-            {model ? (
-              <p
-                className="truncate font-mono text-dk-xs text-(--_dk-text-disabled)"
-                title={model.model_dir}
-              >
-                {model.model_dir}
-              </p>
-            ) : null}
+            <p
+              className="truncate font-mono text-dk-xs text-(--_dk-text-disabled)"
+              title={model.model_dir}
+            >
+              {model.model_dir}
+            </p>
           </div>
         </section>
 
@@ -135,11 +148,11 @@ export function GlobalEnginesSection() {
           <SectionHeader title={t("settings.engines.embedWorker")} divider>
             <div className="flex items-center gap-2">
               <span
-                className={`tag tag-${!retrievalEnabled ? "neutral" : worker?.alive ? "ok" : "neutral"} tag-md`}
+                className={`tag tag-${!retrievalEnabled ? "neutral" : worker.alive ? "ok" : "neutral"} tag-md`}
               >
                 {!retrievalEnabled
                   ? t("settings.engines.stopped")
-                  : worker?.alive
+                  : worker.alive
                     ? t("settings.engines.workerRunning")
                     : t("settings.engines.workerIdle")}
               </span>
@@ -147,6 +160,7 @@ export function GlobalEnginesSection() {
                 checked={retrievalEnabled}
                 onChange={() => toggleGlobalRetrieval()}
                 aria-label={t("settings.engines.semanticRetrieval")}
+                data-testid="global-retrieval-toggle"
                 disabled={toggling}
               />
             </div>
@@ -155,11 +169,28 @@ export function GlobalEnginesSection() {
             <p className="text-dk-xs text-(--_dk-text-muted)">
               {t("settings.engines.embedWorkerHint")}
             </p>
-            {worker?.alive && worker.pid ? (
+            {worker.alive && worker.pid ? (
               <p className="font-mono text-dk-xs text-(--_dk-text-disabled)">
                 {t("settings.engines.pid", { pid: worker.pid })}
               </p>
             ) : null}
+          </div>
+        </section>
+
+        <section className="space-y-3">
+          <SectionHeader title={t("settings.engines.lspDefault")} divider>
+            <Switch
+              checked={lspDefaultEnabled}
+              onChange={() => toggleGlobalLspDefault()}
+              aria-label={t("settings.engines.lspDefault")}
+              data-testid="global-lsp-default-toggle"
+              disabled={toggling}
+            />
+          </SectionHeader>
+          <div className="space-y-1 pl-4">
+            <p className="text-dk-xs text-(--_dk-text-muted)">
+              {t("settings.engines.lspDefaultHint")}
+            </p>
           </div>
         </section>
 

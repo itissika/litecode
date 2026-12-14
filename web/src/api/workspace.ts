@@ -681,6 +681,28 @@ export async function setGlobalRetrievalEnabled(enabled: boolean): Promise<Daemo
   return parseJson<DaemonEngines>(res);
 }
 
+export async function setGlobalLspDefaultEnabled(enabled: boolean): Promise<DaemonEngines> {
+  const res = await apiFetch(
+    "/api/daemon/engines/lsp",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+    { global: true },
+  );
+  return parseJson<DaemonEngines>(res);
+}
+
+export async function reconcileDaemonEngines(): Promise<DaemonEngines> {
+  const res = await apiFetch(
+    "/api/daemon/engines/reconcile",
+    { method: "POST" },
+    { global: true },
+  );
+  return parseJson<DaemonEngines>(res);
+}
+
 export async function getEnginesDetail(workspaceId?: string): Promise<EnginesDetail> {
   const res = await apiFetch("/api/workspace/engines/detail", undefined, {
     workspaceId,

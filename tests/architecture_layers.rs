@@ -478,8 +478,26 @@ fn engine_http_boundaries_forbid_untyped_json_value() {
         &fs::read_to_string(src.join("serve/engines_api.rs")).expect("read engines_api.rs"),
     );
     assert_absent(&engines_api, "Option<Value>", "src/serve/engines_api.rs");
+    assert_absent(&engines_api, "mounted_workspaces().into_iter().next", "src/serve/engines_api.rs");
     let ws_routes = production_part(
         &fs::read_to_string(src.join("workspace/routes.rs")).expect("read workspace/routes.rs"),
     );
     assert_absent(&ws_routes, "struct EnginesDetailData", "src/workspace/routes.rs");
+    let mcp_server = production_part(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/litecode-tools/src/mcp/server.rs"),
+        )
+        .expect("read crates/litecode-tools/src/mcp/server.rs"),
+    );
+    assert_absent(
+        &mcp_server,
+        "\"daemon_alive\"",
+        "crates/litecode-tools/src/mcp/server.rs",
+    );
+    let ws_cfg = production_part(
+        &fs::read_to_string(src.join("config/workspace.rs")).expect("read config/workspace.rs"),
+    );
+    for forbidden in ["WorkspaceEnginesFile", "engines.json", "sync_workspace_tools_json"] {
+        assert_absent(&ws_cfg, forbidden, "src/config/workspace.rs");
+    }
 }

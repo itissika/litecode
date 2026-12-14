@@ -43,6 +43,9 @@ struct Cli {
     no_lsp_auto_install: bool,
 
     #[arg(long)]
+    lsp_auto_install: bool,
+
+    #[arg(long)]
     disable_knowledge: bool,
 
     #[arg(long)]
@@ -168,6 +171,7 @@ fn main() -> anyhow::Result<()> {
                 let overrides = CliOverrides {
                     disable_lsp: cli.disable_lsp,
                     disable_lsp_auto_install: cli.no_lsp_auto_install,
+                    enable_lsp_auto_install: cli.lsp_auto_install,
                     disable_knowledge: cli.disable_knowledge,
                     disable_code_search: cli.disable_code_search,
                     sandbox: cli.sandbox.map(|s| match s {

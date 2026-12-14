@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use crate::apps::model::{AppDefinition, AppSource, RegistryError, parse_registry_file};
 use crate::config::schema::{
-    GlobalRetrievalSettings, LogSettings, McpServerDefinition,
+    LogSettings, McpServerDefinition,
 };
 use crate::types::{LitecodeError, Result};
 
@@ -85,8 +85,6 @@ pub struct SettingsFile {
     pub log: LogSettings,
     #[serde(default)]
     pub disabled_models: HashSet<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retrieval: Option<GlobalRetrievalSettings>,
 }
 
 impl Default for SettingsFile {
@@ -96,7 +94,6 @@ impl Default for SettingsFile {
             models: BTreeMap::new(),
             log: LogSettings::default(),
             disabled_models: HashSet::new(),
-            retrieval: None,
         }
     }
 }
@@ -300,9 +297,6 @@ fn load_settings_into(path: &Path, source: LayerSource, out: &mut LayerLoadResul
                 .settings
                 .disabled_models
                 .extend(file.disabled_models);
-            if file.retrieval.is_some() {
-                out.config.settings.retrieval = file.retrieval;
-            }
         }
         Err(e) => out.errors.push(LayerError {
             source,
@@ -671,12 +665,6 @@ pub fn merge_layers(global: &LayerConfig, workspace: &LayerConfig) -> LayerConfi
             .clone()
             .or_else(|| global.settings.log.level.clone()),
     };
-    let retrieval = workspace
-        .settings
-        .retrieval
-        .clone()
-        .or_else(|| global.settings.retrieval.clone());
-
     LayerConfig {
         mcp_servers,
         settings: SettingsFile {
@@ -684,7 +672,6 @@ pub fn merge_layers(global: &LayerConfig, workspace: &LayerConfig) -> LayerConfi
             models,
             log,
             disabled_models,
-            retrieval,
         },
         apps,
         rules,
@@ -1151,7 +1138,6 @@ mod tests {
                 models: BTreeMap::new(),
                 log: LogSettings { level: Some("info".into()) },
                 disabled_models: HashSet::from(["p/m1".into()]),
-                retrieval: Some(GlobalRetrievalSettings { enabled: true }),
             },
         )
         .unwrap();
@@ -1183,7 +1169,6 @@ mod tests {
                 models: BTreeMap::new(),
                 log: LogSettings { level: Some("debug".into()) },
                 disabled_models: HashSet::from(["p/m2".into()]),
-                retrieval: None,
             },
         )
         .unwrap();
@@ -1204,7 +1189,6 @@ mod tests {
         assert_eq!(merged.settings.log.level.as_deref(), Some("debug"));
         assert!(merged.settings.disabled_models.contains("p/m1"));
         assert!(merged.settings.disabled_models.contains("p/m2"));
-        assert_eq!(merged.settings.retrieval.as_ref().unwrap().enabled, true);
     }
 
     #[test]

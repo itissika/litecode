@@ -127,9 +127,12 @@ describe("sectionNeedsSkeleton", () => {
             "ws-a": {
               ...emptyWorkspaceBucket(),
               engines: {
-                version: 1,
-                lsp: { desired: false, servers: [] },
-                retrieval: { desired: false },
+                retrieval_override: null,
+                lsp_override: null,
+                retrieval_enabled: true,
+                lsp_enabled: true,
+                global_retrieval_enabled: true,
+                global_lsp_enabled: true,
               },
               excludes: {
                 files_exclude: [],

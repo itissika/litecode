@@ -1,6 +1,6 @@
 ## 只读
 
-排障可以读。**不要**创建、覆盖、移动、删除。例外只有：`engines.json` 由人类在设置页开关；计划的创建/结束走 `tools.plan_create` / `tools.plan_finish`（不要自拟文件名），正文只改返回的文件，不要 `rm` 或重命名。打开工作区会建空的 `logs/`、`plan/`，并覆盖本 README。
+排障可以读。**不要**创建、覆盖、移动、删除。例外只有：`tools.json` 由人类在设置页或 CLI 开关；计划的创建/结束走 `tools.plan_create` / `tools.plan_finish`（不要自拟文件名），正文只改返回的文件，不要 `rm` 或重命名。打开工作区会建空的 `logs/`、`plan/`，并覆盖本 README。
 
 路径均相对 `.litecode/`。
 
@@ -8,7 +8,7 @@
 |------|--------|
 | `README.md` | 本地图。每次打开覆盖 |
 | `workspace.json` | 稳定工作区 id。不是会话 id、不是密钥。复制工程会生成新 id |
-| `engines.json` | 是否开启 LSP / 代码语义检索。人类在设置页 **Engines** 开关；不要手改本文件（监视器不放行，引擎不会跟着磁盘改动起来）。有 `code_search` 再用 |
+| `tools.json` | 工作区稀疏覆盖配置（LSP / 代码语义检索开关等，缺省继承 `~/.litecode/tools.json`）。人类在设置页 **Engines** 或 CLI 管理 |
 | `workspace.lock` | 同一时刻只允许一个 serve/CLI 占用本工作区。异常退出后先确认没有其它 LiteCode 再处理残留锁 |
 | `sessions.db` | 会话日志真源（SQLite，可能还有 `-wal`/`-shm`）。打开工作区不预建。查历史用 `session_search`。不要删 |
 | `logs/` | 进程日志 `logs/litecode.log`。排障可读 |

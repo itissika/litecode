@@ -13,6 +13,13 @@ pub enum Error {
     #[error("{0}")]
     Unavailable(String),
 
+    #[error("{reason}")]
+    ServerMissing {
+        command: String,
+        server_id: String,
+        reason: String,
+    },
+
     #[error("{0}")]
     Cancelled(String),
 

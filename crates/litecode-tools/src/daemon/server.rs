@@ -13,9 +13,9 @@ use litecode_retrieval::code_search::{
 use litecode_retrieval::embed_service::EmbedBroker;
 use litecode_retrieval::lap::canon_abs_lossy;
 use litecode_retrieval::{
-    CodeSearchEngine, CodeSearchRequest, CodeSearchResponse, EmbedWorkerView, EngineStatusSnapshot,
-    LspEngineDetailView, LspInstallProgressView, LspInstallTaskView, MAX_TOP_K,
-    RetrievalEngineDetailView, RetrievalEngineState,
+    CodeSearchEngine, CodeSearchRequest, CodeSearchResponse, DaemonGlobalStatus, EmbedWorkerView,
+    EngineStatusSnapshot, LspEngineDetailView, LspInstallProgressView, LspInstallTaskView,
+    MAX_TOP_K, RetrievalEngineDetailView, RetrievalEngineState,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,14 +26,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{
     CliOverrides, EffectiveToolsConfig, embedding_model_ready, engine_discovery_path,
-    engine_lock_path, resolve_tools_config,
+    engine_lock_path, read_global_tools_config, resolve_tools_config,
 };
 use crate::daemon::protocol::{
     ENGINE_PROTOCOL_VERSION, ERR_CANCELLED, ERR_INTERNAL, ERR_INVALID_INPUT, ERR_METHOD_NOT_FOUND,
     ERR_UNAUTHORIZED, ERR_UNAVAILABLE, EngineDiscovery, METHOD_AUTH, METHOD_CANCEL,
-    METHOD_DAEMON_SHUTDOWN, METHOD_LSP_INSTALL, METHOD_LSP_POST_WRITE, METHOD_LSP_QUERY,
-    METHOD_RECONCILE, METHOD_RETRIEVAL_NOTIFY_FS, METHOD_RETRIEVAL_REFRESH,
-    METHOD_RETRIEVAL_SEARCH, METHOD_STATUS, RpcRequest, const_time_eq, encode_err, encode_ok,
+    METHOD_DAEMON_RECONCILE, METHOD_DAEMON_SHUTDOWN, METHOD_DAEMON_STATUS, METHOD_LSP_INSTALL,
+    METHOD_LSP_INSTALL_STATUS, METHOD_LSP_POST_WRITE, METHOD_LSP_QUERY, METHOD_RECONCILE,
+    METHOD_RETRIEVAL_NOTIFY_FS, METHOD_RETRIEVAL_REFRESH, METHOD_RETRIEVAL_SEARCH, METHOD_STATUS,
+    RpcRequest, const_time_eq, encode_err, encode_ok,
 };
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -91,6 +92,21 @@ impl WorkspaceSlot {
 
     fn effective_config(&self) -> EffectiveToolsConfig {
         resolve_tools_config(&self.root, &CliOverrides::default())
+    }
+
+    fn effective_config_with(&self, overrides: &CliOverrides) -> EffectiveToolsConfig {
+        resolve_tools_config(&self.root, overrides)
+    }
+
+    fn stop_retrieval(&self) {
+        self.retrieval.stop();
+        let mut st = self
+            .retrieval_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        st.state = RetrievalEngineState::Idle;
+        st.warming = false;
+        st.error = None;
     }
 
     fn ensure_retrieval_warming(&self, embed_endpoint: Option<(String, String)>) {
@@ -179,8 +195,20 @@ impl WorkspaceSlot {
         json!({ "desired": true, "mode": "incremental" })
     }
 
+    async fn reconcile(&self, embed_endpoint: Option<(String, String)>) {
+        let cfg = self.effective_config();
+        if !cfg.lsp.enabled {
+            self.lsp.stop().await;
+        }
+        if !cfg.retrieval.enabled || !embedding_model_ready(&cfg) {
+            self.stop_retrieval();
+        } else {
+            self.ensure_retrieval_warming(embed_endpoint);
+        }
+    }
+
     async fn stop(&self) {
-        self.retrieval.stop();
+        self.stop_retrieval();
         self.lsp.stop().await;
     }
 }
@@ -202,6 +230,9 @@ struct DaemonCore {
 impl DaemonCore {
     fn new(token: String, shutdown: CancellationToken) -> Self {
         let embed_broker = EmbedBroker::new().ok();
+        if let Some(b) = embed_broker.as_ref() {
+            b.set_enabled(read_global_tools_config().retrieval.enabled);
+        }
         Self {
             token,
             embed_broker: Mutex::new(embed_broker),
@@ -330,6 +361,66 @@ impl DaemonCore {
         guard.as_ref().and_then(|b| b.worker_pid())
     }
 
+    fn sync_broker_global_gate(&self, global_retrieval_enabled: bool) {
+        let broker = self
+            .embed_broker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(b) = broker {
+            b.set_enabled(global_retrieval_enabled);
+            if !global_retrieval_enabled {
+                b.stop_worker();
+            }
+        }
+    }
+
+    fn global_status(&self) -> DaemonGlobalStatus {
+        let global = read_global_tools_config();
+        let embed_pid = self.embed_worker_pid();
+        DaemonGlobalStatus {
+            protocol_version: ENGINE_PROTOCOL_VERSION,
+            daemon_pid: std::process::id(),
+            embedding_model: probe_embedding_model(),
+            embed_worker: EmbedWorkerView {
+                alive: embed_pid.is_some(),
+                pid: embed_pid,
+            },
+            retrieval_global_enabled: global.retrieval.enabled,
+            lsp_global_enabled: global.lsp.enabled,
+            lsp_installs: self.lsp_installs_snapshot(),
+        }
+    }
+
+    async fn reconcile_global(&self) -> DaemonGlobalStatus {
+        let global = read_global_tools_config();
+        let slots: Vec<Arc<WorkspaceSlot>> = self
+            .workspaces
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        if !global.retrieval.enabled {
+            for slot in &slots {
+                slot.stop_retrieval();
+            }
+            self.sync_broker_global_gate(false);
+        } else {
+            self.sync_broker_global_gate(true);
+            let embed = self.embed_endpoint();
+            for slot in &slots {
+                let cfg = slot.effective_config();
+                if cfg.retrieval.enabled && embedding_model_ready(&cfg) {
+                    slot.ensure_retrieval_warming(embed.clone());
+                } else {
+                    slot.stop_retrieval();
+                }
+            }
+        }
+        self.global_status()
+    }
+
     fn get_or_create_workspace(&self, root: &Path) -> Arc<WorkspaceSlot> {
         let canon = canon_abs_lossy(root);
         if let Some(slot) = self
@@ -351,9 +442,10 @@ impl DaemonCore {
 
     fn status_for_workspace(&self, root: &Path) -> Value {
         let slot = self.get_or_create_workspace(root);
+        let global = read_global_tools_config();
         let cfg = slot.effective_config();
-        let model = probe_embedding_model().ok();
-        let model_ready = embedding_model_ready(&cfg);
+        let model = probe_embedding_model();
+        let model_ready = litecode_retrieval::embedding_model_ready(cfg.retrieval.model_dir.as_deref());
         let ret_st = slot
             .retrieval_state
             .lock()
@@ -381,7 +473,7 @@ impl DaemonCore {
             },
             retrieval: RetrievalEngineDetailView {
                 enabled: cfg.retrieval.enabled,
-                global_enabled: cfg.retrieval.enabled,
+                global_enabled: global.retrieval.enabled,
                 model_ready,
                 available: cfg.retrieval.enabled && model_ready,
                 state: format!("{:?}", ret_st.state).to_lowercase(),
@@ -552,7 +644,10 @@ pub async fn run_engine_daemon() -> anyhow::Result<()> {
 #[derive(Deserialize)]
 struct AuthParams {
     token: String,
-    workspace_root: PathBuf,
+    #[serde(default)]
+    workspace_root: Option<PathBuf>,
+    #[serde(default)]
+    lsp_auto_install: bool,
 }
 
 #[derive(Deserialize)]
@@ -646,10 +741,17 @@ async fn serve_connection(stream: TcpStream, core: Arc<DaemonCore>, shutdown: Ca
         return;
     }
 
-    let ws_root = Arc::new(canon_abs_lossy(&auth_params.workspace_root));
+    let ws_root: Option<Arc<PathBuf>> = auth_params
+        .workspace_root
+        .as_deref()
+        .map(|p| Arc::new(canon_abs_lossy(p)));
+    let conn_overrides = CliOverrides {
+        enable_lsp_auto_install: auth_params.lsp_auto_install,
+        ..Default::default()
+    };
     let _ = tx.send(encode_ok(
         auth_id,
-        json!({ "ok": true, "workspace_root": ws_root.as_ref() }),
+        json!({ "ok": true, "workspace_root": ws_root.as_deref() }),
     ));
 
     let in_flight: Arc<Mutex<HashMap<u64, CancellationToken>>> =
@@ -683,8 +785,8 @@ async fn serve_connection(stream: TcpStream, core: Arc<DaemonCore>, shutdown: Ca
         }
 
         if req.method == METHOD_RETRIEVAL_NOTIFY_FS {
-            if let Ok(params) = serde_json::from_value::<NotifyFsParams>(req.params) {
-                let slot = core.get_or_create_workspace(&ws_root);
+            if let (Some(ws_ref), Ok(params)) = (ws_root.as_deref(), serde_json::from_value::<NotifyFsParams>(req.params)) {
+                let slot = core.get_or_create_workspace(ws_ref);
                 let rels: Vec<String> = params
                     .paths
                     .iter()
@@ -710,12 +812,21 @@ async fn serve_connection(stream: TcpStream, core: Arc<DaemonCore>, shutdown: Ca
 
         let tx_call = tx.clone();
         let core_call = Arc::clone(&core);
-        let ws_call = Arc::clone(&ws_root);
+        let ws_call = ws_root.clone();
+        let overrides_call = conn_overrides.clone();
         let flight_call = Arc::clone(&in_flight);
 
         tokio::spawn(async move {
-            let reply = dispatch_rpc(&core_call, &ws_call, id, &req.method, req.params, &req_cancel)
-                .await;
+            let reply = dispatch_rpc(
+                &core_call,
+                ws_call.as_deref().map(PathBuf::as_path),
+                &overrides_call,
+                id,
+                &req.method,
+                req.params,
+                &req_cancel,
+            )
+            .await;
             flight_call
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -740,27 +851,68 @@ async fn serve_connection(stream: TcpStream, core: Arc<DaemonCore>, shutdown: Ca
 
 async fn dispatch_rpc(
     core: &Arc<DaemonCore>,
-    ws_root: &Path,
+    ws_root: Option<&Path>,
+    conn_overrides: &CliOverrides,
     id: u64,
     method: &str,
     params: Value,
     cancel: &CancellationToken,
 ) -> String {
     match method {
-        METHOD_STATUS => encode_ok(id, core.status_for_workspace(ws_root)),
+        METHOD_DAEMON_STATUS => encode_ok(
+            id,
+            serde_json::to_value(core.global_status()).unwrap_or(Value::Null),
+        ),
+        METHOD_DAEMON_RECONCILE => {
+            let status = core.reconcile_global().await;
+            encode_ok(id, serde_json::to_value(status).unwrap_or(Value::Null))
+        }
+        METHOD_LSP_INSTALL_STATUS => {
+            let Some(task_id) = params
+                .get("task_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return encode_err(id, ERR_INVALID_INPUT, "missing task_id");
+            };
+            match core.lsp_install_state(task_id) {
+                Some(task) => encode_ok(id, serde_json::to_value(task).unwrap_or(Value::Null)),
+                None => encode_err(id, ERR_UNAVAILABLE, format!("unknown lsp install task: {task_id}")),
+            }
+        }
+        METHOD_STATUS => {
+            let Some(ws) = ws_root else {
+                return encode_err(id, ERR_INVALID_INPUT, "engine/status requires workspace_root");
+            };
+            encode_ok(id, core.status_for_workspace(ws))
+        }
         METHOD_RECONCILE => {
-            let slot = core.get_or_create_workspace(ws_root);
-            slot.ensure_retrieval_warming(core.embed_endpoint());
-            encode_ok(id, core.status_for_workspace(ws_root))
+            let Some(ws) = ws_root else {
+                return encode_err(id, ERR_INVALID_INPUT, "engine/reconcile requires workspace_root");
+            };
+            let global = read_global_tools_config();
+            core.sync_broker_global_gate(global.retrieval.enabled);
+            let slot = core.get_or_create_workspace(ws);
+            slot.reconcile(core.embed_endpoint()).await;
+            encode_ok(id, core.status_for_workspace(ws))
         }
         METHOD_RETRIEVAL_REFRESH => {
-            let slot = core.get_or_create_workspace(ws_root);
+            let Some(ws) = ws_root else {
+                return encode_err(id, ERR_INVALID_INPUT, "retrieval/refresh requires workspace_root");
+            };
+            let global = read_global_tools_config();
+            core.sync_broker_global_gate(global.retrieval.enabled);
+            let slot = core.get_or_create_workspace(ws);
             encode_ok(id, slot.trigger_refresh(core.embed_endpoint()))
         }
         METHOD_LSP_POST_WRITE => match serde_json::from_value::<PostWriteParams>(params) {
             Ok(p) => {
-                let slot = core.get_or_create_workspace(ws_root);
-                if !slot.effective_config().lsp.enabled {
+                let Some(ws) = ws_root else {
+                    return encode_err(id, ERR_INVALID_INPUT, "lsp/post_write requires workspace_root");
+                };
+                let slot = core.get_or_create_workspace(ws);
+                if !slot.effective_config_with(conn_overrides).lsp.enabled {
                     return encode_ok(id, json!([]));
                 }
                 let diags = slot
@@ -773,16 +925,23 @@ async fn dispatch_rpc(
         },
         METHOD_LSP_QUERY => match serde_json::from_value::<LspQueryRequest>(params) {
             Ok(q) => {
-                let slot = core.get_or_create_workspace(ws_root);
-                let cfg = slot.effective_config();
+                let Some(ws) = ws_root else {
+                    return encode_err(id, ERR_INVALID_INPUT, "lsp/query requires workspace_root");
+                };
+                let slot = core.get_or_create_workspace(ws);
+                let cfg = slot.effective_config_with(conn_overrides);
                 if !cfg.lsp.enabled {
                     return encode_err(id, ERR_UNAVAILABLE, "LSP is disabled by config");
                 }
                 match slot.lsp.query(q.clone(), cancel).await {
                     Ok(resp) => encode_ok(id, serde_json::to_value(resp).unwrap_or(Value::Null)),
-                    Err(litecode_lsp::Error::Unavailable(msg)) => {
+                    Err(litecode_lsp::Error::ServerMissing {
+                        command: cmd,
+                        server_id,
+                        reason,
+                    }) => {
                         if cfg.lsp.auto_install
-                            && let Some((cmd, server_id)) = slot.lsp.auto_installable_for_query(&q)
+                            && litecode_lsp::deps::auto_installable_server_id(&server_id).is_some()
                         {
                             let prev_failed = core
                                 .lsp_install_state(&server_id)
@@ -796,6 +955,9 @@ async fn dispatch_rpc(
                                 );
                             }
                         }
+                        encode_err(id, ERR_UNAVAILABLE, reason)
+                    }
+                    Err(litecode_lsp::Error::Unavailable(msg)) => {
                         encode_err(id, ERR_UNAVAILABLE, msg)
                     }
                     Err(e) => encode_lsp_err(id, e),
@@ -825,7 +987,12 @@ async fn dispatch_rpc(
             encode_ok(id, json!({ "stopping": true, "pid": std::process::id() }))
         }
         METHOD_RETRIEVAL_SEARCH => match serde_json::from_value::<CodeSearchRequest>(params) {
-            Ok(req) => handle_retrieval_search(core, ws_root, id, req, cancel).await,
+            Ok(req) => {
+                let Some(ws) = ws_root else {
+                    return encode_err(id, ERR_INVALID_INPUT, "retrieval/search requires workspace_root");
+                };
+                handle_retrieval_search(core, ws, id, req, cancel).await
+            }
             Err(e) => encode_err(id, ERR_INVALID_INPUT, format!("invalid search params: {e}")),
         },
         _ => encode_err(id, ERR_METHOD_NOT_FOUND, format!("unknown method: {method}")),

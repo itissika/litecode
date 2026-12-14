@@ -19,12 +19,14 @@ use crate::bridges::{
     BoxFuture, BridgeError, FileDiagnostic, LspBridge, LspDiagnosticItem, LspLocation,
     LspQueryRequest, LspQueryResponse, LspSymbolItem,
 };
-use crate::config::{engine_discovery_path, engine_lock_path};
+use crate::config::{
+    CliOverrides, engine_discovery_path, engine_lock_path, resolve_tools_config,
+};
 use crate::daemon::protocol::{
     ERR_CANCELLED, ERR_INVALID_INPUT, ERR_UNAVAILABLE, EngineDiscovery, METHOD_AUTH, METHOD_CANCEL,
-    METHOD_DAEMON_SHUTDOWN, METHOD_LSP_INSTALL, METHOD_LSP_POST_WRITE, METHOD_LSP_QUERY,
-    METHOD_RECONCILE, METHOD_RETRIEVAL_NOTIFY_FS, METHOD_RETRIEVAL_REFRESH,
-    METHOD_RETRIEVAL_SEARCH, METHOD_STATUS, RpcRequest, RpcResponse,
+    METHOD_DAEMON_RECONCILE, METHOD_DAEMON_SHUTDOWN, METHOD_DAEMON_STATUS, METHOD_LSP_INSTALL,
+    METHOD_LSP_POST_WRITE, METHOD_LSP_QUERY, METHOD_RECONCILE, METHOD_RETRIEVAL_NOTIFY_FS,
+    METHOD_RETRIEVAL_REFRESH, METHOD_RETRIEVAL_SEARCH, METHOD_STATUS, RpcRequest, RpcResponse,
 };
 
 const SPAWN_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,7 +35,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, BridgeError>>>>;
 
 struct LiveConn {
-    workspace_root: PathBuf,
+    workspace_root: Option<PathBuf>,
     out_tx: mpsc::UnboundedSender<String>,
     pending: Arc<PendingMap>,
     connected: Arc<AtomicBool>,
@@ -41,7 +43,12 @@ struct LiveConn {
 }
 
 impl LiveConn {
-    async fn connect(addr: &str, token: &str, workspace_root: &Path) -> Result<Arc<Self>, BridgeError> {
+    async fn connect(
+        addr: &str,
+        token: &str,
+        workspace_root: Option<&Path>,
+        lsp_auto_install: bool,
+    ) -> Result<Arc<Self>, BridgeError> {
         let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| BridgeError::Unavailable(format!("engine daemon connect timeout: {addr}")))?
@@ -96,7 +103,7 @@ impl LiveConn {
         });
 
         let client = Arc::new(Self {
-            workspace_root: workspace_root.to_path_buf(),
+            workspace_root: workspace_root.map(Path::to_path_buf),
             out_tx,
             pending,
             connected,
@@ -107,7 +114,11 @@ impl LiveConn {
         client
             .request(
                 METHOD_AUTH,
-                json!({ "token": token, "workspace_root": workspace_root }),
+                json!({
+                    "token": token,
+                    "workspace_root": workspace_root,
+                    "lsp_auto_install": lsp_auto_install,
+                }),
                 &cancel,
             )
             .await?;
@@ -211,17 +222,29 @@ fn rpc_err_to_bridge(code: i32, msg: String) -> BridgeError {
 /// Lazy client that attaches to (or atomically spawns) the machine-wide shared `litecode-tools engine-daemon`.
 pub struct SharedEngineClient {
     workspace_root: RwLock<PathBuf>,
-    lsp_enabled: bool,
+    overrides: CliOverrides,
     conn: AsyncMutex<Option<Arc<LiveConn>>>,
 }
 
 impl SharedEngineClient {
-    pub fn new(workspace_root: PathBuf, lsp_enabled: bool) -> Self {
+    pub fn new(workspace_root: PathBuf, overrides: CliOverrides) -> Self {
         Self {
             workspace_root: RwLock::new(workspace_root),
-            lsp_enabled,
+            overrides,
             conn: AsyncMutex::new(None),
         }
+    }
+
+    fn current_lsp_enabled(&self) -> bool {
+        if self.overrides.disable_lsp {
+            return false;
+        }
+        let root = self
+            .workspace_root
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        resolve_tools_config(&root, &self.overrides).lsp.enabled
     }
 
     pub fn set_workspace_root(&self, root: PathBuf) {
@@ -237,13 +260,19 @@ impl SharedEngineClient {
         let mut guard = self.conn.lock().await;
         if let Some(existing) = guard.as_ref()
             && existing.is_connected()
-            && existing.workspace_root == root
+            && existing.workspace_root.as_deref() == Some(root.as_path())
         {
             return Ok(Arc::clone(existing));
         }
 
         let disc = ensure_daemon_running().await?;
-        let live = LiveConn::connect(&disc.addr, &disc.token, &root).await?;
+        let live = LiveConn::connect(
+            &disc.addr,
+            &disc.token,
+            Some(&root),
+            self.overrides.enable_lsp_auto_install,
+        )
+        .await?;
         *guard = Some(Arc::clone(&live));
         Ok(live)
     }
@@ -308,19 +337,43 @@ impl SharedEngineClient {
         let Some(rec) = EngineDiscovery::read_live(&engine_discovery_path()) else {
             return Ok(None);
         };
-        let conn = LiveConn::connect(&rec.addr, &rec.token, workspace_root).await?;
+        let conn = LiveConn::connect(&rec.addr, &rec.token, Some(workspace_root), false).await?;
         let val = conn.request(METHOD_STATUS, json!({}), cancel).await?;
         Ok(Some(val))
     }
 
-    pub async fn stop_running_daemon(
-        workspace_root: &Path,
+    pub async fn global_status_if_running(
         cancel: &CancellationToken,
     ) -> Result<Option<Value>, BridgeError> {
         let Some(rec) = EngineDiscovery::read_live(&engine_discovery_path()) else {
             return Ok(None);
         };
-        let conn = LiveConn::connect(&rec.addr, &rec.token, workspace_root).await?;
+        let conn = LiveConn::connect(&rec.addr, &rec.token, None, false).await?;
+        let val = conn.request(METHOD_DAEMON_STATUS, json!({}), cancel).await?;
+        Ok(Some(val))
+    }
+
+    pub async fn reconcile_global_if_running(
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>, BridgeError> {
+        let Some(rec) = EngineDiscovery::read_live(&engine_discovery_path()) else {
+            return Ok(None);
+        };
+        let conn = LiveConn::connect(&rec.addr, &rec.token, None, false).await?;
+        let val = conn
+            .request(METHOD_DAEMON_RECONCILE, json!({}), cancel)
+            .await?;
+        Ok(Some(val))
+    }
+
+    pub async fn stop_running_daemon(
+        _workspace_root: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>, BridgeError> {
+        let Some(rec) = EngineDiscovery::read_live(&engine_discovery_path()) else {
+            return Ok(None);
+        };
+        let conn = LiveConn::connect(&rec.addr, &rec.token, None, false).await?;
         let val = conn
             .request(METHOD_DAEMON_SHUTDOWN, json!({}), cancel)
             .await?;
@@ -330,7 +383,7 @@ impl SharedEngineClient {
 
 impl LspBridge for SharedEngineClient {
     fn is_enabled(&self) -> bool {
-        self.lsp_enabled
+        self.current_lsp_enabled()
     }
 
     fn on_file_written<'a>(
@@ -340,7 +393,7 @@ impl LspBridge for SharedEngineClient {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Vec<FileDiagnostic>> {
         Box::pin(async move {
-            if !self.lsp_enabled || cancel.is_cancelled() {
+            if !self.current_lsp_enabled() || cancel.is_cancelled() {
                 return Vec::new();
             }
             // Fast path: do not cold-spawn daemon solely for post-write diagnostics.
@@ -374,7 +427,7 @@ impl LspBridge for SharedEngineClient {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<LspQueryResponse, BridgeError>> {
         Box::pin(async move {
-            if !self.lsp_enabled {
+            if !self.current_lsp_enabled() {
                 return Err(BridgeError::Unavailable("LSP is disabled".into()));
             }
             let conn = self.get_conn().await?;
