@@ -869,7 +869,7 @@ mod tests {
 
     /// End-to-end smoke against live `litecode-tools` + in-process `mind` MCP.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pool_live_roundtrip_with_core_and_mind_mcp_when_built() {
+    async fn pool_live_roundtrip_with_tools_and_mind_when_built() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
         let tools_bin = root

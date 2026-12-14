@@ -480,7 +480,7 @@ async fn no_miss_live_state_changes_without_compaction_and_survives_commit_fault
         vec![todo_uri.clone(), plan_uri.clone(), mem_uri.clone()],
     );
 
-    // Seed todo, plan, and memory via real `mind-mcp` tool calls scoped by `_meta.session_id`.
+    // Seed todo, plan, and memory via in-process `mcp_mind` tool calls scoped by `_meta.session_id`.
     let meta = Some(serde_json::json!({ "session_id": sid }));
     pool.call_running_tool_with_meta(
         &mind_key,

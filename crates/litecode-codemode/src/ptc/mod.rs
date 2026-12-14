@@ -239,7 +239,7 @@ pub struct BindingContract {
 
 /// A global object whose properties are async host functions.
 ///
-/// `libs`, `fs`, `inspect`, and `ToolError` are reserved. Names must be
+/// `inspect` and `ToolError` are reserved. Names must be
 /// JavaScript identifiers. Dotted binding names create nested objects with
 /// async functions on the leaf.
 #[derive(Debug, Clone)]
@@ -556,10 +556,7 @@ fn validate(request: &ExecuteRequest) -> Result<(), String> {
         if !is_ident(&namespace.name) {
             return Err(format!("invalid namespace '{}'", namespace.name));
         }
-        if matches!(
-            namespace.name.as_str(),
-            "libs" | "inspect" | "fs" | "ToolError"
-        ) {
+        if matches!(namespace.name.as_str(), "inspect" | "ToolError") {
             return Err(format!("'{}' is reserved", namespace.name));
         }
         if !namespaces.insert(namespace.name.as_str()) {

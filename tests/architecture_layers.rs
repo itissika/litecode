@@ -386,7 +386,7 @@ fn no_duplicate_knowledge_or_session_search_engines() {
     );
     for forbidden_dir in [
         "src/knowledge",
-        "crates/mind-mcp/src/knowledge",
+        "crates/litecode-tools/src/knowledge",
         "src/engines/session_search",
     ] {
         assert!(

@@ -122,20 +122,20 @@ async fn a_proxy_of_a_plain_object_is_presented() {
 }
 
 #[tokio::test]
-async fn removed_globals_return_actionable_hints() {
-    for (expr, expected_hint) in [
-        ("setTimeout(() => {}, 10);", "tools.wait"),
-        ("fs.ls('.');", "tools.read"),
-        ("libs.stats.sum([1, 2]);", "standard JavaScript"),
-    ] {
+async fn console_hints_inspect_and_missing_globals_fail_plainly() {
+    let console_outcome = run("console.log(1);", Vec::new()).await;
+    let console_msg = &console_outcome.failure.as_ref().expect("console fails").message;
+    assert!(console_msg.contains("inspect(value)"), "msg={console_msg}");
+
+    for expr in ["setTimeout(() => {}, 10);", "fs.readFileSync('a');", "nonexistentGlobal.foo();"] {
         let outcome = run(expr, Vec::new()).await;
-        let msg = outcome
+        let msg = &outcome
             .failure
             .as_ref()
             .unwrap_or_else(|| panic!("expected failure for {expr}"))
-            .message
-            .clone();
-        assert!(msg.contains(expected_hint), "expr={expr} msg={msg}");
+            .message;
+        assert!(msg.contains("is not defined"), "expr={expr} msg={msg}");
+        assert!(!msg.contains("tools."), "expr={expr} msg={msg}");
     }
 }
 

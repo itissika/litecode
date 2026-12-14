@@ -1,5 +1,5 @@
 //! `session/subscribe` must hydrate the pushed snapshot with live MCP
-//! `coding://jobs` state so (re)subscribe is a full sync point and transient
+//! `tools://jobs` state so (re)subscribe is a full sync point and transient
 //! jobs cannot leak as permanently "running" after a missed edge.
 
 mod common;
@@ -71,7 +71,7 @@ async fn subscribe_hydrates_bash_jobs_and_clears_after_kill() {
         .mcp_pool
         .start(&pool_key, &def, Some(root.to_path_buf()))
         .await
-        .expect("start coding-mcp");
+        .expect("start litecode-tools");
     let exec_res = ctrl
         .runtime
         .mcp_pool
@@ -86,13 +86,13 @@ async fn subscribe_hydrates_bash_jobs_and_clears_after_kill() {
             15,
         )
         .await
-        .expect("spawn background job via coding-mcp");
+        .expect("spawn background job via litecode-tools");
     let job_id = exec_res["structuredContent"]["job_id"]
         .as_str()
         .unwrap_or_else(|| panic!("expected job_id in structuredContent: {exec_res}"))
         .to_string();
 
-    // 1. (Re)subscribe must carry the live bash job hydrated from `coding://jobs`.
+    // 1. (Re)subscribe must carry the live bash job hydrated from `tools://jobs`.
     ctrl.subscribe_checked(&sid).await.unwrap();
     let out = ctrl.take_outgoing_for(&sid);
     let snap = snapshot_frame(&out, &sid);
@@ -117,13 +117,13 @@ async fn subscribe_hydrates_bash_jobs_and_clears_after_kill() {
         "a root session must hydrate with zero subagent depth"
     );
 
-    // Output tail is readable via `coding://jobs/{job_id}`.
+    // Output tail is readable via `tools://jobs/{job_id}`.
     let tail = read_coding_job_tail(&ctrl.runtime.mcp_pool, &job_id)
         .await
         .expect("job tail must be readable");
     assert!(tail.alive, "background job must still be alive: {tail:?}");
 
-    // 2. After stopping via MCP `coding.stop`, a fresh (re)subscribe must not report it.
+    // 2. After stopping via MCP `stop`, a fresh (re)subscribe must not report it.
     let stopped = stop_coding_job(&ctrl.runtime.mcp_pool, &job_id)
         .await
         .expect("stop_coding_job must locate and stop the job");

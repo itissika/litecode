@@ -463,7 +463,7 @@ async fn post_retrieval_search(
         return open_error(StatusCode::BAD_REQUEST, "query is required".into());
     }
     if body.corpus.trim().eq_ignore_ascii_case("session") {
-        return match search_sessions_via_mind_mcp(&state, &body).await {
+        return match search_sessions_via_mind(&state, &body).await {
             Ok(page) => Json(ApiOk {
                 ok: true,
                 data: HumanSearchResponse {
@@ -525,7 +525,7 @@ async fn post_retrieval_search(
     }
 }
 
-async fn search_sessions_via_mind_mcp(
+async fn search_sessions_via_mind(
     state: &ServeState,
     body: &litecode_retrieval::code_search::HumanSearchRequest,
 ) -> std::result::Result<SessionSearchPage, String> {

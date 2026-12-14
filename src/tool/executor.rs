@@ -1193,19 +1193,19 @@ mod tests {
     fn partition_groups_readonly_and_isolates_mutating_calls() {
         struct MockRead;
         impl Tool for MockRead {
-            fn name(&self) -> &str { "coding.read" }
+            fn name(&self) -> &str { "read" }
             fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
         }
         struct MockWrite;
         impl Tool for MockWrite {
-            fn name(&self) -> &str { "coding.write" }
+            fn name(&self) -> &str { "write" }
             fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { false }
         }
         let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(MockRead), Arc::new(MockWrite)];
         let uses = vec![
-            fc("r1", "coding.read", serde_json::json!({"path": "a.txt"})),
-            fc("r2", "coding.read", serde_json::json!({"path": "b.txt"})),
-            fc("w1", "coding.write", serde_json::json!({"path": "a.txt", "content": "x"})),
+            fc("r1", "read", serde_json::json!({"path": "a.txt"})),
+            fc("r2", "read", serde_json::json!({"path": "b.txt"})),
+            fc("w1", "write", serde_json::json!({"path": "a.txt", "content": "x"})),
         ];
         let batches = partition_tool_calls(&uses, &tools);
         assert_eq!(batches.len(), 2);
@@ -1390,10 +1390,10 @@ mod code_caller_contract_tests {
         }
     }
 
-    struct MockCodingRead;
-    impl Tool for MockCodingRead {
+    struct MockReadTool;
+    impl Tool for MockReadTool {
         fn name(&self) -> &str {
-            "coding.read"
+            "read"
         }
         fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
             Some(crate::tool::DynamicCodeSpec {
@@ -1424,7 +1424,7 @@ mod code_caller_contract_tests {
     }
 
     fn tools() -> Vec<Arc<dyn Tool>> {
-        vec![Arc::new(MockCodingRead)]
+        vec![Arc::new(MockReadTool)]
     }
 
     async fn call_code(root: &Path, name: &str, args: Value) -> ToolCallResult {
@@ -1495,7 +1495,7 @@ mod code_caller_contract_tests {
         std::fs::write(dir.path().join("a.txt"), "hi\n").unwrap();
         let result = run_program(
             dir.path(),
-            "inspect(await tools.coding.read({ path: \"a.txt\", nope: true }));",
+            "inspect(await tools.read({ path: \"a.txt\", nope: true }));",
         )
         .await;
         assert!(
@@ -1511,7 +1511,7 @@ mod code_caller_contract_tests {
     async fn code_call_writes_structured_audit_fields() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("note.txt"), "hello\n").unwrap();
-        let result = call_code(dir.path(), "coding.read", json!({"path": "note.txt"})).await;
+        let result = call_code(dir.path(), "read", json!({"path": "note.txt"})).await;
         assert!(result.error.is_none(), "{}", result.content);
 
         let audit = dir
@@ -1524,15 +1524,15 @@ mod code_caller_contract_tests {
             .collect();
         let start = rows
             .iter()
-            .find(|row| row["phase"] == "start" && row["tool"] == "coding.read")
-            .expect("coding.read start");
+            .find(|row| row["phase"] == "start" && row["tool"] == "read")
+            .expect("read start");
         assert_eq!(start["caller"], "code");
         assert_eq!(start["parent_call_id"], "p1");
         assert_eq!(start["input_keys"][0], "path");
         let done = rows
             .iter()
-            .find(|row| row["phase"] == "exec_done" && row["tool"] == "coding.read")
-            .expect("coding.read done");
+            .find(|row| row["phase"] == "exec_done" && row["tool"] == "read")
+            .expect("read done");
         assert!(done["output_fields"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(done["duration_ms"].as_u64().is_some());
         assert!(done["content_bytes"].as_u64().is_some());

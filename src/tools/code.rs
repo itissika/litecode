@@ -433,3 +433,6 @@ impl Tool for CodeTool {
         false
     }
 }
+
+#[cfg(test)]
+mod bridge_tests;

@@ -452,11 +452,8 @@ async fn drive(request: ExecuteRequest, handle: Handle) -> Outcome {
         drop(runtime);
         return Outcome::from_failure(failure);
     }
-    // Libs are loaded first. The user's stack cap applies to the program, so a
-    // tight cap still leaves room to install the runtime's own helpers.
-    // QuickJS's native check is only a backstop: it sits `stack_bytes + headroom`
-    // deep so the uncatchable stack watch (armed at `stack_bytes`) always seals
-    // first. The native check throws a plain, catchable RangeError.
+    // Apply the user's stack cap after runtime setup completes.
+    // Native check sits deeper as a backstop behind the uncatchable stack watch.
     runtime
         .set_max_stack_size(native_stack_bytes(request.limits.stack_bytes))
         .await;
@@ -1664,15 +1661,6 @@ fn classify_value<'js>(
     let message = match thrown.message.as_str() {
         "'console' is not defined" | "console is not defined" => {
             "console is not defined — use inspect(value) to emit output".to_string()
-        }
-        "'setTimeout' is not defined" | "setTimeout is not defined" => {
-            "setTimeout is not defined — use await tools.wait({ seconds }) to pause".to_string()
-        }
-        "'fs' is not defined" | "fs is not defined" => {
-            "fs is not defined — use await tools.read / glob / exec for filesystem access".to_string()
-        }
-        "'libs' is not defined" | "libs is not defined" => {
-            "libs is not defined — use standard JavaScript helpers instead".to_string()
         }
         _ => thrown.message,
     };

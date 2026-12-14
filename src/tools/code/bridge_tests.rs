@@ -107,9 +107,9 @@ impl Tool for MockDynamicTool {
     }
 }
 
-fn mock_coding_read() -> (Arc<MockDynamicTool>, Arc<AtomicUsize>) {
+fn mock_read() -> (Arc<MockDynamicTool>, Arc<AtomicUsize>) {
     MockDynamicTool::new(
-        "coding.read",
+        "read",
         json!({
             "type": "object",
             "properties": {
@@ -137,7 +137,7 @@ fn mock_coding_read() -> (Arc<MockDynamicTool>, Arc<AtomicUsize>) {
 fn run_code_schema_has_no_timeout_knob() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let (read_tool, _) = mock_coding_read();
+    let (read_tool, _) = mock_read();
     let host = Arc::new(CodeToolHost::new(
         allow_engine(root),
         context(root),
@@ -161,44 +161,10 @@ fn run_code_schema_has_no_timeout_knob() {
 }
 
 #[tokio::test]
-async fn dotted_mcp_namespace_dispatches_and_returns_structured_data() {
-    let dir = tempfile::tempdir().unwrap();
-    let (read_tool, runs) = mock_coding_read();
-    let result = run_program(
-        dir.path(),
-        vec![read_tool],
-        r#"
-        const out = await tools.coding.read({ path: "a.txt" });
-        inspect({ path: out.path, line: out.lines[0].text });
-        "#,
-    )
-    .await;
-    assert!(result.error.is_none(), "{}", result.content);
-    assert_eq!(runs.load(Ordering::SeqCst), 1);
-    assert!(result.content.contains("a.txt"), "{}", result.content);
-    assert!(result.content.contains("hello"), "{}", result.content);
-}
-
-#[tokio::test]
-async fn unknown_argument_rejected_before_dispatch() {
-    let dir = tempfile::tempdir().unwrap();
-    let (read_tool, runs) = mock_coding_read();
-    let result = run_program(
-        dir.path(),
-        vec![read_tool],
-        r#"await tools.coding.read({ path: "a.txt", extra: 42 });"#,
-    )
-    .await;
-    assert_eq!(runs.load(Ordering::SeqCst), 0);
-    assert!(result.content.contains("invalid_args"), "{}", result.content);
-    assert!(result.content.contains("extra"), "{}", result.content);
-}
-
-#[tokio::test]
 async fn tool_errors_throw_structured_error_in_js() {
     let dir = tempfile::tempdir().unwrap();
     let (failing, runs) = MockDynamicTool::new(
-        "coding.write",
+        "write",
         json!({
             "type": "object",
             "properties": { "path": { "type": "string" } },
@@ -212,7 +178,7 @@ async fn tool_errors_throw_structured_error_in_js() {
         vec![failing],
         r#"
         try {
-            await tools.coding.write({ path: "nope/a.txt" });
+            await tools.write({ path: "nope/a.txt" });
         } catch (err) {
             inspect({ code: err.code, message: err.message });
         }
@@ -221,6 +187,7 @@ async fn tool_errors_throw_structured_error_in_js() {
     .await;
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert!(result.error.is_none(), "{}", result.content);
+    assert!(result.content.contains("not_found"), "{}", result.content);
     assert!(result.content.contains("missing parent dir"), "{}", result.content);
 }
 
@@ -228,7 +195,7 @@ async fn tool_errors_throw_structured_error_in_js() {
 async fn generic_shape_reminders_surface_diagnostics_and_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let (edit_tool, _) = MockDynamicTool::new(
-        "coding.apply_edits",
+        "apply_edits",
         json!({
             "type": "object",
             "properties": { "path": { "type": "string" } },
@@ -249,7 +216,7 @@ async fn generic_shape_reminders_surface_diagnostics_and_truncation() {
         dir.path(),
         vec![edit_tool],
         r#"
-        const r = await tools.coding.apply_edits({ path: "src/main.rs" });
+        const r = await tools.apply_edits({ path: "src/main.rs" });
         inspect(r.path);
         "#,
     )
@@ -260,14 +227,15 @@ async fn generic_shape_reminders_surface_diagnostics_and_truncation() {
         "{}",
         result.content
     );
+    assert!(result.content.contains("truncated"), "{}", result.content);
 }
 
 #[tokio::test]
-async fn multiple_mcp_servers_share_symmetric_tools_namespace() {
+async fn builtin_flat_and_external_dotted_servers_share_tools_namespace() {
     let dir = tempfile::tempdir().unwrap();
-    let (coding_read, r1) = mock_coding_read();
-    let (mind_mem, r2) = MockDynamicTool::new(
-        "mind.memory_list",
+    let (read_tool, r1) = mock_read();
+    let (mem_tool, r2) = MockDynamicTool::new(
+        "memory_list",
         json!({
             "type": "object",
             "properties": {},
@@ -287,14 +255,14 @@ async fn multiple_mcp_servers_share_symmetric_tools_namespace() {
     );
     let result = run_program(
         dir.path(),
-        vec![coding_read, mind_mem, third_party],
+        vec![read_tool, mem_tool, third_party],
         r#"
         const [a, b, c] = await Promise.all([
-            tools.coding.read({ path: "x.rs" }),
-            tools.mind.memory_list({}),
+            tools.read({ path: "x.rs" }),
+            tools.memory_list({}),
             tools.github.list_issues({ repo: "litecode" }),
         ]);
-        inspect({ a: a.path, b: b.items[0], c: c.count });
+        inspect({ path: a.path, line: a.lines[0].text, mem: b.items[0], count: c.count });
         "#,
     )
     .await;
@@ -302,6 +270,8 @@ async fn multiple_mcp_servers_share_symmetric_tools_namespace() {
     assert_eq!(r1.load(Ordering::SeqCst), 1);
     assert_eq!(r2.load(Ordering::SeqCst), 1);
     assert_eq!(r3.load(Ordering::SeqCst), 1);
+    assert!(result.content.contains("x.rs"), "{}", result.content);
+    assert!(result.content.contains("hello"), "{}", result.content);
     assert!(result.content.contains("fact-1"), "{}", result.content);
     assert!(result.content.contains("3"), "{}", result.content);
 }

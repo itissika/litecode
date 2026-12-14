@@ -1565,16 +1565,13 @@ fn wont_start_line(report: &RunReport) -> String {
     line
 }
 
-/// Up to [`STACK_FRAMES`] frames from the user's program, with lines mapped
-/// to the user's source (wrapper line removed). Runtime/libs frames are
-/// dropped.
+/// Up to [`STACK_FRAMES`] user frames, dropping internal runtime frames.
 fn short_stack(stack: Option<&str>) -> Option<String> {
     let stack = stack?;
     let mut frames = Vec::new();
     for raw in stack.lines() {
         let frame = raw.trim();
-        // WP-212: drop the wrapper `<eval>` frame by name (line≤1 already
-        // covers the common `program.js:1` case; this catches any leftover).
+        // Drop the wrapper `<eval>` frame by name.
         if frame.contains("at <eval>") {
             continue;
         }
