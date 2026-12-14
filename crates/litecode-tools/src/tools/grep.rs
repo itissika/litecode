@@ -18,7 +18,7 @@ use crate::tools::{ClampNote, ToolContext, clamp_i64};
 
 pub const DEFAULT_GREP_LIMIT: usize = 40;
 pub const MAX_GREP_LIMIT: usize = 100;
-pub const MAX_CONTEXT_LINES: usize = 10;
+pub const MAX_CONTEXT_LINES: usize = 40;
 pub const MAX_MATCH_LINE_CHARS: usize = 500;
 /// ~8K tokens conservative serialized payload cap.
 pub const MAX_GREP_DATA_BYTES: usize = 32_000;
@@ -101,11 +101,11 @@ pub fn definition() -> ToolDefinition {
                 },
                 "before": {
                     "type": "integer",
-                    "description": "Context lines before each match (default: 0, clamped to 0..=10)."
+                    "description": "Context lines before each match (default: 0, clamped to 0..=40)."
                 },
                 "after": {
                     "type": "integer",
-                    "description": "Context lines after each match (default: 0, clamped to 0..=10)."
+                    "description": "Context lines after each match (default: 0, clamped to 0..=40)."
                 }
             },
             "required": ["pattern"],

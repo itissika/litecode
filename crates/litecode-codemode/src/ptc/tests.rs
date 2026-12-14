@@ -1855,3 +1855,22 @@ async fn sync_infinite_loop_hits_timeout_promptly() {
     assert_eq!(failure.kind, FailureKind::Timeout);
     assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
 }
+
+
+#[tokio::test]
+async fn text_decoder_and_base64_globals_round_trip_utf8() {
+    let outcome = run(
+        r#"
+        const enc = new TextEncoder();
+        const dec = new TextDecoder("utf-8");
+        const bytes = enc.encode("hello 世界 🚀");
+        const bin = Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+        const b64 = btoa(bin);
+        const back = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        inspect(dec.decode(back));
+        "#,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(value_of(&outcome), &json!("hello 世界 🚀"));
+}

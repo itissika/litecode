@@ -868,7 +868,8 @@ fn install(
     for namespace in namespaces {
         install_namespace(ctx, namespace, &shared)?;
     }
-    hide_blocking_intrinsics(ctx)
+    hide_blocking_intrinsics(ctx)?;
+    install_encoding_globals(ctx)
 }
 
 fn install_inspect<'js>(
@@ -1945,6 +1946,187 @@ fn hide_blocking_intrinsics(ctx: &Ctx<'_>) -> Result<(), Failure> {
                 } else if (desc.writable) {
                     globalThis[name] = undefined;
                 }
+            }
+        })()
+    "#;
+    match ctx.eval::<(), _>(SOURCE) {
+        Ok(()) => Ok(()),
+        Err(Error::Exception) => Err(Failure::internal(boundary::take_exception(ctx).message)),
+        Err(error) => Err(Failure::internal(error.to_string())),
+    }
+}
+
+fn install_encoding_globals(ctx: &Ctx<'_>) -> Result<(), Failure> {
+    const SOURCE: &str = r#"
+        (function () {
+            const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            if (typeof globalThis.atob !== "function") {
+                Object.defineProperty(globalThis, "atob", {
+                    value: function atob(input) {
+                        const s = String(input).replace(/[\t\n\f\r ]+/g, "");
+                        if (s.length % 4 === 1) throw new TypeError("Invalid base64 string");
+                        let out = "", acc = 0, bits = 0;
+                        for (let i = 0; i < s.length; i++) {
+                            const ch = s[i];
+                            if (ch === "=") break;
+                            const idx = B64.indexOf(ch);
+                            if (idx < 0) throw new TypeError("Invalid base64 character");
+                            acc = (acc << 6) | idx;
+                            bits += 6;
+                            if (bits >= 8) {
+                                bits -= 8;
+                                out += String.fromCharCode((acc >> bits) & 0xff);
+                            }
+                        }
+                        return out;
+                    },
+                    writable: true,
+                    configurable: true,
+                });
+            }
+            if (typeof globalThis.btoa !== "function") {
+                Object.defineProperty(globalThis, "btoa", {
+                    value: function btoa(input) {
+                        const s = String(input);
+                        let out = "";
+                        for (let i = 0; i < s.length; i += 3) {
+                            const a = s.charCodeAt(i);
+                            const b = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+                            const c = i + 2 < s.length ? s.charCodeAt(i + 2) : 0;
+                            if (a > 0xff || b > 0xff || c > 0xff) {
+                                throw new TypeError("btoa: character outside Latin1 range");
+                            }
+                            const n = (a << 16) | (b << 8) | c;
+                            out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+                            out += i + 1 < s.length ? B64[(n >> 6) & 63] : "=";
+                            out += i + 2 < s.length ? B64[n & 63] : "=";
+                        }
+                        return out;
+                    },
+                    writable: true,
+                    configurable: true,
+                });
+            }
+            if (typeof globalThis.TextEncoder !== "function") {
+                class TextEncoder {
+                    get encoding() { return "utf-8"; }
+                    encode(input = "") {
+                        const s = String(input);
+                        const bytes = [];
+                        for (let i = 0; i < s.length; i++) {
+                            let cp = s.charCodeAt(i);
+                            if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < s.length) {
+                                const lo = s.charCodeAt(i + 1);
+                                if (lo >= 0xdc00 && lo <= 0xdfff) {
+                                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                                    i++;
+                                }
+                            }
+                            if (cp < 0x80) {
+                                bytes.push(cp);
+                            } else if (cp < 0x800) {
+                                bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+                            } else if (cp < 0x10000) {
+                                bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+                            } else {
+                                bytes.push(
+                                    0xf0 | (cp >> 18),
+                                    0x80 | ((cp >> 12) & 0x3f),
+                                    0x80 | ((cp >> 6) & 0x3f),
+                                    0x80 | (cp & 0x3f)
+                                );
+                            }
+                        }
+                        return new Uint8Array(bytes);
+                    }
+                }
+                Object.defineProperty(globalThis, "TextEncoder", {
+                    value: TextEncoder,
+                    writable: true,
+                    configurable: true,
+                });
+            }
+            if (typeof globalThis.TextDecoder !== "function") {
+                class TextDecoder {
+                    constructor(label = "utf-8", options = {}) {
+                        const norm = String(label || "utf-8").trim().toLowerCase();
+                        if (norm === "utf-8" || norm === "utf8" || norm === "unicode-1-1-utf-8") {
+                            this._encoding = "utf-8";
+                        } else if (norm === "latin1" || norm === "iso-8859-1" || norm === "ascii" || norm === "us-ascii" || norm === "windows-1252") {
+                            this._encoding = "latin1";
+                        } else {
+                            throw new RangeError(`TextDecoder: unsupported encoding '${label}'`);
+                        }
+                        this._fatal = Boolean(options && options.fatal);
+                        this._ignoreBOM = Boolean(options && options.ignoreBOM);
+                    }
+                    get encoding() { return this._encoding; }
+                    get fatal() { return this._fatal; }
+                    get ignoreBOM() { return this._ignoreBOM; }
+                    decode(input) {
+                        if (input === undefined || input === null) return "";
+                        let bytes;
+                        if (input instanceof Uint8Array) {
+                            bytes = input;
+                        } else if (input instanceof ArrayBuffer) {
+                            bytes = new Uint8Array(input);
+                        } else if (ArrayBuffer.isView(input)) {
+                            bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+                        } else {
+                            throw new TypeError("TextDecoder.decode: expected ArrayBuffer or ArrayBufferView");
+                        }
+                        if (this._encoding === "latin1") {
+                            let out = "";
+                            for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+                            return out;
+                        }
+                        let i = 0;
+                        if (!this._ignoreBOM && bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+                            i = 3;
+                        }
+                        let out = "";
+                        const fail = () => {
+                            if (this._fatal) throw new TypeError("TextDecoder: invalid UTF-8 byte sequence");
+                            out += "\uFFFD";
+                        };
+                        while (i < bytes.length) {
+                            const b0 = bytes[i++];
+                            if (b0 < 0x80) {
+                                out += String.fromCharCode(b0);
+                            } else if ((b0 & 0xe0) === 0xc0) {
+                                if (i >= bytes.length) { fail(); break; }
+                                const b1 = bytes[i++];
+                                if ((b1 & 0xc0) !== 0x80) { i--; fail(); continue; }
+                                const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+                                if (cp < 0x80) { fail(); continue; }
+                                out += String.fromCharCode(cp);
+                            } else if ((b0 & 0xf0) === 0xe0) {
+                                if (i + 1 >= bytes.length) { fail(); break; }
+                                const b1 = bytes[i++], b2 = bytes[i++];
+                                if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) { i -= 2; fail(); continue; }
+                                const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+                                if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) { fail(); continue; }
+                                out += String.fromCharCode(cp);
+                            } else if ((b0 & 0xf8) === 0xf0) {
+                                if (i + 2 >= bytes.length) { fail(); break; }
+                                const b1 = bytes[i++], b2 = bytes[i++], b3 = bytes[i++];
+                                if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) { i -= 3; fail(); continue; }
+                                const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+                                if (cp < 0x10000 || cp > 0x10ffff) { fail(); continue; }
+                                const u = cp - 0x10000;
+                                out += String.fromCharCode(0xd800 + (u >> 10), 0xdc00 + (u & 0x3ff));
+                            } else {
+                                fail();
+                            }
+                        }
+                        return out;
+                    }
+                }
+                Object.defineProperty(globalThis, "TextDecoder", {
+                    value: TextDecoder,
+                    writable: true,
+                    configurable: true,
+                });
             }
         })()
     "#;

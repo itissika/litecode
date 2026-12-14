@@ -14,7 +14,7 @@ web = "off"
 
 [tools]
 on = [
-  "mcp_core",       # built-in litecode-tools (read/write/apply_edits/glob/grep/exec/wait/stop + LSP + knowledge + code_search)
+  "mcp_core",       # built-in litecode-tools (Harbor tools.json disables LSP/knowledge/retrieval -> pure 8 coding tools)
   "run_code",       # the code transport: MCP & kernel tools are called through it
 ]
 off = [

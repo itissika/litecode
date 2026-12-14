@@ -237,7 +237,7 @@ impl OutputSink {
     }
 
     fn snapshot(&self) -> String {
-        let mut text = String::from_utf8_lossy(&self.buf).into_owned();
+        let mut text = collapse_carriage_returns(&String::from_utf8_lossy(&self.buf));
         if self.truncated {
             text.push_str("\n...[output truncated]");
         }
@@ -814,5 +814,55 @@ fn read_tail_bytes(path: &Path, max_bytes: usize) -> (String, bool) {
     }
     let mut buf = Vec::new();
     let _ = file.read_to_end(&mut buf);
-    (String::from_utf8_lossy(&buf).into_owned(), truncated)
+    (collapse_carriage_returns(&String::from_utf8_lossy(&buf)), truncated)
+}
+
+/// Collapse terminal carriage-return progress overwrites (`\r...\r...`) per line
+/// while normalizing CRLF (`\r\n`) to LF (`\n`).
+pub(crate) fn collapse_carriage_returns(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    let trailing_nl = text.ends_with('\n');
+    let body = if trailing_nl { &text[..text.len() - 1] } else { text };
+    let mut out = String::with_capacity(text.len());
+    for (idx, raw_line) in body.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.contains('\r') {
+            if let Some(last) = line.split('\r').rev().find(|seg| !seg.is_empty()) {
+                out.push_str(last);
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    if trailing_nl {
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod carriage_return_tests {
+    use super::collapse_carriage_returns;
+
+    #[test]
+    fn preserves_plain_and_normalizes_crlf() {
+        assert_eq!(collapse_carriage_returns("hello\nworld\n"), "hello\nworld\n");
+        assert_eq!(collapse_carriage_returns("hello\r\nworld\r\n"), "hello\nworld\n");
+        assert_eq!(collapse_carriage_returns(""), "");
+    }
+
+    #[test]
+    fn collapses_progress_bar_overwrites() {
+        let raw = "Rendering...\n\rProgress: 0.0%\rProgress: 50.0%\rProgress: 100.0%\nDone\n";
+        assert_eq!(
+            collapse_carriage_returns(raw),
+            "Rendering...\nProgress: 100.0%\nDone\n"
+        );
+        assert_eq!(collapse_carriage_returns("a\rb\rc\r"), "c");
+    }
 }
