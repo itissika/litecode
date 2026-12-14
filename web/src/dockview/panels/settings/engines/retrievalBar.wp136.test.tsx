@@ -14,7 +14,7 @@ import {
   POLL_FAST_MS,
   POLL_IDLE_MS,
 } from "./EnginesSection";
-import { retrievalBar, retrievalTip } from "./retrievalBar";
+import { retrievalBar, retrievalTip, type EngineUsable } from "./retrievalBar";
 
 vi.mock("./EmbedModelDownload", () => ({
   useEmbedModelDownload: () => ({ available: false, state: { phase: "idle" }, start: vi.fn() }),
@@ -37,33 +37,26 @@ function c(p: Partial<RetrievalCorpusStatus> = {}): RetrievalCorpusStatus {
 function detail(
   total: RetrievalCorpusStatus,
   code: RetrievalCorpusStatus = total,
-  session: RetrievalCorpusStatus = c(),
-  usable: EnginesDetail["retrieval"]["usable"] = "ready",
+  usable: EngineUsable = "ready",
 ): EnginesDetail {
   return {
     retrieval: {
-      desired: true,
-      state: "warm" as never,
-      usable,
+      enabled: usable !== "stopped",
+      global_enabled: true,
+      model_ready: usable !== "unavailable",
+      available: usable === "ready",
+      state: usable === "warming" ? "warming" : usable === "unavailable" ? "failed" : usable === "stopped" ? "stopped" : "warm",
       error: null,
-      model_ready: true,
+      worker_alive: usable === "ready",
       total,
       code,
-      session,
-      index: {
-        exists: true,
-        needs_rebuild: false,
-        vectors_ready: true,
-        indexed_files: 1,
-      },
-      policy: { product_internal_dirs: [], exclude_globs: [], max_file_bytes: 0, binary_files: false },
     },
     lsp: {
-      desired: false,
-      usable: "stopped",
-      configured_servers: [],
-      error: null,
-      probes: [],
+      enabled: false,
+      auto_install: false,
+      active: false,
+      pids: [],
+      installs: {},
     },
   };
 }
@@ -117,13 +110,13 @@ describe("WP-136 retrieval bar — tones", () => {
 
 describe("WP-142 files_pending drives the pending orange", () => {
   it("files_pending>0 && chunks_pending=0 → orange, no pulse", () => {
-    const b = retrievalBar({ total: c({ files_pending: 3, chunks_pending: 0 }), code: c(), session: c() });
+    const b = retrievalBar({ total: c({ files_pending: 3, chunks_pending: 0 }), code: c() });
     expect(b.tone).toBe("pending");
     expect(b.pulse).toBe(false);
   });
   it("files_pending=0 && chunks_pending>0 → not orange (green, real pct)", () => {
     const t = c({ files_pending: 0, chunks_pending: 20, chunks_done: 80, chunks_total: 100 });
-    const b = retrievalBar({ total: t, code: c(), session: c() });
+    const b = retrievalBar({ total: t, code: c() });
     expect(b.tone).toBe("ok");
     expect(b.pct).toBe(80); // Q3: no fake fill
   });
@@ -131,15 +124,14 @@ describe("WP-142 files_pending drives the pending orange", () => {
     const b = retrievalBar({
       total: c({ state: "refreshing", phase: "embedding", chunks_done: 5, chunks_total: 10, files_pending: 7 }),
       code: c(),
-      session: c(),
     });
     expect(b.tone).toBe("busy");
     expect(b.pulse).toBe(true);
   });
   it("files_pending never changes the percentage or hover", () => {
     const a = c({ chunks_done: 50, chunks_total: 100 });
-    const r1 = { total: a, code: a, session: c() };
-    const r2 = { total: { ...a, files_pending: 9 }, code: { ...a, files_pending: 9 }, session: c() };
+    const r1 = { total: a, code: a };
+    const r2 = { total: { ...a, files_pending: 9 }, code: { ...a, files_pending: 9 } };
     expect(retrievalBar(r2).pct).toBe(retrievalBar(r1).pct);
     expect(retrievalTip(r2)).toBe(retrievalTip(r1));
   });
@@ -158,7 +150,7 @@ describe("WP-136 scanning / incremental / red priority / hover", () => {
   });
   it("4 incremental: whole-index denominator → ~98%", () => {
     const t = c({ state: "refreshing", phase: "embedding", chunks_done: 980, chunks_total: 1000 });
-    expect(retrievalBar({ total: t, code: t, session: c() }).pct).toBe(98);
+    expect(retrievalBar({ total: t, code: t }).pct).toBe(98);
     render(<EngineView workspaceId="ws-a" detail={detail(t)} onChanged={() => {}} />);
     expect(fill().style.width).toBe("98%");
   });
@@ -169,28 +161,24 @@ describe("WP-136 scanning / incremental / red priority / hover", () => {
       ["engine_stopped", "Engine stopped"],
     ] as const;
     for (const [reason, text] of reasons) {
-      const err = { engine: "session" as const, reason, message: "m" };
-      const failedSide = c({ state: "failed", error: err });
-      const r = { total: c({ state: "failed", error: err }), code: c(), session: failedSide };
+      const err = { engine: "code" as const, reason, message: "m" };
+      const r = { total: c({ state: "failed", error: err }), code: c({ state: "failed", error: err }) };
       expect(retrievalBar(r).tone).toBe("failed");
       const tip = retrievalTip(r);
-      expect(tip).toContain("session");
+      expect(tip).toContain("code");
       expect(tip).toContain(text);
     }
-    // code failed, session ready → red even if total said otherwise
     const err = { engine: "code" as const, reason: "engine_stopped" as const, message: "" };
-    expect(retrievalBar({ total: c(), code: c({ state: "failed", error: err }), session: c() }).tone).toBe("failed");
+    expect(retrievalBar({ total: c(), code: c({ state: "failed", error: err }) }).tone).toBe("failed");
   });
-  it("6 hover three lines", () => {
+  it("6 hover two lines", () => {
     const r = {
       total: c({ chunks_done: 150, chunks_total: 200, chunks_pending: 50 }),
       code: c({ chunks_done: 100, chunks_total: 100 }),
-      session: c({ chunks_done: 50, chunks_total: 100, chunks_pending: 50 }),
     };
     expect(retrievalTip(r).split("\n")).toEqual([
       "Total 75%",
       "Code 100% · 100/100 chunks",
-      "Session 50% · 50/100 chunks",
     ]);
   });
 });
@@ -260,14 +248,8 @@ describe("WP-136 rebuild click + polling", () => {
 describe("WP-136 no legacy fields", () => {
   it("9 contradictory legacy values are ignored", () => {
     const d = detail(c({ state: "needs_rebuild", chunks_done: 0 }));
-    // legacy shapes smuggled in at runtime must not influence the bar
-    Object.assign(d.retrieval.index as object, {
-      status: "ready",
-      progress: { phase: "embedding", files_done: 45, files_total: 100, chunks_done: 9 },
-      indexed_chunks: 999,
+    Object.assign(d.retrieval as object, {
       sync_pct: 100,
-      pending_updates: 999,
-      session: { status: "ready", pending_updates: 999 },
     });
     render(<EngineView workspaceId="ws-a" detail={d} onChanged={() => {}} />);
     expect(fill().dataset.tone).toBe("empty");

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 
 import { AppShellDockview } from "./dockview/AppShellDockview";
 import { ClickShield } from "./components/ClickShield";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ToastHost } from "./components/ToastHost";
 import { WindowCloseGuard } from "./components/WindowCloseGuard";
 import { installEmbedInstallWatcher } from "./dockview/panels/settings/engines/embedInstall";
@@ -71,7 +72,9 @@ export default function App() {
 
   return (
     <>
-      <AppShellDockview />
+      <ErrorBoundary label="Workbench">
+        <AppShellDockview />
+      </ErrorBoundary>
       <ToastHost />
       <WindowCloseGuard />
       <ClickShield />

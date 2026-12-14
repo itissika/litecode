@@ -1,8 +1,9 @@
 //! Shared retrieval progress record (WP-131 frozen contract) and engine lifecycle state.
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RetrievalEngineState {
     Idle,
@@ -12,7 +13,7 @@ pub enum RetrievalEngineState {
     Stopped,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CorpusState {
     Ready,
@@ -32,14 +33,14 @@ impl CorpusState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CorpusPhase {
     Scanning,
     Embedding,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ProgressEngine {
     Code,
@@ -47,7 +48,7 @@ pub enum ProgressEngine {
     Model,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum FailReason {
     ModelMissing,
@@ -56,7 +57,7 @@ pub enum FailReason {
     IndexFailed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CorpusError {
     pub engine: ProgressEngine,
     pub reason: FailReason,
@@ -73,14 +74,18 @@ impl CorpusError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CorpusProgress {
     pub state: CorpusState,
     pub phase: Option<CorpusPhase>,
+    #[ts(type = "number")]
     pub chunks_done: u64,
+    #[ts(type = "number | null")]
     pub chunks_total: Option<u64>,
+    #[ts(type = "number")]
     pub chunks_pending: u64,
     #[serde(default)]
+    #[ts(type = "number")]
     pub files_pending: u64,
     pub error: Option<CorpusError>,
 }

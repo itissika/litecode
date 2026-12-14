@@ -28,11 +28,9 @@ function summary(over: Partial<SettingsSummary> = {}): SettingsSummary {
 
 const originalOpenSettings = useSettingsStore.getState().openSettings;
 const originalSetSection = useSettingsStore.getState().setSection;
-const originalSetSelectedAgentId = useSettingsStore.getState().setSelectedAgentId;
 
 let openSettings: ReturnType<typeof vi.fn>;
 let setSection: ReturnType<typeof vi.fn>;
-let setSelectedAgentId: ReturnType<typeof vi.fn>;
 
 function toastIds(): string[] {
   return useToastStore.getState().toasts.map((t) => t.id);
@@ -42,7 +40,6 @@ beforeEach(() => {
   resetFirstRunForTests();
   openSettings = vi.fn();
   setSection = vi.fn().mockResolvedValue(undefined);
-  setSelectedAgentId = vi.fn();
   useSettingsStore.setState({
     open: false,
     section: "connection",
@@ -50,7 +47,6 @@ beforeEach(() => {
     summary: null,
     openSettings: openSettings as never,
     setSection: setSection as never,
-    setSelectedAgentId: setSelectedAgentId as never,
   });
   useToastStore.setState({ toasts: [] });
 });
@@ -64,7 +60,6 @@ afterEach(() => {
     summary: null,
     openSettings: originalOpenSettings,
     setSection: originalSetSection,
-    setSelectedAgentId: originalSetSelectedAgentId,
   });
   useToastStore.setState({ toasts: [] });
 });

@@ -33,10 +33,9 @@ function emptyProbe(
   return {
     summary: null,
     llm: null,
-    availableTools: null,
+    layer: null,
     globalMcpDefs: [],
     globalMcpRuntime: {},
-    agents: {},
     log: null,
     docClock: {},
     selectedWorkspaceId: null,
@@ -49,7 +48,7 @@ describe("SECTION_DOCUMENTS", () => {
   it("has exactly one LLM document and never asks for adapters/providers/models", () => {
     expect(SECTION_DOCUMENTS.connection).toEqual(["summary", "llm"]);
     expect(SECTION_DOCUMENTS.models).toContain("llm");
-    expect(SECTION_DOCUMENTS.extensions).toEqual([]);
+    expect(SECTION_DOCUMENTS.extensions).toEqual(["layer"]);
     // Global Engines is the daemon substrate, not a settings document.
     expect(SECTION_DOCUMENTS.engines).toEqual([]);
     const allDocs = Object.values(SECTION_DOCUMENTS).flat();
@@ -61,7 +60,7 @@ describe("SECTION_DOCUMENTS", () => {
   });
 
   it("keeps the workspace page as one consolidated document set", () => {
-    expect(WORKSPACE_DOCUMENTS).toEqual(["engines", "excludes", "mcp"]);
+    expect(WORKSPACE_DOCUMENTS).toEqual(["engines", "excludes", "mcp", "layer"]);
   });
 
   it("separates the global block from the workspace page", () => {
@@ -82,11 +81,8 @@ describe("settingsDocsForEvent", () => {
     expect(settingsDocsForEvent(["models", "llm"])).toEqual(["llm"]);
   });
 
-  it("pulls the tool catalog when a scoped definition changes", () => {
-    expect(settingsDocsForEvent(["mcp.global"])).toEqual([
-      "mcp",
-      "availableTools",
-    ]);
+  it("refreshes mcp and layer when a global mcp definition changes", () => {
+    expect(settingsDocsForEvent(["mcp.global"])).toEqual(["mcp", "layer"]);
   });
 });
 

@@ -1,6 +1,7 @@
 //! Config gate: document identity, commit ack, and generationed notify.
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// Persistable settings document. Not catalog, not runtime status.
 pub type PersistDoc = DocId;
@@ -14,7 +15,7 @@ pub enum EvalView {
     InstallProgress,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub enum DocId {
     #[serde(rename = "llm")]
     Llm,

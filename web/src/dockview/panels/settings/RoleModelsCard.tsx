@@ -1,13 +1,8 @@
 import { ArrowCounterClockwise, Info } from "@phosphor-icons/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  fetchLayer,
-  putLayerModels,
-  type LayerAgentInfo,
-  type LayerResponse,
-} from "../../../api/settings";
+import type { LayerAgentInfo } from "../../../api/settings";
 import type { ModelInfo } from "../../../api/types";
 import { BuiltinAgentIcon } from "../../../components/agent/BuiltinAgentIcon";
 import { ModelSwitcher } from "../../../components/ModelSwitcher";
@@ -25,25 +20,30 @@ function displayAgentName(id: string): string {
 
 export function RoleModelsCard({ scope, workspaceId }: RoleModelsCardProps) {
   const { t } = useTranslation();
+  const wsScope = scope === "workspace" ? (workspaceId ?? undefined) : undefined;
   const llm = useSettingsStore((s) => s.llm);
-  const revision = useSettingsStore((s) => s.revision);
-  const [layer, setLayer] = useState<LayerResponse | null>(null);
+  const layer = useSettingsStore((s) =>
+    wsScope ? (s.byWorkspace[wsScope]?.layer ?? null) : s.layer,
+  );
+  const loadLayer = useSettingsStore((s) => s.loadLayer);
+  const saveLayerModels = useSettingsStore((s) => s.saveLayerModels);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const data = await fetchLayer(scope === "workspace" ? workspaceId : undefined);
-      setLayer(data);
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [scope, workspaceId]);
-
   useEffect(() => {
-    void load();
-  }, [load, revision]);
+    if (layer !== null) return;
+    let cancelled = false;
+    void loadLayer(wsScope)
+      .then(() => {
+        if (!cancelled) setError(null);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [layer, loadLayer, wsScope]);
 
   const activeModels = useMemo<ModelInfo[] | undefined>(() => {
     if (!llm) return undefined;
@@ -67,8 +67,7 @@ export function RoleModelsCard({ scope, workspaceId }: RoleModelsCardProps) {
       const trimmed = modelRef.trim();
       if (trimmed) next[agentId] = trimmed;
       else delete next[agentId];
-      await putLayerModels(next, scope === "workspace" ? workspaceId : undefined);
-      await load();
+      await saveLayerModels(next, wsScope);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

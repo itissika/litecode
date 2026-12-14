@@ -1,6 +1,5 @@
 import type {
-  AgentProfile,
-  AvailableTool,
+  LayerResponse,
   LlmSettings,
   LogSettings,
   McpRunState,
@@ -43,31 +42,26 @@ export function isGlobalSection(
 /** Install-wide documents. `mcp` is one GET split into defs + runtime. */
 export type SettingsDocument =
   | "summary"
-  /** The single LLM document: catalog providers + credentials + active models. */
   | "llm"
-  | "agents"
-  | "availableTools"
   | "mcp"
+  | "layer"
   | "log";
 
 /** One workspace's `.litecode` documents. Never read from the global scope. */
 export type WorkspaceSettingsDocument =
   | "engines"
   | "excludes"
-  | "mcp";
+  | "mcp"
+  | "layer";
 
 export const SECTION_DOCUMENTS: Record<
   GlobalSettingsSection,
   readonly SettingsDocument[]
 > = {
-  // Both LLM pages read the same document: Provider edits credentials, Models
-  // reads the projection those credentials unlock.
   connection: ["summary", "llm"],
-  models: ["summary", "llm"],
+  models: ["summary", "llm", "layer"],
   mcp: ["mcp"],
-  extensions: [],
-  // Global Engines is the shared substrate (`GET /api/daemon/engines`), not a
-  // settings document.
+  extensions: ["layer"],
   engines: [],
   advanced: ["log"],
 };
@@ -76,6 +70,7 @@ export const WORKSPACE_DOCUMENTS: readonly WorkspaceSettingsDocument[] = [
   "engines",
   "excludes",
   "mcp",
+  "layer",
 ];
 
 export type McpDefItem = McpServerDefinition & {
@@ -106,13 +101,11 @@ export type SettingsDocClock = Partial<
 >;
 
 const EVENT_DOC_TO_SETTINGS: Record<string, SettingsDocument[]> = {
-  // One LLM document id: catalog + providers + credentials + models.
   llm: ["llm"],
-  agents: ["agents"],
   log: ["log"],
-  "mcp.global": ["mcp"],
+  "mcp.global": ["mcp", "layer"],
   "mcp.workspace": ["mcp"],
-  engines: ["availableTools"],
+  engines: [],
   excludes: [],
 };
 
@@ -125,9 +118,6 @@ export function settingsDocsForEvent(
     for (const mapped of EVENT_DOC_TO_SETTINGS[id] ?? []) {
       if (!out.includes(mapped)) out.push(mapped);
     }
-  }
-  if (docs.some((d) => d.startsWith("mcp."))) {
-    if (!out.includes("availableTools")) out.push("availableTools");
   }
   return out;
 }
@@ -150,10 +140,9 @@ export const EXCLUDES_CLOCK = 1;
 export interface SettingsDataProbe {
   summary: SettingsSummary | null;
   llm: LlmSettings | null;
-  availableTools: AvailableTool[] | null;
+  layer: LayerResponse | null;
   globalMcpDefs: McpDefItem[];
   globalMcpRuntime: McpRuntimeMap;
-  agents: Record<string, AgentProfile>;
   log: LogSettings | null;
   docClock: SettingsDocClock;
 }
@@ -162,6 +151,7 @@ export interface SettingsDataProbe {
 export interface WorkspaceSettingsBucket {
   engines: WorkspaceEnginesDoc | null;
   excludes: WorkspaceExcludes | null;
+  layer: LayerResponse | null;
   mcpDefs: McpDefItem[];
   mcpRuntime: McpRuntimeMap;
   docClock: SettingsDocClock;
@@ -178,6 +168,7 @@ export function emptyWorkspaceBucket(): WorkspaceSettingsBucket {
   return {
     engines: null,
     excludes: null,
+    layer: null,
     mcpDefs: [],
     mcpRuntime: {},
     docClock: {},
@@ -195,10 +186,8 @@ function globalDocumentHasData(
       return state.summary !== null;
     case "llm":
       return state.llm !== null;
-    case "agents":
-      return state.docClock.agents != null;
-    case "availableTools":
-      return state.availableTools !== null;
+    case "layer":
+      return state.layer !== null;
     case "mcp":
       return state.docClock.mcp != null;
     case "log":
@@ -225,7 +214,7 @@ export function sectionNeedsSkeleton(
     return !workspaceBucketReady(state.byWorkspace[workspaceId]);
   }
   return SECTION_DOCUMENTS[section].some((doc) => {
-    if (doc === "summary") return false;
+    if (doc === "summary" || doc === "layer") return false;
     return !globalDocumentHasData(doc, state);
   });
 }

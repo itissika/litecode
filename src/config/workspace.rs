@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::types::{LitecodeError, Result};
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::resolved::{WorkspacePaths, WorkspaceState};
 use super::schema::{McpServerDefinition, ToolReadiness};
@@ -14,7 +15,7 @@ const CLAUDE_MD_SHELL: &str =
 
 const WORKSPACE_ENGINES_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspaceEnginesFile {
     pub version: u32,
     #[serde(default)]
@@ -23,7 +24,7 @@ pub struct WorkspaceEnginesFile {
     pub retrieval: WorkspaceRetrievalState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct WorkspaceLspState {
     #[serde(default)]
     pub desired: bool,
@@ -31,7 +32,7 @@ pub struct WorkspaceLspState {
     pub servers: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct WorkspaceRetrievalState {
     #[serde(default)]
     pub desired: bool,

@@ -14,10 +14,12 @@ export const USAGE_SERIES_LIMIT = 200;
 export function fetchSessionUsage(
   sessionId: string,
   limit: number = USAGE_SERIES_LIMIT,
+  workspaceId?: string,
 ): Promise<SessionUsageSeries> {
   return useConnectionStore.getState().sendRpc<SessionUsageSeries>(
     "session/usage",
     { session_id: sessionId, limit },
+    workspaceId,
   );
 }
 
@@ -37,6 +39,7 @@ export type SessionUsage = {
 export function useSessionUsage(
   sessionId: string,
   refreshKey: string | number,
+  workspaceId?: string,
 ): SessionUsage {
   const [series, setSeries] = useState<SessionUsageSeries | null>(null);
   const [failed, setFailed] = useState(false);
@@ -44,7 +47,7 @@ export function useSessionUsage(
   useEffect(() => {
     let cancelled = false;
     setFailed(false);
-    fetchSessionUsage(sessionId)
+    fetchSessionUsage(sessionId, USAGE_SERIES_LIMIT, workspaceId)
       .then((next) => {
         if (cancelled) return;
         setSeries(next);
@@ -57,7 +60,7 @@ export function useSessionUsage(
     return () => {
       cancelled = true;
     };
-  }, [sessionId, refreshKey]);
+  }, [sessionId, refreshKey, workspaceId]);
 
   const current = series && series.session_id === sessionId ? series : null;
   return { series: current, failed: failed && current === null };
@@ -67,14 +70,17 @@ export function useSessionUsage(
  * Whole-workspace bills, once per open. There is no per-request tick here: the
  * popover unmounts when closed, so every open reads current truth.
  */
-export function fetchWorkspaceUsage(): Promise<WorkspaceUsageReport> {
+export function fetchWorkspaceUsage(
+  workspaceId?: string,
+): Promise<WorkspaceUsageReport> {
   return useConnectionStore.getState().sendRpc<WorkspaceUsageReport>(
     "workspace/usage",
     {},
+    workspaceId,
   );
 }
 
-export function useWorkspaceUsage(): {
+export function useWorkspaceUsage(workspaceId?: string): {
   report: WorkspaceUsageReport | null;
   failed: boolean;
 } {
@@ -83,7 +89,7 @@ export function useWorkspaceUsage(): {
 
   useEffect(() => {
     let cancelled = false;
-    fetchWorkspaceUsage()
+    fetchWorkspaceUsage(workspaceId)
       .then((next) => {
         if (cancelled) return;
         setReport(next);
@@ -96,7 +102,7 @@ export function useWorkspaceUsage(): {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [workspaceId]);
 
   return { report, failed };
 }

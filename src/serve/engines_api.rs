@@ -7,8 +7,9 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
+use litecode_retrieval::{EmbedWorkerView, EmbeddingModelStatus, EngineStatusSnapshot};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use ts_rs::TS;
 
 use crate::config::schema::GlobalRetrievalSettings;
 use crate::serve::daemon::DaemonState;
@@ -31,19 +32,12 @@ struct ApiErr {
     error: String,
 }
 
-#[derive(Serialize)]
-struct EmbedWorkerView {
-    alive: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pid: Option<u32>,
-}
-
-#[derive(Serialize)]
-struct DaemonEnginesBody {
-    embedding_model: Option<Value>,
-    embed_worker: EmbedWorkerView,
-    retrieval_enabled: bool,
-    retrieval_accepted: bool,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DaemonEnginesBody {
+    pub embedding_model: Option<EmbeddingModelStatus>,
+    pub embed_worker: EmbedWorkerView,
+    pub retrieval_enabled: bool,
+    pub retrieval_accepted: bool,
 }
 
 #[derive(Deserialize)]
@@ -51,7 +45,7 @@ struct PutGlobalRetrievalBody {
     enabled: bool,
 }
 
-async fn read_core_engine_status(daemon: &DaemonState) -> Option<Value> {
+async fn read_core_engine_status(daemon: &DaemonState) -> Option<EngineStatusSnapshot> {
     let mw = daemon.mounted_workspaces().into_iter().next()?;
     let rt = mw.state.runtime.read().expect("runtime lock").clone();
     if rt
@@ -69,14 +63,14 @@ async fn read_core_engine_status(daemon: &DaemonState) -> Option<Value> {
         .await
         .ok()?;
     let text = contents.into_iter().find_map(|c| c.text)?;
-    serde_json::from_str::<Value>(&text).ok()
+    serde_json::from_str::<EngineStatusSnapshot>(&text).ok()
 }
 
 async fn build_daemon_engines(daemon: &DaemonState) -> DaemonEnginesBody {
     let status = read_core_engine_status(daemon).await;
     let retrieval_enabled = status
         .as_ref()
-        .and_then(|v| v.pointer("/retrieval/enabled").and_then(Value::as_bool))
+        .map(|s| s.retrieval.enabled)
         .unwrap_or_else(|| {
             daemon
                 .mounted_workspaces()
@@ -91,28 +85,18 @@ async fn build_daemon_engines(daemon: &DaemonState) -> DaemonEnginesBody {
                 })
                 .unwrap_or(true)
         });
-    let embedding_model = status
+    let embedding_model = status.as_ref().and_then(|s| s.embedding_model.clone());
+    let model_ready = embedding_model.as_ref().is_some_and(|m| m.ready);
+    let embed_worker = status
         .as_ref()
-        .and_then(|v| v.get("embedding_model").cloned())
-        .filter(|v| !v.is_null());
-    let model_ready = embedding_model
-        .as_ref()
-        .and_then(|m| m.get("ready").and_then(Value::as_bool))
-        .unwrap_or(false);
-    let embed_alive = status
-        .as_ref()
-        .and_then(|v| v.pointer("/embed_worker/alive").and_then(Value::as_bool))
-        .unwrap_or(false);
-    let embed_pid = status
-        .as_ref()
-        .and_then(|v| v.pointer("/embed_worker/pid").and_then(Value::as_u64))
-        .map(|p| p as u32);
+        .map(|s| s.embed_worker.clone())
+        .unwrap_or(EmbedWorkerView {
+            alive: false,
+            pid: None,
+        });
     DaemonEnginesBody {
         embedding_model,
-        embed_worker: EmbedWorkerView {
-            alive: embed_alive,
-            pid: embed_pid,
-        },
+        embed_worker,
         retrieval_enabled,
         retrieval_accepted: retrieval_enabled && model_ready,
     }

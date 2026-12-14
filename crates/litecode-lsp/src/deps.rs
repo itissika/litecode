@@ -6,13 +6,14 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::install::npm::npm_program_and_args;
 use crate::install::{LanguageServerBinary, LspAdapter, adapters, ls_program_and_args};
 use crate::{command_parts, detect_needed_server_commands, program_from_command, server_map};
 use crate::error::Error as LitecodeError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LspDepStatus {
     Available,
@@ -20,7 +21,7 @@ pub enum LspDepStatus {
     Broken,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct LspServerProbe {
     pub id: String,
     pub command: String,

@@ -8,14 +8,27 @@ import {
   installEmbedInstallWatcher,
   restartRetrievalAfterEmbedInstall,
 } from "./embedInstall";
+import type { EngineUsable } from "./retrievalBar";
 import { stubDesktopBridge } from "../../../../test/desktopBridge";
 import { useWorkspaceStore } from "../../../../stores/workspaceStore";
 
 const getEnginesDetail = vi.spyOn(workspace, "getEnginesDetail");
 const refreshRetrieval = vi.spyOn(workspace, "refreshRetrieval");
 
-function detail(usable: EnginesDetail["retrieval"]["usable"]): EnginesDetail {
-  return { retrieval: { usable } } as unknown as EnginesDetail;
+function detail(usable: EngineUsable): EnginesDetail {
+  const ready = { state: "ready" as const, phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null };
+  const retrieval =
+    usable === "stopped"
+      ? { enabled: false, global_enabled: true, model_ready: true, available: false, state: "stopped", worker_alive: false, total: ready, code: ready }
+      : usable === "warming"
+        ? { enabled: true, global_enabled: true, model_ready: true, available: false, state: "warming", worker_alive: false, total: ready, code: ready }
+        : usable === "unavailable"
+          ? { enabled: true, global_enabled: true, model_ready: false, available: false, state: "failed", worker_alive: false, total: ready, code: ready }
+          : { enabled: true, global_enabled: true, model_ready: true, available: true, state: "warm", worker_alive: true, total: ready, code: ready };
+  return {
+    retrieval,
+    lsp: { enabled: false, auto_install: false, active: false, pids: [], installs: {} },
+  };
 }
 
 let changed = 0;

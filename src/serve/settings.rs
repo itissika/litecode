@@ -20,6 +20,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::config::schema::{
     AgentProfile, AvailableStatus, LogSettings, McpServerDefinition, ToolOrigin,
@@ -50,10 +51,11 @@ struct ApiErr {
     error: String,
 }
 
-#[derive(Serialize)]
-struct RevisionBody {
-    revision: u64,
-    docs: Vec<DocId>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RevisionBody {
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub docs: Vec<DocId>,
 }
 
 #[derive(Deserialize)]
@@ -92,9 +94,9 @@ struct AgentDetailBody {
     profile: AgentProfile,
 }
 
-#[derive(Serialize)]
-struct McpServersBody {
-    servers: Vec<McpServerItem>,
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct McpServersBody {
+    pub servers: Vec<McpServerItem>,
 }
 
 // ---------------------------------------------------------------------------
@@ -642,25 +644,25 @@ async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
 // Global MCP servers (definitions here, process in the default mount's pool)
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize)]
-struct McpServerItem {
-    id: String,
-    origin: ToolOrigin,
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct McpServerItem {
+    pub id: String,
+    pub origin: ToolOrigin,
     #[serde(flatten)]
-    def: McpServerDefinition,
-    status: McpRunState,
-    tools: Vec<McpToolSchema>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub def: McpServerDefinition,
+    pub status: McpRunState,
+    pub tools: Vec<McpToolSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
-#[derive(Serialize)]
-struct McpProbeResult {
-    ready: bool,
-    status: McpRunState,
-    tools: Vec<McpToolSchema>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct McpProbeResult {
+    pub ready: bool,
+    pub status: McpRunState,
+    pub tools: Vec<McpToolSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 fn global_pool_key(id: &str) -> String {
@@ -1188,70 +1190,70 @@ fn settings_error(err: crate::types::LitecodeError) -> Response {
 
 // ---- Isomorphic Declarative Layer API (Global & Workspace) ----
 
-#[derive(Serialize)]
-struct LayerRuleItem {
-    id: String,
-    path: String,
-    paths: Vec<String>,
-    always: bool,
-    source: crate::config::layer::LayerSource,
-    overridden: bool,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerRuleItem {
+    pub id: String,
+    pub path: String,
+    pub paths: Vec<String>,
+    pub always: bool,
+    pub source: crate::config::layer::LayerSource,
+    pub overridden: bool,
 }
 
-#[derive(Serialize)]
-struct LayerSkillItem {
-    id: String,
-    name: String,
-    description: String,
-    path: String,
-    source: crate::config::layer::LayerSource,
-    overridden: bool,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerSkillItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub source: crate::config::layer::LayerSource,
+    pub overridden: bool,
 }
 
-#[derive(Serialize)]
-struct LayerPluginItem {
-    id: String,
-    name: String,
-    enabled: bool,
-    path: String,
-    source: crate::config::layer::LayerSource,
-    mcp_count: usize,
-    apps_count: usize,
-    rules_count: usize,
-    skills_count: usize,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerPluginItem {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub path: String,
+    pub source: crate::config::layer::LayerSource,
+    pub mcp_count: usize,
+    pub apps_count: usize,
+    pub rules_count: usize,
+    pub skills_count: usize,
 }
 
-#[derive(Serialize)]
-struct LayerErrorItem {
-    source: String,
-    path: String,
-    message: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerErrorItem {
+    pub source: String,
+    pub path: String,
+    pub message: String,
 }
 
-#[derive(Serialize)]
-struct LayerAgentInfo {
-    id: String,
-    role: &'static str,
-    description: String,
-    model_ref: String,
-    effective_model_ref: String,
-    inherited: bool,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerAgentInfo {
+    pub id: String,
+    pub role: String,
+    pub description: String,
+    pub model_ref: String,
+    pub effective_model_ref: String,
+    pub inherited: bool,
 }
 
-#[derive(Serialize)]
-struct LayerResponse {
-    scope: &'static str,
-    dir: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    global_dir: Option<String>,
-    agents: Vec<LayerAgentInfo>,
-    models: std::collections::BTreeMap<String, String>,
-    effective_models: std::collections::BTreeMap<String, String>,
-    extensions: Vec<crate::config::layer::ExtensionGroup>,
-    rules: Vec<LayerRuleItem>,
-    skills: Vec<LayerSkillItem>,
-    plugins: Vec<LayerPluginItem>,
-    errors: Vec<LayerErrorItem>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerResponse {
+    pub scope: String,
+    pub dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_dir: Option<String>,
+    pub agents: Vec<LayerAgentInfo>,
+    pub models: std::collections::BTreeMap<String, String>,
+    pub effective_models: std::collections::BTreeMap<String, String>,
+    pub extensions: Vec<crate::config::layer::ExtensionGroup>,
+    pub rules: Vec<LayerRuleItem>,
+    pub skills: Vec<LayerSkillItem>,
+    pub plugins: Vec<LayerPluginItem>,
+    pub errors: Vec<LayerErrorItem>,
 }
 
 fn build_layer_agents(
@@ -1271,7 +1273,7 @@ fn build_layer_agents(
             let inherited = is_workspace && own.is_empty() && !effective.is_empty();
             LayerAgentInfo {
                 id: spec.id.to_string(),
-                role,
+                role: role.to_string(),
                 description: spec.description.to_string(),
                 model_ref: own,
                 effective_model_ref: effective,
@@ -1387,7 +1389,7 @@ async fn get_global_layer(State(daemon): State<DaemonState>) -> Response {
     );
 
     ok_json(LayerResponse {
-        scope: "global",
+        scope: "global".to_string(),
         dir: global_dir.display().to_string(),
         global_dir: None,
         agents,
@@ -1588,7 +1590,7 @@ async fn get_workspace_layer(State(state): State<ServeState>) -> Response {
     );
 
     ok_json(LayerResponse {
-        scope: "workspace",
+        scope: "workspace".to_string(),
         dir: ws_dir.display().to_string(),
         global_dir: Some(global_dir.display().to_string()),
         agents,
@@ -1614,6 +1616,9 @@ async fn put_workspace_layer_models(
     State(state): State<ServeState>,
     Json(body): Json<LayerModelsBody>,
 ) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
     let ws_dir = workspace_root(&state).join(".litecode");
     if let Err(e) = crate::config::layer::write_layer_models(&ws_dir, &body.models) {
         return settings_write_error(e);
@@ -1626,6 +1631,9 @@ async fn post_workspace_rule(
     State(state): State<ServeState>,
     Json(body): Json<CreateRuleBody>,
 ) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
     let ws_dir = workspace_root(&state).join(".litecode");
     match crate::config::layer::create_rule_template(&ws_dir, &body.id, &body.paths) {
         Ok(path) => {
@@ -1640,6 +1648,9 @@ async fn delete_workspace_rule(
     State(state): State<ServeState>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
     let ws_dir = workspace_root(&state).join(".litecode");
     match crate::config::layer::delete_rule(&ws_dir, &id) {
         Ok(deleted) => {
@@ -1656,6 +1667,9 @@ async fn post_workspace_skill(
     State(state): State<ServeState>,
     Json(body): Json<CreateSkillBody>,
 ) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
     let ws_dir = workspace_root(&state).join(".litecode");
     match crate::config::layer::create_skill_template(&ws_dir, &body.id, &body.description) {
         Ok(path) => {
@@ -1670,6 +1684,9 @@ async fn delete_workspace_skill(
     State(state): State<ServeState>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
     let ws_dir = workspace_root(&state).join(".litecode");
     match crate::config::layer::delete_skill(&ws_dir, &id) {
         Ok(deleted) => {
@@ -1687,6 +1704,9 @@ async fn put_workspace_plugin_enabled(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<PluginEnabledBody>,
 ) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
     let ws_dir = workspace_root(&state).join(".litecode");
     match crate::config::layer::set_plugin_enabled(&ws_dir, &id, body.enabled) {
         Ok(()) => {

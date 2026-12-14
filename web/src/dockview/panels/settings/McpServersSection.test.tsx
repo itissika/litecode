@@ -15,6 +15,7 @@ function bucket(patch: Record<string, unknown> = {}) {
   return {
     engines: null,
     excludes: null,
+    layer: null,
     mcpDefs: [],
     mcpRuntime: {},
     docClock: {},

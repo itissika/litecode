@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::config::binding_scope::BindingScope;
 use serde_json::Value;
@@ -102,7 +103,7 @@ pub enum AvailableKind {
 }
 
 /// Where a bind-card definition comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOrigin {
     Builtin,
@@ -190,7 +191,7 @@ pub struct ToolSchema {
 }
 
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum McpTransport {
     #[default]
@@ -229,7 +230,7 @@ fn is_true_mcp(v: &bool) -> bool {
     *v
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct McpServerDefinition {
     #[serde(default = "default_true_mcp", skip_serializing_if = "is_true_mcp")]
     pub enabled: bool,
@@ -243,6 +244,7 @@ pub struct McpServerDefinition {
     pub transport: McpTransport,
     #[serde(default = "default_mcp_tool_timeout")]
     #[serde(skip_serializing_if = "is_default_mcp_tool_timeout")]
+    #[ts(type = "number")]
     pub timeout: u64,
 }
 

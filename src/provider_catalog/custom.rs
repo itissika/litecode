@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::schema::{
     AuthKind, EndpointKind, Modality, RawModel, RawProvider, RawReasoning, ReasoningKey,
@@ -50,7 +51,7 @@ pub struct CustomModelInput {
     pub reasoning: Option<CustomReasoningInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct CustomReasoningInput {
     pub low: String,

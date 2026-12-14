@@ -20,11 +20,10 @@ vi.mock("../api/settings", async (importOriginal) => {
     getLlmSettings: vi.fn(),
     putProviderKey: vi.fn(),
     deleteProviderKey: vi.fn(),
-    getAgent: vi.fn(),
-    putAgent: vi.fn(),
-    loadSettingsAgentIds: vi.fn(),
+    fetchLayer: vi.fn(),
+    putLayerModels: vi.fn(),
+    setLayerPluginEnabled: vi.fn(),
     getGlobalMcpServers: vi.fn(),
-    getAvailableTools: vi.fn(),
     getLogSettings: vi.fn(),
     getWorkspaceExcludes: vi.fn(),
     getWorkspaceEngines: vi.fn(),
@@ -43,16 +42,13 @@ vi.mock("../api/workspace", async (importOriginal) => {
 import {
   SettingsApiError,
   deleteProviderKey,
-  getAgent,
-  getAvailableTools,
+  fetchLayer,
   getGlobalMcpServers,
   getLlmSettings,
   getSettingsSummary,
   getWorkspaceEngines,
   getWorkspaceExcludes,
   getWorkspaceMcpServers,
-  loadSettingsAgentIds,
-  putAgent,
   putProviderKey,
 } from "../api/settings";
 import type { CatalogProviderDto, LlmSettings } from "../api/settings";
@@ -61,11 +57,8 @@ const mockedSummary = vi.mocked(getSettingsSummary);
 const mockedLlm = vi.mocked(getLlmSettings);
 const mockedPutKey = vi.mocked(putProviderKey);
 const mockedDeleteKey = vi.mocked(deleteProviderKey);
-const mockedAgent = vi.mocked(getAgent);
-const mockedPutAgent = vi.mocked(putAgent);
-const mockedAgentIds = vi.mocked(loadSettingsAgentIds);
+const mockedLayer = vi.mocked(fetchLayer);
 const mockedMcp = vi.mocked(getGlobalMcpServers);
-const mockedTools = vi.mocked(getAvailableTools);
 const mockedWsExcludes = vi.mocked(getWorkspaceExcludes);
 const mockedWsEngines = vi.mocked(getWorkspaceEngines);
 const mockedWsMcp = vi.mocked(getWorkspaceMcpServers);
@@ -157,7 +150,7 @@ beforeEach(() => {
     revision: 0,
     summary: null,
     llm: null,
-    availableTools: null,
+    layer: null,
     globalMcpDefs: [],
     globalMcpRuntime: {},
     loadError: null,
@@ -177,11 +170,19 @@ beforeEach(() => {
   mockedLlm.mockReset().mockResolvedValue(llmDoc);
   mockedPutKey.mockReset().mockResolvedValue({ revision: 2, docs: ["llm"] });
   mockedDeleteKey.mockReset().mockResolvedValue({ revision: 2, docs: ["llm"] });
-  mockedAgent.mockReset();
-  mockedPutAgent.mockReset();
-  mockedAgentIds.mockReset().mockResolvedValue(["default"]);
+  mockedLayer.mockReset().mockResolvedValue({
+    scope: "global",
+    dir: "/global",
+    agents: [],
+    models: {},
+    effective_models: {},
+    extensions: [],
+    rules: [],
+    skills: [],
+    plugins: [],
+    errors: [],
+  });
   mockedMcp.mockReset().mockResolvedValue([]);
-  mockedTools.mockReset().mockResolvedValue([]);
   mockedWsExcludes.mockReset().mockResolvedValue(emptyExcludes);
   mockedWsEngines.mockReset().mockResolvedValue(emptyEngines);
   mockedWsMcp.mockReset().mockResolvedValue([]);
@@ -200,7 +201,6 @@ describe("ensureSectionLoaded", () => {
 
     expect(useSettingsStore.getState().open).toBe(true);
     expect(mockedLlm).toHaveBeenCalled();
-    expect(mockedAgent).not.toHaveBeenCalled();
     expect(mockedMcp).not.toHaveBeenCalled();
     expect(mockedWsEngines).not.toHaveBeenCalled();
     expect(useSettingsStore.getState().llm?.catalog_path).toContain(
@@ -416,6 +416,7 @@ describe("watcher events", () => {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
+          layer: null,
           mcpDefs: [],
           mcpRuntime: {},
           docClock: { excludes: 1 },
@@ -444,6 +445,7 @@ describe("watcher events", () => {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
+          layer: null,
           mcpDefs: [],
           mcpRuntime: {},
           docClock: { mcp: 1 },
@@ -460,19 +462,19 @@ describe("watcher events", () => {
     expect(mockedWsMcp).not.toHaveBeenCalled();
   });
 
-  it("only drops the catalog clock, keeping the workspace MCP draft", async () => {
+  it("only drops the workspace mcp and layer clocks, keeping the workspace MCP draft", async () => {
     useSettingsStore.setState({
       open: true,
       section: "workspace",
       selectedWorkspaceId: "ws-a",
-      availableTools: [],
       byWorkspace: {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
+          layer: null,
           mcpDefs: [{ id: "kept", command: "npx" }],
           mcpRuntime: {},
-          docClock: { mcp: 1 },
+          docClock: { mcp: 1, layer: 1 },
           loading: false,
           error: null,
         },
@@ -487,22 +489,8 @@ describe("watcher events", () => {
     const bucket = useSettingsStore.getState().byWorkspace["ws-a"];
     expect(bucket.mcpDefs).toEqual([{ id: "kept", command: "npx" }]);
     expect(bucket.docClock.mcp).toBeUndefined();
+    expect(bucket.docClock.layer).toBeUndefined();
     expect(mockedWsMcp).not.toHaveBeenCalled();
-  });
-
-  it("invalidates availableTools clock when mcp.json changes", () => {
-    useSettingsStore.setState({
-      open: true,
-      section: "mcp",
-      availableTools: [],
-      docClock: { availableTools: 1 },
-    });
-
-    useSettingsStore
-      .getState()
-      .handleWorkspaceChange([".litecode/mcp.json"], "modified");
-
-    expect(useSettingsStore.getState().docClock.availableTools).toBeUndefined();
   });
 });
 
@@ -529,83 +517,16 @@ describe("settings persist toasts", () => {
   });
 });
 
-describe("agent writes", () => {
-  function profile(): Parameters<typeof mockedPutAgent>[1] {
-    return {
-      role: "primary",
-      model_ref: "prov/m1",
-      system_prompt: "builtin:default",
-      description: "Default agent",
-      tools: { read: { enabled: true, preset: "ALL" } },
-      allowed_subagents: ["general"],
-      builtin: true,
-    };
-  }
-
-  it("drops the create/delete agent actions from the store surface", () => {
-    const state = useSettingsStore.getState() as unknown as Record<
-      string,
-      unknown
-    >;
+describe("layer state consolidation", () => {
+  it("loads layer once per workspace bucket and drops legacy agent store actions", async () => {
+    const state = useSettingsStore.getState() as unknown as Record<string, unknown>;
     expect(state.createAgent).toBeUndefined();
-    expect(state.removeAgent).toBeUndefined();
-  });
+    expect(state.saveAgent).toBeUndefined();
+    expect(state.availableTools).toBeUndefined();
 
-  it("saveAgent PUTs the profile and stores the server-normalized read-back", async () => {
-    mockedPutAgent.mockResolvedValue({ revision: 6, docs: ["agents"] });
-    mockedAgent.mockResolvedValue({
-      ...profile(),
-      // Server normalization: the locked fields come back as the spec says,
-      // and only the non-core binding the user toggled is kept.
-      description: "Default agent (spec)",
-      tools: { read: { enabled: true, preset: "ALL" }, lsp: { enabled: true, preset: null } },
-      builtin: true,
-    });
-    useSettingsStore.setState({
-      revision: 1,
-      agents: { default: profile() },
-      selectedAgentId: "default",
-      docClock: { agents: 1 },
-    });
-
-    await useSettingsStore.getState().saveAgent("default", {
-      ...profile(),
-      tools: {
-        read: { enabled: true, preset: "ALL" },
-        lsp: { enabled: true, preset: null },
-      },
-    });
-
-    expect(mockedPutAgent).toHaveBeenCalledWith(
-      "default",
-      expect.objectContaining({
-        model_ref: "prov/m1",
-        tools: { read: { enabled: true, preset: "ALL" }, lsp: { enabled: true, preset: null } },
-      }),
-    );
-    const state = useSettingsStore.getState();
-    expect(state.revision).toBe(6);
-    expect(state.docClock.agents).toBe(6);
-    expect(state.agents.default?.builtin).toBe(true);
-    expect(state.agents.default?.description).toBe("Default agent (spec)");
-    expect(state.agents.default?.tools.lsp).toEqual({
-      enabled: true,
-      preset: null,
-    });
-  });
-
-  it("keeps the draft when the read-back fails after a successful PUT", async () => {
-    mockedPutAgent.mockResolvedValue({ revision: 7, docs: ["agents"] });
-    mockedAgent.mockRejectedValue(new Error("read back boom"));
-    const saved = {
-      ...profile(),
-      model_ref: "other/m1",
-    };
-    await useSettingsStore.getState().saveAgent("default", saved);
-
-    const state = useSettingsStore.getState();
-    expect(state.revision).toBe(7);
-    expect(state.agents.default?.model_ref).toBe("other/m1");
+    await useSettingsStore.getState().loadLayer("ws-a");
+    expect(mockedLayer).toHaveBeenCalledWith("ws-a");
+    expect(useSettingsStore.getState().byWorkspace["ws-a"]?.layer?.scope).toBe("global");
   });
 });
 

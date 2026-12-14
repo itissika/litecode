@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { apiFetch } from "../api/auth";
 import { parseMediaRef } from "../api/media";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 
 const MAX_OBJECT_URLS = 64;
 const objectUrls = new Map<string, string>();
@@ -44,24 +45,33 @@ function evictCachedObjectUrl(mediaRef: string): void {
   URL.revokeObjectURL(prev);
 }
 
-function loadMedia(mediaRef: string): Promise<string> {
-  const cached = getCachedObjectUrl(mediaRef);
+function mediaCacheKey(mediaRef: string, workspaceId?: string): string {
+  return workspaceId ? `${workspaceId}:${mediaRef}` : mediaRef;
+}
+
+function loadMedia(mediaRef: string, workspaceId?: string): Promise<string> {
+  const key = mediaCacheKey(mediaRef, workspaceId);
+  const cached = getCachedObjectUrl(key);
   if (cached) return Promise.resolve(cached);
-  const pending = inflight.get(mediaRef);
+  const pending = inflight.get(key);
   if (pending) return pending;
   const name = mediaNameFromRef(mediaRef);
   if (!name) return Promise.reject(new Error("invalid media ref"));
-  const request = apiFetch(`/api/media/${name}`, { cache: "no-store" }).then(async (response) => {
+  const request = apiFetch(
+    `/api/media/${name}`,
+    { cache: "no-store" },
+    workspaceId ? { workspaceId } : undefined,
+  ).then(async (response) => {
     if (!response.ok) throw new Error(String(response.status));
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
-    putCachedObjectUrl(mediaRef, url);
-    inflight.delete(mediaRef);
+    putCachedObjectUrl(key, url);
+    inflight.delete(key);
     return url;
   });
-  inflight.set(mediaRef, request);
+  inflight.set(key, request);
   request.catch(() => {
-    inflight.delete(mediaRef);
+    inflight.delete(key);
   });
   return request;
 }
@@ -79,23 +89,28 @@ function formatDuration(secs: number): string {
 export function ImageThumb({
   mediaRef,
   masked = false,
+  workspaceId,
   onRemove,
 }: {
   mediaRef: string;
   masked?: boolean;
+  workspaceId?: string;
   onRemove?: () => void;
 }) {
+  const dockWsId = useDockWorkspaceId();
+  const wsScope = workspaceId || dockWsId || undefined;
+  const cacheKey = mediaCacheKey(mediaRef, wsScope);
   const parsed = parseMediaRef(mediaRef);
   const isImage = !parsed || parsed.kind === "image";
 
   const [url, setUrl] = useState<string | null>(
-    () => (isImage ? getCachedObjectUrl(mediaRef) ?? null : null),
+    () => (isImage ? getCachedObjectUrl(cacheKey) ?? null : null),
   );
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!isImage) return;
-    const cached = getCachedObjectUrl(mediaRef);
+    const cached = getCachedObjectUrl(cacheKey);
     if (cached) {
       setUrl(cached);
       setFailed(false);
@@ -104,7 +119,7 @@ export function ImageThumb({
     let cancelled = false;
     setUrl(null);
     setFailed(false);
-    loadMedia(mediaRef).then(
+    loadMedia(mediaRef, wsScope).then(
       (next) => {
         if (!cancelled) setUrl(next);
       },
@@ -115,7 +130,7 @@ export function ImageThumb({
     return () => {
       cancelled = true;
     };
-  }, [mediaRef, isImage]);
+  }, [mediaRef, cacheKey, wsScope, isImage]);
 
   if (!isImage && parsed) {
     const badge = parsed.kind.toUpperCase();

@@ -114,7 +114,7 @@ describe("isLspServerReady", () => {
         [FALLBACK_WORKSPACE_BUCKET]: {
           ...EMPTY_ENGINE_BUCKET,
           engineStatuses: { lsp: { desired: true, state: "warm" } },
-          lspServers: [],
+          lspPids: [],
         },
       },
     });
@@ -129,15 +129,7 @@ describe("isLspServerReady", () => {
         [FALLBACK_WORKSPACE_BUCKET]: {
           ...EMPTY_ENGINE_BUCKET,
           engineStatuses: { lsp: { desired: true, state: "warm" } },
-          lspServers: [
-        {
-          command: "rust-analyzer",
-          project_root: "/proj",
-          state: "running",
-          index_settled: true,
-          restart_count: 0,
-        },
-      ],
+          lspPids: [4242],
         },
       },
     });

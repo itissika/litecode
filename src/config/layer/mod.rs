@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::apps::model::{AppDefinition, AppSource, RegistryError, parse_registry_file};
 use crate::config::schema::{
@@ -24,7 +25,7 @@ pub const RULES_DIR_NAME: &str = "rules";
 pub const SKILLS_DIR_NAME: &str = "skills";
 pub const PLUGINS_DIR_NAME: &str = "plugins";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LayerSource {
     Builtin,
@@ -770,7 +771,7 @@ pub fn list_plugins(dir: &Path, source: LayerSource) -> Vec<PluginInfo> {
 }
 
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ExtensionItem {
     pub kind: String,
     pub id: String,
@@ -779,7 +780,7 @@ pub struct ExtensionItem {
     pub path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ExtensionGroup {
     pub id: String,
     pub name: String,

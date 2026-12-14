@@ -4,6 +4,7 @@ import {
   type EnginesDetail,
 } from "../../../../api/workspace";
 import { useWorkspaceStore } from "../../../../stores/workspaceStore";
+import { retrievalUsable } from "./retrievalBar";
 
 /**
  * App-wide follow-up to an embed model install (slim installer).
@@ -38,14 +39,13 @@ async function reconcileOne(
   let detail = await load();
   for (
     let i = 0;
-    i < SETTLE_MAX_POLLS && detail.retrieval.usable === "warming";
+    i < SETTLE_MAX_POLLS && retrievalUsable(detail.retrieval) === "warming";
     i++
   ) {
     await sleep(pollMs);
     detail = await load();
   }
-  // "unavailable" = desired but Failed; request_refresh reconciles it.
-  if (detail.retrieval.usable === "unavailable") {
+  if (retrievalUsable(detail.retrieval) === "unavailable") {
     await refreshRetrieval(workspaceId);
   }
 }

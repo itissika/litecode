@@ -8,16 +8,13 @@ import {
   Sparkle,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  fetchLayer,
-  setLayerPluginEnabled,
-  type LayerExtensionGroup,
-  type LayerExtensionItem,
-  type LayerResponse,
-  type LayerSource,
+import type {
+  LayerExtensionGroup,
+  LayerExtensionItem,
+  LayerSource,
 } from "../../../api/settings";
 import { Switch } from "../../../components/ui/Switch";
 import { useSessionStore } from "../../../stores/sessionStore";
@@ -51,6 +48,8 @@ function ItemKindIcon({ kind }: { kind: LayerExtensionItem["kind"] }) {
       return <Scroll size={14} className="shrink-0 text-(--_dk-cat-orange)" aria-hidden />;
     case "skill":
       return <Sparkle size={14} className="shrink-0 text-(--_dk-cat-purple)" aria-hidden />;
+    default:
+      return <PuzzlePiece size={14} className="shrink-0 text-(--_dk-text-muted)" aria-hidden />;
   }
 }
 
@@ -173,35 +172,35 @@ export function ExtensionsSection({
   embedded = false,
 }: ExtensionsSectionProps) {
   const { t } = useTranslation();
-  const revision = useSettingsStore((s) => s.revision);
-  const [layer, setLayer] = useState<LayerResponse | null>(null);
+  const wsScope = scope === "workspace" ? (workspaceId ?? undefined) : undefined;
+  const layer = useSettingsStore((s) =>
+    wsScope ? (s.byWorkspace[wsScope]?.layer ?? null) : s.layer,
+  );
+  const loadLayer = useSettingsStore((s) => s.loadLayer);
+  const toggleLayerPlugin = useSettingsStore((s) => s.toggleLayerPlugin);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const data = await fetchLayer(scope === "workspace" ? workspaceId : undefined);
-      setLayer(data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [scope, workspaceId]);
-
   useEffect(() => {
-    void load();
-  }, [load, revision]);
+    if (layer !== null) return;
+    let cancelled = false;
+    void loadLayer(wsScope)
+      .then(() => {
+        if (!cancelled) setError(null);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [layer, loadLayer, wsScope]);
 
   const handleTogglePlugin = async (ext: LayerExtensionGroup, next: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      await setLayerPluginEnabled(
-        ext.id,
-        next,
-        scope === "workspace" ? workspaceId : undefined,
-      );
-      await load();
+      await toggleLayerPlugin(ext.id, next, wsScope);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -251,7 +250,7 @@ export function ExtensionsSection({
         </p>
       ) : null}
 
-      {layer && layer.errors.length > 0 ? (
+      {layer && (layer.errors?.length ?? 0) > 0 ? (
         <div
           className="space-y-1 rounded-md border border-(--_dk-red-500) p-3"
           role="alert"

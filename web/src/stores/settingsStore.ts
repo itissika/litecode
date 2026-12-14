@@ -5,8 +5,7 @@ import {
   deleteGlobalMcpServer,
   deleteProviderKey,
   deleteWorkspaceMcpServer,
-  getAgent,
-  getAvailableTools,
+  fetchLayer,
   getGlobalMcpServers,
   getLlmSettings,
   getLogSettings,
@@ -14,9 +13,8 @@ import {
   getWorkspaceEngines,
   getWorkspaceExcludes,
   getWorkspaceMcpServers,
-  loadSettingsAgentIds,
-  putAgent,
   putGlobalMcpServer,
+  putLayerModels,
   putLogSettings,
   postCustomProvider,
   putCustomProvider,
@@ -27,15 +25,15 @@ import {
   putWorkspaceMcpServer,
   restartGlobalMcpServer,
   restartWorkspaceMcpServer,
+  setLayerPluginEnabled,
   startGlobalMcpServer,
   startWorkspaceMcpServer,
   stopGlobalMcpServer,
   stopWorkspaceMcpServer,
   SettingsApiError,
-  type AgentProfile,
-  type AvailableTool,
   type CustomProviderInput,
   type CustomProviderUpdate,
+  type LayerResponse,
   type LlmSettings,
   type LogSettings,
   type McpProbeResult,
@@ -108,12 +106,9 @@ interface SettingsStoreState {
   summary: SettingsSummary | null;
   /** Catalog + credentials + active models, from `GET /api/settings/llm`. */
   llm: LlmSettings | null;
-  availableTools: AvailableTool[] | null;
+  layer: LayerResponse | null;
   globalMcpDefs: McpDefItem[];
   globalMcpRuntime: McpRuntimeMap;
-  agentIds: string[];
-  selectedAgentId: string;
-  agents: Record<string, AgentProfile>;
   log: LogSettings | null;
   loadError: string | null;
   persistByDoc: Partial<Record<PersistDocKey, PersistStatus>>;
@@ -144,10 +139,11 @@ interface SettingsStore extends SettingsStoreState {
     section: SettingsSection,
     force?: boolean,
   ) => Promise<void>;
-  /** Load one workspace bucket (`engines`, `excludes`, `mcp`). */
+  /** Load one workspace bucket (`engines`, `excludes`, `mcp`, `layer`). */
   ensureWorkspaceLoaded: (workspaceId: string, force?: boolean) => Promise<void>;
-  refreshAgents: () => Promise<void>;
-  setSelectedAgentId: (id: string) => void;
+  loadLayer: (workspaceId?: string) => Promise<LayerResponse>;
+  saveLayerModels: (models: Record<string, string>, workspaceId?: string) => Promise<void>;
+  toggleLayerPlugin: (id: string, enabled: boolean, workspaceId?: string) => Promise<void>;
   saveProviderKey: (providerId: string, apiKey: string) => Promise<void>;
   removeProviderKey: (providerId: string) => Promise<void>;
   addCustomProvider: (input: CustomProviderInput) => Promise<void>;
@@ -174,7 +170,6 @@ interface SettingsStore extends SettingsStoreState {
     workspaceId?: string,
   ) => Promise<McpProbeResult>;
   stopMcpServer: (id: string, workspaceId?: string) => Promise<McpProbeResult>;
-  saveAgent: (id: string, profile: AgentProfile) => Promise<void>;
   saveLog: (level: string | null) => Promise<void>;
   saveExcludes: (
     body: WorkspaceExcludesLists,
@@ -218,15 +213,11 @@ function handleSaveError(err: unknown): void {
     .showToast(message, "error", 5000, SETTINGS_PERSIST_ERROR_CHANNEL);
 }
 
+/** Global writes are never blocked by workspace turns (config-commit contract). */
 async function withTurnGuard<T>(
   fn: () => Promise<T>,
   opts?: { silentError?: boolean },
 ): Promise<T> {
-  if (isTurnBusy()) {
-    const err = new SettingsApiError(409, "turn_in_progress");
-    if (!opts?.silentError) handleSaveError(err);
-    throw err;
-  }
   try {
     return await fn();
   } catch (err) {
@@ -328,31 +319,16 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     run("llm", async () => {
       patch.llm = await getLlmSettings();
     });
-    run("availableTools", async () => {
-      patch.availableTools = await getAvailableTools();
-    });
     run("mcp", async () => {
       const listing = splitMcpListing(await getGlobalMcpServers());
       patch.globalMcpDefs = listing.mcpDefs;
       patch.globalMcpRuntime = listing.mcpRuntime;
     });
+    run("layer", async () => {
+      patch.layer = await fetchLayer();
+    });
     run("log", async () => {
       patch.log = await getLogSettings();
-    });
-    run("agents", async () => {
-      const agentIds = await loadSettingsAgentIds();
-      const agents: Record<string, AgentProfile> = {};
-      await Promise.all(
-        agentIds.map(async (id) => {
-          agents[id] = await getAgent(id);
-        }),
-      );
-      patch.agentIds = agentIds;
-      patch.agents = agents;
-      const selected = get().selectedAgentId;
-      patch.selectedAgentId = agentIds.includes(selected)
-        ? selected
-        : (agentIds[0] ?? "default");
     });
 
     await Promise.all(tasks);
@@ -394,6 +370,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       patch.mcpDefs = listing.mcpDefs;
       patch.mcpRuntime = listing.mcpRuntime;
     });
+    run("layer", async () => {
+      patch.layer = await fetchLayer(workspaceId);
+    });
 
     await Promise.all(tasks);
     const current = bucketOf(get(), workspaceId);
@@ -408,24 +387,23 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     workspaceId: string,
     revision: number,
   ): Promise<void> {
-    const [availableTools, engines, mcpList, excludes] =
-      await Promise.all([
-        getAvailableTools(),
-        getWorkspaceEngines(workspaceId),
-        getWorkspaceMcpServers(workspaceId),
-        getWorkspaceExcludes(workspaceId),
-      ]);
+    const [engines, mcpList, excludes, layer] = await Promise.all([
+      getWorkspaceEngines(workspaceId),
+      getWorkspaceMcpServers(workspaceId),
+      getWorkspaceExcludes(workspaceId),
+      fetchLayer(workspaceId).catch(() => bucketOf(get(), workspaceId).layer),
+    ]);
     const listing = splitMcpListing(mcpList);
     const bucket = bucketOf(get(), workspaceId);
     set((state) => ({
       revision,
-      availableTools,
       byWorkspace: {
         ...state.byWorkspace,
         [workspaceId]: {
           ...bucket,
           engines,
           excludes,
+          layer,
           mcpDefs: listing.mcpDefs,
           mcpRuntime: listing.mcpRuntime,
           error: null,
@@ -440,17 +418,17 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   }
 
   async function refreshGlobalMcp(revision: number): Promise<void> {
-    const [servers, availableTools] = await Promise.all([
+    const [servers, layer] = await Promise.all([
       getGlobalMcpServers(),
-      getAvailableTools(),
+      fetchLayer().catch(() => get().layer),
     ]);
     const listing = splitMcpListing(servers);
     set({
       revision,
-      availableTools,
+      layer,
       globalMcpDefs: listing.mcpDefs,
       globalMcpRuntime: listing.mcpRuntime,
-      docClock: stampClock(get().docClock, ["mcp", "availableTools"], revision),
+      docClock: stampClock(get().docClock, ["mcp", "layer"], revision),
     });
   }
 
@@ -463,12 +441,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     revision: 0,
     summary: null,
     llm: null,
-    availableTools: null,
+    layer: null,
     globalMcpDefs: [],
     globalMcpRuntime: {},
-    agentIds: ["default"],
-    selectedAgentId: "default",
-    agents: {},
     log: null,
     loadError: null,
     persistByDoc: {},
@@ -532,6 +507,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         set({ mountingWorkspaceId: null });
       }
 
+      if (!get().llm) {
+        void loadGlobalDocuments(["llm"], { forceRevisioned: false }).catch(() => {});
+      }
       await get().ensureWorkspaceLoaded(workspaceId, true);
     },
 
@@ -645,17 +623,18 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       if (!catalogChanged && !excludesChanged) return;
 
       set((state) => {
-        const docClock = { ...state.docClock };
-        if (catalogChanged) delete docClock.availableTools;
         const byWorkspace = { ...state.byWorkspace };
         if (workspaceId) {
           const bucket = bucketOf(state, workspaceId);
           const nextClock = { ...bucket.docClock };
-          if (catalogChanged) delete nextClock.mcp;
+          if (catalogChanged) {
+            delete nextClock.mcp;
+            delete nextClock.layer;
+          }
           if (excludesChanged) delete nextClock.excludes;
           byWorkspace[workspaceId] = { ...bucket, docClock: nextClock };
         }
-        return { docClock, byWorkspace };
+        return { byWorkspace };
       });
 
 
@@ -736,11 +715,44 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       }
     },
 
-    refreshAgents: async () => {
-      await loadGlobalDocuments(["agents"], { forceRevisioned: true });
+    loadLayer: async (workspaceId) => {
+      const next = await fetchLayer(workspaceId);
+      if (workspaceId) {
+        const bucket = bucketOf(get(), workspaceId);
+        setBucket(workspaceId, {
+          layer: next,
+          docClock: stampClock(bucket.docClock, ["layer"], get().revision),
+        });
+      } else {
+        set({
+          layer: next,
+          docClock: stampClock(get().docClock, ["layer"], get().revision),
+        });
+      }
+      return next;
     },
 
-    setSelectedAgentId: (id) => set({ selectedAgentId: id }),
+    saveLayerModels: (models, workspaceId) =>
+      (workspaceId
+        ? withWorkspaceTurnGuard(workspaceId, async () => {
+            await putLayerModels(models, workspaceId);
+            await get().loadLayer(workspaceId);
+          })
+        : withTurnGuard(async () => {
+            await putLayerModels(models);
+            await get().loadLayer();
+          })),
+
+    toggleLayerPlugin: (id, enabled, workspaceId) =>
+      (workspaceId
+        ? withWorkspaceTurnGuard(workspaceId, async () => {
+            await setLayerPluginEnabled(id, enabled, workspaceId);
+            await get().loadLayer(workspaceId);
+          })
+        : withTurnGuard(async () => {
+            await setLayerPluginEnabled(id, enabled);
+            await get().loadLayer();
+          })),
 
     saveProviderKey: (providerId, apiKey) =>
       withTurnGuard(async () => {
@@ -844,12 +856,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         ? withWorkspaceTurnGuard(workspaceId, async () => {
             const { revision } = await deleteWorkspaceMcpServer(workspaceId, id);
             await refreshAfterWorkspaceWrite(workspaceId, revision);
-            await get().refreshAgents();
           })
         : withTurnGuard(async () => {
             const { revision } = await deleteGlobalMcpServer(id);
             await refreshGlobalMcp(revision);
-            await get().refreshAgents();
           })),
 
     startMcpServer: async (id, workspaceId) => {
@@ -902,20 +912,6 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       }
       return result;
     },
-
-    saveAgent: (id, profile) =>
-      withTurnGuard(async () => {
-        const { revision } = await putAgent(id, profile);
-        // Read back only the saved agent so server normalization (role scope,
-        // suite collapse) lands without turning a successful write into a
-        // failed full refresh.
-        const normalized = await getAgent(id).catch(() => profile);
-        set((s) => ({
-          revision,
-          agents: { ...s.agents, [id]: normalized },
-          docClock: stampClock(s.docClock, ["agents"], revision),
-        }));
-      }),
 
     saveLog: (level) =>
       withTurnGuard(async () => {

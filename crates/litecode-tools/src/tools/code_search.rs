@@ -1,44 +1,15 @@
-use serde::Serialize;
 use serde_json::{Value, json};
 
-use litecode_retrieval::CodeSearchRequest;
+use litecode_retrieval::{
+    CodeSearchRequest, CodeSearchToolClamp as ClampNote, CodeSearchToolHit as OutputHit,
+    CodeSearchToolOutput as CodeSearchOutput,
+};
 
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
 use crate::tools::ToolContext;
 
 pub const DEFAULT_LIMIT: usize = 10;
 pub const MAX_LIMIT: usize = 30;
-
-#[derive(Serialize)]
-struct ClampNote {
-    parameter: String,
-    requested: i64,
-    applied: i64,
-}
-
-#[derive(Serialize)]
-struct OutputHit {
-    path: String,
-    anchor_line: u32,
-    start_line: u32,
-    end_line: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    symbol: Option<String>,
-    via: String,
-    dense_similarity: f64,
-    snippet: String,
-}
-
-#[derive(Serialize)]
-struct CodeSearchOutput {
-    hits: Vec<OutputHit>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sync_pct: Option<u8>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    clamped: Vec<ClampNote>,
-}
 
 pub fn definition() -> ToolDefinition {
     ToolDefinition {

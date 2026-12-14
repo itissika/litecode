@@ -13,7 +13,7 @@ import { EnginesSkeleton } from "../../../../components/ui/Skeleton";
 import { SettingsPageShell, SettingsSectionBlock } from "../shared";
 import { ENGINES_CHANGED_EVENT } from "./embedInstall";
 import { EngineView } from "./EngineView";
-import { retrievalBusy } from "./retrievalBar";
+import { lspUsable, retrievalBusy, retrievalUsable } from "./retrievalBar";
 
 export const POLL_FAST_MS = 1000;
 export const POLL_IDLE_MS = 5000;
@@ -84,8 +84,8 @@ export function EnginesSection({
     const fast =
       fastCycles.current > 0 ||
       retrievalBusy(detail.retrieval) ||
-      detail.retrieval.usable === "warming" ||
-      detail.lsp.usable === "warming";
+      retrievalUsable(detail.retrieval) === "warming" ||
+      lspUsable(detail.lsp) === "warming";
     const timer = window.setTimeout(
       () => {
         if (fastCycles.current > 0) fastCycles.current -= 1;

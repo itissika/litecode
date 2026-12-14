@@ -23,53 +23,46 @@ const probeLspServers = vi.spyOn(workspace, "probeLspServers");
 const saveEngines = vi.fn(async (_file: WorkspaceEnginesDoc) => undefined);
 
 function detailFixture(patch?: Partial<EnginesDetail["lsp"]>): EnginesDetail {
+  const ready = { state: "ready" as const, phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null };
   return {
     retrieval: {
-      desired: false,
-      state: "stopped",
-      usable: "stopped",
-      error: null,
+      enabled: false,
+      global_enabled: true,
       model_ready: false,
-      total: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      code: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      session: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      index: {
-        exists: false,
-        needs_rebuild: false,
-        vectors_ready: false,
-        indexed_files: 0,
-      },
-      policy: {
-        product_internal_dirs: [],
-        exclude_globs: [],
-        max_file_bytes: 0,
-        binary_files: false,
-      },
+      available: false,
+      state: "stopped",
+      error: null,
+      worker_alive: false,
+      total: ready,
+      code: ready,
     },
     lsp: {
-      desired: false,
-      usable: "stopped",
-      configured_servers: [],
-      error: null,
-      probes: [
-        {
-          id: "typescript",
-          command: "tsc",
-          sources: ["npx"],
-          status: "missing",
-        },
-      ],
+      enabled: false,
+      auto_install: false,
+      active: false,
+      pids: [],
+      installs: {},
       ...patch,
     },
   };
 }
 
-const availableProbe = {
-  id: "typescript",
-  command: "tsc",
-  sources: ["npx"],
-  status: "available" as const,
-};
+function makeProbe(status: "available" | "missing") {
+  return {
+    id: "typescript",
+    command: "tsc",
+    sources: ["npx"],
+    status,
+    install_hint: null,
+    size_hint: null,
+    installed_version: null,
+    error: null,
+    managed_path: null,
+    official_url: null,
+  };
+}
+
+const availableProbe = makeProbe("available");
 
 function bucket(patch: Record<string, unknown> = {}) {
   return {
@@ -79,6 +72,7 @@ function bucket(patch: Record<string, unknown> = {}) {
       retrieval: { desired: false },
     },
     excludes: null,
+    layer: null,
     mcpDefs: [],
     mcpRuntime: {},
     docClock: {},
@@ -108,11 +102,10 @@ afterEach(() => {
 });
 
 describe("EngineView LSP install poll", () => {
-  it("renders retrieval policy tip without crashing on current API shape", () => {
+  it("renders retrieval section without crashing on current API shape", () => {
     probeLspServers.mockResolvedValue([]);
     render(<EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />);
     expect(screen.getByText("Semantic retrieval")).toBeTruthy();
-    expect(screen.getByLabelText("No skip paths")).toBeTruthy();
     expect(screen.queryByText("cuda")).toBeNull();
   });
 
@@ -151,14 +144,7 @@ describe("EngineView LSP install poll", () => {
       status: "installing",
       progress: { downloaded_bytes: 2, total_bytes: 10 },
     });
-    probeLspServers.mockResolvedValue([
-      {
-        id: "typescript",
-        command: "tsc",
-        sources: ["npx"],
-        status: "missing",
-      },
-    ]);
+    probeLspServers.mockResolvedValue([makeProbe("missing")]);
 
     const { unmount } = render(
       <EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />,
@@ -190,10 +176,7 @@ describe("EngineView LSP install poll", () => {
 describe("EngineView LSP persist vs stale detail", () => {
   it("does not clear servers when persist finishes before engines/detail refreshes", async () => {
     probeLspServers.mockResolvedValue([availableProbe]);
-    const detail = detailFixture({
-      probes: [availableProbe],
-      configured_servers: [],
-    });
+    const detail = detailFixture();
     render(<EngineView workspaceId={WS} detail={detail} onChanged={() => {}} />);
 
     fireEvent.click(
@@ -220,17 +203,8 @@ describe("EngineView LSP persist vs stale detail", () => {
 
   it("does not ping-pong writes across overlapping detail snapshots", async () => {
     probeLspServers.mockResolvedValue([availableProbe]);
-    const empty = detailFixture({
-      probes: [availableProbe],
-      configured_servers: [],
-      usable: "stopped",
-    });
-    const enabled = detailFixture({
-      probes: [availableProbe],
-      configured_servers: ["typescript"],
-      desired: true,
-      usable: "warming",
-    });
+    const empty = detailFixture({ enabled: false, active: false });
+    const enabled = detailFixture({ enabled: true, active: false });
 
     const { rerender } = render(
       <EngineView workspaceId={WS} detail={empty} onChanged={() => {}} />,
@@ -272,12 +246,7 @@ describe("EngineView LSP persist vs stale detail", () => {
     render(
       <EngineView
         workspaceId={WS}
-        detail={detailFixture({
-          probes: [availableProbe],
-          configured_servers: ["typescript"],
-          desired: true,
-          usable: "warming",
-        })}
+        detail={detailFixture({ enabled: true, active: false })}
         onChanged={() => {}}
       />,
     );
@@ -318,7 +287,7 @@ describe("EngineView LSP persist vs stale detail", () => {
     render(
       <EngineView
         workspaceId={WS}
-        detail={detailFixture({ probes: [availableProbe] })}
+        detail={detailFixture()}
         onChanged={() => {}}
       />,
     );
@@ -340,9 +309,10 @@ describe("EngineView embed model (moved to the global page)", () => {
     const detail = detailFixture();
     detail.retrieval = {
       ...detail.retrieval,
-      desired: true,
+      enabled: true,
+      global_enabled: true,
+      available: false,
       state: "failed",
-      usable: "unavailable",
       error: MISSING,
       model_ready: false,
     };
@@ -387,7 +357,6 @@ describe("EngineView embed model (moved to the global page)", () => {
             ...detailFixture().retrieval,
             model_ready: false,
             global_enabled: true,
-            global_accepted: false,
           },
         }}
         onChanged={() => {}}
@@ -405,7 +374,6 @@ describe("EngineView embed model (moved to the global page)", () => {
             ...detailFixture().retrieval,
             model_ready: true,
             global_enabled: true,
-            global_accepted: true,
           },
         }}
         onChanged={() => {}}

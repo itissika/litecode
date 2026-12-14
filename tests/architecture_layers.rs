@@ -470,3 +470,16 @@ fn global_db_only_owns_secrets_and_runtime_state() {
         assert_absent(&db_mod, forbidden, "src/config/global_db/mod.rs");
     }
 }
+
+#[test]
+fn engine_http_boundaries_forbid_untyped_json_value() {
+    let src = src_root();
+    let engines_api = production_part(
+        &fs::read_to_string(src.join("serve/engines_api.rs")).expect("read engines_api.rs"),
+    );
+    assert_absent(&engines_api, "Option<Value>", "src/serve/engines_api.rs");
+    let ws_routes = production_part(
+        &fs::read_to_string(src.join("workspace/routes.rs")).expect("read workspace/routes.rs"),
+    );
+    assert_absent(&ws_routes, "struct EnginesDetailData", "src/workspace/routes.rs");
+}

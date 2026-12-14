@@ -1,4 +1,15 @@
 import { apiFetch } from "./auth";
+import type {
+  ExtensionGroup as GeneratedExtensionGroup,
+  ExtensionItem as GeneratedExtensionItem,
+  LayerAgentInfo as GeneratedLayerAgentInfo,
+  LayerErrorItem as GeneratedLayerErrorItem,
+  LayerPluginItem as GeneratedLayerPluginItem,
+  LayerResponse as GeneratedLayerResponse,
+  LayerRuleItem as GeneratedLayerRuleItem,
+  LayerSkillItem as GeneratedLayerSkillItem,
+  LayerSource as GeneratedLayerSource,
+} from "./generated/contracts";
 
 export type AgentRole = "primary" | "subagent";
 export type ToolPreset = "ALL" | "SAFE";
@@ -741,85 +752,15 @@ export async function loadSettingsAgentIds(): Promise<string[]> {
 
 // ---- Isomorphic Declarative Layer API (settings.json models, rules, skills, plugins) ----
 
-export type LayerSource = "builtin" | "global" | "workspace";
-
-export interface LayerRuleItem {
-  id: string;
-  path: string;
-  paths: string[];
-  always: boolean;
-  source: LayerSource;
-  overridden: boolean;
-}
-
-export interface LayerSkillItem {
-  id: string;
-  name: string;
-  description: string;
-  path: string;
-  source: LayerSource;
-  overridden: boolean;
-}
-
-export interface LayerPluginItem {
-  id: string;
-  name: string;
-  enabled: boolean;
-  path: string;
-  source: LayerSource;
-  mcp_count: number;
-  apps_count: number;
-  rules_count: number;
-  skills_count: number;
-}
-
-export interface LayerErrorItem {
-  source: string;
-  path: string;
-  message: string;
-}
-
-export interface LayerAgentInfo {
-  id: string;
-  role: "primary" | "subagent";
-  description: string;
-  model_ref: string;
-  effective_model_ref: string;
-  inherited: boolean;
-}
-
-export interface LayerExtensionItem {
-  kind: "mcp" | "app" | "rule" | "skill";
-  id: string;
-  summary: string;
-  config: string;
-  path: string;
-}
-
-export interface LayerExtensionGroup {
-  id: string;
-  name: string;
-  description: string;
-  source: LayerSource;
-  enabled: boolean;
-  toggleable: boolean;
-  path: string;
-  items: LayerExtensionItem[];
-}
-
-export interface LayerResponse {
-  scope: "global" | "workspace";
-  dir: string;
-  global_dir?: string;
-  agents: LayerAgentInfo[];
-  models: Record<string, string>;
-  effective_models: Record<string, string>;
-  extensions: LayerExtensionGroup[];
-  rules: LayerRuleItem[];
-  skills: LayerSkillItem[];
-  plugins: LayerPluginItem[];
-  errors: LayerErrorItem[];
-}
+export type LayerSource = GeneratedLayerSource;
+export type LayerRuleItem = GeneratedLayerRuleItem;
+export type LayerSkillItem = GeneratedLayerSkillItem;
+export type LayerPluginItem = GeneratedLayerPluginItem;
+export type LayerErrorItem = GeneratedLayerErrorItem;
+export type LayerAgentInfo = GeneratedLayerAgentInfo;
+export type LayerExtensionItem = GeneratedExtensionItem;
+export type LayerExtensionGroup = GeneratedExtensionGroup;
+export type LayerResponse = GeneratedLayerResponse;
 
 function layerBaseUrl(workspaceId?: string | null): string {
   return workspaceId
@@ -830,26 +771,17 @@ function layerBaseUrl(workspaceId?: string | null): string {
 export async function fetchLayer(
   workspaceId?: string | null,
 ): Promise<LayerResponse> {
-  const res = await apiFetch(layerBaseUrl(workspaceId));
-  if (!res.ok) {
-    throw new Error(`Failed to load config layer (${res.status})`);
-  }
-  return (await res.json()) as LayerResponse;
+  return requestJson<LayerResponse>(layerBaseUrl(workspaceId));
 }
 
 export async function putLayerModels(
   models: Record<string, string>,
   workspaceId?: string | null,
 ): Promise<void> {
-  const res = await apiFetch(`${layerBaseUrl(workspaceId)}/models`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ models }),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(text || `Failed to save models (${res.status})`);
-  }
+  await requestJson<Record<string, unknown>>(
+    `${layerBaseUrl(workspaceId)}/models`,
+    jsonInit("PUT", { models }),
+  );
 }
 
 export async function setLayerPluginEnabled(
@@ -857,16 +789,8 @@ export async function setLayerPluginEnabled(
   enabled: boolean,
   workspaceId?: string | null,
 ): Promise<void> {
-  const res = await apiFetch(
+  await requestJson<Record<string, unknown>>(
     `${layerBaseUrl(workspaceId)}/plugins/${encodeURIComponent(id)}/enabled`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled }),
-    },
+    jsonInit("PUT", { enabled }),
   );
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(text || `Failed to update plugin (${res.status})`);
-  }
 }

@@ -44,6 +44,7 @@ ort-cuda = ["semantic", "ort/cuda"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+ts-rs = "12"
 thiserror = "2"
 tracing = "0.1"
 

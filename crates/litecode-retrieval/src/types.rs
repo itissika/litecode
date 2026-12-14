@@ -1,13 +1,14 @@
 //! Feature-agnostic retrieval request, hit, and response wire types.
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 pub const DEFAULT_TOP_K: usize = 8;
 pub const MAX_TOP_K: usize = 20;
 pub const DEFAULT_MIN_SCORE: f64 = 0.80;
 
 /// Raw ranked search hit produced by lexical or semantic retrieval engines.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SearchHit {
     pub path: String,
     pub start_line: u32,

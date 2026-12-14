@@ -236,18 +236,26 @@ export function validateFileAgainstPolicy(
 }
 
 /** Upload user media through the unified ctx normalizer (`POST /api/media`). */
-export async function uploadMedia(blob: Blob, filename?: string): Promise<UploadedMedia> {
+export async function uploadMedia(
+  blob: Blob,
+  filename?: string,
+  workspaceId?: string,
+): Promise<UploadedMedia> {
   const headers: Record<string, string> = {
     "Content-Type": blob.type || "application/octet-stream",
   };
   if (filename) {
     headers["X-LiteCode-Filename"] = encodeURIComponent(filename);
   }
-  const response = await apiFetch("/api/media", {
-    method: "POST",
-    headers,
-    body: blob,
-  });
+  const response = await apiFetch(
+    "/api/media",
+    {
+      method: "POST",
+      headers,
+      body: blob,
+    },
+    workspaceId ? { workspaceId } : undefined,
+  );
   const body = (await response.json().catch(() => null)) as
     | (UploadedMedia & { ok?: boolean; error?: string })
     | null;

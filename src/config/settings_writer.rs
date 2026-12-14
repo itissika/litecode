@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use tokio::sync::broadcast;
 
 use super::binding_scope::scope_of;
@@ -59,8 +60,9 @@ fn setup_guidance(settings: &GlobalSettings, catalog: &ProviderCatalog) -> Optio
 }
 
 /// Sanitized settings view (no secrets).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SettingsSummary {
+    #[ts(type = "number")]
     pub revision: u64,
     /// Catalog providers that have a credential.
     pub configured_provider_count: usize,
@@ -80,7 +82,7 @@ pub struct SettingsSummary {
 ///
 /// The same DTO feeds the nested provider lists and `active_models`: one
 /// projection function, one shape.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CatalogModelView {
     /// Stable reference `{provider_id}/{model_id}`.
     #[serde(rename = "ref")]
@@ -131,7 +133,7 @@ impl CatalogModelView {
 }
 
 /// One catalog provider with its credential state and models.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct LlmProviderView {
     pub id: String,
     pub name: String,
@@ -148,9 +150,10 @@ pub struct LlmProviderView {
 /// Read-only LLM projection for the Settings provider page and every model
 /// picker. Provider/model facts are catalog data; only `configured` and
 /// `masked_api_key` come from the database.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct LlmSettingsView {
     pub catalog_path: String,
+    #[ts(type = "number")]
     pub revision: u64,
     pub providers: Vec<LlmProviderView>,
     pub active_models: Vec<CatalogModelView>,
@@ -158,7 +161,7 @@ pub struct LlmSettingsView {
 }
 
 /// Where custom providers are stored, and why the startup load was refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CustomCatalogView {
     pub path: String,
     pub error: Option<String>,

@@ -2,7 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getEnginesDetail, retrievalSearch } from "../../api/workspace";
+import {
+  getEnginesDetail,
+  retrievalSearch,
+  type EnginesDetail,
+} from "../../api/workspace";
 import { SearchPanel } from "./SearchPanel";
 
 vi.mock("../../api/workspace", async (importOriginal) => {
@@ -21,14 +25,43 @@ function engines(retrieval: {
   desired: boolean;
   global_enabled: boolean;
   usable: "stopped" | "unavailable" | "warming" | "ready";
-}) {
+}): EnginesDetail {
+  const ready = {
+    state: "ready" as const,
+    phase: null,
+    chunks_done: 0,
+    chunks_total: 0,
+    chunks_pending: 0,
+    files_pending: 0,
+    error: null,
+  };
   return {
     retrieval: {
-      ...retrieval,
+      enabled: retrieval.desired,
+      global_enabled: retrieval.global_enabled,
+      model_ready: retrieval.usable !== "unavailable",
+      available: retrieval.usable === "ready",
+      state:
+        retrieval.usable === "warming"
+          ? "warming"
+          : retrieval.usable === "ready"
+            ? "warm"
+            : retrieval.usable === "unavailable"
+              ? "failed"
+              : "stopped",
+      worker_alive: retrieval.usable === "ready",
       embed_device: "cpu-ort",
+      total: ready,
+      code: ready,
     },
-    lsp: {},
-  } as never;
+    lsp: {
+      enabled: false,
+      auto_install: false,
+      active: false,
+      pids: [],
+      installs: {},
+    },
+  };
 }
 
 function renderPanel() {

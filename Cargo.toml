@@ -65,6 +65,7 @@ reqwest = { version = "0.12", default-features = false, features = [
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+ts-rs = "12"
 encoding_rs = "0.8"
 async-openai = { version = "=0.41.1", default-features = false, features = ["response-types"] }
 clap = { version = "4", features = ["derive", "env"] }

@@ -10,7 +10,6 @@ import {
 import {
   ArrowsClockwise,
   CheckCircle,
-  Info,
   WarningCircle,
   XCircle,
 } from "@phosphor-icons/react";
@@ -31,7 +30,13 @@ import { useSettingsStore } from "../../../../stores/settingsStore";
 import { Switch } from "../../../../components/ui/Switch";
 import { useSettingsSaveBlocked } from "../shared";
 import { readScopeEngines, useScopeData } from "../scope";
-import { retrievalBar, retrievalTip } from "./retrievalBar";
+import {
+  lspUsable,
+  retrievalBar,
+  retrievalTip,
+  retrievalUsable,
+  type EngineUsable,
+} from "./retrievalBar";
 import {
   shouldHydrateDraftFromStore,
   useDocPersist,
@@ -53,8 +58,6 @@ function snapshotEngines(workspaceId: string): WorkspaceEnginesDoc {
 /* Retrieval section                                                   */
 /* ------------------------------------------------------------------ */
 
-type EngineUsable = RetrievalEngineDetail["usable"];
-
 function engineTag(usable: EngineUsable): {
   label: string;
   tone: "ok" | "warn" | "neutral" | "danger";
@@ -69,18 +72,6 @@ function engineTag(usable: EngineUsable): {
     default:
       return { label: i18n.t("settings.engines.unavailable"), tone: "danger" };
   }
-}
-
-function formatRelative(iso?: string | null): string | null {
-  if (!iso) return null;
-  const then = Date.parse(iso);
-  if (Number.isNaN(then)) return null;
-  const mins = Math.max(0, Math.floor((Date.now() - then) / 60_000));
-  if (mins < 1) return i18n.t("settings.engines.justNow");
-  if (mins < 60) return i18n.t("settings.engines.minsAgo", { mins });
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return i18n.t("settings.engines.hoursAgo", { hours });
-  return i18n.t("settings.engines.daysAgo", { days: Math.floor(hours / 24) });
 }
 
 function IconSquareButton({
@@ -145,34 +136,24 @@ function RetrievalSection({
   };
 
   const desired = engines.retrieval.desired;
-  const globalEnabled = detail.global_enabled ?? true;
-  const globalAccepted = detail.global_accepted ?? (globalEnabled && detail.model_ready);
+  const globalEnabled = detail.global_enabled;
+  const globalAccepted = globalEnabled && detail.model_ready;
+  const usable = retrievalUsable(detail);
   const tag =
     !globalEnabled
       ? { label: t("settings.engines.stopped"), tone: "neutral" as const }
-      : desired && detail.usable === "unavailable" && !detail.model_ready
+      : desired && !detail.model_ready
         ? { label: t("settings.engines.needsModel"), tone: "warn" as const }
-        : engineTag(detail.usable);
-  const index = detail.index;
-  // WP-136: bar is derived only from backend retrieval.{total,code,session}.
+        : engineTag(usable);
   const bar = retrievalBar(detail);
   const detailTip = retrievalTip(detail);
   const width = bar.indeterminate ? undefined : `${bar.pct ?? 0}%`;
-  const relative = formatRelative(index.created_at);
-  const rebuildNeeded = index.needs_rebuild;
+  const rebuildNeeded = detail.total.state === "needs_rebuild";
   const refreshDisabled =
     busy ||
     bar.tone === "busy" ||
-    detail.usable === "warming" ||
-    (detail.usable === "unavailable" && !detail.model_ready);
-  const skipTip = (() => {
-    const dirs = detail.policy.product_internal_dirs ?? [];
-    const globs = detail.policy.exclude_globs ?? [];
-    const parts: string[] = [];
-    if (dirs.length > 0) parts.push(t("settings.engines.internalDirs", { dirs: dirs.join(", ") }));
-    if (globs.length > 0) parts.push(t("settings.engines.exclude", { globs: globs.join(", ") }));
-    return parts.length > 0 ? parts.join(" · ") : t("settings.engines.noSkipPaths");
-  })();
+    usable === "warming" ||
+    !detail.model_ready;
 
   const onToggleDesired = () => {
     if (!globalAccepted) return;
@@ -273,25 +254,12 @@ function RetrievalSection({
                 className={bar.tone === "busy" ? "animate-spin" : undefined}
               />
             </IconSquareButton>
-            <span
-              className="engine-icon-static"
-              title={skipTip}
-              aria-label={skipTip}
-            >
-              <Info size={14} />
-            </span>
           </div>
-          {relative && (
-            <p className="text-dk-xs text-(--_dk-text-disabled)">
-              {t("settings.engines.updated", { relative })}
-            </p>
-          )}
           <p className="text-dk-xs text-(--_dk-text-disabled)">
-            {t("settings.engines.indexCounts", {
-              files: index.indexed_files,
-              code: detail.code.chunks_done,
-              session: detail.session.chunks_done,
-            })}
+            {detail.code.chunks_total !== null
+              ? `${detail.code.chunks_done} / ${detail.code.chunks_total} chunks`
+              : `${detail.code.chunks_done} chunks`}
+            {detail.code.files_pending > 0 ? ` · ${detail.code.files_pending} pending` : ""}
           </p>
         </div>
       </div>
@@ -498,7 +466,7 @@ function LspSection({
   const saveEngines = useSettingsStore((s) => s.saveEngines);
   const saveBlocked = useSettingsSaveBlocked(workspaceId);
   const { persistStatus, setPersistStatus } = useDocPersist("engines");
-  const [probes, setProbes] = useState<LspServerProbe[]>(detail.probes);
+  const [probes, setProbes] = useState<LspServerProbe[]>([]);
   const [selected, setSelected] = useState<Set<string>>(
     new Set(engines.lsp.servers),
   );
@@ -528,15 +496,18 @@ function LspSection({
   const selectedIds = useMemo(() => [...selected].sort(), [selected]);
 
   const load = useCallback(async () => {
-    const next = await probeLspServers(workspaceId);
-    if (mountedRef.current) setProbes(next);
+    try {
+      const next = await probeLspServers(workspaceId);
+      if (mountedRef.current) setProbes(next);
+    } catch (caught) {
+      if (mountedRef.current) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+    }
   }, [workspaceId]);
   useEffect(() => {
     void load();
   }, [load]);
-  useEffect(() => {
-    setProbes(detail.probes);
-  }, [detail]);
   useEffect(() => {
     if (!shouldHydrateDraftFromStore(persistStatus)) return;
     setSelected(new Set(engines.lsp.servers));
@@ -648,13 +619,13 @@ function LspSection({
     setSelected(next);
   };
 
-  const tag = engineTag(detail.usable);
+  const tag = engineTag(lspUsable(detail));
 
   return (
     <section className="space-y-3">
-      {(error || detail.error) && (
+      {error && (
         <p className="rounded border border-(--_dk-red-500) px-3 py-2 text-dk-xs text-(--_dk-red-500)">
-          {error ?? detail.error}
+          {error}
         </p>
       )}
       <div className="settings-op-divider flex items-center justify-between gap-2">
@@ -686,21 +657,10 @@ function LspSection({
         ))}
       </div>
 
-      {(detail.servers?.length ?? 0) > 0 && (
-        <div className="space-y-1 text-dk-xs text-(--_dk-text-secondary)">
-          <p className="font-medium text-(--_dk-text-primary)">
-            {t("settings.engines.runningInstances")}
-          </p>
-          <ul className="space-y-1">
-            {detail.servers!.map((s) => (
-              <li key={`${s.command}:${s.project_root}`}>
-                {s.command} — {s.state}
-                {s.index_settled ? "" : ` ${t("settings.engines.indexing")}`}
-                {s.last_error ? `: ${s.last_error}` : ""}
-              </li>
-            ))}
-          </ul>
-        </div>
+      {detail.pids.length > 0 && (
+        <p className="font-mono text-dk-xs text-(--_dk-text-disabled)">
+          {t("settings.engines.runningInstances")}: {detail.pids.join(", ")}
+        </p>
       )}
     </section>
   );

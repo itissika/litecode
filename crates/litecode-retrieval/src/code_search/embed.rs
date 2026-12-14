@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 
 use crate::error::{Error, Result};
 
@@ -24,16 +23,7 @@ const HF_CONFIG: &str = "config.json";
 /// Product-bundled HF layout under `{product_root}/models/`.
 pub const BUNDLED_MODEL_REL: &str = "ibm-granite/granite-embedding-97m-multilingual-r2";
 
-#[derive(Debug, Clone, Serialize)]
-pub struct EmbeddingModelStatus {
-    pub model_dir: String,
-    /// Path to the ORT WOQ ONNX artifact when present.
-    pub model_path: String,
-    pub tokenizer_path: String,
-    pub model_found: bool,
-    pub tokenizer_found: bool,
-    pub ready: bool,
-}
+pub use crate::engine_wire::EmbeddingModelStatus;
 
 pub trait Embedder: Send {
     fn embedder_id(&self) -> &'static str;

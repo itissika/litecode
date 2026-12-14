@@ -92,8 +92,8 @@ export function isLspServerReady(): boolean {
   for (const ready of serverReadyByUri.values()) {
     if (ready) return true;
   }
-  const servers = getEngineBucket(useEngineStore.getState()).lspServers;
-  return Array.isArray(servers) && servers.some((s) => s.state === "running");
+  const pids = getEngineBucket(useEngineStore.getState()).lspPids;
+  return Array.isArray(pids) && pids.length > 0;
 }
 
 type DiagnosticsSnapshot = {

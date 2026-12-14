@@ -7,6 +7,7 @@
 //! - `ort-cuda`: enables CUDA execution provider on `ort`
 
 pub mod code_tokenize;
+pub mod engine_wire;
 pub mod error;
 pub mod lap;
 pub mod mem;
@@ -32,6 +33,11 @@ pub mod embed_service;
 #[cfg(feature = "ipc-client")]
 pub mod ipc;
 
+pub use engine_wire::{
+    CodeSearchToolArgs, CodeSearchToolClamp, CodeSearchToolHit, CodeSearchToolOutput,
+    EmbedWorkerView, EmbeddingModelStatus, EngineStatusSnapshot, LspEngineDetailView,
+    LspInstallProgressView, LspInstallTaskView, RetrievalEngineDetailView, WorkspaceEnginesDetail,
+};
 pub use error::{Error, Result};
 pub use process::WorkerSpawnConfig;
 pub use progress::{

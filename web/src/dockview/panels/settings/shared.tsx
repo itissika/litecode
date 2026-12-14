@@ -15,23 +15,17 @@ import { useTurnBusy } from "../../../stores/turnActivity";
 
 export { FieldLabel, TextArea, TextInput } from "../../../components/ui/FormField";
 
-/**
- * Is saving blocked?
- *
- * Global pages write daemon documents, which any running turn rejects. A
- * workspace page writes only its own `.litecode` layer, so it must stay
- * editable while a *different* workspace is busy — that is the same per-
- * workspace gate the store applies (`workspaceTurnRunning`).
- */
+/** Global settings stay editable during turns; workspace pages gate per workspace. */
 export function useSettingsSaveBlocked(workspaceId?: string): boolean {
-  return useTurnBusy(workspaceId);
+  const busy = useTurnBusy(workspaceId);
+  return workspaceId ? busy : false;
 }
 
-/** Banner copy for the block a page belongs to (per-workspace when scoped). */
+/** Banner copy for a busy workspace page (null for global scope). */
 export function useSettingsBlockedReason(workspaceId?: string): string | null {
   const blocked = useSettingsSaveBlocked(workspaceId);
-  if (!blocked) return null;
-  return workspaceId ? "settings.workspace.turnLock" : "settings.dialog.busy";
+  if (!blocked || !workspaceId) return null;
+  return "settings.workspace.turnLock";
 }
 
 /** Non-hook form of the same gate, for `disabled` math outside a render. */

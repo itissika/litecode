@@ -30,7 +30,11 @@ describe("ExtensionsSection", () => {
     newSessionMock = vi.fn();
     closeSettingsMock = vi.fn();
     useSessionStore.setState({ newSession: newSessionMock as never });
-    useSettingsStore.setState({ closeSettings: closeSettingsMock as never });
+    useSettingsStore.setState({
+      layer: null,
+      byWorkspace: {},
+      closeSettings: closeSettingsMock as never,
+    });
 
     mockedFetchLayer.mockResolvedValue({
       scope: "workspace",

@@ -7,7 +7,12 @@ use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use litecode_retrieval::{
+    CodeSearchToolArgs, CodeSearchToolOutput, EngineStatusSnapshot, LspEngineDetailView,
+    LspInstallTaskView, RetrievalEngineDetailView, WorkspaceEnginesDetail,
+};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::WorkspaceError;
 use super::citations::{self, CitationQuery, MAX_CITATION_BATCH};
@@ -18,11 +23,7 @@ use super::tree::TreeEntry;
 use crate::lsp::deps::probe_workspace_servers;
 use crate::serve::state::ServeState;
 
-#[derive(Debug, Clone, Serialize)]
-struct InstallProgress {
-    downloaded_bytes: u64,
-    total_bytes: Option<u64>,
-}
+
 
 #[derive(Clone)]
 pub struct WorkspaceState {
@@ -245,27 +246,14 @@ pub fn router() -> Router<ServeState> {
         .route("/git/push", post(post_git_push))
 }
 
-#[derive(Serialize)]
-struct LspProbeData {
-    servers: Vec<crate::lsp::deps::LspServerProbe>,
-}
-
-#[derive(Serialize)]
-struct EnginesDetailData {
-    retrieval: serde_json::Value,
-    lsp: serde_json::Value,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LspProbeData {
+    pub servers: Vec<crate::lsp::deps::LspServerProbe>,
 }
 
 #[derive(Debug, Deserialize)]
 struct LspInstallBody {
     server_id: String,
-}
-
-#[derive(Serialize)]
-struct LspInstallData {
-    task_id: String,
-    status: String,
-    progress: Option<InstallProgress>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,97 +288,104 @@ async fn get_lsp_probe(State(state): State<ServeState>) -> Response {
     .into_response()
 }
 
-async fn get_engines_detail(State(state): State<ServeState>) -> Response {
+async fn read_engine_snapshot(state: &ServeState) -> Option<EngineStatusSnapshot> {
     let rt = state.runtime.read().expect("runtime lock").clone();
-    let global_enabled = rt.resolved.global_retrieval_enabled();
-    let lsp_enabled = state
-        .settings_writer
-        .get_engines(rt.workspace_root())
-        .map(|e| e.lsp.desired)
-        .unwrap_or(true);
-    let detail = if rt
+    if rt
         .mcp_pool
         .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
         .await
         .status
-        == crate::mcp::McpRunState::Running
+        != crate::mcp::McpRunState::Running
     {
-        rt.mcp_pool
-            .read_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, "tools://engine/status")
-            .await
-            .ok()
-            .and_then(|contents| contents.into_iter().find_map(|c| c.text))
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .unwrap_or_else(|| serde_json::json!({}))
-    } else {
-        serde_json::json!({
-            "retrieval": {
-                "enabled": global_enabled,
-                "state": "cold",
-                "worker_alive": false,
-                "total": { "state": "idle", "done": 0, "total": 0 },
-            },
-            "lsp": {
-                "enabled": lsp_enabled,
-                "active": false,
-                "pids": [],
+        return None;
+    }
+    let contents = rt
+        .mcp_pool
+        .read_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, "tools://engine/status")
+        .await
+        .ok()?;
+    let text = contents.into_iter().find_map(|c| c.text)?;
+    match serde_json::from_str::<EngineStatusSnapshot>(&text) {
+        Ok(snapshot) => Some(snapshot),
+        Err(err) => {
+            tracing::warn!(%err, "failed to deserialize tools://engine/status");
+            None
+        }
+    }
+}
+
+async fn get_engines_detail(State(state): State<ServeState>) -> Response {
+    let rt = state.runtime.read().expect("runtime lock").clone();
+    let global_enabled = rt.resolved.global_retrieval_enabled();
+    let ws_engines = state
+        .settings_writer
+        .get_engines(rt.workspace_root())
+        .ok();
+    let retrieval_desired = ws_engines
+        .as_ref()
+        .map(|e| e.retrieval.desired)
+        .unwrap_or(global_enabled);
+    let lsp_enabled = ws_engines.as_ref().map(|e| e.lsp.desired).unwrap_or(true);
+    let data = match read_engine_snapshot(&state).await {
+        Some(mut snap) => {
+            snap.retrieval.global_enabled = global_enabled;
+            WorkspaceEnginesDetail {
+                retrieval: snap.retrieval,
+                lsp: snap.lsp,
             }
-        })
-    };
-    Json(ApiOk {
-        ok: true,
-        data: EnginesDetailData {
-            retrieval: detail
-                .get("retrieval")
-                .cloned()
-                .unwrap_or(serde_json::json!({})),
-            lsp: detail.get("lsp").cloned().unwrap_or(serde_json::json!({})),
+        }
+        None => WorkspaceEnginesDetail {
+            retrieval: RetrievalEngineDetailView::cold(retrieval_desired, global_enabled),
+            lsp: LspEngineDetailView::cold(lsp_enabled),
         },
-    })
-    .into_response()
+    };
+    Json(ApiOk { ok: true, data }).into_response()
 }
 
-#[derive(Serialize)]
-struct RefreshData {
-    desired: bool,
-    mode: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RefreshData {
+    pub desired: bool,
+    pub mode: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct SessionSearchHitRow {
-    line: u32,
-    seq: i64,
-    summary: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SessionSearchHitRow {
+    pub line: u32,
+    #[ts(type = "number")]
+    pub seq: i64,
+    pub summary: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct SessionSearchGroup {
-    session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bot_name: Option<String>,
-    trashed: bool,
-    created_time: i64,
-    updated_time: i64,
-    path: String,
-    match_count: usize,
-    hits: Vec<SessionSearchHitRow>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SessionSearchGroup {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_name: Option<String>,
+    pub trashed: bool,
+    #[ts(type = "number")]
+    pub created_time: i64,
+    #[ts(type = "number")]
+    pub updated_time: i64,
+    pub path: String,
+    pub match_count: usize,
+    pub hits: Vec<SessionSearchHitRow>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct SessionSearchPage {
-    groups: Vec<SessionSearchGroup>,
-    offset: usize,
-    next_offset: usize,
-    has_more: bool,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SessionSearchPage {
+    pub groups: Vec<SessionSearchGroup>,
+    pub offset: usize,
+    pub next_offset: usize,
+    pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct HumanSearchResponse {
-    text: Vec<litecode_retrieval::SearchHit>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    semantic: Option<Vec<litecode_retrieval::SearchHit>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session_page: Option<SessionSearchPage>,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct HumanSearchResponse {
+    pub text: Vec<litecode_retrieval::SearchHit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<Vec<litecode_retrieval::SearchHit>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_page: Option<SessionSearchPage>,
 }
 
 async fn post_retrieval_refresh(State(state): State<ServeState>) -> Response {
@@ -485,19 +480,55 @@ async fn post_retrieval_search(
             .status
             == crate::mcp::McpRunState::Running
     {
-        let args = serde_json::json!({
-            "query": body.query,
-            "top_k": body.top_k.unwrap_or(20).clamp(1, 50),
-            "include": body.include,
-            "exclude": body.exclude,
-        });
-        rt.mcp_pool
+        let include_pattern = body
+            .include
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let tool_args = CodeSearchToolArgs {
+            query: body.query.clone(),
+            include_pattern,
+            limit: Some(body.top_k.unwrap_or(20).clamp(1, 30)),
+            min_score: None,
+        };
+        let args = serde_json::to_value(&tool_args).expect("serialize CodeSearchToolArgs");
+        match rt
+            .mcp_pool
             .call_running_tool(crate::mcp::BUILTIN_CORE_POOL_KEY, "code_search", args, 15)
             .await
-            .ok()
-            .and_then(|v| v.get("structuredContent").cloned())
-            .and_then(|sc| sc.get("hits").cloned())
-            .and_then(|hits| serde_json::from_value::<Vec<litecode_retrieval::SearchHit>>(hits).ok())
+        {
+            Ok(v) => {
+                if let Some(sc) = v.get("structuredContent").cloned() {
+                    match serde_json::from_value::<CodeSearchToolOutput>(sc) {
+                        Ok(out) => Some(
+                            out.hits
+                                .into_iter()
+                                .map(|h| litecode_retrieval::SearchHit {
+                                    path: h.path,
+                                    start_line: h.start_line,
+                                    end_line: h.end_line,
+                                    summary: h.snippet,
+                                    score: h.dense_similarity,
+                                    dense_similarity: h.dense_similarity,
+                                    lexical_match: h.via == "lexical" || h.via == "hybrid",
+                                })
+                                .collect(),
+                        ),
+                        Err(err) => {
+                            tracing::warn!(%err, "code_search structuredContent parse failed");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "code_search MCP call failed");
+                None
+            }
+        }
     } else {
         None
     };
@@ -667,29 +698,19 @@ async fn post_lsp_install(
         .await
     {
         Ok(val) => {
-            let task_id = val
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&body.server_id)
-                .to_string();
-            let status = val
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("installing")
-                .to_string();
-            let progress = val.get("progress").and_then(|p| {
-                Some(InstallProgress {
-                    downloaded_bytes: p.get("downloaded_bytes")?.as_u64()?,
-                    total_bytes: p.get("total_bytes").and_then(|v| v.as_u64()),
-                })
-            });
+            let payload = val.get("structuredContent").cloned().unwrap_or(val);
+            let task = serde_json::from_value::<LspInstallTaskView>(payload).unwrap_or(
+                LspInstallTaskView {
+                    task_id: body.server_id.clone(),
+                    server_id: body.server_id.clone(),
+                    status: "installing".to_string(),
+                    error: None,
+                    progress: None,
+                },
+            );
             Json(ApiOk {
                 ok: true,
-                data: LspInstallData {
-                    task_id,
-                    status,
-                    progress,
-                },
+                data: task,
             })
             .into_response()
         }
@@ -708,25 +729,11 @@ async fn get_lsp_install_status(
     State(state): State<ServeState>,
     Query(query): Query<LspInstallStatusQuery>,
 ) -> Response {
-    let rt = state.runtime.read().expect("runtime lock").clone();
-    let status_val = rt
-        .mcp_pool
-        .read_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, "tools://engine/status")
+    let task = read_engine_snapshot(&state)
         .await
-        .ok()
-        .and_then(|contents| contents.into_iter().find_map(|c| c.text))
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-    let task = status_val
-        .as_ref()
-        .and_then(|v| v.get("lsp"))
-        .and_then(|v| v.get("installs"))
-        .and_then(|v| v.get(&query.task_id));
+        .and_then(|snap| snap.lsp.installs.get(&query.task_id).cloned());
     match task {
-        Some(t) => Json(serde_json::json!({
-            "ok": true,
-            "data": t,
-        }))
-        .into_response(),
+        Some(data) => Json(ApiOk { ok: true, data }).into_response(),
         None => (
             StatusCode::NOT_FOUND,
             Json(ApiErr {

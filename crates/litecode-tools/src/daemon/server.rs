@@ -13,9 +13,11 @@ use litecode_retrieval::code_search::{
 use litecode_retrieval::embed_service::EmbedBroker;
 use litecode_retrieval::lap::canon_abs_lossy;
 use litecode_retrieval::{
-    CodeSearchEngine, CodeSearchRequest, CodeSearchResponse, MAX_TOP_K, RetrievalEngineState,
+    CodeSearchEngine, CodeSearchRequest, CodeSearchResponse, EmbedWorkerView, EngineStatusSnapshot,
+    LspEngineDetailView, LspInstallProgressView, LspInstallTaskView, MAX_TOP_K,
+    RetrievalEngineDetailView, RetrievalEngineState,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -183,22 +185,8 @@ impl WorkspaceSlot {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct LspInstallProgress {
-    downloaded_bytes: u64,
-    total_bytes: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct LspInstallTask {
-    task_id: String,
-    server_id: String,
-    status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    progress: Option<LspInstallProgress>,
-}
+type LspInstallProgress = LspInstallProgressView;
+type LspInstallTask = LspInstallTaskView;
 
 struct DaemonCore {
     token: String,
@@ -316,9 +304,9 @@ impl DaemonCore {
             .cloned()
     }
 
-    fn lsp_installs_snapshot(&self) -> Value {
+    fn lsp_installs_snapshot(&self) -> std::collections::BTreeMap<String, LspInstallTaskView> {
         let map = self.lsp_installs.lock().unwrap_or_else(|e| e.into_inner());
-        serde_json::to_value(&*map).unwrap_or_else(|_| json!({}))
+        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
     fn touch(&self) {
@@ -383,35 +371,37 @@ impl DaemonCore {
         let lsp_hub = slot.lsp.hub();
         let lsp_active = lsp_hub.is_active();
         let lsp_pids = lsp_hub.language_server_pids();
-        json!({
-            "protocol_version": ENGINE_PROTOCOL_VERSION,
-            "daemon_pid": std::process::id(),
-            "embedding_model": model,
-            "embed_worker": {
-                "alive": embed_pid.is_some(),
-                "pid": embed_pid,
+        let snapshot = EngineStatusSnapshot {
+            protocol_version: ENGINE_PROTOCOL_VERSION,
+            daemon_pid: std::process::id(),
+            embedding_model: model,
+            embed_worker: EmbedWorkerView {
+                alive: embed_pid.is_some(),
+                pid: embed_pid,
             },
-            "retrieval": {
-                "enabled": cfg.retrieval.enabled,
-                "model_ready": model_ready,
-                "available": cfg.retrieval.enabled && model_ready,
-                "state": format!("{:?}", ret_st.state).to_lowercase(),
-                "error": ret_st.error,
-                "worker_alive": slot.retrieval.worker_alive(),
-                "worker_pid": slot.retrieval.worker_pid(),
-                "embed_device": slot.retrieval.embed_device(),
-                "sync_pct": progress.percent(),
-                "total": &progress,
-                "code": &progress,
+            retrieval: RetrievalEngineDetailView {
+                enabled: cfg.retrieval.enabled,
+                global_enabled: cfg.retrieval.enabled,
+                model_ready,
+                available: cfg.retrieval.enabled && model_ready,
+                state: format!("{:?}", ret_st.state).to_lowercase(),
+                error: ret_st.error,
+                worker_alive: slot.retrieval.worker_alive(),
+                worker_pid: slot.retrieval.worker_pid(),
+                embed_device: slot.retrieval.embed_device(),
+                sync_pct: progress.percent(),
+                total: progress.clone(),
+                code: progress,
             },
-            "lsp": {
-                "enabled": cfg.lsp.enabled,
-                "auto_install": cfg.lsp.auto_install,
-                "active": lsp_active,
-                "pids": lsp_pids,
-                "installs": self.lsp_installs_snapshot(),
-            }
-        })
+            lsp: LspEngineDetailView {
+                enabled: cfg.lsp.enabled,
+                auto_install: cfg.lsp.auto_install,
+                active: lsp_active,
+                pids: lsp_pids,
+                installs: self.lsp_installs_snapshot(),
+            },
+        };
+        serde_json::to_value(snapshot).unwrap_or_else(|_| json!({}))
     }
 
     async fn shutdown_all(&self) {

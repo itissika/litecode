@@ -56,8 +56,18 @@ vi.mock("../../api/settings", async (importOriginal) => {
     putProviderKey: vi.fn(),
     deleteProviderKey: vi.fn(),
     putModelEnabled: vi.fn(),
-    getAgent: vi.fn(async () => ({})),
-    loadSettingsAgentIds: vi.fn(async () => ["default"]),
+    fetchLayer: vi.fn(async () => ({
+      scope: "global",
+      dir: "/global",
+      agents: [],
+      models: {},
+      effective_models: {},
+      extensions: [],
+      rules: [],
+      skills: [],
+      plugins: [],
+      errors: [],
+    })),
     getGlobalMcpServers: vi.fn(async () => []),
     getAvailableTools: vi.fn(async () => []),
     getLogSettings: vi.fn(async () => ({ level: "info" })),
@@ -153,20 +163,15 @@ describe("SettingsDialog", () => {
     expect(getEnginesDetail).not.toHaveBeenCalled();
   });
 
-  it("shows a turn banner when a session is running and keeps navigation clickable", () => {
+  it("keeps global settings editable and banner-free while a workspace turn runs", () => {
     render(<SettingsDialog />);
-    expect(screen.queryByText(/saving is paused/i)).toBeNull();
-
     act(() => {
       useTurnStore.setState({
         byId: new Map([["sess", { ...EMPTY_SLICE, runState: "running" }]]),
       });
     });
-
-    expect(screen.getByText(/saving is paused/i)).toBeTruthy();
+    expect(screen.queryByText(/saving is paused/i)).toBeNull();
     const provider = screen.getByRole("button", { name: /Provider/ });
-    expect(provider.hasAttribute("disabled")).toBe(false);
-    fireEvent.click(provider);
     expect(provider.hasAttribute("disabled")).toBe(false);
   });
 
@@ -215,6 +220,7 @@ describe("SettingsDialog", () => {
           "ws-b": {
             engines: null,
             excludes: null,
+            layer: null,
             mcpDefs: [],
             mcpRuntime: {},
             docClock: {},
@@ -316,6 +322,7 @@ describe("SettingsDialog", () => {
           "ws-b": {
             engines: null,
             excludes: null,
+            layer: null,
             mcpDefs: [],
             mcpRuntime: {},
             docClock: {},

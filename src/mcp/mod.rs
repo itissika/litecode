@@ -19,6 +19,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -28,7 +29,7 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct McpToolAnnotations {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -72,13 +73,15 @@ impl McpToolAnnotations {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct McpToolSchema {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[ts(type = "Record<string, unknown>")]
     pub input_schema: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, unknown> | null")]
     pub output_schema: Option<Value>,
     #[serde(default, skip_serializing_if = "McpToolAnnotations::is_empty")]
     pub annotations: McpToolAnnotations,

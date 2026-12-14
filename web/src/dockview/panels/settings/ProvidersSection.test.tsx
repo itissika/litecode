@@ -363,13 +363,13 @@ describe("ProvidersSection", () => {
     );
   });
 
-  it("holds the delete control while a turn is running", () => {
+  it("keeps global credentials editable while a workspace turn is running", () => {
     useTurnStore.setState({
       byId: new Map([["session-1", { runState: "running" } as never]]),
     });
     try {
       render(<ProvidersSection />);
-      expect(removeButton("Command Code Goat").disabled).toBe(true);
+      expect(removeButton("Command Code Goat").disabled).toBe(false);
     } finally {
       useTurnStore.setState({ byId: new Map() });
     }

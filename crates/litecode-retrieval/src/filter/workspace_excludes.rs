@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::lap::canon_abs_lossy;
 use crate::error::{Error, Result};
@@ -99,7 +100,7 @@ impl WorkspaceExcludesFile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspaceExcludesLists {
     pub files_exclude: Vec<String>,
     pub search_exclude: Vec<String>,
@@ -114,7 +115,7 @@ pub struct WorkspaceExcludesLists {
     pub explorer_git_ignore: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspaceExcludesView {
     pub files_exclude: Vec<String>,
     pub search_exclude: Vec<String>,
