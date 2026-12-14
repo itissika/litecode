@@ -29,17 +29,16 @@ fn core_none_tools_keep_unconditional_allow() {
             by_card.rule_id
         );
     }
-    for member in [
-        "mind.memory_list",
-        "mind.memory_upsert",
-        "mind.memory_delete",
-        "mind.plan_create",
-        "mind.plan_finish",
-        "mind.todo_write",
-        "mind.knowledge_list",
-        "subagent.launch",
+    for (member, owner) in [
+        ("memory_list", Some("mcp_mind")),
+        ("memory_upsert", Some("mcp_mind")),
+        ("memory_delete", Some("mcp_mind")),
+        ("plan_create", Some("mcp_mind")),
+        ("plan_finish", Some("mcp_mind")),
+        ("todo_write", Some("mcp_mind")),
+        ("subagent.launch", None),
     ] {
-        let by_member = permission.evaluate_tool(member, &json!({}), &root);
+        let by_member = permission.evaluate_tool_with_owner(member, owner, &json!({}), &root, None);
         assert!(
             matches!(by_member.action, PermissionAction::Allow),
             "{member} must be allowed unconditionally, got action={:?} rule_id={}",
@@ -61,7 +60,7 @@ fn catalog_is_clean_and_contains_core_mcp_and_subagent_cards() {
         "an empty workspace must produce a clean catalog, got: {:?}",
         catalog.errors
     );
-    assert!(catalog.get("mcp_coding").is_some());
+    assert!(catalog.get("mcp_core").is_some());
     assert!(catalog.get("mcp_mind").is_some());
     assert!(catalog.get("subagent_tools").is_some());
 }

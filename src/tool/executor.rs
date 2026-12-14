@@ -278,7 +278,7 @@ fn audit_origin(origin: &ToolCallOrigin) -> (String, Option<String>) {
 }
 
 fn audit_tool_path(name: &str) -> String {
-    crate::tool::code_contract::builtin_sdk_path(name).unwrap_or_else(|| name.to_string())
+    name.to_string()
 }
 
 fn audit_duration_ms(started: std::time::Instant) -> u64 {
@@ -809,8 +809,7 @@ fn surface_or_missing(
 /// The caller should have used the SDK path, not the runtime name: `webfetch`
 /// / `read` keeps its name as `tools.<name>`, and `memory.list` is `tools.memory_list`.
 fn code_route_message(name: &str) -> String {
-    let path =
-        crate::tool::code_contract::builtin_sdk_path(name).unwrap_or_else(|| name.to_string());
+    let path = name.to_string();
     if path.split('.').all(is_js_identifier) {
         format!("`{name}` is only available as tools.{path} inside run_code")
     } else {

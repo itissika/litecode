@@ -25,10 +25,6 @@ use crate::serve::workspaces_api;
 use crate::session::manager::EMPTY_SESSION_TTL;
 use crate::workspace::{restart_watcher, workspace_router};
 
-/// How often the idle tick checks the session corpus for drift.
-/// Silent incremental code-index pass (WP-079 `code_index_tick`).
-const CODE_INDEX_TICK: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// Response header naming the workspace an API reply came from.
 const WORKSPACE_HEADER: HeaderName = HeaderName::from_static("x-litecode-workspace-id");
 
@@ -285,7 +281,7 @@ pub(crate) async fn spawn_workspace_upkeep(
     let knowledge = crate::knowledge::index::start(state.workspace.sandbox().root());
     {
         let workspace = state.workspace.clone();
-        let engines = state.workspace_engines.clone();
+        let path_index = Arc::clone(&state.ide.path_index);
         let runtime = state.runtime.clone();
         let turn_guard = state.turn_guard.clone();
         handles.push(tokio::spawn(async move {
@@ -310,23 +306,14 @@ pub(crate) async fn spawn_workspace_upkeep(
                             .await;
                         }
                         let deleted = change.kind == "deleted";
-                        engines.code_search().notify_fs_changes(&change.paths, deleted);
-                        engines.path_index().notify_fs_changes(&change.paths, deleted);
-                        if change
-                            .paths
-                            .iter()
-                            .any(|p| crate::workspace::filter::path_triggers_code_index_sync(p))
-                        {
-                            engines.request_index_sync(workspace.sandbox().root());
-                        }
+                        path_index.notify_fs_changes(&change.paths, deleted);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         tracing::warn!(
                             skipped,
-                            "workspace change subscriber lagged; requesting index reconcile"
+                            "workspace change subscriber lagged; requesting path rescan"
                         );
-                        engines.code_search().request_reconcile();
-                        engines.path_index().request_rescan();
+                        path_index.request_rescan();
                         knowledge.notify_lagged();
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -335,34 +322,18 @@ pub(crate) async fn spawn_workspace_upkeep(
         }));
     }
     handles.push(spawn_empty_session_gc(state.service.clone()));
-    // Idle maintenance of both session indexes; never on the search path.
-    // Periodic incremental code-index pass; never rebuilds, safe during turns.
-    {
-        let engines = state.workspace_engines.clone();
-        handles.push(tokio::spawn(async move {
-            let mut tick = tokio::time::interval(CODE_INDEX_TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                let engines = engines.clone();
-                let _ = tokio::task::spawn_blocking(move || engines.code_index_tick()).await;
-            }
-        }));
-    }
-    // WP-141: watcher error / Rescan / overflow → full disk reconcile.
     {
         let workspace = state.workspace.clone();
-        let engines = state.workspace_engines.clone();
+        let path_index = Arc::clone(&state.ide.path_index);
         handles.push(tokio::spawn(async move {
             let mut rx = workspace.subscribe_rescan();
             loop {
                 match rx.recv().await {
                     Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        tracing::warn!("workspace watcher lost events; requesting index reconcile");
-                        let engines = engines.clone();
+                        tracing::warn!("workspace watcher lost events; requesting path rescan");
+                        let idx = Arc::clone(&path_index);
                         let _ = tokio::task::spawn_blocking(move || {
-                            engines.code_search().request_reconcile();
-                            engines.path_index().request_rescan();
+                            idx.request_rescan();
                         })
                         .await;
                     }
@@ -393,9 +364,6 @@ pub async fn listen_daemon(
     web_dist: PathBuf,
     shutdown_watch: ShutdownWatch,
 ) -> anyhow::Result<()> {
-    if let Err(error) = daemon.ensure_engine_ipc().await {
-        tracing::warn!(%error, "failed to start daemon engine IPC servers; coding-mcp will fall back to embedded mode");
-    }
     let mounted = mounted_instances(&daemon);
     for instance in &mounted {
         if instance.mark_upkeep_started() {

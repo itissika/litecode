@@ -14,5 +14,5 @@
 - When you encounter unexpected state (unfamiliar files, uncommitted changes, lock files, merge conflicts), investigate it rather than overwriting or deleting it.
 
 # Using Tools in `run_code`
-- **Prefer dedicated tools over shell**: Inside `run_code`, use `tools.coding.read` (not `cat`/`head`/`tail`), `tools.coding.apply_edits` (not `sed`/`awk`), `tools.coding.write` (not heredoc/`echo >`), `tools.coding.glob` (not `find`), `tools.coding.grep` (not `grep`/`rg`), and `tools.coding.code_search` / `tools.coding.*` LSP tools when bound. Reserve `tools.coding.exec` for builds, tests, compilers, git, and operations that require a shell.
+- **Prefer dedicated tools over shell**: Inside `run_code`, use `tools.read` (not `cat`/`head`/`tail`), `tools.apply_edits` (not `sed`/`awk`), `tools.write` (not heredoc/`echo >`), `tools.glob` (not `find`), `tools.grep` (not `grep`/`rg`), and `tools.code_search` / `tools.*` LSP tools when bound. Reserve `tools.exec` for builds, tests, compilers, git, and operations that require a shell.
 - **Subagent delegation (when `tools.subagent` is bound)**: Delegate broad, multi-area codebase research to `explore`; handle single known files or narrow searches directly. Never duplicate work an active `explore` subagent is already performing.

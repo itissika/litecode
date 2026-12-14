@@ -48,7 +48,7 @@ impl RetrievalWorkspaceHandler for ScriptedHandler {
                             Err(Error::Cancelled("server observed cancel".into()))
                         }
                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                            Ok(CodeSearchResponse { hits: vec![], sync_pct: Some(100) })
+                            Ok(CodeSearchResponse { hits: vec![], sync_pct: Some(100), status: None })
                         }
                     }
                 }
@@ -67,6 +67,7 @@ impl RetrievalWorkspaceHandler for ScriptedHandler {
                             snippet: "fn delayed() {}".into(),
                         }],
                         sync_pct: Some(100),
+                        status: None,
                     })
                 }
                 other => Ok(CodeSearchResponse {
@@ -82,6 +83,7 @@ impl RetrievalWorkspaceHandler for ScriptedHandler {
                         snippet: format!("query={other}"),
                     }],
                     sync_pct: Some(95),
+                    status: None,
                 }),
             }
         })
@@ -473,6 +475,7 @@ async fn semantic_runtime_indexes_and_serves_over_retrieval_ipc() {
                 Ok(CodeSearchResponse {
                     hits,
                     sync_pct: Some(100),
+                    status: None,
                 })
             })
         }

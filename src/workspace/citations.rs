@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SandboxError;
 use super::service::{MAX_FILE_SIZE, WorkspaceService};
-use crate::engines::code_search::{LexicalQuery, lexical_search_with_preset};
+use litecode_retrieval::code_search::{LexicalQuery, lexical_search_with_preset};
 use crate::workspace::filter::FilterPreset;
 
 /// Hard cap for one `POST /api/workspace/citations` body.

@@ -70,10 +70,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    #[command(hide = true, name = "code-search-worker")]
-    CodeSearchWorker,
-    #[command(hide = true, name = "embed-worker")]
-    EmbedWorker,
     #[command(name = "list-sessions")]
     ListSessions,
     #[command(name = "resume")]
@@ -927,14 +923,6 @@ fn resolve_session_id(cli: &Cli) -> Option<String> {
 pub fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
-    if matches!(cli.command, Some(Commands::CodeSearchWorker)) {
-        return crate::cli::code_search_worker::run();
-    }
-
-    if matches!(cli.command, Some(Commands::EmbedWorker)) {
-        return crate::cli::embed_worker::run();
-    }
-
     if let Some(Commands::Config { command }) = &cli.command {
         match command {
             ConfigCommands::Set { key, value } => {
@@ -1271,21 +1259,12 @@ pub fn run() -> anyhow::Result<()> {
     let _ = api_key;
     let project = workspace.workspace_root.to_string_lossy().to_string();
     let settings_revision = Arc::new(AtomicU64::new(0));
-    let engine_manager = Arc::new(crate::optional::EngineManager::new());
-    let workspace_engines = Arc::new(crate::engines::WorkspaceEngines::new());
-    engine_manager.reconcile(&resolved);
-    workspace_engines.reconcile(&resolved);
-    let ide = crate::ide_base::IdeBaseHandle::open(
-        workspace.workspace_root.clone(),
-        Arc::clone(&workspace_engines),
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ide = crate::ide_base::IdeBaseHandle::open(workspace.workspace_root.clone())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let runtime = RuntimeHandle::new(
         resolved,
         cli.agent.clone(),
         workspace,
-        engine_manager,
-        workspace_engines,
         ide,
         settings_revision,
         crate::config::global_db::default_db_path(),

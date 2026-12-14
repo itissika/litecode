@@ -30,11 +30,9 @@ use crate::apps::AppService;
 use crate::config::{AgentConfig, ConfigManager, ResolvedConfig, WorkspaceState, log_filter};
 use crate::context_pipeline::{Context, build_context};
 use crate::context_pipeline::{ContextPipeline, ProviderPromptBaseline};
-use crate::engines::WorkspaceEngines;
 use crate::ide_base::IdeBaseHandle;
 use crate::llm::LlmProvider;
 use crate::mcp::McpConnectionPool;
-use crate::optional::EngineManager;
 use crate::permission::{CancellingPermissionSink, PermissionEngine, PermissionSink};
 use crate::runtime::observer::{
     ChannelObserver, InternalEnvelope, InternalEvent, RuntimeObserver, TurnEndReason,
@@ -58,19 +56,10 @@ pub struct RuntimeHandle {
     pub agent_name: String,
     desired_primary_agent: String,
     pub workspace: WorkspaceState,
-    pub engine_manager: Arc<EngineManager>,
-    pub workspace_engines: Arc<WorkspaceEngines>,
-    /// Shared editor-facing services consumed by workspace-scoped Agent tools.
     pub ide: Arc<IdeBaseHandle>,
-    /// Workbench app service; empty in CLI-only runtimes.
     apps: Arc<OnceLock<Arc<AppService>>>,
-    /// Process-level MCP stdio connections (start / restart / stop).
     pub mcp_pool: Arc<McpConnectionPool>,
-    /// Bidirectional MCP host bridge (`roots/list`, `elicitation/create`).
     pub mcp_host_bridge: Arc<crate::mcp::RuntimeMcpHostBridge>,
-    /// Daemon-owned loopback IPC endpoints for sharing LSP + Retrieval with `coding-mcp`.
-    engine_ipc: Arc<std::sync::RwLock<Option<crate::serve::engine_ipc::EngineIpcEndpoints>>>,
-    /// Process-level subagent workers (launch / wait / stop).
     pub subagent_hub: Arc<crate::tools::subagent::SubagentHub>,
     global_db_path: PathBuf,
     /// Global write-domain cursor (`global_db` commits).
@@ -92,8 +81,6 @@ impl RuntimeHandle {
         resolved: ResolvedConfig,
         agent_name: String,
         workspace: WorkspaceState,
-        engine_manager: Arc<EngineManager>,
-        workspace_engines: Arc<WorkspaceEngines>,
         ide: Arc<IdeBaseHandle>,
         settings_revision: Arc<AtomicU64>,
         global_db_path: impl Into<PathBuf>,
@@ -112,13 +99,10 @@ impl RuntimeHandle {
             agent_name: desired_primary_agent.clone(),
             desired_primary_agent,
             workspace,
-            engine_manager,
-            workspace_engines,
             ide,
             apps: Arc::new(OnceLock::new()),
             mcp_pool,
             mcp_host_bridge,
-            engine_ipc: Arc::new(std::sync::RwLock::new(None)),
             subagent_hub: Arc::new(crate::tools::subagent::SubagentHub::new()),
             global_db_path: global_db_path.into(),
             // A runtime built without an explicit workspace cursor tracks both
@@ -233,9 +217,6 @@ impl RuntimeHandle {
             );
             self.workspace = workspace;
         }
-        if plan.reconcile_engines {
-            self.workspace_engines.reconcile(&self.resolved);
-        }
         self.ensure_valid_desired_primary();
         self.loaded_workspace_revision.store(current, Ordering::Release);
         Ok(())
@@ -321,77 +302,43 @@ impl RuntimeHandle {
             .into_owned()
     }
 
-    pub fn set_engine_ipc(&self, endpoints: crate::serve::engine_ipc::EngineIpcEndpoints) {
-        *self.engine_ipc.write().unwrap_or_else(|e| e.into_inner()) = Some(endpoints);
-    }
-
     pub fn builtin_mcp_servers(
         &self,
         profile: &crate::config::schema::AgentProfile,
         agent_id: &str,
     ) -> std::collections::HashMap<String, (String, crate::config::schema::McpServerDefinition)> {
-        let ipc = self
-            .engine_ipc
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let embed = self
-            .engine_manager
-            .embed_broker()
-            .map(|broker| broker.endpoint());
         let _ = (agent_id, profile);
-        let endpoints = crate::mcp::BuiltinMcpEndpoints {
-            lsp_ipc_addr: ipc.as_ref().map(|e| e.lsp_addr.clone()),
-            retrieval_ipc_addr: ipc.as_ref().map(|e| e.retrieval_addr.clone()),
-            ipc_token: ipc.map(|e| e.token),
-            embed_addr: embed.as_ref().map(|(addr, _)| addr.clone()),
-            embed_token: embed.map(|(_, tok)| tok),
-            sessions_db: Some(self.workspace.paths.sessions_db.clone()),
-        };
-        crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints)
+        crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root)
     }
 
-    /// Ensure workspace singleton `builtin:retrieval` (`retrieval-mcp`) is running in `mcp_pool`.
-    pub async fn ensure_builtin_retrieval_running(&self) -> Result<()> {
+    pub async fn ensure_builtin_core_running(&self) -> Result<()> {
         if self
             .mcp_pool
-            .snapshot(crate::mcp::BUILTIN_RETRIEVAL_POOL_KEY)
+            .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
             .await
             .status
             == crate::mcp::McpRunState::Running
         {
             return Ok(());
         }
-        let ipc = self
-            .engine_ipc
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let embed = self
-            .engine_manager
-            .embed_broker()
-            .map(|broker| broker.endpoint());
-        let endpoints = crate::mcp::BuiltinMcpEndpoints {
-            retrieval_ipc_addr: ipc.as_ref().map(|e| e.retrieval_addr.clone()),
-            ipc_token: ipc.map(|e| e.token),
-            embed_addr: embed.as_ref().map(|(addr, _)| addr.clone()),
-            embed_token: embed.map(|(_, tok)| tok),
-            sessions_db: Some(self.workspace.paths.sessions_db.clone()),
-            ..Default::default()
-        };
-        let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints);
-        let Some((pool_key, def)) = defs.get(crate::mcp::BUILTIN_RETRIEVAL_SERVER_ID) else {
+        let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root);
+        let Some((pool_key, def)) = defs.get(crate::mcp::BUILTIN_CORE_SERVER_ID) else {
             return Err(LitecodeError::ToolExecution(
-                "built-in retrieval-mcp binary not found".into(),
+                "built-in litecode-tools binary not found".into(),
             ));
         };
         self.mcp_pool
-            .get_or_create(pool_key, &def.command, &def.args, &def.env)
+            .start(pool_key, def, Some(self.workspace.workspace_root.clone()))
             .await?;
+        for uri in ["tools://jobs", "tools://engine/status"] {
+            let _ = self
+                .mcp_pool
+                .subscribe_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, uri)
+                .await;
+        }
         Ok(())
     }
 
-    /// Ensure workspace singleton `builtin:mind` (`mind-mcp`) is running in `mcp_pool`.
     pub async fn ensure_builtin_mind_running(&self) -> Result<()> {
         if self
             .mcp_pool
@@ -402,21 +349,19 @@ impl RuntimeHandle {
         {
             return Ok(());
         }
-        let endpoints = crate::mcp::BuiltinMcpEndpoints::default();
-        let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root, &endpoints);
+        let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root);
         let Some((pool_key, def)) = defs.get(crate::mcp::BUILTIN_MIND_SERVER_ID) else {
             return Err(LitecodeError::ToolExecution(
-                "built-in mind-mcp binary not found".into(),
+                "built-in in-process mind server definition missing".into(),
             ));
         };
         self.mcp_pool
-            .get_or_create(pool_key, &def.command, &def.args, &def.env)
+            .start(pool_key, def, Some(self.workspace.workspace_root.clone()))
             .await?;
         for uri in [
             "mind://sessions/*/todo",
             "mind://sessions/*/plan",
             "mind://sessions/*/memory",
-            "mind://knowledge/index",
         ] {
             let _ = self
                 .mcp_pool
@@ -473,13 +418,10 @@ impl Clone for RuntimeHandle {
             agent_name: self.agent_name.clone(),
             desired_primary_agent: self.desired_primary_agent.clone(),
             workspace: self.workspace.clone(),
-            engine_manager: Arc::clone(&self.engine_manager),
-            workspace_engines: Arc::clone(&self.workspace_engines),
             ide: Arc::clone(&self.ide),
             apps: Arc::clone(&self.apps),
             mcp_pool: Arc::clone(&self.mcp_pool),
             mcp_host_bridge: Arc::clone(&self.mcp_host_bridge),
-            engine_ipc: Arc::clone(&self.engine_ipc),
             subagent_hub: Arc::clone(&self.subagent_hub),
             global_db_path: self.global_db_path.clone(),
             global_revision: Arc::clone(&self.global_revision),
@@ -1162,11 +1104,11 @@ impl AgentRuntime {
                     .await;
             }
         }
-        let coding_pool_key = crate::mcp::BUILTIN_CODING_POOL_KEY;
+        let core_pool_key = crate::mcp::BUILTIN_CORE_POOL_KEY;
         if params
             .runtime
             .mcp_pool
-            .snapshot(coding_pool_key)
+            .snapshot(core_pool_key)
             .await
             .status
             == crate::mcp::McpRunState::Running
@@ -1174,7 +1116,7 @@ impl AgentRuntime {
             let _ = params
                 .runtime
                 .mcp_pool
-                .subscribe_resource(coding_pool_key, "coding://jobs")
+                .subscribe_resource(core_pool_key, "tools://jobs")
                 .await;
         }
 
@@ -1478,18 +1420,16 @@ mod domain_cursor_tests {
         let workspace_state = WorkspaceState::new(root);
         let resolved = resolve_without_catalog(settings, workspace_state.clone());
         let service = crate::workspace::WorkspaceService::new(root.to_path_buf()).unwrap();
-        let engines = Arc::new(WorkspaceEngines::new());
+        let path_index = Arc::new(crate::workspace::PathIndex::new());
         let ide = IdeBaseHandle::new(
             service,
-            Arc::clone(&engines),
+            path_index,
             Arc::new(crate::terminal::TerminalHub::new()),
         );
         RuntimeHandle::new(
             resolved,
             "default".into(),
             workspace_state,
-            Arc::new(EngineManager::new()),
-            engines,
             ide,
             global,
             root.join("global.db"),

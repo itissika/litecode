@@ -10,9 +10,7 @@ use litecode::config::global_db::tools::{core_configurable_tools, core_none_tool
 use litecode::config::resolved::{WorkspaceState, resolve};
 use litecode::config::schema::{AgentProfile, GlobalSettings};
 use litecode::config::{AgentConfig, ResolvedConfig, TurnGuard};
-use litecode::engines::WorkspaceEngines;
 use litecode::llm::LlmProvider;
-use litecode::optional::EngineManager;
 use litecode::runtime::observer::RuntimeObserver;
 use litecode::runtime::{AgentRuntime, RuntimeHandle, TurnLlmBinding};
 use litecode::session::manager::SessionManager;
@@ -292,16 +290,12 @@ fn build_runtime_inner(
         .map(|p| p.model_ref.as_str())
         .unwrap_or(TEST_PRIMARY_MODEL_REF);
     let binding = test_turn_binding(&resolved, provider, "test-key", model_ref);
-    let workspace_engines = WorkspaceEngines::new();
-    let ide = litecode::ide_base::IdeBaseHandle::open(cwd, Arc::new(workspace_engines.clone()))
-        .expect("ide base");
+    let ide = litecode::ide_base::IdeBaseHandle::open(cwd).expect("ide base");
     let mut runtime = {
         let handle = RuntimeHandle::new(
             resolved,
             "default".into(),
             workspace,
-            Arc::new(EngineManager::new()),
-            Arc::new(workspace_engines),
             ide,
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
             db_path,

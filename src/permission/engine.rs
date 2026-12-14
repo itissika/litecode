@@ -76,10 +76,23 @@ impl PermissionEngine {
     }
 
     pub fn binding(&self, tool_name: &str) -> Option<&AgentToolBinding> {
+        self.binding_with_owner(tool_name, None)
+    }
+
+    pub fn binding_with_owner(
+        &self,
+        tool_name: &str,
+        owner_capability_id: Option<&str>,
+    ) -> Option<&AgentToolBinding> {
         let profile = self
             .profile
             .as_ref()
             .or_else(|| self.resolved.agents().get(&self.agent_id))?;
+        if let Some(cap_id) = owner_capability_id
+            && let Some(binding) = profile.tools.get(cap_id)
+        {
+            return Some(binding);
+        }
         let bind_name = self
             .member_owner
             .get(tool_name)
@@ -93,6 +106,14 @@ impl PermissionEngine {
             if let Some(binding) = profile.tools.get(&mcp_id) {
                 return Some(binding);
             }
+        }
+        if owner_capability_id.is_none()
+            && !tool_name.contains('.')
+            && let Some(binding) = profile
+                .tools
+                .get(crate::config::global_db::tools::BUILTIN_CORE_CAPABILITY_ID)
+        {
+            return Some(binding);
         }
         None
     }
@@ -118,13 +139,6 @@ impl PermissionEngine {
         self.evaluate_tool_with_annotations(tool_name, args, workspace_root, None)
     }
 
-    /// Annotation-driven generic gate for MCP and kernel tools.
-    ///
-    /// Single-authority kernel gate for all built-in and external MCP tools:
-    /// - `plan` mode restricts `write`/`apply_edits` strictly to `.litecode/plan/`.
-    /// - Under `Safe`, read-only tools (by annotation) and read-only shell commands
-    ///   (`cmd`/`command` classified by `command_safety`) are allowed automatically.
-    /// - Destructive/mutating tools under `Safe` prompt the user (primary) or deny (subagent).
     pub fn evaluate_tool_with_annotations(
         &self,
         tool_name: &str,
@@ -132,7 +146,19 @@ impl PermissionEngine {
         workspace_root: &std::path::Path,
         annotations: Option<&crate::mcp::McpToolAnnotations>,
     ) -> EvalResult {
-        let is_core_none = core_none_tools().contains(&tool_name)
+        self.evaluate_tool_with_owner(tool_name, None, args, workspace_root, annotations)
+    }
+
+    pub fn evaluate_tool_with_owner(
+        &self,
+        tool_name: &str,
+        owner_capability_id: Option<&str>,
+        args: &Value,
+        workspace_root: &std::path::Path,
+        annotations: Option<&crate::mcp::McpToolAnnotations>,
+    ) -> EvalResult {
+        let is_core_none = owner_capability_id.is_some_and(|cap| core_none_tools().contains(&cap))
+            || core_none_tools().contains(&tool_name)
             || self
                 .member_owner
                 .get(tool_name)
@@ -157,7 +183,9 @@ impl PermissionEngine {
             return plan_guard;
         }
 
-        let preset = self.binding(tool_name).and_then(|b| b.preset);
+        let preset = self
+            .binding_with_owner(tool_name, owner_capability_id)
+            .and_then(|b| b.preset);
 
         // Plan mode allows writing inside `.litecode/plan/` without an extra destructive prompt.
         let base = tool_name.rsplit('.').next().unwrap_or(tool_name);
@@ -281,7 +309,7 @@ mod tests {
         let mut settings = GlobalSettings::default();
         let mut tools = HashMap::new();
         tools.insert(
-            "mcp_coding".into(),
+            "mcp_core".into(),
             AgentToolBinding {
                 enabled: true,
                 preset: Some(preset),
@@ -317,26 +345,25 @@ mod tests {
 
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.read", &serde_json::json!({}), dir.path(), Some(&ro))
+                .evaluate_tool_with_owner("read", Some("mcp_core"), &serde_json::json!({}), dir.path(), Some(&ro))
                 .action,
             PermissionAction::Allow
         );
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.write", &serde_json::json!({"path": "a.txt"}), dir.path(), Some(&rw))
+                .evaluate_tool_with_owner("write", Some("mcp_core"), &serde_json::json!({"path": "a.txt"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Ask
         );
-        // Kernel classifies shell commands under SAFE mode uniformly for all exec MCP tools.
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.exec", &serde_json::json!({"cmd": "git status"}), dir.path(), Some(&rw))
+                .evaluate_tool_with_owner("exec", Some("mcp_core"), &serde_json::json!({"cmd": "git status"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Allow
         );
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.exec", &serde_json::json!({"cmd": "rm -rf foo"}), dir.path(), Some(&rw))
+                .evaluate_tool_with_owner("exec", Some("mcp_core"), &serde_json::json!({"cmd": "rm -rf foo"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Ask
         );
@@ -352,26 +379,26 @@ mod tests {
         };
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.write", &serde_json::json!({"path": "a.txt"}), dir.path(), Some(&rw))
+                .evaluate_tool_with_owner("write", Some("mcp_core"), &serde_json::json!({"path": "a.txt"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Deny
         );
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.exec", &serde_json::json!({"cmd": "git status"}), dir.path(), Some(&rw))
+                .evaluate_tool_with_owner("exec", Some("mcp_core"), &serde_json::json!({"cmd": "git status"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Allow
         );
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.exec", &serde_json::json!({"cmd": "rm -rf foo"}), dir.path(), Some(&rw))
+                .evaluate_tool_with_owner("exec", Some("mcp_core"), &serde_json::json!({"cmd": "rm -rf foo"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Deny
         );
     }
 
     #[test]
-    fn plan_agent_locks_coding_write_and_apply_edits_to_plan_dir() {
+    fn plan_agent_locks_core_write_and_apply_edits_to_plan_dir() {
         let (dir, engine) = engine_for("plan", AgentRole::Primary, ToolPreset::Safe, 0);
         let rw = McpToolAnnotations {
             read_only_hint: Some(false),
@@ -380,20 +407,21 @@ mod tests {
         };
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.write", &serde_json::json!({"path": ".litecode/plan/p.md"}), dir.path(), Some(&rw))
+                .evaluate_tool_with_owner("write", Some("mcp_core"), &serde_json::json!({"path": ".litecode/plan/p.md"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Allow
         );
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations("coding.write", &serde_json::json!({"path": "src/main.rs"}), dir.path(), Some(&rw))
+                .evaluate_tool_with_owner("write", Some("mcp_core"), &serde_json::json!({"path": "src/main.rs"}), dir.path(), Some(&rw))
                 .action,
             PermissionAction::Deny
         );
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations(
-                    "coding.apply_edits",
+                .evaluate_tool_with_owner(
+                    "apply_edits",
+                    Some("mcp_core"),
                     &serde_json::json!({"edits": [{"path": ".litecode/plan/p.md"}]}),
                     dir.path(),
                     Some(&rw),
@@ -403,8 +431,9 @@ mod tests {
         );
         assert_eq!(
             engine
-                .evaluate_tool_with_annotations(
-                    "coding.apply_edits",
+                .evaluate_tool_with_owner(
+                    "apply_edits",
+                    Some("mcp_core"),
                     &serde_json::json!({"edits": [{"path": ".litecode/plan/p.md"}, {"path": "README.md"}]}),
                     dir.path(),
                     Some(&rw),
@@ -417,7 +446,7 @@ mod tests {
     #[test]
     fn sensitive_system_path_write_is_hard_denied() {
         let (dir, engine) = engine_for("default", AgentRole::Primary, ToolPreset::All, 0);
-        let res = engine.evaluate_tool("coding.write", &serde_json::json!({"path": "/etc/passwd"}), dir.path());
+        let res = engine.evaluate_tool_with_owner("write", Some("mcp_core"), &serde_json::json!({"path": "/etc/passwd"}), dir.path(), None);
         assert_eq!(res.action, PermissionAction::Deny);
         assert_eq!(res.rule_id, "floor_sensitive_write");
     }

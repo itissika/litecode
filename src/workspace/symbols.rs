@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::service::WorkspaceService;
-use crate::engines::code_search::{ScopeEntry, lines_slice, list_scopes, scope_at};
+use litecode_retrieval::code_search::{ScopeEntry, lines_slice, list_scopes, scope_at};
 
 pub const MAX_SYMBOL_BATCH: usize = 64;
 

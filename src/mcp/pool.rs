@@ -659,6 +659,7 @@ async fn start_inner(
                 McpTransport::Stdio => def.command.clone(),
                 McpTransport::Remote { url, .. } => url.clone(),
                 McpTransport::App { app_id, path, .. } => format!("app:{app_id}{path}"),
+                McpTransport::InProcess { server_id } => format!("in-process:{server_id}"),
             };
             let msg = format!(
                 "MCP start timed out after {}s ({label})",
@@ -758,6 +759,30 @@ async fn connect_and_list(
                 timeout,
             )?)
         }
+        McpTransport::InProcess { server_id: target } => {
+            let ws_root = cwd
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            match target.as_str() {
+                crate::mcp::BUILTIN_MIND_SERVER_ID => {
+                    let (stream, handle) = crate::tools::internal_mind::spawn_in_process_mind(ws_root);
+                    let (r, w) = tokio::io::split(stream);
+                    McpClient::Stdio(McpStdioClient::from_streams(
+                        server_id,
+                        r,
+                        w,
+                        host_bridge,
+                        Some(notify_tx),
+                        vec![handle.abort_handle()],
+                    ))
+                }
+                other => {
+                    return Err(LitecodeError::ToolExecution(format!(
+                        "unknown in-process MCP server '{other}'"
+                    )));
+                }
+            }
+        }
     };
     let schemas = client.tool_schemas().await?;
     Ok((client, schemas))
@@ -842,40 +867,38 @@ mod tests {
         }
     }
 
-    /// End-to-end smoke against live compiled `crates/coding-mcp` and `crates/mind-mcp`
-    /// when present in the workspace (skipped cleanly if binaries have not been built).
+    /// End-to-end smoke against live `litecode-tools` + in-process `mind` MCP.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pool_live_roundtrip_with_coding_and_mind_mcp_when_built() {
+    async fn pool_live_roundtrip_with_core_and_mind_mcp_when_built() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
-        let coding_bin = root
-            .join("crates/coding-mcp/target/debug")
-            .join(format!("coding-mcp{exe_suffix}"));
-        let mind_bin = root
-            .join("crates/mind-mcp/target/debug")
-            .join(format!("mind-mcp{exe_suffix}"));
+        let tools_bin = root
+            .join("target/debug")
+            .join(format!("litecode-tools{exe_suffix}"));
 
         let ws = tempfile::tempdir().unwrap();
         let ws_uri = crate::lsp::uri::file_to_uri(ws.path());
         let pool = Arc::new(McpConnectionPool::new());
         pool.set_host_bridge(Arc::new(LiveBridge { root_uri: ws_uri }));
 
-        if coding_bin.is_file() {
+        if tools_bin.is_file() {
             let def = McpServerDefinition {
-                command: coding_bin.display().to_string(),
+                command: tools_bin.display().to_string(),
                 args: vec![
+                    "--mode".into(),
+                    "direct".into(),
                     "--workspace".into(),
                     ws.path().display().to_string(),
-                    "--lsp".into(),
-                    "off".into(),
+                    "--disable-lsp".into(),
+                    "--disable-code-search".into(),
                 ],
                 transport: McpTransport::Stdio,
                 ..Default::default()
             };
-            let schemas = pool.start("coding", &def, Some(ws.path().to_path_buf())).await.unwrap();
-            let read_schema = schemas.iter().find(|s| s.name == "read").expect("coding.read");
-            assert!(read_schema.output_schema.is_some(), "coding-mcp must expose outputSchema");
-            assert!(read_schema.annotations.is_read_only(), "coding.read must be readOnlyHint=true");
+            let schemas = pool.start("core", &def, Some(ws.path().to_path_buf())).await.unwrap();
+            let read_schema = schemas.iter().find(|s| s.name == "read").expect("read");
+            assert!(read_schema.output_schema.is_some(), "litecode-tools must expose outputSchema");
+            assert!(read_schema.annotations.is_read_only(), "read must be readOnlyHint=true");
 
             let write_res = pool
                 .on_hub({
@@ -884,7 +907,7 @@ mod tests {
                     let cwd = Some(ws.path().to_path_buf());
                     async move {
                         pool.call_on_hub(
-                            "coding",
+                            "core",
                             &def,
                             cwd,
                             "write",
@@ -901,7 +924,6 @@ mod tests {
                 .unwrap();
             assert_eq!(write_res["isError"], false);
 
-            // Concurrent reads over the same pool entry without blocking each other.
             let (r1, r2) = tokio::join!(
                 pool.on_hub({
                     let pool = Arc::clone(&pool);
@@ -909,7 +931,7 @@ mod tests {
                     let cwd = Some(ws.path().to_path_buf());
                     async move {
                         pool.call_on_hub(
-                            "coding",
+                            "core",
                             &def,
                             cwd,
                             "read",
@@ -927,7 +949,7 @@ mod tests {
                     let cwd = Some(ws.path().to_path_buf());
                     async move {
                         pool.call_on_hub(
-                            "coding",
+                            "core",
                             &def,
                             cwd,
                             "read",
@@ -942,19 +964,14 @@ mod tests {
             );
             assert_eq!(r1.unwrap().unwrap()["structuredContent"]["lines"][0]["text"], "hi-mcp");
             assert_eq!(r2.unwrap().unwrap()["structuredContent"]["lines"][0]["text"], "hi-mcp");
-            pool.stop("coding").await;
+            pool.stop("core").await;
         }
 
-        if mind_bin.is_file() {
+        {
             let def = McpServerDefinition {
-                command: mind_bin.display().to_string(),
-                args: vec![
-                    "--workspace".into(),
-                    ws.path().display().to_string(),
-                    "--session-id".into(),
-                    "test-sess".into(),
-                ],
-                transport: McpTransport::Stdio,
+                transport: McpTransport::InProcess {
+                    server_id: "mind".into(),
+                },
                 ..Default::default()
             };
             let schemas = pool.start("mind", &def, Some(ws.path().to_path_buf())).await.unwrap();

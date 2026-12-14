@@ -25,6 +25,6 @@ h : 378
 - 用界面展示分覆盖证据排序，或让索引构建阻塞实时检索请求。
 
 **靠什么：**
-- 依据：[semantic_search](crates/litecode-retrieval/src/code_search/retrieve.rs#semantic_search)、[bm25_cc_search](crates/litecode-retrieval/src/code_search/retrieve.rs#bm25_cc_search)、[CodeSearchTool](crates/coding-mcp/src/tools/code_search.rs#execute)、[result_keys](crates/mind-mcp/src/session_search/mod.rs#SessionTableHit)、[cmp_rank](crates/mind-mcp/src/session_search/ranking.rs#cmp_rank)
+- 依据：[semantic_search](crates/litecode-retrieval/src/code_search/retrieve.rs#semantic_search)、[bm25_cc_search](crates/litecode-retrieval/src/code_search/retrieve.rs#bm25_cc_search)、[execute](crates/retrieval-mcp/src/tools/code_search.rs#execute)、[result_keys](crates/retrieval-mcp/src/session_search/mod.rs#SessionTableHit)、[cmp_rank](crates/retrieval-mcp/src/session_search/ranking.rs#cmp_rank)
 - 上层：[workspace](knowledge/domains/workspace.md)、[tools](knowledge/domains/tools.md)
 - 相关：[engine-lifecycle](knowledge/contracts/workspace/engine-lifecycle.md)

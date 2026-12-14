@@ -226,8 +226,23 @@ where
                         .collect(),
                     None => raw,
                 };
-                let hits = crate::shaping::shape_search_hits(Some(&root), &query, &filtered);
-                Ok::<CodeSearchResponse, Error>(CodeSearchResponse { hits, sync_pct })
+                let (verified, stale_dropped) =
+                    crate::shaping::verify_hits_against_disk(&root, filtered);
+                if stale_dropped > 0 {
+                    engine.request_reconcile();
+                    let _ = engine.refresh();
+                }
+                let hits = crate::shaping::shape_search_hits(Some(&root), &query, &verified);
+                let status = if stale_dropped > 0 || sync_pct.is_some_and(|p| p < 100) {
+                    Some("refreshing".to_string())
+                } else {
+                    None
+                };
+                Ok::<CodeSearchResponse, Error>(CodeSearchResponse {
+                    hits,
+                    sync_pct,
+                    status,
+                })
             });
             match join.await {
                 Ok(res) => res,

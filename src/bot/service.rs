@@ -1603,7 +1603,7 @@ mod tests {
             vec!["explore".to_string()]
         );
         assert!(
-            resolution.profile.tools["mcp_coding"].enabled,
+            resolution.profile.tools["mcp_core"].enabled,
             "an empty bot body still gets the spec core surface"
         );
 
@@ -1671,7 +1671,7 @@ mod tests {
             object.insert(
                 "tools".into(),
                 serde_json::json!({
-                    "mcp_coding": { "enabled": false, "preset": "SAFE" },
+                    "mcp_core": { "enabled": false, "preset": "SAFE" },
                     "mcp_mind": { "enabled": false },
                     "mcp_probe": { "enabled": true, "preset": "ALL" },
                 }),
@@ -1706,7 +1706,7 @@ mod tests {
                 "the spec owns allowed_subagents"
             );
             assert!(
-                !loaded.body.tools.contains_key("mcp_coding"),
+                !loaded.body.tools.contains_key("mcp_core"),
                 "a core row must be dropped: {:?}",
                 loaded.body.tools
             );
@@ -1726,9 +1726,9 @@ mod tests {
             &bots[3].id,
         )
         .expect("resolution");
-        assert!(resolution.profile.tools["mcp_coding"].enabled);
+        assert!(resolution.profile.tools["mcp_core"].enabled);
         assert_eq!(
-            resolution.profile.tools["mcp_coding"].preset,
+            resolution.profile.tools["mcp_core"].preset,
             Some(crate::config::schema::ToolPreset::All)
         );
         assert_eq!(
@@ -1755,7 +1755,7 @@ mod tests {
         // and its core bindings are owned by the spec.
         profile.system_prompt = "profile prompt".into();
         profile.tools.insert(
-            "mcp_coding".into(),
+            "mcp_core".into(),
             AgentToolBinding {
                 enabled: true,
                 preset: None,
@@ -1792,8 +1792,8 @@ mod tests {
         );
         // I3: the record's non-core binding applies; core comes from the spec.
         assert!(bot_resolution.profile.tools["mcp_demo"].enabled);
-        assert!(bot_resolution.profile.tools["mcp_coding"].enabled);
-        assert!(!bot.body.tools.contains_key("mcp_coding"));
+        assert!(bot_resolution.profile.tools["mcp_core"].enabled);
+        assert!(!bot.body.tools.contains_key("mcp_core"));
 
         let normal = crate::bot::resolve_agent_for_session(
             &resolved,
@@ -1805,7 +1805,7 @@ mod tests {
         assert!(!normal.is_bot());
         // The locked spec profile, not the rejected edit above.
         assert_eq!(normal.profile.system_prompt, "builtin:default");
-        assert!(normal.profile.tools.contains_key("mcp_coding"));
+        assert!(normal.profile.tools.contains_key("mcp_core"));
     }
 
     #[tokio::test]

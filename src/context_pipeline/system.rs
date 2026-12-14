@@ -469,48 +469,12 @@ mod tests {
     /// — the baseline `.tmp/agent-lockdown/w0-report.md` §12.3 recorded from the
     /// pre-lockdown code. Both halves must stay byte-identical through the lock.
     const LOCKED_GOLDEN: [(&str, usize, u64, usize, u64); 6] = [
-        (
-            "default",
-            7064,
-            0x6556_c7ec_134e_714f,
-            7174,
-            0x5b9f_6762_54ea_da75,
-        ),
-        (
-            "plan",
-            6267,
-            0x28ce_5e28_7ccd_1d6b,
-            6377,
-            0x2bc0_a99b_f06c_69a1,
-        ),
-        (
-            "orchestrator",
-            6495,
-            0x3264_2ff4_38f8_081f,
-            6605,
-            0xbbeb_e647_66b1_4dc5,
-        ),
-        (
-            "explore",
-            4153,
-            0xf0bd_2913_1469_bda0,
-            4153,
-            0xf0bd_2913_1469_bda0,
-        ),
-        (
-            "general",
-            4320,
-            0x7b69_a1a8_52ff_fadf,
-            4430,
-            0x75e4_0cc0_9726_6985,
-        ),
-        (
-            "verification",
-            6352,
-            0x4937_2dd1_382e_8159,
-            6462,
-            0x7753_8dcc_0705_d4ff,
-        ),
+        ("default", 6977, 0xc4d7_a319_e97b_c69c, 7087, 0x6a6a_3962_632b_dbca),
+        ("plan", 6172, 0xaef8_3c66_80cd_83ca, 6282, 0x253d_c6a8_0cd9_43a8),
+        ("orchestrator", 6464, 0x632c_a9da_40eb_fa52, 6574, 0xbc74_e1dc_48c5_fff0),
+        ("explore", 4080, 0xfd2f_0811_5235_28e5, 4080, 0xfd2f_0811_5235_28e5),
+        ("general", 4247, 0x6f99_5d72_6ac6_97dc, 4357, 0x19c9_7ea5_64e2_be0a),
+        ("verification", 6286, 0xfbea_e824_ba27_56c2, 6396, 0xf873_d6ba_6d3b_d4e0),
     ];
 
     /// Every built-in id with the role its spec gives it.

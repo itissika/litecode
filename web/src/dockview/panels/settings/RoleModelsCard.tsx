@@ -131,7 +131,7 @@ export function RoleModelsCard({ scope, workspaceId }: RoleModelsCardProps) {
                         <Info size={13} aria-hidden />
                         <span
                           role="tooltip"
-                          className="pointer-events-none invisible absolute bottom-full left-1/2 z-50 mb-1.5 w-56 -translate-x-1/2 rounded-md border border-(--_dk-border) bg-(--_dk-bg-panel) px-2.5 py-1.5 text-[11px] leading-snug text-(--_dk-text-secondary) opacity-0 shadow-lg transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus:visible group-focus:opacity-100"
+                          className="pointer-events-none invisible absolute bottom-full left-1/2 z-50 mb-1.5 w-56 -translate-x-1/2 rounded-md border border-(--_dk-line-visible) bg-(--_dk-overlay) px-2.5 py-1.5 text-[11px] leading-snug text-(--_dk-text-secondary) opacity-0 shadow-lg transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus:visible group-focus:opacity-100"
                         >
                           {agent.description}
                         </span>

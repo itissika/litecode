@@ -12,7 +12,7 @@ y : 548
 **目标一句话：** 所有工具调用经同一条管线完成唯一目录准入、按声明分批加锁与执行期生命周期管控，绝不旁路。
 
 **必须做到：**
-- **唯一目录与配置意图显隐**：全局只构建一份能力目录，成员名只归先注册主人，撞名报错并使后者失效不拖垮整轮；`exec` 能力卡统一拥有 `exec_command` 与 `stop_command`；`code_search` 按 `global_retrieval_enabled` 与工作区 `desired`、`lsp` 按工作区 `desired` 在 turn 组装期过滤；设置页与 Agent 面板同取 `GET /api/settings/available-tools` 投影。
+- **唯一目录与配置意图显隐**：全局只构建一份能力目录，成员名只归先注册主人，撞名报错并使后者失效不拖垮整轮；`mcp_core`（外部 `litecode-tools --mode direct`）与 `mcp_mind`（进程内 `internal_mind`）作为已适配内置能力扁平展平至 `tools.<tool>`，权限按 `Tool.owner_capability_id` 回溯其能力归属；`code_search` 仅在检索启用且 Embedding 模型就绪时暴露，缺失时直接从工具面移除；设置页与 Agent 面板同取 `GET /api/settings/available-tools` 投影。
 - **按声明分批并发**：按 `Tool.effects` 声明的读写资源键分批，写资源非空单独成批，未声明资源的老工具回落 `is_concurrency_safe`（默认串行）；合批仅互斥读写/写写重叠与 `ResourceKey::Workspace` 粗锁，同文件只读调用可并行。
 - **双层加锁与长命令早释**：执行前先过进程内 `ResourceGate`（读共享、写独占、按键排序防死锁），再抢跨会话 `WorkspaceWriteLock`（覆盖所有非空 `effects.writes`，抢不到立刻报 `resource busy` 并指出占锁会话，不排队）；非只读 `exec_command` 在子进程 spawn 后立即释锁，`stop_command` 仅限本会话且归 `exec` 直接放行。
 - **前置拦截与合作式取消**：同 step 任一调用状态不完整或整轮已取消时整组不执行，直接补中断输出；取消仅发令牌并逐个 `join` 剩余任务落地，不按工具特判也不粗暴 `abort` 丢弃。

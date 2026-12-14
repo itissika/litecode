@@ -255,10 +255,10 @@ fn a_networked_container_gets_the_web_group() {
         r#"name = "net-test"
 web = "auto"
 [tools]
-on = ["mcp_coding", "run_code"]
+on = ["mcp_core", "run_code"]
 network = ["mcp_mind"]
 [permissions]
-mcp_coding = "all"
+mcp_core = "all"
 "#,
     )
     .expect("parses");
@@ -336,14 +336,14 @@ fn the_shell_tier_is_all() {
     let fixture = Fixture::new();
     fixture.apply(&repo_profile(), WebMode::Off).expect("apply");
     let surface = fixture.eval_surface().expect("the override is stored");
-    assert_eq!(surface.cards.get("mcp_coding"), Some(&Some(ToolPreset::All)));
+    assert_eq!(surface.cards.get("mcp_core"), Some(&Some(ToolPreset::All)));
     assert_eq!(
-        fixture.default_tools()["mcp_coding"].preset,
+        fixture.default_tools()["mcp_core"].preset,
         Some(ToolPreset::All),
         "the resolved binding carries the tier"
     );
     assert_eq!(
-        fixture.agent_tool_row("mcp_coding"),
+        fixture.agent_tool_row("mcp_core"),
         None,
         "the tier lives in the override, not in a user binding row"
     );
@@ -356,9 +356,9 @@ fn an_unknown_id_is_refused_and_named() {
     let profile = EvalProfile::parse(
         r#"name = "t"
 [tools]
-on = ["mcp_coding", "reed"]
+on = ["mcp_core", "reed"]
 [permissions]
-mcp_coding = "all"
+mcp_core = "all"
 "#,
     )
     .expect("shape is fine; the registry is what refuses it");
@@ -369,7 +369,7 @@ mcp_coding = "all"
     assert!(message.contains("'reed'"), "{message}");
     assert!(message.contains("unknown tool"), "{message}");
     assert!(
-        message.contains("mcp_coding"),
+        message.contains("mcp_core"),
         "the error lists what may be used instead: {message}"
     );
 }
@@ -401,15 +401,15 @@ fn a_bound_tool_without_a_tier_is_refused() {
     let profile = EvalProfile::parse(
         r#"name = "t"
 [tools]
-on = ["mcp_coding", "run_code"]
+on = ["mcp_core", "run_code"]
 "#,
     )
     .expect("parses");
     let error = fixture
         .apply(&profile, WebMode::Off)
-        .expect_err("mcp_coding has a dial");
+        .expect_err("mcp_core has a dial");
     let message = error.to_string();
-    assert!(message.contains("'mcp_coding'"), "{message}");
+    assert!(message.contains("'mcp_core'"), "{message}");
     assert!(message.contains("permissions"), "{message}");
 }
 
@@ -464,9 +464,9 @@ fn the_cli_exits_non_zero_and_names_the_unknown_id() {
         &profile,
         r#"name = "bad"
 [tools]
-on = ["mcp_coding", "reed"]
+on = ["mcp_core", "reed"]
 [permissions]
-mcp_coding = "all"
+mcp_core = "all"
 "#,
     )
     .expect("write profile");
@@ -555,7 +555,7 @@ fn the_cli_applies_the_repository_profile() {
     let document: serde_json::Value = serde_json::from_str(&text).expect("valid json");
     assert_eq!(document["name"], "harbor");
     assert_eq!(document["web"], "on");
-    assert_eq!(document["permissions"]["mcp_coding"], "all");
+    assert_eq!(document["permissions"]["mcp_core"], "all");
     let mut expected = repo_profile().tools.on;
     expected.sort();
     let tools: Vec<String> = document["tools"]
@@ -572,7 +572,7 @@ fn the_cli_applies_the_repository_profile() {
 /// evaluator needs its own channel (I6).
 const ABLATED: &str = r#"name = "ablated"
 [tools]
-on = ["mcp_coding", "run_code"]
+on = ["mcp_core", "run_code"]
 off = [
   "mcp_mind",
   "subagent.launch",
@@ -582,7 +582,7 @@ off = [
   "subagent.send",
 ]
 [permissions]
-mcp_coding = "safe"
+mcp_core = "safe"
 "#;
 
 /// I6, the sharp end: an ablation closes core cards, and a normal settings write
@@ -595,13 +595,13 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
 
     let surface = fixture.eval_surface().expect("the override is stored");
     assert_eq!(surface.agent_id, AGENT_ID);
-    assert_eq!(surface.cards.get("mcp_coding"), Some(&Some(ToolPreset::Safe)));
+    assert_eq!(surface.cards.get("mcp_core"), Some(&Some(ToolPreset::Safe)));
 
     let tools = fixture.default_tools();
     let mut cards: Vec<&str> = tools.keys().map(String::as_str).collect();
     cards.sort_unstable();
-    assert_eq!(cards, ["mcp_coding"]);
-    assert_eq!(tools["mcp_coding"].preset, Some(ToolPreset::Safe));
+    assert_eq!(cards, ["mcp_core"]);
+    assert_eq!(tools["mcp_core"].preset, Some(ToolPreset::Safe));
 
     // The runtime agrees: the closed cards are gone from the model's view.
     let resolved = fixture.resolved();
@@ -612,11 +612,11 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
         .map(|capability| capability.id.clone())
         .collect();
     assert_eq!(
-        resolved.agents()[AGENT_ID].tools["mcp_coding"].preset,
+        resolved.agents()[AGENT_ID].tools["mcp_core"].preset,
         Some(ToolPreset::Safe),
         "the tier survived resolution"
     );
-    assert!(visible.contains("mcp_coding"), "{visible:?}");
+    assert!(visible.contains("mcp_core"), "{visible:?}");
     for closed in ["mcp_mind", "subagent_tools"] {
         assert!(!visible.contains(closed), "'{closed}' is closed: {visible:?}");
     }
@@ -697,14 +697,14 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
     assert_eq!(fixture.eval_surface(), None, "meta.eval_surface is gone");
 
     let restored = fixture.default_tools();
-    for card in ["mcp_coding", "mcp_mind", "subagent_tools"] {
+    for card in ["mcp_core", "mcp_mind", "subagent_tools"] {
         assert!(
             restored.get(card).is_some_and(|binding| binding.enabled),
             "'{card}' is back from the spec"
         );
     }
     assert_eq!(
-        restored["mcp_coding"].preset,
+        restored["mcp_core"].preset,
         Some(ToolPreset::All),
         "the spec's tier is back"
     );

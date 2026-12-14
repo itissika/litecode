@@ -229,9 +229,77 @@ pub fn lsp_servers_from_engines(workspace_root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Persist retrieval engine desired-on and ensure index shell exists.
+pub fn sync_workspace_tools_json(
+    workspace_root: &Path,
+    retrieval_enabled: Option<bool>,
+    lsp_enabled: Option<bool>,
+) -> Result<()> {
+    let path = workspace_root.join(".litecode").join("tools.json");
+    let mut doc: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !doc.is_object() {
+        doc = serde_json::json!({});
+    }
+    if let Some(enabled) = retrieval_enabled {
+        let obj = doc.as_object_mut().unwrap();
+        let entry = obj
+            .entry("retrieval")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(m) = entry.as_object_mut() {
+            m.insert("enabled".into(), serde_json::Value::Bool(enabled));
+        }
+    }
+    if let Some(enabled) = lsp_enabled {
+        let obj = doc.as_object_mut().unwrap();
+        let entry = obj.entry("lsp").or_insert_with(|| serde_json::json!({}));
+        if let Some(m) = entry.as_object_mut() {
+            m.insert("enabled".into(), serde_json::Value::Bool(enabled));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into());
+    std::fs::write(&path, body)
+        .map_err(|e| LitecodeError::Config(format!("write {}: {e}", path.display())))
+}
+
+pub fn sync_global_tools_json(retrieval_enabled: bool) -> Result<()> {
+    let dir = if let Ok(explicit) = std::env::var("LITECODE_HOME")
+        && !explicit.trim().is_empty()
+    {
+        PathBuf::from(explicit.trim())
+    } else {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|h| PathBuf::from(h).join(".litecode"))
+            .ok_or_else(|| LitecodeError::Config("cannot resolve home directory".into()))?
+    };
+    let path = dir.join("tools.json");
+    let mut doc: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !doc.is_object() {
+        doc = serde_json::json!({});
+    }
+    let obj = doc.as_object_mut().unwrap();
+    let entry = obj
+        .entry("retrieval")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(m) = entry.as_object_mut() {
+        m.insert("enabled".into(), serde_json::Value::Bool(retrieval_enabled));
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let body = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into());
+    std::fs::write(&path, body)
+        .map_err(|e| LitecodeError::Config(format!("write {}: {e}", path.display())))
+}
+
 pub fn enable_code_search_engine(workspace_root: &Path) -> Result<()> {
-    crate::engines::code_search::init_workspace_index(workspace_root)?;
+    sync_workspace_tools_json(workspace_root, Some(true), None)?;
     set_workspace_engine_desired(workspace_root, "code_search", true)
 }
 

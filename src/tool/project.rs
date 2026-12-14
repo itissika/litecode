@@ -1,25 +1,20 @@
-//! Build the `CodeSurface` and filter duplicate/unsafe code tool names.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use litecode_codemode::{CodeSurface, CodeToolSpec, build_surface};
 use serde::Serialize;
 
-use crate::tool::code_contract::{CodeSurface, build_surface};
 use crate::tool::trait_::Tool;
 
-/// A tool removed from the runtime surface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RejectedTool {
     pub name: String,
     pub reason: String,
 }
 
-/// Admitted code tools, assembled JS SDK surface, and rejections for one caller.
 #[derive(Clone)]
 pub struct ToolProjection {
     pub code_tools: Vec<Arc<dyn Tool>>,
-    /// Present iff the code tool set is non-empty and its JS contract assembled.
     pub code_surface: Option<Arc<CodeSurface>>,
     pub rejected: Vec<RejectedTool>,
 }
@@ -50,7 +45,30 @@ fn unsafe_name_reason(name: &str) -> Option<String> {
     None
 }
 
-/// Project `tools` after the caller has already applied its own visibility filter.
+fn to_spec(tool: &dyn Tool) -> Result<CodeToolSpec, String> {
+    let spec = tool.dynamic_code_spec().ok_or_else(|| {
+        format!(
+            "code tool '{}' must provide a dynamic_code_spec JSON schema",
+            tool.name()
+        )
+    })?;
+    Ok(CodeToolSpec {
+        name: tool.name().to_string(),
+        description: spec.description,
+        input_schema: spec.input_schema,
+        output_schema: spec.output_schema,
+        sdk_note: tool.dynamic_sdk_note(),
+    })
+}
+
+pub fn build_surface_from_tools(tools: &[Arc<dyn Tool>]) -> Result<CodeSurface, String> {
+    let mut specs = Vec::with_capacity(tools.len());
+    for tool in tools {
+        specs.push(to_spec(tool.as_ref())?);
+    }
+    build_surface(&specs)
+}
+
 pub fn project_tools(tools: Vec<Arc<dyn Tool>>) -> ToolProjection {
     let mut code_candidates = Vec::new();
     let mut rejected = Vec::new();
@@ -77,14 +95,12 @@ pub fn project_tools(tools: Vec<Arc<dyn Tool>>) -> ToolProjection {
 
     code_candidates.sort_by(|left, right| left.name().cmp(right.name()));
 
-    // Admit code tools one at a time. A malformed dynamic tool or a duplicate
-    // generated type removes only that tool, not the rest of the code surface.
     let mut admitted = Vec::new();
     let mut surface = None;
     for tool in code_candidates {
         let mut trial = admitted.clone();
         trial.push(Arc::clone(&tool));
-        match build_surface(&trial) {
+        match build_surface_from_tools(&trial) {
             Ok(assembled) => {
                 admitted.push(tool);
                 surface = Some(assembled);

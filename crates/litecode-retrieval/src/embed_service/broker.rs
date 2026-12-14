@@ -318,6 +318,12 @@ impl EmbedBroker {
             .stderr(Stdio::null())
             .env_remove(ENV_EMBED_ADDR)
             .env_remove(ENV_EMBED_TOKEN);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         // Lean ORT knobs unless the user pinned explicit values.
         if std::env::var_os("LITECODE_ORT_LEAN").is_none() {
             cmd.env("LITECODE_ORT_LEAN", "1");

@@ -6,6 +6,7 @@ pub use litecode_retrieval::filter;
 mod git;
 mod media;
 mod open_host;
+pub mod path_index;
 mod path_sort;
 mod recycle;
 mod routes;
@@ -25,6 +26,7 @@ pub use filter::{
 };
 pub use git::{GitError, PathCommit, last_commit_touching, log_between, show_at};
 pub use media::{MAX_MEDIA_ENTRIES, MediaCache, MediaEntry, MediaKind, MediaListing};
+pub use path_index::{MentionPath, PathIndex};
 pub use path_sort::{glob_hit_key, sort_glob_hits};
 pub use routes::{WorkspaceState, router as workspace_router};
 pub use sandbox::{Sandbox, SandboxError};

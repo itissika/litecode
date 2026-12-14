@@ -2,7 +2,7 @@
 //! session snapshots, and background job controls.
 //!
 //! - `mind://sessions/{sid}/{todo,plan,memory}` -> `TodoProgress` / `PlanChanged` / `MemoryUpdated`
-//! - `coding://jobs` & `coding://jobs/{job_id}` -> `BashJobs` / `bash/tail` / `bash/kill` + `ContextBox` exit wake
+//! - `tools://jobs` & `tools://jobs/{job_id}` -> `BashJobs` / `bash/tail` / `bash/kill` + `ContextBox` exit wake
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::mcp::{
-    BUILTIN_CODING_POOL_KEY, BUILTIN_MIND_POOL_KEY, McpConnectionPool, McpServerNotification,
+    BUILTIN_CORE_POOL_KEY, BUILTIN_MIND_POOL_KEY, McpConnectionPool, McpServerNotification,
 };
 use crate::runtime::observer::InternalEvent;
 use crate::session::SessionService;
@@ -58,7 +58,7 @@ pub struct CodingJobTail {
 }
 
 /// Start the workspace-scoped background task that listens to MCP
-/// `notifications/resources/updated` from `mind-mcp` and `coding-mcp`
+/// `notifications/resources/updated` from internal `mind` and `litecode-tools`
 /// and projects them into frontend WS events + idle auto-wake.
 pub fn spawn_mcp_projection_bridge(
     mcp_pool: Arc<McpConnectionPool>,
@@ -74,7 +74,7 @@ pub fn spawn_mcp_projection_bridge(
                     if let Some((sid, kind)) = parse_mind_session_uri(&uri) {
                         project_mind_resource(&mcp_pool, &service, &server_id, &uri, sid, kind)
                             .await;
-                    } else if uri == "coding://jobs" {
+                    } else if uri == "tools://jobs" {
                         project_coding_jobs(&mcp_pool, &service, &server_id, &seen_live_jobs).await;
                     }
                 }
@@ -170,7 +170,7 @@ async fn project_coding_jobs(
     server_key: &str,
     seen_live_jobs: &Arc<Mutex<HashMap<String, HashSet<String>>>>,
 ) {
-    let Some(val) = read_resource_json(pool, server_key, "coding://jobs").await else {
+    let Some(val) = read_resource_json(pool, server_key, "tools://jobs").await else {
         return;
     };
     let jobs: Vec<CodingJobJson> = val
@@ -282,8 +282,7 @@ fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Async hydrate via standard MCP `resources/read` from `mind-mcp`.
-/// Kernel never reads `mind-mcp`'s private storage files directly.
+/// Async hydrate via standard MCP `resources/read` from internal `mind`.
 pub async fn read_mind_session_snapshot(
     pool: &McpConnectionPool,
     session_id: &str,
@@ -318,15 +317,15 @@ pub async fn read_mind_session_snapshot(
     }
 }
 
-/// Aggregate live background jobs for one session from all running `coding-mcp` instances.
+/// Aggregate live background jobs for one session from `litecode-tools`.
 pub async fn read_coding_jobs_snapshot(
     pool: &McpConnectionPool,
     session_id: &str,
 ) -> BashJobsSnapshot {
-    let keys = if pool.snapshot(BUILTIN_CODING_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CODING_POOL_KEY.to_string()] } else { Vec::new() };
+    let keys = if pool.snapshot(BUILTIN_CORE_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CORE_POOL_KEY.to_string()] } else { Vec::new() };
     let mut jobs_wire = Vec::new();
     for key in keys {
-        if let Some(val) = read_resource_json(pool, &key, "coding://jobs").await
+        if let Some(val) = read_resource_json(pool, &key, "tools://jobs").await
             && let Some(jobs) = val
                 .get("jobs")
                 .cloned()
@@ -345,13 +344,13 @@ pub async fn read_coding_jobs_snapshot(
     }
 }
 
-/// Read output tail for one background job via `coding://jobs/{job_id}`.
+/// Read output tail for one background job via `tools://jobs/{job_id}`.
 pub async fn read_coding_job_tail(
     pool: &McpConnectionPool,
     job_id: &str,
 ) -> Option<CodingJobTail> {
-    let keys = if pool.snapshot(BUILTIN_CODING_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CODING_POOL_KEY.to_string()] } else { Vec::new() };
-    let uri = format!("coding://jobs/{job_id}");
+    let keys = if pool.snapshot(BUILTIN_CORE_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CORE_POOL_KEY.to_string()] } else { Vec::new() };
+    let uri = format!("tools://jobs/{job_id}");
     for key in keys {
         if let Some(val) = read_resource_json(pool, &key, &uri).await
             && let Ok(tail) = serde_json::from_value::<CodingJobTail>(val)
@@ -367,9 +366,9 @@ pub async fn stop_coding_job(
     pool: &McpConnectionPool,
     job_id: &str,
 ) -> Option<(bool, Option<i32>)> {
-    let keys = if pool.snapshot(BUILTIN_CODING_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CODING_POOL_KEY.to_string()] } else { Vec::new() };
+    let keys = if pool.snapshot(BUILTIN_CORE_POOL_KEY).await.status == crate::mcp::McpRunState::Running { vec![BUILTIN_CORE_POOL_KEY.to_string()] } else { Vec::new() };
     for key in keys {
-        let uri = format!("coding://jobs/{job_id}");
+        let uri = format!("tools://jobs/{job_id}");
         if read_resource_json(pool, &key, &uri).await.is_none() {
             continue;
         }

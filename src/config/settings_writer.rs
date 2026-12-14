@@ -19,7 +19,6 @@ use super::schema::{
 use super::path::canon_abs_lossy;
 use super::turn_guard::{TurnGuard, TurnGuardRegistry};
 use super::workspace;
-use crate::optional::EngineManager;
 use crate::provider_catalog::schema::RawCatalog;
 use crate::provider_catalog::{
     CustomProviderInput, CustomProviderUpdate, CustomReasoningInput, ProviderCatalog,
@@ -285,7 +284,6 @@ pub struct SettingsWriter {
     /// Workspace write domain (`<ws>/.litecode/*.json`): one cursor per workspace.
     ws_revisions: Mutex<HashMap<PathBuf, Arc<AtomicU64>>>,
     broadcast: broadcast::Sender<SettingsChangedEvent>,
-    engine_manager: Option<Arc<EngineManager>>,
     /// One live runtime per workspace root; each entry is weak so a dropped
     /// workspace graph is not kept alive by the writer.
     runtimes: Mutex<HashMap<PathBuf, Weak<RwLock<crate::runtime::RuntimeHandle>>>>,
@@ -318,13 +316,8 @@ impl SettingsWriter {
             event_revision: Arc::new(AtomicU64::new(0)),
             ws_revisions: Mutex::new(HashMap::new()),
             broadcast,
-            engine_manager: None,
             runtimes: Mutex::new(HashMap::new()),
         }
-    }
-
-    pub fn set_engine_manager(&mut self, engine_manager: Arc<EngineManager>) {
-        self.engine_manager = Some(engine_manager);
     }
 
     /// Register one workspace's live runtime. Second and later workspaces do not
@@ -393,14 +386,10 @@ impl SettingsWriter {
         if !plan.reload_global && !log_dirty {
             return;
         }
-        let engine_manager = self.engine_manager.as_ref().map(Arc::clone);
         for runtime in self.live_runtimes() {
             let mut runtime = runtime.write().unwrap_or_else(|e| e.into_inner());
             if let Err(error) = runtime.apply_global(docs) {
                 tracing::warn!(%error, "global settings write: runtime apply failed");
-            }
-            if let Some(engine_manager) = &engine_manager {
-                engine_manager.reconcile(&runtime.resolved);
             }
         }
     }
@@ -1222,6 +1211,11 @@ impl SettingsWriter {
         }
         let root = workspace_root.to_path_buf();
         self.commit_workspace_file(DocId::Engines, workspace_root, move || {
+            workspace::sync_workspace_tools_json(
+                &root,
+                Some(file.retrieval.desired),
+                Some(file.lsp.desired),
+            )?;
             workspace::write_workspace_engines(&root, &file)
         })
     }
@@ -1329,6 +1323,13 @@ pub(crate) fn validate_mcp_definition(id: &str, def: &mut McpServerDefinition) -
             if !path.starts_with('/') {
                 return Err(LitecodeError::Config(
                     "MCP app server path must start with '/'".into(),
+                ));
+            }
+        }
+        McpTransport::InProcess { server_id } => {
+            if server_id.trim().is_empty() {
+                return Err(LitecodeError::Config(
+                    "MCP in-process server_id must not be empty".into(),
                 ));
             }
         }
@@ -1800,7 +1801,7 @@ max_output = 1024
         };
         let mut tools: HashMap<String, AgentToolBinding> = HashMap::new();
         // Attempts to tamper with the locked surface.
-        tools.insert("mcp_coding".into(), binding(false, Some(ToolPreset::Safe)));
+        tools.insert("mcp_core".into(), binding(false, Some(ToolPreset::Safe)));
         tools.insert("mcp_mind".into(), binding(false, None));
         // Legitimate user intent: a third-party MCP binding.
         tools.insert("mcp_probe".into(), binding(true, Some(ToolPreset::All)));
@@ -1834,9 +1835,9 @@ max_output = 1024
         );
 
         // Locked core bindings survive a tampered request.
-        assert!(profile.tools["mcp_coding"].enabled, "core off must not stick");
+        assert!(profile.tools["mcp_core"].enabled, "core off must not stick");
         assert_eq!(
-            profile.tools["mcp_coding"].preset,
+            profile.tools["mcp_core"].preset,
             Some(ToolPreset::All),
             "SAFE must not stick"
         );
@@ -1969,18 +1970,16 @@ max_output = 1024
         let workspace_state = WorkspaceState::new(root);
         let resolved = resolve_without_catalog(global, workspace_state.clone());
         let workspace = crate::workspace::WorkspaceService::new(root.to_path_buf()).unwrap();
-        let engines = Arc::new(crate::engines::WorkspaceEngines::new());
+        let path_index = Arc::new(crate::workspace::PathIndex::new());
         let ide = crate::ide_base::IdeBaseHandle::new(
             workspace,
-            Arc::clone(&engines),
+            path_index,
             Arc::new(crate::terminal::TerminalHub::new()),
         );
         crate::runtime::RuntimeHandle::new(
             resolved,
             "default".into(),
             workspace_state,
-            Arc::new(EngineManager::new()),
-            engines,
             ide,
             Arc::new(AtomicU64::new(0)),
             db.join("global.db"),

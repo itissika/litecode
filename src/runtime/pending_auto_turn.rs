@@ -260,9 +260,7 @@ mod tests {
     use crate::config::TurnGuard;
     use crate::config::resolved::{WorkspaceState, resolve_without_catalog};
     use crate::config::schema::{AgentProfile, AgentRole, GlobalSettings};
-    use crate::engines::WorkspaceEngines;
     use crate::ide_base::IdeBaseHandle;
-    use crate::optional::EngineManager;
     use crate::session::SessionManager;
     use crate::workspace::WorkspaceService;
     use std::sync::atomic::AtomicU64;
@@ -280,15 +278,13 @@ mod tests {
         let workspace_state = WorkspaceState::new(root);
         let resolved = resolve_without_catalog(global, workspace_state.clone());
         let workspace = WorkspaceService::new(root.to_path_buf()).unwrap();
-        let engines = Arc::new(WorkspaceEngines::new());
+        let path_index = Arc::new(crate::workspace::PathIndex::new());
         let hub = Arc::new(crate::terminal::TerminalHub::new());
-        let ide = IdeBaseHandle::new(workspace, Arc::clone(&engines), Arc::clone(&hub));
+        let ide = IdeBaseHandle::new(workspace, path_index, Arc::clone(&hub));
         let runtime = RuntimeHandle::new(
             resolved,
             "default".into(),
             workspace_state,
-            Arc::new(EngineManager::new()),
-            engines,
             ide,
             Arc::new(AtomicU64::new(0)),
             root.join("global.db"),

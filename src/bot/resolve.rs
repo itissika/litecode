@@ -289,7 +289,7 @@ mod tests {
         let spec = default_bot_spec();
         let kept = filter_bot_tool_overrides(
             HashMap::from([
-                ("mcp_coding".to_string(), binding(false, Some(ToolPreset::Safe))),
+                ("mcp_core".to_string(), binding(false, Some(ToolPreset::Safe))),
                 ("mcp_mind".to_string(), binding(false, None)),
                 ("subagent_tools".to_string(), binding(true, None)),
                 ("mcp_probe".to_string(), binding(true, Some(ToolPreset::All))),
@@ -297,7 +297,7 @@ mod tests {
             spec,
         );
 
-        assert!(!kept.contains_key("mcp_coding"), "core must never be overridable");
+        assert!(!kept.contains_key("mcp_core"), "core must never be overridable");
         assert!(!kept.contains_key("mcp_mind"), "core must never be overridable");
         assert!(!kept.contains_key("subagent_tools"), "core must never be overridable");
         assert_eq!(
@@ -344,7 +344,7 @@ mod tests {
         let body = BotBody {
             system_prompt: "  You are the release captain.  ".into(),
             tools: HashMap::from([
-                ("mcp_coding".to_string(), binding(false, Some(ToolPreset::Safe))),
+                ("mcp_core".to_string(), binding(false, Some(ToolPreset::Safe))),
                 ("mcp_mind".to_string(), binding(false, None)),
                 ("mcp_probe".to_string(), binding(true, Some(ToolPreset::All))),
             ]),
@@ -365,11 +365,11 @@ mod tests {
             );
         }
         assert!(
-            resolution.profile.tools["mcp_coding"].enabled,
+            resolution.profile.tools["mcp_core"].enabled,
             "a record cannot switch a core tool off"
         );
         assert_eq!(
-            resolution.profile.tools["mcp_coding"].preset,
+            resolution.profile.tools["mcp_core"].preset,
             Some(ToolPreset::All),
             "a record cannot downgrade a core preset"
         );

@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use litecode::config::SettingsWriter;
 use litecode::config::TurnGuard;
-use litecode::optional::EngineManager;
 use tempfile::TempDir;
 
 use litecode::config::ConfigManager;
@@ -185,29 +184,23 @@ pub fn fresh_test_global_db() -> TestGlobalDb {
 pub struct TestServeFixture {
     pub global_db: TestGlobalDb,
     pub settings_writer: Arc<SettingsWriter>,
-    pub engine_manager: Arc<EngineManager>,
 }
 
-/// Test serve wiring: isolated global DB + settings writer reconcile hook.
+/// Test serve wiring: isolated global DB + settings writer.
 pub fn test_serve_settings(turn_guard: Arc<TurnGuard>) -> TestServeFixture {
     let global_db = fresh_test_global_db();
-    let (settings_writer, engine_manager) =
-        test_serve_settings_with_db(turn_guard, &global_db.path);
+    let settings_writer = test_serve_settings_with_db(turn_guard, &global_db.path);
     TestServeFixture {
         global_db,
         settings_writer,
-        engine_manager,
     }
 }
 
 pub fn test_serve_settings_with_db(
     turn_guard: Arc<TurnGuard>,
     db_path: impl Into<PathBuf>,
-) -> (Arc<SettingsWriter>, Arc<EngineManager>) {
-    let engine_manager = Arc::new(EngineManager::new());
-    let mut writer = SettingsWriter::with_path(db_path, turn_guard);
-    writer.set_engine_manager(Arc::clone(&engine_manager));
-    (Arc::new(writer), engine_manager)
+) -> Arc<SettingsWriter> {
+    Arc::new(SettingsWriter::with_path(db_path, turn_guard))
 }
 
 /// Programmatic global settings matching a fresh DB seed plus test credentials.

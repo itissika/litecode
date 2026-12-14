@@ -3,7 +3,7 @@
 #   litecode config profile apply eval/profile.toml --web on|off
 #
 # `[tools]` classifies model-visible capability/member ids from the MCP-first
-# catalog (`mcp_coding`, `mcp_mind`, `subagent_tools`) plus the `run_code`
+# catalog (`mcp_core`, `mcp_mind`, `subagent_tools`) plus the `run_code`
 # transport. A test walks the capability catalog and fails when a bindable card
 # is unclassified.
 
@@ -14,13 +14,12 @@ web = "off"
 
 [tools]
 on = [
-  "mcp_coding",     # built-in coding-mcp (read/write/apply_edits/glob/grep/exec/stop + LSP + code_search)
+  "mcp_core",       # built-in litecode-tools (read/write/apply_edits/glob/grep/exec/wait/stop + LSP + knowledge + code_search)
   "run_code",       # the code transport: MCP & kernel tools are called through it
 ]
 off = [
-  # Session workflow / memory / knowledge / ask_user (`mind-mcp`) are disabled
-  # in single-trajectory Harbor coding runs to prevent cross-task contamination
-  # or human-input stalls.
+  # Session workflow / memory / ask_user / session_search (in-process mind MCP)
+  # are disabled in single-trajectory Harbor coding runs.
   "mcp_mind",
   # Subagents: the eval scores one trajectory without delegation.
   "subagent.launch",
@@ -33,7 +32,7 @@ network = []
 
 [permissions]
 # Every bound capability that has a permission dial must state its tier.
-mcp_coding = "all"
+mcp_core = "all"
 
 [knobs]
 thinking = "medium"

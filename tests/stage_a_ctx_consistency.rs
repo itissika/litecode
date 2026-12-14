@@ -971,9 +971,7 @@ async fn revert_contract_three_states() {
 // ── 2.3 / 2.4: full runtime turn with a recording observer ──────────────────
 
 use litecode::client_protocol::observer::InternalEvent;
-use litecode::engines::WorkspaceEngines;
 use litecode::ide_base::IdeBaseHandle;
-use litecode::optional::EngineManager;
 use litecode::runtime::AgentRuntime;
 use litecode::runtime::RuntimeHandle;
 use litecode::runtime::observer::RuntimeObserver;
@@ -1087,14 +1085,11 @@ async fn build_runtime_with_observer(
         .map(|p| p.model_ref.as_str())
         .unwrap_or(TEST_PRIMARY_MODEL_REF);
     let binding = test_turn_binding(&resolved, provider, "test-key", model_id);
-    let workspace_engines = WorkspaceEngines::new();
-    let ide = IdeBaseHandle::open(cwd, Arc::new(workspace_engines.clone())).expect("ide base");
+    let ide = IdeBaseHandle::open(cwd).expect("ide base");
     let handle = RuntimeHandle::new(
         resolved,
         "default".into(),
         ws,
-        Arc::new(EngineManager::new()),
-        Arc::new(workspace_engines),
         ide,
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
         db_path,

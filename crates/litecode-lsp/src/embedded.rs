@@ -52,6 +52,70 @@ impl EmbeddedLsp {
         &self.workspace_root
     }
 
+    pub fn invalidate_command(&self, command: &str) {
+        self.probed_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(command);
+        *self
+            .workspace_detected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = false;
+    }
+
+    pub fn clear_probe_cache(&self) {
+        self.probed_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self
+            .workspace_detected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = false;
+    }
+
+    /// Return `(command, server_id)` when `req` targets a file whose language server is auto-installable.
+    pub fn auto_installable_for_query(&self, req: &LspQueryRequest) -> Option<(String, String)> {
+        let path = req.file_path()?;
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        let command = server_command_for_ext(&ext)?;
+        let program = program_from_command(&command);
+        let server_id = deps::auto_installable_server_id(&program)?;
+        Some((command, server_id.to_string()))
+    }
+
+    pub fn installing_response(req: &LspQueryRequest) -> LspQueryResponse {
+        match req {
+            LspQueryRequest::GoToDefinition { .. }
+            | LspQueryRequest::FindReferences { .. }
+            | LspQueryRequest::GoToImplementation { .. } => LspQueryResponse::Locations {
+                locations: Vec::new(),
+                state: "installing".into(),
+                truncated: false,
+                content_modified: false,
+            },
+            LspQueryRequest::Hover { .. } => LspQueryResponse::Hover {
+                markdown: String::new(),
+                state: "installing".into(),
+                content_modified: false,
+            },
+            LspQueryRequest::Diagnostics { .. } => LspQueryResponse::Diagnostics {
+                items: Vec::new(),
+                state: "installing".into(),
+                truncated: false,
+                content_modified: false,
+            },
+            LspQueryRequest::DocumentSymbol { .. } | LspQueryRequest::WorkspaceSymbol { .. } => {
+                LspQueryResponse::Symbols {
+                    symbols: Vec::new(),
+                    state: "installing".into(),
+                    truncated: false,
+                    content_modified: false,
+                }
+            }
+        }
+    }
+
     /// Lazily verify and register the language server command for `file_path`'s extension.
     async fn ensure_command_for_path(&self, file_path: &Path) -> Result<()> {
         let ext = file_path

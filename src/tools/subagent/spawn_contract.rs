@@ -11,9 +11,7 @@ use crate::config::TurnGuard;
 use crate::config::global_db;
 use crate::config::resolved::{WorkspaceState, resolve};
 use crate::config::schema::{AgentProfile, AgentRole, GlobalSettings};
-use crate::engines::WorkspaceEngines;
 use crate::ide_base::IdeBaseHandle;
-use crate::optional::EngineManager;
 use crate::provider_catalog;
 use crate::runtime::RuntimeHandle;
 use crate::session::SessionService;
@@ -194,19 +192,12 @@ async fn spawn_env(explore_model: &str, catalog_toml: &str) -> SpawnEnv {
     let writer = SettingsWriter::with_path(db_path.clone(), turn_guard);
     let revision = writer.revision_handle();
 
-    let engines = WorkspaceEngines::new();
-    let ide = IdeBaseHandle::open(
-        workspace.workspace_root.as_path(),
-        Arc::new(engines.clone()),
-    )
-    .expect("ide base");
+    let ide = IdeBaseHandle::open(workspace.workspace_root.as_path()).expect("ide base");
 
     let runtime = RuntimeHandle::new(
         resolved,
         "default".into(),
         workspace,
-        Arc::new(EngineManager::new()),
-        Arc::new(engines),
         ide,
         Arc::clone(&revision),
         db_path,

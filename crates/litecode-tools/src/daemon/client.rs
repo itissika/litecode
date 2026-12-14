@@ -1,0 +1,600 @@
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use fs2::FileExt;
+use litecode_lsp::{LspQueryRequest as EngineLspReq, LspQueryResponse as EngineLspResp};
+use litecode_retrieval::{CodeSearchRequest, CodeSearchResponse};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use crate::bridges::{
+    BoxFuture, BridgeError, FileDiagnostic, LspBridge, LspDiagnosticItem, LspLocation,
+    LspQueryRequest, LspQueryResponse, LspSymbolItem,
+};
+use crate::config::{engine_discovery_path, engine_lock_path};
+use crate::daemon::protocol::{
+    ERR_CANCELLED, ERR_INVALID_INPUT, ERR_UNAVAILABLE, EngineDiscovery, METHOD_AUTH, METHOD_CANCEL,
+    METHOD_DAEMON_SHUTDOWN, METHOD_LSP_INSTALL, METHOD_LSP_POST_WRITE, METHOD_LSP_QUERY,
+    METHOD_RECONCILE, METHOD_RETRIEVAL_NOTIFY_FS, METHOD_RETRIEVAL_REFRESH,
+    METHOD_RETRIEVAL_SEARCH, METHOD_STATUS, RpcRequest, RpcResponse,
+};
+
+const SPAWN_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, BridgeError>>>>;
+
+struct LiveConn {
+    workspace_root: PathBuf,
+    out_tx: mpsc::UnboundedSender<String>,
+    pending: Arc<PendingMap>,
+    connected: Arc<AtomicBool>,
+    next_id: AtomicU64,
+}
+
+impl LiveConn {
+    async fn connect(addr: &str, token: &str, workspace_root: &Path) -> Result<Arc<Self>, BridgeError> {
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| BridgeError::Unavailable(format!("engine daemon connect timeout: {addr}")))?
+            .map_err(|e| BridgeError::Unavailable(format!("engine daemon connect failed: {e}")))?;
+        let _ = stream.set_nodelay(true);
+        let (read_half, mut write_half) = stream.into_split();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
+        let connected = Arc::new(AtomicBool::new(true));
+
+        let conn_w = Arc::clone(&connected);
+        let pend_w = Arc::clone(&pending);
+        tokio::spawn(async move {
+            while let Some(frame) = out_rx.recv().await {
+                if write_half.write_all(frame.as_bytes()).await.is_err()
+                    || write_half.flush().await.is_err()
+                {
+                    break;
+                }
+            }
+            conn_w.store(false, Ordering::Release);
+            fail_all_pending(&pend_w, "engine daemon writer closed");
+        });
+
+        let conn_r = Arc::clone(&connected);
+        let pend_r = Arc::clone(&pending);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(resp) = serde_json::from_str::<RpcResponse>(trimmed) else {
+                    continue;
+                };
+                let waiter = pend_r
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&resp.id);
+                if let Some(tx) = waiter {
+                    let outcome = if let Some(err) = resp.error {
+                        Err(rpc_err_to_bridge(err.code, err.message))
+                    } else {
+                        Ok(resp.result.unwrap_or(Value::Null))
+                    };
+                    let _ = tx.send(outcome);
+                }
+            }
+            conn_r.store(false, Ordering::Release);
+            fail_all_pending(&pend_r, "engine daemon disconnected");
+        });
+
+        let client = Arc::new(Self {
+            workspace_root: workspace_root.to_path_buf(),
+            out_tx,
+            pending,
+            connected,
+            next_id: AtomicU64::new(1),
+        });
+
+        let cancel = CancellationToken::new();
+        client
+            .request(
+                METHOD_AUTH,
+                json!({ "token": token, "workspace_root": workspace_root }),
+                &cancel,
+            )
+            .await?;
+        Ok(client)
+    }
+
+    fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+    }
+
+    fn send_notification(&self, method: &str, params: Value) {
+        if !self.is_connected() {
+            return;
+        }
+        let req = RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: None,
+            method: method.to_string(),
+            params,
+        };
+        if let Ok(mut line) = serde_json::to_string(&req) {
+            line.push('\n');
+            let _ = self.out_tx.send(line);
+        }
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, BridgeError> {
+        if cancel.is_cancelled() {
+            return Err(BridgeError::Cancelled("request cancelled".into()));
+        }
+        if !self.is_connected() {
+            return Err(BridgeError::Unavailable("engine daemon disconnected".into()));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let req = RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(id),
+            method: method.to_string(),
+            params,
+        };
+        let mut line = serde_json::to_string(&req)
+            .map_err(|e| BridgeError::Internal(format!("serialize failed: {e}")))?;
+        line.push('\n');
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.is_connected() {
+                return Err(BridgeError::Unavailable("engine daemon disconnected".into()));
+            }
+            map.insert(id, tx);
+        }
+        if self.out_tx.send(line).is_err() {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return Err(BridgeError::Unavailable("engine daemon writer closed".into()));
+        }
+
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                self.send_notification(METHOD_CANCEL, json!({ "id": id }));
+                Err(BridgeError::Cancelled("request cancelled".into()))
+            }
+            reply = rx => match reply {
+                Ok(res) => res,
+                Err(_) => Err(BridgeError::Unavailable("engine daemon connection closed".into())),
+            }
+        }
+    }
+}
+
+fn fail_all_pending(pending: &PendingMap, msg: &str) {
+    let waiters: Vec<_> = pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, tx)| tx)
+        .collect();
+    for tx in waiters {
+        let _ = tx.send(Err(BridgeError::Unavailable(msg.to_string())));
+    }
+}
+
+fn rpc_err_to_bridge(code: i32, msg: String) -> BridgeError {
+    match code {
+        ERR_INVALID_INPUT => BridgeError::InvalidInput(msg),
+        ERR_UNAVAILABLE => BridgeError::Unavailable(msg),
+        ERR_CANCELLED => BridgeError::Cancelled(msg),
+        _ => BridgeError::Internal(msg),
+    }
+}
+
+/// Lazy client that attaches to (or atomically spawns) the machine-wide shared `litecode-tools engine-daemon`.
+pub struct SharedEngineClient {
+    workspace_root: RwLock<PathBuf>,
+    lsp_enabled: bool,
+    conn: AsyncMutex<Option<Arc<LiveConn>>>,
+}
+
+impl SharedEngineClient {
+    pub fn new(workspace_root: PathBuf, lsp_enabled: bool) -> Self {
+        Self {
+            workspace_root: RwLock::new(workspace_root),
+            lsp_enabled,
+            conn: AsyncMutex::new(None),
+        }
+    }
+
+    pub fn set_workspace_root(&self, root: PathBuf) {
+        *self.workspace_root.write().unwrap_or_else(|e| e.into_inner()) = root;
+    }
+
+    async fn get_conn(&self) -> Result<Arc<LiveConn>, BridgeError> {
+        let root = self
+            .workspace_root
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut guard = self.conn.lock().await;
+        if let Some(existing) = guard.as_ref()
+            && existing.is_connected()
+            && existing.workspace_root == root
+        {
+            return Ok(Arc::clone(existing));
+        }
+
+        let disc = ensure_daemon_running().await?;
+        let live = LiveConn::connect(&disc.addr, &disc.token, &root).await?;
+        *guard = Some(Arc::clone(&live));
+        Ok(live)
+    }
+
+    pub async fn search(
+        &self,
+        req: CodeSearchRequest,
+        cancel: &CancellationToken,
+    ) -> Result<CodeSearchResponse, BridgeError> {
+        let conn = self.get_conn().await?;
+        let params = serde_json::to_value(req)
+            .map_err(|e| BridgeError::Internal(format!("serialize search: {e}")))?;
+        let val = conn.request(METHOD_RETRIEVAL_SEARCH, params, cancel).await?;
+        serde_json::from_value(val)
+            .map_err(|e| BridgeError::Internal(format!("decode search response: {e}")))
+    }
+
+    pub async fn notify_fs_changes(&self, paths: Vec<PathBuf>, deleted: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        let guard = self.conn.lock().await;
+        if let Some(conn) = guard.as_ref()
+            && conn.is_connected()
+        {
+            conn.send_notification(
+                METHOD_RETRIEVAL_NOTIFY_FS,
+                json!({ "paths": paths, "deleted": deleted }),
+            );
+        }
+    }
+
+    pub async fn status(&self, cancel: &CancellationToken) -> Result<Value, BridgeError> {
+        let conn = self.get_conn().await?;
+        conn.request(METHOD_STATUS, json!({}), cancel).await
+    }
+
+    pub async fn reconcile(&self, cancel: &CancellationToken) -> Result<Value, BridgeError> {
+        let conn = self.get_conn().await?;
+        conn.request(METHOD_RECONCILE, json!({}), cancel).await
+    }
+
+    pub async fn refresh_retrieval(&self, cancel: &CancellationToken) -> Result<Value, BridgeError> {
+        let conn = self.get_conn().await?;
+        conn.request(METHOD_RETRIEVAL_REFRESH, json!({}), cancel).await
+    }
+
+    pub async fn install_lsp(
+        &self,
+        server_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Value, BridgeError> {
+        let conn = self.get_conn().await?;
+        conn.request(METHOD_LSP_INSTALL, json!({ "server_id": server_id }), cancel)
+            .await
+    }
+
+    pub async fn status_if_running(
+        workspace_root: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>, BridgeError> {
+        let Some(rec) = EngineDiscovery::read_live(&engine_discovery_path()) else {
+            return Ok(None);
+        };
+        let conn = LiveConn::connect(&rec.addr, &rec.token, workspace_root).await?;
+        let val = conn.request(METHOD_STATUS, json!({}), cancel).await?;
+        Ok(Some(val))
+    }
+
+    pub async fn stop_running_daemon(
+        workspace_root: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>, BridgeError> {
+        let Some(rec) = EngineDiscovery::read_live(&engine_discovery_path()) else {
+            return Ok(None);
+        };
+        let conn = LiveConn::connect(&rec.addr, &rec.token, workspace_root).await?;
+        let val = conn
+            .request(METHOD_DAEMON_SHUTDOWN, json!({}), cancel)
+            .await?;
+        Ok(Some(val))
+    }
+}
+
+impl LspBridge for SharedEngineClient {
+    fn is_enabled(&self) -> bool {
+        self.lsp_enabled
+    }
+
+    fn on_file_written<'a>(
+        &'a self,
+        path: &'a Path,
+        content: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Vec<FileDiagnostic>> {
+        Box::pin(async move {
+            if !self.lsp_enabled || cancel.is_cancelled() {
+                return Vec::new();
+            }
+            // Fast path: do not cold-spawn daemon solely for post-write diagnostics.
+            let disc_path = engine_discovery_path();
+            if EngineDiscovery::read_live(&disc_path).is_none() {
+                return Vec::new();
+            }
+            let Ok(conn) = self.get_conn().await else {
+                return Vec::new();
+            };
+            let params = json!({ "path": path, "content": content });
+            match conn.request(METHOD_LSP_POST_WRITE, params, cancel).await {
+                Ok(val) => serde_json::from_value::<Vec<litecode_lsp::FileDiagnostic>>(val)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|d| FileDiagnostic {
+                        code: d.code,
+                        severity: d.severity,
+                        message: d.message,
+                        text: d.text,
+                    })
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        })
+    }
+
+    fn query<'a>(
+        &'a self,
+        req: LspQueryRequest,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<LspQueryResponse, BridgeError>> {
+        Box::pin(async move {
+            if !self.lsp_enabled {
+                return Err(BridgeError::Unavailable("LSP is disabled".into()));
+            }
+            let conn = self.get_conn().await?;
+            let engine_req = to_engine_request(req);
+            let params = serde_json::to_value(engine_req)
+                .map_err(|e| BridgeError::Internal(format!("serialize lsp query: {e}")))?;
+            let val = conn.request(METHOD_LSP_QUERY, params, cancel).await?;
+            let resp: EngineLspResp = serde_json::from_value(val)
+                .map_err(|e| BridgeError::Internal(format!("decode lsp response: {e}")))?;
+            Ok(from_engine_response(resp))
+        })
+    }
+
+    fn set_workspace_root(&self, root: PathBuf) {
+        SharedEngineClient::set_workspace_root(self, root);
+    }
+}
+
+async fn ensure_daemon_running() -> Result<EngineDiscovery, BridgeError> {
+    let disc_path = engine_discovery_path();
+    if let Some(rec) = EngineDiscovery::read_live(&disc_path) {
+        return Ok(rec);
+    }
+
+    tokio::task::spawn_blocking(move || spawn_daemon_if_needed(&disc_path))
+        .await
+        .map_err(|e| BridgeError::Internal(format!("daemon spawn task failed: {e}")))?
+}
+
+fn spawn_daemon_if_needed(disc_path: &Path) -> Result<EngineDiscovery, BridgeError> {
+    if let Some(rec) = EngineDiscovery::read_live(disc_path) {
+        return Ok(rec);
+    }
+
+    let lock_path = engine_lock_path();
+    if let Some(parent) = lock_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let spawn_lock_path = lock_path.with_extension("spawn.lock");
+    let spawn_lock = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&spawn_lock_path)
+        .map_err(|e| BridgeError::Internal(format!("open spawn lock failed: {e}")))?;
+    spawn_lock
+        .lock_exclusive()
+        .map_err(|e| BridgeError::Internal(format!("acquire spawn lock failed: {e}")))?;
+
+    if let Some(rec) = EngineDiscovery::read_live(disc_path) {
+        let _ = spawn_lock.unlock();
+        return Ok(rec);
+    }
+
+    let exe = std::env::current_exe()
+        .map_err(|e| BridgeError::Internal(format!("resolve current_exe failed: {e}")))?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg("engine-daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        if cmd.spawn().is_err() {
+            let mut fallback = Command::new(&exe);
+            fallback
+                .arg("engine-daemon")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+            fallback.spawn().map_err(|e| {
+                BridgeError::Unavailable(format!("failed to spawn engine-daemon: {e}"))
+            })?;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.spawn()
+            .map_err(|e| BridgeError::Unavailable(format!("failed to spawn engine-daemon: {e}")))?;
+    }
+
+    let deadline = Instant::now() + SPAWN_WAIT_TIMEOUT;
+    while Instant::now() < deadline {
+        if let Some(rec) = EngineDiscovery::read_live(disc_path) {
+            let _ = spawn_lock.unlock();
+            return Ok(rec);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = spawn_lock.unlock();
+    Err(BridgeError::Unavailable(
+        "timed out waiting for engine-daemon to start".into(),
+    ))
+}
+
+fn to_engine_request(req: LspQueryRequest) -> EngineLspReq {
+    match req {
+        LspQueryRequest::GoToDefinition {
+            path,
+            line,
+            character,
+        } => EngineLspReq::GoToDefinition {
+            path,
+            line,
+            character,
+        },
+        LspQueryRequest::FindReferences {
+            path,
+            line,
+            character,
+        } => EngineLspReq::FindReferences {
+            path,
+            line,
+            character,
+        },
+        LspQueryRequest::GoToImplementation {
+            path,
+            line,
+            character,
+        } => EngineLspReq::GoToImplementation {
+            path,
+            line,
+            character,
+        },
+        LspQueryRequest::Hover {
+            path,
+            line,
+            character,
+        } => EngineLspReq::Hover {
+            path,
+            line,
+            character,
+        },
+        LspQueryRequest::Diagnostics { path } => EngineLspReq::Diagnostics { path },
+        LspQueryRequest::DocumentSymbol { path } => EngineLspReq::DocumentSymbol { path },
+        LspQueryRequest::WorkspaceSymbol { query, path } => {
+            EngineLspReq::WorkspaceSymbol { query, path }
+        }
+    }
+}
+
+fn from_engine_response(resp: EngineLspResp) -> LspQueryResponse {
+    match resp {
+        EngineLspResp::Locations {
+            locations,
+            state,
+            truncated,
+            content_modified,
+        } => LspQueryResponse::Locations {
+            locations: locations
+                .into_iter()
+                .map(|l| LspLocation {
+                    path: l.path,
+                    line: l.line as u32,
+                    character: l.character as u32,
+                    end_line: l.end_line.map(|v| v as u32),
+                    end_character: l.end_character.map(|v| v as u32),
+                })
+                .collect(),
+            state,
+            truncated,
+            content_modified,
+        },
+        EngineLspResp::Hover {
+            markdown,
+            state,
+            content_modified,
+        } => LspQueryResponse::Hover {
+            markdown,
+            state,
+            content_modified,
+        },
+        EngineLspResp::Diagnostics {
+            items,
+            state,
+            truncated,
+            content_modified,
+        } => LspQueryResponse::Diagnostics {
+            items: items
+                .into_iter()
+                .map(|d| LspDiagnosticItem {
+                    path: d.path,
+                    line: d.line as u32,
+                    character: d.character as u32,
+                    severity: d.severity,
+                    message: d.message,
+                    source: None,
+                    code: None,
+                })
+                .collect(),
+            state,
+            truncated,
+            content_modified,
+        },
+        EngineLspResp::Symbols {
+            symbols,
+            state,
+            truncated,
+            content_modified,
+        } => LspQueryResponse::Symbols {
+            symbols: symbols
+                .into_iter()
+                .map(|s| LspSymbolItem {
+                    name: s.name,
+                    kind: s.kind,
+                    line: s.line as u32,
+                    character: s.character as u32,
+                    end_line: s.end_line.map(|v| v as u32),
+                    end_character: s.end_character.map(|v| v as u32),
+                    path: s.path,
+                })
+                .collect(),
+            state,
+            truncated,
+            content_modified,
+        },
+    }
+}

@@ -206,6 +206,9 @@ pub enum McpTransport {
         #[serde(default)]
         headers: HashMap<String, String>,
     },
+    InProcess {
+        server_id: String,
+    },
 }
 
 pub const DEFAULT_MCP_TOOL_TIMEOUT_SECS: u64 = 60;

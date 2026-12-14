@@ -134,9 +134,7 @@ async fn catalog_and_bind_exposes_echo_and_round_trips() {
     use litecode::config::schema::{
         AgentProfile, AgentToolBinding, GlobalSettings, McpServerDefinition,
     };
-    use litecode::engines::WorkspaceEngines;
     use litecode::ide_base::IdeBaseHandle;
-    use litecode::optional::EngineManager;
     use litecode::runtime::RuntimeHandle;
     use litecode::session::manager::SessionManager;
     use litecode::tool::registry::build_tool_list;
@@ -177,14 +175,11 @@ async fn catalog_and_bind_exposes_echo_and_round_trips() {
         litecode::provider_catalog::shared_for_db(&ws.path().join("global.db")).expect("catalog"),
     );
 
-    let workspace_engines = WorkspaceEngines::new();
-    let ide = IdeBaseHandle::open(ws.path(), Arc::new(workspace_engines.clone())).expect("ide");
+    let ide = IdeBaseHandle::open(ws.path()).expect("ide");
     let runtime = RuntimeHandle::new(
         resolved.clone(),
         "default".into(),
         WorkspaceState::new(ws.path()),
-        Arc::new(EngineManager::new()),
-        Arc::new(workspace_engines),
         ide,
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
         ws.path().join("global.db"),
@@ -333,33 +328,26 @@ async fn execute_stays_pending_while_hang_blocks_on_hub() {
 
 
 #[tokio::test]
-async fn builtin_coding_singleton_and_retrieval_mcp_work_cleanly() {
+async fn builtin_core_and_inprocess_mind_mcp_work_cleanly() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ws = dir.path();
     std::fs::create_dir_all(ws.join(".litecode")).unwrap();
 
-    let defs = litecode::mcp::builtin_mcp_server_defs(
-        ws,
-        &litecode::mcp::BuiltinMcpEndpoints::default(),
-    );
+    let defs = litecode::mcp::builtin_mcp_server_defs(ws);
 
-    let (coding_key, coding_def) = defs.get("coding").cloned().expect("coding-mcp binary");
-    let (retrieval_key, retrieval_def) = defs
-        .get("retrieval")
-        .cloned()
-        .expect("retrieval-mcp binary");
-    assert_eq!(coding_key, litecode::mcp::BUILTIN_CODING_POOL_KEY);
-    assert_eq!(retrieval_key, litecode::mcp::BUILTIN_RETRIEVAL_POOL_KEY);
+    let (core_key, core_def) = defs.get("core").cloned().expect("litecode-tools binary");
+    let (mind_key, mind_def) = defs.get("mind").cloned().expect("internal mind MCP");
+    assert_eq!(core_key, litecode::mcp::BUILTIN_CORE_POOL_KEY);
+    assert_eq!(mind_key, litecode::mcp::BUILTIN_MIND_POOL_KEY);
 
     let pool = Arc::new(McpConnectionPool::new());
-    pool.start(&coding_key, &coding_def, Some(ws.to_path_buf()))
+    pool.start(&core_key, &core_def, Some(ws.to_path_buf()))
         .await
-        .expect("start coding singleton");
+        .expect("start core singleton");
 
-    // Spawn a background job on the coding singleton.
     let exec_res = pool
         .call_running_tool_with_meta(
-            &coding_key,
+            &core_key,
             "exec",
             serde_json::json!({ "cmd": "sleep 20", "background": true }),
             Some(serde_json::json!({ "session_id": "sess-singleton" })),
@@ -372,29 +360,24 @@ async fn builtin_coding_singleton_and_retrieval_mcp_work_cleanly() {
         .expect("job_id")
         .to_string();
 
-    // Starting the retrieval singleton concurrently must NOT disturb coding or its job.
-    pool.start(&retrieval_key, &retrieval_def, Some(ws.to_path_buf()))
+    pool.start(&mind_key, &mind_def, Some(ws.to_path_buf()))
         .await
-        .expect("start retrieval singleton");
+        .expect("start in-process mind");
 
-    assert!(pool.child_alive(&coding_key).await, "coding server must stay alive");
-    assert!(
-        pool.child_alive(&retrieval_key).await,
-        "retrieval server must stay alive"
-    );
+    assert!(pool.child_alive(&core_key).await, "core server must stay alive");
+    assert!(pool.child_alive(&mind_key).await, "mind server must stay alive");
 
     let snap =
         litecode::serve::mcp_projection::read_coding_jobs_snapshot(&pool, "sess-singleton").await;
     assert!(
         snap.jobs.iter().any(|j| j.id == job_id),
-        "coding background job must survive starting retrieval: {:?}",
+        "core background job must survive starting mind: {:?}",
         snap.jobs
     );
 
-    // coding-mcp is policy-free (kernel enforces permissions); direct writes succeed.
     let write_res = pool
         .call_running_tool(
-            &coding_key,
+            &core_key,
             "write",
             serde_json::json!({ "path": "allowed.txt", "content": "ok" }),
             15,
@@ -472,11 +455,11 @@ async fn host_bridge_routes_elicitation_by_session_id_and_projection_pushes_live
     let bridge_task =
         litecode::serve::mcp_projection::spawn_mcp_projection_bridge(Arc::clone(&pool), Arc::clone(&service));
 
-    let defs = litecode::mcp::builtin_mcp_server_defs(ws, &litecode::mcp::BuiltinMcpEndpoints::default());
-    let (mind_key, mind_def) = defs.get("mind").cloned().expect("mind-mcp binary");
+    let defs = litecode::mcp::builtin_mcp_server_defs(ws);
+    let (mind_key, mind_def) = defs.get("mind").cloned().expect("internal mind MCP");
     pool.start(&mind_key, &mind_def, Some(ws.to_path_buf()))
         .await
-        .expect("start mind-mcp");
+        .expect("start internal mind MCP");
 
     for sid in [&sid_a, &sid_b] {
         for kind in ["todo", "plan", "memory"] {

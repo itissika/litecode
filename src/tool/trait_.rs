@@ -46,6 +46,11 @@ impl ToolExecutionContext {
 pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
 
+    /// Owning capability id (e.g. `mcp_core`, `mcp_mind`, `mcp_github`) for permission lookup.
+    fn owner_capability_id(&self) -> Option<&str> {
+        None
+    }
+
     /// Code-surface names bound by the outer `run_code` transport.
     fn code_bindings(&self) -> Option<Arc<[String]>> {
         None

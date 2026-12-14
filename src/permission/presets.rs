@@ -1,7 +1,6 @@
 use crate::config::schema::PermissionSurface;
 
-/// Capabilities whose `All` and `Safe` presets differ.
-const PRESET_TOOL_IDS: &[&str] = &["mcp_coding"];
+const PRESET_TOOL_IDS: &[&str] = &["mcp_core"];
 
 pub fn has_permission_preset(tool_id: &str) -> bool {
     PRESET_TOOL_IDS.contains(&tool_id)

@@ -139,7 +139,7 @@ async fn code_mode_tool_list_prefix_stays_stable_across_the_turn() {
     let mut runtime = build_runtime_with_provider(
         dir.path(),
         test_agent(
-            vec!["mcp_coding".into(), "mcp_mind".into()],
+            vec!["mcp_core".into(), "mcp_mind".into()],
             "readonly",
             10,
         ),

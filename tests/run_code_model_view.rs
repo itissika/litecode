@@ -54,7 +54,7 @@ async fn captured_with(build: impl FnOnce(&std::path::Path) -> Value) -> String 
     let captured_handle = provider.clone();
     let mut runtime = build_runtime_with_provider(
         dir.path(),
-        test_agent(vec!["mcp_coding".into()], "workspace", 6),
+        test_agent(vec!["mcp_core".into()], "workspace", 6),
         Arc::new(provider),
     );
     runtime.run("show the run").await.expect("turn completes");
@@ -88,7 +88,7 @@ async fn caught_tool_error_is_counted_and_stated_once() {
     let text = captured_run_code(
         r#"
         try {
-          await tools.coding.read({ path: "missing.txt" });
+          await tools.read({ path: "missing.txt" });
         } catch (e) {
           inspect(["caught", e.code]);
         }
@@ -100,7 +100,7 @@ async fn caught_tool_error_is_counted_and_stated_once() {
     let lines: Vec<&str> = text.lines().collect();
     let anchor = lines
         .iter()
-        .position(|line| line.starts_with("↳ #1 tools.coding.read: failed("))
+        .position(|line| line.starts_with("↳ #1 tools.read: failed("))
         .unwrap_or_else(|| panic!("{text}"));
     assert!(
         anchor < lines.len() - 1,
@@ -116,13 +116,13 @@ async fn caught_tool_error_is_counted_and_stated_once() {
 #[tokio::test(flavor = "current_thread")]
 async fn uncaught_tool_error_names_the_call() {
     let text = captured_run(
-        json!({ "code": r#"await tools.coding.read({ path: "missing.txt" });"# }),
+        json!({ "code": r#"await tools.read({ path: "missing.txt" });"# }),
         |_| {},
     )
     .await;
     assert!(
         text.contains("run_code failed")
-            && text.contains("from call #1 tools.coding.read path=missing.txt"),
+            && text.contains("from call #1 tools.read path=missing.txt"),
         "{text}"
     );
     assert!(!text.contains("calls ("), "{text}");
@@ -135,7 +135,7 @@ async fn a_second_argument_is_a_catchable_error() {
         json!({
             "code": r#"
                 try {
-                  await tools.coding.read({ path: "a.txt" }, {});
+                  await tools.read({ path: "a.txt" }, {});
                   inspect("resolved");
                 } catch (e) {
                   inspect(e.message);
@@ -158,7 +158,7 @@ async fn run_code_description_only_lists_bound_tools() {
     let captured_handle = provider.clone();
     let mut runtime = build_runtime_with_provider(
         dir.path(),
-        test_agent(vec!["mcp_coding".into()], "workspace", 3),
+        test_agent(vec!["mcp_core".into()], "workspace", 3),
         Arc::new(provider),
     );
     runtime.run("what tools are available?").await.expect("turn");
@@ -172,7 +172,7 @@ async fn run_code_description_only_lists_bound_tools() {
     let description = run_code["description"].as_str().expect("description");
     assert!(
         description.contains("read(args:"),
-        "the bound coding.read tool must be in the SDK: {description}"
+        "the bound read tool must be in the SDK: {description}"
     );
     assert!(
         !description.contains("todo_write(args:"),

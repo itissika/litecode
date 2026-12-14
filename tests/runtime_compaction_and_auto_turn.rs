@@ -23,9 +23,7 @@ use std::sync::Arc;
 use litecode::config::resolved::WorkspaceState;
 use litecode::config::{AgentConfig, TurnGuard};
 use litecode::context_pipeline::{BudgetPolicy, CompactPolicy, build_system_prompt};
-use litecode::engines::WorkspaceEngines;
 use litecode::ide_base::IdeBaseHandle;
-use litecode::optional::EngineManager;
 use litecode::runtime::context_wake::{ContextWakeDecision, try_begin_context_wake};
 use litecode::runtime::RuntimeHandle;
 use litecode::session::manager::SessionManager;
@@ -71,15 +69,13 @@ impl Fixture {
         let resolved = common::runtime::test_resolved_with_budget("default", tools, 128_000);
         let workspace_state = WorkspaceState::new(root.clone());
         let workspace = WorkspaceService::new(root.clone()).expect("workspace service");
-        let engines = Arc::new(WorkspaceEngines::new());
+        let path_index = Arc::new(litecode::workspace::PathIndex::new());
         let terminal = Arc::new(TerminalHub::new());
-        let ide = IdeBaseHandle::new(workspace, Arc::clone(&engines), Arc::clone(&terminal));
+        let ide = IdeBaseHandle::new(workspace, path_index, Arc::clone(&terminal));
         let runtime = RuntimeHandle::new(
             resolved,
             "default".into(),
             workspace_state,
-            Arc::new(EngineManager::new()),
-            engines,
             ide,
             Arc::new(AtomicU64::new(0)),
             root.join("global.db"),

@@ -15,8 +15,8 @@ h : 480
 
 **必须做到：**
 - **统一合约与并发纪律**：内置、Custom 与 MCP 走同一套入参校验、执行管线、权限门闸与输出出口；仅确认并发安全且资源不冲突的调用并行，其余按批串行。
-- **可见性与权限单向收紧**：未定义或未绑定的工具对模型不可见；`code_search` / `lsp` 固定绑定 Core 套件并按引擎配置意图决定可见性，`webfetch` / `websearch` 为无状态内置工具；配置 readiness ≠ 运行态 Warm，执行前必过运行态门闸；权限 `Allow / Ask / Deny` 的 floor 不可放宽，用户 grant 只能软化 `Ask`。
-- **结构化事实 + 统一渲染**：`run_code` 内置工具返回结构化 JSON `data`，由 `render.rs` 按稳定版式（摘要统计在前、主体聚合居中、必要提醒落尾）渲染，严格控 token 预算。
+- **可见性与权限单向收紧**：未定义或未绑定的工具对模型不可见；适应过的内置 MCP（外部独立二进制 `litecode-tools` + 进程内 `internal_mind`）扁平挂载至 `tools.<tool>`，第三方外部 MCP 保留 `tools.<server>.<tool>`；Embedding 模型缺失或检索禁用时，`code_search` 严格从 `tools/list` 与 `run_code` SDK 中删除（不做词法降级）；权限 `Allow / Ask / Deny` 的 floor 不可放宽，用户 grant 只能软化 `Ask`。
+- **结构化事实 + 统一渲染**：`run_code` 与共享执行引擎沉淀在独立 crate `litecode-codemode`（`litecode` 内核与独立 `litecode-tools` 共用同一份 `CodeModeRunner` 与 `render.rs`），按稳定版式（摘要统计在前、主体聚合居中、必要提醒落尾）渲染，严格控 token 预算。
 - **信号克制与描述聚焦**：固定使用 `Error` / `Warning` / `Hint` 三级信号，其中 `Hint` 仅留给 LSP 诊断反馈；工具描述只写使用场景与参数边界，不写实现细节。
 - **核心面克制、自定义开放**：内置核心工具聚焦编码与工作区高频痛点（检索、LSP、终端、知识库、子会话、计划等），具体垂直业务不塞进内核，交由 `custom` 工具与 MCP 承接。
 
@@ -26,7 +26,7 @@ h : 480
 - 靠不断堆砌新内置工具凑数解决工程问题，或把垂直业务硬编码进默认 `run_code` 内核面。
 
 **靠什么：**
-- 依据：[mod.rs](src/tools/mod.rs)、[code.rs](src/tools/code.rs)、[render.rs](src/tools/code/render.rs)、[lsp_feedback.rs](crates/coding-mcp/src/tools/lsp.rs)、[custom.rs](src/mcp/pool.rs)、[tools.rs](src/config/global_db/tools.rs)
+- 依据：[mod.rs](src/tools/mod.rs)、[code.rs](src/tools/code.rs)、[render.rs](crates/litecode-codemode/src/render.rs)、[lsp.rs](crates/litecode-tools/src/tools/lsp.rs)、[pool.rs](src/mcp/pool.rs)、[tools.rs](src/config/global_db/tools.rs)
 - 上层：[agent](knowledge/domains/agent.md)
 - 下层：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-authorization](knowledge/contracts/tools/tool-authorization.md)、[tool-result-delivery](knowledge/contracts/tools/tool-result-delivery.md)、[tool-output-shaping](knowledge/contracts/tools/tool-output-shaping.md)、[tool-adapters](knowledge/contracts/tools/tool-adapters.md)、[tool-web](knowledge/contracts/tools/tool-web.md)
 - 相关：[why](knowledge/why.md)、[subagent-lifecycle](knowledge/contracts/agent/subagent-lifecycle.md)、[retrieval-contract](knowledge/contracts/workspace/retrieval-contract.md)

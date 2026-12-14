@@ -2,9 +2,6 @@ pub mod agent_bindings;
 pub mod authorize;
 pub mod availability;
 pub mod capability;
-pub mod code_contract;
-pub mod code_sdk;
-pub mod dynamic_contract;
 pub mod executor;
 pub mod outcome;
 pub mod output;
@@ -16,6 +13,7 @@ pub mod signal;
 pub mod trait_;
 
 pub use authorize::{AuthResult, authorize};
+pub use litecode_codemode::contract as code_contract;
 pub use pipeline::ToolPipeline;
 pub use project::{RejectedTool, ToolProjection, project_tools};
 pub use registry::{build_tool_list, build_tool_list_with_resolution};

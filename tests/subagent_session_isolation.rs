@@ -18,8 +18,6 @@ use common::{
 use litecode::config::resolved::resolve;
 use litecode::config::schema::{AgentProfile, AgentRole};
 use litecode::config::TurnGuard;
-use litecode::engines::WorkspaceEngines;
-use litecode::optional::EngineManager;
 use litecode::runtime::RuntimeHandle;
 use litecode::runtime::context_wake::install_context_wake;
 use litecode::runtime::observer::InternalEvent;
@@ -60,10 +58,10 @@ fn launch_tool_on_sessions(
     let workspace =
         litecode::workspace::WorkspaceService::new(resolved.workspace_root().to_path_buf())
             .expect("workspace");
-    let engines = WorkspaceEngines::new();
+    let path_index = Arc::new(litecode::workspace::PathIndex::new());
     let ide = litecode::ide_base::IdeBaseHandle::new(
         workspace,
-        Arc::new(engines.clone()),
+        path_index,
         Arc::new(litecode::terminal::TerminalHub::new()),
     );
     let ws_state = test_workspace(resolved.workspace_root());
@@ -72,8 +70,6 @@ fn launch_tool_on_sessions(
         resolved,
         "default".into(),
         ws_state,
-        Arc::new(EngineManager::new()),
-        Arc::new(engines),
         ide,
         Arc::new(AtomicU64::new(0)),
         // Dummy global DB path: never applied in these tests (revision stays 0).
@@ -437,18 +433,16 @@ async fn child_exit_triggers_parent_auto_turn_reminder() {
     let _ = sessions.attach(&parent);
 
     let workspace = litecode::workspace::WorkspaceService::new(cwd.to_path_buf()).unwrap();
-    let engines = Arc::new(WorkspaceEngines::new());
+    let path_index = Arc::new(litecode::workspace::PathIndex::new());
     let ide = litecode::ide_base::IdeBaseHandle::new(
         workspace,
-        Arc::clone(&engines),
+        path_index,
         Arc::new(litecode::terminal::TerminalHub::new()),
     );
     let runtime = RuntimeHandle::new(
         resolved.clone(),
         "default".into(),
         workspace_state,
-        Arc::new(EngineManager::new()),
-        engines,
         ide,
         Arc::new(AtomicU64::new(0)),
         cwd.join("global.db"),

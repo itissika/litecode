@@ -1,6 +1,6 @@
 //! Hit anchor selection, AST enclosing-scope breadcrumbs, and bounded source excerpts.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::code_search::enclosing::{enclosing_scopes, format_breadcrumb, scope_at};
@@ -9,6 +9,47 @@ use crate::types::{CodeSearchHit, SearchHit};
 
 pub const SNIPPET_MAX_LINES: u32 = 24;
 pub const SNIPPET_MAX_LINE_CHARS: usize = 500;
+
+/// Filter out hits whose target file was deleted or whose indexed line range drifted on disk.
+pub fn verify_hits_against_disk(
+    workspace_root: &Path,
+    hits: Vec<SearchHit>,
+) -> (Vec<SearchHit>, usize) {
+    let mut cache: HashMap<String, Option<String>> = HashMap::new();
+    let mut kept = Vec::with_capacity(hits.len());
+    let mut stale = 0usize;
+    for hit in hits {
+        let content = cache
+            .entry(hit.path.clone())
+            .or_insert_with(|| std::fs::read_to_string(workspace_root.join(&hit.path)).ok());
+        let Some(text) = content.as_deref() else {
+            stale += 1;
+            continue;
+        };
+        if !hit_matches_source(&hit, text) {
+            stale += 1;
+            continue;
+        }
+        kept.push(hit);
+    }
+    (kept, stale)
+}
+
+fn hit_matches_source(hit: &SearchHit, source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    if lines.is_empty() || hit.start_line == 0 || (hit.start_line as usize) > lines.len() {
+        return false;
+    }
+    let expected = hit.summary.trim();
+    if expected.is_empty() {
+        return true;
+    }
+    let start_idx = (hit.start_line as usize).saturating_sub(1);
+    let end_idx = (hit.end_line.max(hit.start_line) as usize).min(lines.len());
+    lines[start_idx..end_idx]
+        .iter()
+        .any(|line| line.trim().starts_with(expected))
+}
 
 /// Shape a batch of raw [`SearchHit`]s against workspace files on disk.
 pub fn shape_search_hits(
@@ -350,6 +391,56 @@ fn is_symbol_line(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_hits_drops_deleted_and_drifted_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("live.rs"),
+            "pub fn live_fn() {\n    let x = 1;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("drifted.rs"),
+            "pub fn renamed_fn() {\n    let y = 2;\n}\n",
+        )
+        .unwrap();
+
+        let hits = vec![
+            SearchHit {
+                path: "live.rs".into(),
+                start_line: 1,
+                end_line: 3,
+                summary: "pub fn live_fn() {".into(),
+                score: 0.9,
+                dense_similarity: 0.9,
+                lexical_match: false,
+            },
+            SearchHit {
+                path: "deleted.rs".into(),
+                start_line: 1,
+                end_line: 3,
+                summary: "pub fn gone() {}".into(),
+                score: 0.9,
+                dense_similarity: 0.9,
+                lexical_match: false,
+            },
+            SearchHit {
+                path: "drifted.rs".into(),
+                start_line: 1,
+                end_line: 3,
+                summary: "pub fn old_name() {".into(),
+                score: 0.9,
+                dense_similarity: 0.9,
+                lexical_match: false,
+            },
+        ];
+
+        let (kept, stale) = verify_hits_against_disk(dir.path(), hits);
+        assert_eq!(stale, 2);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, "live.rs");
+    }
 
     #[test]
     fn query_anchor_uses_relevant_source_line_and_ast_symbol() {

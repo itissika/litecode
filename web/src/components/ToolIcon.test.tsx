@@ -22,16 +22,16 @@ afterEach(() => {
 });
 
 describe("tool glyph mapping", () => {
-  it("recognizes dotted coding-mcp and mind-mcp tool names", () => {
-    expect(glyphFor("coding.read")).toBe(FileTextIcon);
-    expect(glyphFor("coding.apply_edits")).toBe(PencilIcon);
-    expect(glyphFor("coding.exec")).toBe(TerminalIcon);
-    expect(glyphFor("coding.go_to_definition")).toBe(BracketsCurlyIcon);
-    expect(glyphFor("mind.todo_write")).toBe(ListChecksIcon);
-    expect(glyphFor("mind.plan_create")).toBe(StrategyIcon);
-    expect(glyphFor("mind.memory_upsert")).toBe(BrainIcon);
-    expect(glyphFor("mind.ask_user")).toBe(QuestionMarkIcon);
-    expect(glyphFor("mind.session_search")).toBe(MagnifyingGlassIcon);
+  it("recognizes flat adapted MCP tool names and dotted names", () => {
+    expect(glyphFor("read")).toBe(FileTextIcon);
+    expect(glyphFor("apply_edits")).toBe(PencilIcon);
+    expect(glyphFor("exec")).toBe(TerminalIcon);
+    expect(glyphFor("go_to_definition")).toBe(BracketsCurlyIcon);
+    expect(glyphFor("todo_write")).toBe(ListChecksIcon);
+    expect(glyphFor("plan_create")).toBe(StrategyIcon);
+    expect(glyphFor("memory_upsert")).toBe(BrainIcon);
+    expect(glyphFor("ask_user")).toBe(QuestionMarkIcon);
+    expect(glyphFor("session_search")).toBe(MagnifyingGlassIcon);
     expect(glyphFor("bot.create")).toBe(RobotIcon);
   });
 

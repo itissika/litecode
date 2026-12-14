@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
@@ -18,18 +17,6 @@ use super::symbols::{self, MAX_SYMBOL_BATCH, SymbolRefQuery};
 use super::tree::TreeEntry;
 use crate::lsp::deps::probe_workspace_servers;
 use crate::serve::state::ServeState;
-
-static INSTALL_TASKS: std::sync::LazyLock<Mutex<HashMap<String, InstallTask>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-#[derive(Debug, Clone, Serialize)]
-struct InstallTask {
-    task_id: String,
-    server_id: String,
-    status: String,
-    error: Option<String>,
-    progress: Option<InstallProgress>,
-}
 
 #[derive(Debug, Clone, Serialize)]
 struct InstallProgress {
@@ -314,30 +301,41 @@ async fn get_lsp_probe(State(state): State<ServeState>) -> Response {
 }
 
 async fn get_engines_detail(State(state): State<ServeState>) -> Response {
-    let (root, global_enabled) = {
-        let rt = state.runtime.read().expect("runtime lock");
-        (
-            rt.workspace_root().to_path_buf(),
-            rt.resolved.global_retrieval_enabled(),
-        )
-    };
-    let engines = state.ide.engines.clone();
-    let detail = match tokio::task::spawn_blocking(move || {
-        engines.engines_detail_view(&root, global_enabled)
-    })
-    .await
+    let rt = state.runtime.read().expect("runtime lock").clone();
+    let global_enabled = rt.resolved.global_retrieval_enabled();
+    let lsp_enabled = state
+        .settings_writer
+        .get_engines(rt.workspace_root())
+        .map(|e| e.lsp.desired)
+        .unwrap_or(true);
+    let detail = if rt
+        .mcp_pool
+        .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
+        .await
+        .status
+        == crate::mcp::McpRunState::Running
     {
-        Ok(detail) => detail,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ApiErr {
-                    ok: false,
-                    error: format!("engine detail task failed: {err}"),
-                }),
-            )
-                .into_response();
-        }
+        rt.mcp_pool
+            .read_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, "tools://engine/status")
+            .await
+            .ok()
+            .and_then(|contents| contents.into_iter().find_map(|c| c.text))
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    } else {
+        serde_json::json!({
+            "retrieval": {
+                "enabled": global_enabled,
+                "state": "cold",
+                "worker_alive": false,
+                "total": { "state": "idle", "done": 0, "total": 0 },
+            },
+            "lsp": {
+                "enabled": lsp_enabled,
+                "active": false,
+                "pids": [],
+            }
+        })
     };
     Json(ApiOk {
         ok: true,
@@ -355,7 +353,44 @@ async fn get_engines_detail(State(state): State<ServeState>) -> Response {
 #[derive(Serialize)]
 struct RefreshData {
     desired: bool,
-    mode: crate::engines::RefreshAcceptedMode,
+    mode: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SessionSearchHitRow {
+    line: u32,
+    seq: i64,
+    summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SessionSearchGroup {
+    session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_name: Option<String>,
+    trashed: bool,
+    created_time: i64,
+    updated_time: i64,
+    path: String,
+    match_count: usize,
+    hits: Vec<SessionSearchHitRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SessionSearchPage {
+    groups: Vec<SessionSearchGroup>,
+    offset: usize,
+    next_offset: usize,
+    has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct HumanSearchResponse {
+    text: Vec<litecode_retrieval::SearchHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    semantic: Option<Vec<litecode_retrieval::SearchHit>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_page: Option<SessionSearchPage>,
 }
 
 async fn post_retrieval_refresh(State(state): State<ServeState>) -> Response {
@@ -370,56 +405,60 @@ async fn post_retrieval_refresh(State(state): State<ServeState>) -> Response {
             .into_response();
     }
 
-    // Never hold `state.runtime.write()` across disk/IPC work (`request_refresh`),
-    // otherwise `/health` and WS handlers reading `state.runtime` can stall.
-    let resolved = state.runtime.read().expect("runtime lock").resolved.clone();
-    let engines = state.workspace_engines.clone();
-    let accepted = match tokio::task::spawn_blocking(move || engines.request_refresh(&resolved))
+    let rt = state.runtime.read().expect("runtime lock").clone();
+    if let Err(err) = rt.ensure_builtin_core_running().await {
+        return open_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    let raw = match rt
+        .mcp_pool
+        .call_running_tool(
+            crate::mcp::BUILTIN_CORE_POOL_KEY,
+            "engine_refresh",
+            serde_json::json!({}),
+            30,
+        )
         .await
     {
-        Ok(Ok(accepted)) => accepted,
-        Ok(Err(error)) => {
-            return open_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-        }
-        Err(error) => {
-            return open_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("refresh task join: {error}"),
-            );
-        }
+        Ok(v) => v,
+        Err(error) => return open_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
-    let rt = state.runtime.clone();
+    let structured = raw
+        .get("structuredContent")
+        .cloned()
+        .unwrap_or(serde_json::json!({}));
+    let desired = structured
+        .get("desired")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let mode = structured
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("reconcile")
+        .to_string();
+    let rt_lock = state.runtime.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        rt.write()
+        rt_lock
+            .write()
             .expect("runtime lock")
             .sync_workspace_tool_readiness();
     })
     .await;
     Json(ApiOk {
         ok: true,
-        data: RefreshData {
-            desired: accepted.desired,
-            mode: accepted.mode,
-        },
+        data: RefreshData { desired, mode },
     })
     .into_response()
 }
 
 async fn post_retrieval_search(
     State(state): State<ServeState>,
-    Json(body): Json<crate::engines::code_search::HumanSearchRequest>,
+    Json(body): Json<litecode_retrieval::code_search::HumanSearchRequest>,
 ) -> Response {
-    // WP-166 §9: HTTP-only clients never send session/list or session/new; the
-    // first retrieval search releases P2 startup work (session-index tick, GC).
     if !state.sessions.is_startup_settled() {
         state.sessions.mark_startup_settled();
     }
-    let root = state
-        .runtime
-        .read()
-        .expect("runtime lock")
-        .workspace_root()
-        .to_path_buf();
+    let rt = state.runtime.read().expect("runtime lock").clone();
+    let root = rt.workspace_root().to_path_buf();
     if body.query.trim().is_empty() {
         return open_error(StatusCode::BAD_REQUEST, "query is required".into());
     }
@@ -427,7 +466,7 @@ async fn post_retrieval_search(
         return match search_sessions_via_mind_mcp(&state, &body).await {
             Ok(page) => Json(ApiOk {
                 ok: true,
-                data: crate::engines::HumanSearchResponse {
+                data: HumanSearchResponse {
                     text: Vec::new(),
                     semantic: None,
                     session_page: Some(page),
@@ -437,9 +476,47 @@ async fn post_retrieval_search(
             Err(e) => open_error(StatusCode::INTERNAL_SERVER_ERROR, e),
         };
     }
-    let engines = state.workspace_engines.clone();
-    match tokio::task::spawn_blocking(move || engines.human_search(&root, &body)).await {
-        Ok(Ok(data)) => Json(ApiOk { ok: true, data }).into_response(),
+
+    let semantic = if body.include_semantic
+        && rt
+            .mcp_pool
+            .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+    {
+        let args = serde_json::json!({
+            "query": body.query,
+            "top_k": body.top_k.unwrap_or(20).clamp(1, 50),
+            "include": body.include,
+            "exclude": body.exclude,
+        });
+        rt.mcp_pool
+            .call_running_tool(crate::mcp::BUILTIN_CORE_POOL_KEY, "code_search", args, 15)
+            .await
+            .ok()
+            .and_then(|v| v.get("structuredContent").cloned())
+            .and_then(|sc| sc.get("hits").cloned())
+            .and_then(|hits| serde_json::from_value::<Vec<litecode_retrieval::SearchHit>>(hits).ok())
+    } else {
+        None
+    };
+
+    let req = body.clone();
+    match tokio::task::spawn_blocking(move || {
+        litecode_retrieval::code_search::human_search(&root, &req, semantic)
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(ApiOk {
+            ok: true,
+            data: HumanSearchResponse {
+                text: res.text,
+                semantic: res.semantic,
+                session_page: None,
+            },
+        })
+        .into_response(),
         Ok(Err(e)) => open_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         Err(e) => open_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -450,8 +527,8 @@ async fn post_retrieval_search(
 
 async fn search_sessions_via_mind_mcp(
     state: &ServeState,
-    body: &crate::engines::code_search::HumanSearchRequest,
-) -> std::result::Result<crate::engines::SessionSearchPage, String> {
+    body: &litecode_retrieval::code_search::HumanSearchRequest,
+) -> std::result::Result<SessionSearchPage, String> {
     #[derive(serde::Deserialize)]
     struct MindHit {
         #[serde(default)]
@@ -480,7 +557,7 @@ async fn search_sessions_via_mind_mcp(
     }
 
     let rt = state.runtime.read().expect("runtime lock").clone();
-    rt.ensure_builtin_retrieval_running()
+    rt.ensure_builtin_mind_running()
         .await
         .map_err(|e| e.to_string())?;
 
@@ -495,7 +572,7 @@ async fn search_sessions_via_mind_mcp(
     let raw = rt
         .mcp_pool
         .call_running_tool_with_meta(
-            crate::mcp::BUILTIN_RETRIEVAL_POOL_KEY,
+            crate::mcp::BUILTIN_MIND_POOL_KEY,
             "session_search",
             args,
             None,
@@ -513,7 +590,7 @@ async fn search_sessions_via_mind_mcp(
 
     let returned_count = data.hits.len();
     let mut group_order: Vec<String> = Vec::new();
-    let mut groups_map: std::collections::HashMap<String, crate::engines::SessionSearchGroup> =
+    let mut groups_map: std::collections::HashMap<String, SessionSearchGroup> =
         std::collections::HashMap::new();
 
     for hit in data.hits {
@@ -527,7 +604,7 @@ async fn search_sessions_via_mind_mcp(
         }
         let entry = groups_map.entry(sid.clone()).or_insert_with(|| {
             group_order.push(sid.clone());
-            crate::engines::SessionSearchGroup {
+            SessionSearchGroup {
                 bot_name: state
                     .service
                     .bot_owner_for_session(&sid)
@@ -542,19 +619,19 @@ async fn search_sessions_via_mind_mcp(
             }
         });
         entry.match_count += 1;
-        entry.hits.push(crate::engines::SessionSearchHitRow {
+        entry.hits.push(SessionSearchHitRow {
             line: hit.line,
             seq: hit.seq,
             summary: hit.summary,
         });
     }
 
-    let groups: Vec<crate::engines::SessionSearchGroup> = group_order
+    let groups: Vec<SessionSearchGroup> = group_order
         .into_iter()
         .filter_map(|sid| groups_map.remove(&sid))
         .collect();
 
-    Ok(crate::engines::SessionSearchPage {
+    Ok(SessionSearchPage {
         groups,
         offset,
         next_offset: offset.saturating_add(returned_count),
@@ -577,87 +654,77 @@ async fn post_lsp_install(
             .into_response();
     }
 
-    let task_id = uuid::Uuid::new_v4().to_string();
+    let rt = state.runtime.read().expect("runtime lock").clone();
     let server_id = body.server_id.clone();
-
+    match rt
+        .mcp_pool
+        .call_running_tool(
+            crate::mcp::BUILTIN_CORE_POOL_KEY,
+            "lsp_install",
+            serde_json::json!({ "server_id": server_id }),
+            15,
+        )
+        .await
     {
-        let mut tasks = INSTALL_TASKS.lock().unwrap();
-        if let Some(task) = tasks
-            .values()
-            .find(|task| task.server_id == server_id && task.status == "installing")
-        {
-            return Json(ApiOk {
+        Ok(val) => {
+            let task_id = val
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&body.server_id)
+                .to_string();
+            let status = val
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("installing")
+                .to_string();
+            let progress = val.get("progress").and_then(|p| {
+                Some(InstallProgress {
+                    downloaded_bytes: p.get("downloaded_bytes")?.as_u64()?,
+                    total_bytes: p.get("total_bytes").and_then(|v| v.as_u64()),
+                })
+            });
+            Json(ApiOk {
                 ok: true,
                 data: LspInstallData {
-                    task_id: task.task_id.clone(),
-                    status: task.status.clone(),
-                    progress: task.progress.clone(),
+                    task_id,
+                    status,
+                    progress,
                 },
             })
-            .into_response();
+            .into_response()
         }
-        tasks.insert(
-            task_id.clone(),
-            InstallTask {
-                task_id: task_id.clone(),
-                server_id: server_id.clone(),
-                status: "installing".to_string(),
-                error: None,
-                progress: None,
-            },
-        );
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiErr {
+                ok: false,
+                error: format!("litecode-tools lsp_install unavailable: {e}"),
+            }),
+        )
+            .into_response(),
     }
-
-    let tid = task_id.clone();
-    let tid_for_progress = tid.clone();
-    let sid = server_id.clone();
-    tokio::spawn(async move {
-        let progress = std::sync::Arc::new(move |downloaded_bytes, total_bytes| {
-            if let Ok(mut tasks) = INSTALL_TASKS.lock()
-                && let Some(task) = tasks.get_mut(&tid_for_progress)
-            {
-                task.progress = Some(InstallProgress {
-                    downloaded_bytes,
-                    total_bytes,
-                });
-            }
-        });
-        let result = crate::lsp::install::install_server_to_lsp_dir(&sid, Some(progress)).await;
-        let mut tasks = INSTALL_TASKS.lock().unwrap();
-        if let Some(task) = tasks.get_mut(&tid) {
-            match result {
-                Ok(()) => task.status = "done".to_string(),
-                Err(e) => {
-                    task.status = "failed".to_string();
-                    task.error = Some(e.to_string());
-                }
-            }
-        }
-    });
-
-    Json(ApiOk {
-        ok: true,
-        data: LspInstallData {
-            task_id,
-            status: "installing".to_string(),
-            progress: None,
-        },
-    })
-    .into_response()
 }
 
-async fn get_lsp_install_status(Query(query): Query<LspInstallStatusQuery>) -> Response {
-    let tasks = INSTALL_TASKS.lock().unwrap();
-    match tasks.get(&query.task_id) {
-        Some(task) => Json(serde_json::json!({
+async fn get_lsp_install_status(
+    State(state): State<ServeState>,
+    Query(query): Query<LspInstallStatusQuery>,
+) -> Response {
+    let rt = state.runtime.read().expect("runtime lock").clone();
+    let status_val = rt
+        .mcp_pool
+        .read_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, "tools://engine/status")
+        .await
+        .ok()
+        .and_then(|contents| contents.into_iter().find_map(|c| c.text))
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let task = status_val
+        .as_ref()
+        .and_then(|v| v.get("lsp"))
+        .and_then(|v| v.get("installs"))
+        .and_then(|v| v.get(&query.task_id));
+    match task {
+        Some(t) => Json(serde_json::json!({
             "ok": true,
-            "data": {
-                "task_id": task.task_id,
-                "server_id": task.server_id,
-                "status": task.status,
-                "error": task.error,
-                "progress": task.progress,
-            }
+            "data": t,
         }))
         .into_response(),
         None => (
@@ -729,14 +796,14 @@ struct MentionPathsQuery {
 
 #[derive(Serialize)]
 struct MentionPathsData {
-    entries: Vec<crate::engines::path_index::MentionPath>,
+    entries: Vec<crate::workspace::path_index::MentionPath>,
 }
 
 async fn get_mention_paths(
     State(state): State<ServeState>,
     Query(query): Query<MentionPathsQuery>,
 ) -> Response {
-    let index = state.workspace_engines.path_index();
+    let index = Arc::clone(&state.ide.path_index);
     let q = query.q;
     match tokio::task::spawn_blocking(move || index.mention_paths(&q)).await {
         Ok(entries) => Json(ApiOk {
@@ -1032,16 +1099,11 @@ async fn put_file(
     match tokio::task::spawn_blocking(move || workspace.write_file(&path_arg, &content_for_write))
         .await
     {
-        Ok(Ok(path)) => {
-            if let Ok(abs) = state.workspace.sandbox().resolve(&path) {
-                state.ide.apply_document_if_ready(&abs, &content).await;
-            }
-            Json(ApiOk {
-                ok: true,
-                data: PathData { path },
-            })
-            .into_response()
-        }
+        Ok(Ok(path)) => Json(ApiOk {
+            ok: true,
+            data: PathData { path },
+        })
+        .into_response(),
         Ok(Err(e)) => workspace_error(e),
         Err(e) => open_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1058,19 +1120,14 @@ async fn post_file(State(state): State<ServeState>, Json(body): Json<CreateFileB
     match tokio::task::spawn_blocking(move || workspace.create_file(&path_arg, &content_for_write))
         .await
     {
-        Ok(Ok(path)) => {
-            if let Ok(abs) = state.workspace.sandbox().resolve(&path) {
-                state.ide.apply_document_if_ready(&abs, &content).await;
-            }
-            (
-                StatusCode::CREATED,
-                Json(ApiOk {
-                    ok: true,
-                    data: PathData { path },
-                }),
-            )
-                .into_response()
-        }
+        Ok(Ok(path)) => (
+            StatusCode::CREATED,
+            Json(ApiOk {
+                ok: true,
+                data: PathData { path },
+            }),
+        )
+            .into_response(),
         Ok(Err(e)) => workspace_error(e),
         Err(e) => open_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1083,23 +1140,12 @@ async fn delete_file(State(state): State<ServeState>, Query(query): Query<PathQu
     let workspace = state.workspace.clone();
     let path_arg = query.path;
     let recursive = query.recursive;
-    match tokio::task::spawn_blocking(move || {
-        let abs = workspace.sandbox().resolve(&path_arg).ok();
-        let path = workspace.delete_path(&path_arg, recursive)?;
-        Ok::<_, WorkspaceError>((path, abs))
-    })
-    .await
-    {
-        Ok(Ok((path, abs))) => {
-            if let Some(abs) = abs {
-                state.ide.sync_document_if_ready(&abs).await;
-            }
-            Json(ApiOk {
-                ok: true,
-                data: PathData { path },
-            })
-            .into_response()
-        }
+    match tokio::task::spawn_blocking(move || workspace.delete_path(&path_arg, recursive)).await {
+        Ok(Ok(path)) => Json(ApiOk {
+            ok: true,
+            data: PathData { path },
+        })
+        .into_response(),
         Ok(Err(e)) => workspace_error(e),
         Err(e) => open_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1134,19 +1180,11 @@ async fn post_rename(State(state): State<ServeState>, Json(body): Json<RenameBod
     let to = body.to;
     let overwrite = body.overwrite;
     match tokio::task::spawn_blocking(move || workspace.rename_path(&from, &to, overwrite)).await {
-        Ok(Ok((from, to))) => {
-            if let Ok(abs) = state.workspace.sandbox().resolve(&from) {
-                state.ide.sync_document_if_ready(&abs).await;
-            }
-            if let Ok(abs) = state.workspace.sandbox().resolve(&to) {
-                state.ide.sync_document_if_ready(&abs).await;
-            }
-            Json(ApiOk {
-                ok: true,
-                data: RenameData { from, to },
-            })
-            .into_response()
-        }
+        Ok(Ok((from, to))) => Json(ApiOk {
+            ok: true,
+            data: RenameData { from, to },
+        })
+        .into_response(),
         Ok(Err(e)) => workspace_error(e),
         Err(e) => open_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1161,19 +1199,14 @@ async fn post_copy(State(state): State<ServeState>, Json(body): Json<CopyBody>) 
     let to = body.to;
     let overwrite = body.overwrite;
     match tokio::task::spawn_blocking(move || workspace.copy_path(&from, &to, overwrite)).await {
-        Ok(Ok(path)) => {
-            if let Ok(abs) = state.workspace.sandbox().resolve(&path) {
-                state.ide.sync_document_if_ready(&abs).await;
-            }
-            (
-                StatusCode::CREATED,
-                Json(ApiOk {
-                    ok: true,
-                    data: PathData { path },
-                }),
-            )
-                .into_response()
-        }
+        Ok(Ok(path)) => (
+            StatusCode::CREATED,
+            Json(ApiOk {
+                ok: true,
+                data: PathData { path },
+            }),
+        )
+            .into_response(),
         Ok(Err(e)) => workspace_error(e),
         Err(e) => open_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1316,13 +1349,6 @@ async fn write_blob(state: ServeState, path: &str, body: &Bytes, overwrite: bool
     .await
     {
         Ok(Ok(path)) => {
-            if let Ok(abs) = state.workspace.sandbox().resolve(&path) {
-                if let Ok(text) = std::str::from_utf8(body) {
-                    state.ide.apply_document_if_ready(&abs, text).await;
-                } else {
-                    state.ide.sync_document_if_ready(&abs).await;
-                }
-            }
             let status = if overwrite {
                 StatusCode::OK
             } else {

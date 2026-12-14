@@ -14,8 +14,6 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::config::{
     ConfigManager, SettingsWriter, TurnGuard, WorkspacePaths, WorkspaceState, init_workspace,
 };
-use crate::engines::WorkspaceEngines;
-use crate::optional::EngineManager;
 use crate::serve::{DaemonState, ServeState};
 use crate::session::manager::resume_gate_for_test;
 
@@ -54,15 +52,11 @@ async fn env() -> Env {
         crate::provider_catalog::shared_for_db(&global_db).expect("catalog"),
     );
     let turn_guard = Arc::new(TurnGuard::new());
-    let engine_manager = Arc::new(EngineManager::new());
-    let mut writer = SettingsWriter::with_path(&global_db, turn_guard.clone());
-    writer.set_engine_manager(Arc::clone(&engine_manager));
+    let writer = SettingsWriter::with_path(&global_db, turn_guard.clone());
     let state = ServeState::with_project(
         resolved,
         "default".into(),
         workspace,
-        engine_manager,
-        Arc::new(WorkspaceEngines::new()),
         None,
         Some(TOKEN.into()),
         root.clone(),
@@ -1019,7 +1013,7 @@ async fn agents_commit_reprojects_the_picker_without_reconnect() {
         .expect("reread json");
     assert_eq!(after["builtin"], json!(true));
     assert_eq!(
-        after["tools"]["mcp_coding"]["enabled"],
+        after["tools"]["mcp_core"]["enabled"],
         json!(true),
         "the locked core bindings survive a non-core write"
     );
@@ -1154,7 +1148,7 @@ async fn settings_agent_surface_is_read_only_for_locked_fields() {
             .unwrap_or_else(|| panic!("missing card {id}"))["locked"]
             .clone()
     };
-    for id in ["mcp_coding", "mcp_mind", "subagent_tools"] {
+    for id in ["mcp_core", "mcp_mind", "subagent_tools"] {
         assert_eq!(card(id), json!(true), "{id} is a locked core card");
     }
 }

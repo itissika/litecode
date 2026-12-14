@@ -22,6 +22,6 @@ y : 1620
 - 在同一工作区内为人类界面与 Agent 工具分别创建独立的 `LspHub`，导致文档双写或幽灵进程。
 
 **靠什么：**
-- 依据：[LspHub.activate](crates/litecode-lsp/src/hub.rs#LspHub.activate)、[LspHub.stop](crates/litecode-lsp/src/hub.rs#LspHub.stop)、[LspHub.shutdown_reaper](crates/litecode-lsp/src/hub.rs#LspHub.shutdown_reaper)、[LspEngine.warmup](src/engines/lsp_engine.rs#LspEngine.warmup)、[LspEngine.stop](src/engines/lsp_engine.rs#LspEngine.stop)
+- 依据：[LspHub.activate](crates/litecode-lsp/src/hub.rs#LspHub.activate)、[LspHub.stop](crates/litecode-lsp/src/hub.rs#LspHub.stop)、[LspHub.shutdown_reaper](crates/litecode-lsp/src/hub.rs#LspHub.shutdown_reaper)、[daemon/server.rs](crates/litecode-tools/src/daemon/server.rs)
 - 上层：[engine-lifecycle](knowledge/contracts/workspace/engine-lifecycle.md)
 - 相关：[process-lifetime](knowledge/contracts/workspace/process-lifetime.md)

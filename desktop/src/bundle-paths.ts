@@ -7,7 +7,7 @@ export const LINUX_TAR_NAME = "litecode-server-linux-x64.tar.gz";
 export const BUNDLED_MODEL_REL = "ibm-granite/granite-embedding-97m-multilingual-r2";
 /** Written beside the extracted server; SHA-256 of the local embed tree (not app version). */
 export const MODEL_STAMP_FILE = ".model.sha256";
-export const MCP_SIDECAR_BINARIES = ["coding-mcp", "mind-mcp"] as const;
+export const MCP_SIDECAR_BINARIES = ["litecode-tools"] as const;
 export type McpSidecarName = (typeof MCP_SIDECAR_BINARIES)[number];
 
 const HF_TOKENIZER = "tokenizer.json";
@@ -224,7 +224,7 @@ export function resolveMcpSidecarBinary(
   return null;
 }
 
-/** Resolve all available bundled/dev MCP sidecar binaries (`coding-mcp`, `mind-mcp`). */
+/** Resolve all available bundled/dev MCP sidecar binaries (`litecode-tools`). */
 export function resolveMcpSidecarBinaries(opts: {
   sidecarRoot?: string;
   repoRoot?: string;

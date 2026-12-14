@@ -44,7 +44,7 @@ fn legacy_role_rule_rows_are_repaired_on_load() {
     assert!(!explore.tools.contains_key("todo"));
     assert!(explore.allowed_subagents.is_empty());
     assert!(
-        explore.tools.contains_key("mcp_coding"),
+        explore.tools.contains_key("mcp_core"),
         "legit bindings must survive the repair"
     );
 }
@@ -115,7 +115,7 @@ fn config_global_db_migration_and_seed() {
     );
     assert!(settings.agents.get("default").unwrap().model_ref.is_empty());
     let default_tools = &settings.agents.get("default").unwrap().tools;
-    assert!(default_tools.contains_key("mcp_coding"));
+    assert!(default_tools.contains_key("mcp_core"));
     assert!(default_tools.contains_key("mcp_mind"));
     assert!(
         default_tools.contains_key("subagent_tools"),

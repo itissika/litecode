@@ -37,6 +37,7 @@ export type Glyph = ComponentType<GlyphProps>;
 const NAME_GLYPH: Record<string, Glyph> = {
   exec: TerminalIcon,
   exec_command: TerminalIcon,
+  wait: HourglassIcon,
   stop: StopIcon,
   read: FileTextIcon,
   write: FilePlusIcon,

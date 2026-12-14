@@ -74,8 +74,9 @@ pub async fn authorize(
     }
 
     let workspace_root = permission.workspace_root();
-    let eval = permission.evaluate_tool_with_annotations(
+    let eval = permission.evaluate_tool_with_owner(
         &name,
+        tool.owner_capability_id(),
         &effective_input,
         &ctx.cwd,
         tool.mcp_annotations(),

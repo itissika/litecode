@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const MCP_SIDECAR_NAMES = ["coding-mcp", "mind-mcp"];
+export const MCP_SIDECAR_NAMES = ["litecode-tools"];
 
 function candidateNames(name, platform) {
   return platform === "win32" ? [`${name}.exe`, name] : [name, `${name}.exe`];

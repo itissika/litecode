@@ -6,25 +6,18 @@ use tokio::sync::Mutex;
 use crate::apps::AppService;
 use crate::config::settings_writer::SettingsChangedEvent;
 use crate::config::{ResolvedConfig, SettingsWriter, TurnGuard, WorkspaceState};
-use crate::engines::WorkspaceEngines;
 use crate::ide_base::IdeBaseHandle;
-use crate::optional::EngineManager;
 use crate::runtime::RuntimeHandle;
 use crate::session::{SessionManager, SessionService, WorkspaceWriteLease};
 use crate::terminal::TerminalHub;
-use crate::workspace::{WorkspaceService, WorkspaceWatcher};
+use crate::workspace::{PathIndex, WorkspaceService, WorkspaceWatcher};
 
 #[derive(Clone)]
 pub struct ServeState {
-    /// Stable workspace identity this instance serves.
     pub workspace_id: String,
-    /// Normalized root this instance owns.
     pub workspace_root: std::path::PathBuf,
-    /// Shared IDE service graph; the single ownership boundary for IDE services.
     pub ide: Arc<IdeBaseHandle>,
     pub runtime: Arc<RwLock<RuntimeHandle>>,
-    pub engine_manager: Arc<EngineManager>,
-    pub workspace_engines: Arc<WorkspaceEngines>,
     pub terminal_hub: Arc<TerminalHub>,
     pub session_id: Option<String>,
     pub auth_token: Option<String>,
@@ -48,8 +41,6 @@ impl ServeState {
         resolved: ResolvedConfig,
         agent_name: String,
         workspace_state: WorkspaceState,
-        engine_manager: Arc<EngineManager>,
-        workspace_engines: Arc<WorkspaceEngines>,
         session_id: Option<String>,
         auth_token: Option<String>,
         turn_guard: Arc<TurnGuard>,
@@ -60,8 +51,6 @@ impl ServeState {
             resolved,
             agent_name,
             workspace_state,
-            engine_manager,
-            workspace_engines,
             session_id,
             auth_token,
             project,
@@ -70,13 +59,10 @@ impl ServeState {
         )
     }
 
-    /// Build serve state rooted at an explicit project path (tests).
     pub fn with_project(
         resolved: ResolvedConfig,
         agent_name: String,
         workspace_state: WorkspaceState,
-        engine_manager: Arc<EngineManager>,
-        workspace_engines: Arc<WorkspaceEngines>,
         session_id: Option<String>,
         auth_token: Option<String>,
         project: std::path::PathBuf,
@@ -108,9 +94,11 @@ impl ServeState {
         let workspace = WorkspaceService::new(project.clone())?;
         let apps = AppService::new(project.clone(), settings_writer.db_path().to_path_buf());
         let terminal_hub = Arc::new(TerminalHub::new());
+        let path_index = Arc::new(PathIndex::new());
+        path_index.attach(&project);
         let ide = IdeBaseHandle::new(
             Arc::clone(&workspace),
-            Arc::clone(&workspace_engines),
+            path_index,
             Arc::clone(&terminal_hub),
         );
         let global_revision = settings_writer.global_revision_handle();
@@ -119,8 +107,6 @@ impl ServeState {
             resolved,
             agent_name,
             workspace_state,
-            Arc::clone(&engine_manager),
-            Arc::clone(&workspace_engines),
             Arc::clone(&ide),
             global_revision,
             settings_writer.db_path().to_path_buf(),
@@ -196,8 +182,6 @@ impl ServeState {
             workspace_root,
             ide,
             runtime,
-            engine_manager,
-            workspace_engines,
             terminal_hub,
             session_id,
             auth_token,
@@ -239,8 +223,7 @@ impl ServeState {
         self.service.shutdown_cleanup().await;
         let mcp_pool = self.runtime.read().expect("runtime lock").mcp_pool.clone();
         mcp_pool.stop_all().await;
-        self.workspace_engines
-            .shutdown_workspace_at(Some(&self.workspace_root));
+        self.ide.path_index.detach();
         self.apps.stop_all();
         self.settings_writer.unregister_runtime(&self.workspace_root);
         // Lease first: remounting the same folder must not wait for Arc drops.

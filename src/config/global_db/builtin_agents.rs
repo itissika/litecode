@@ -63,35 +63,30 @@ fn spec_binding(preset: Option<ToolPreset>) -> AgentToolBinding {
 // ---- shared binding lists ----
 
 const PRIMARY_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("mcp_coding", Some(ToolPreset::All)),
+    ("mcp_core", Some(ToolPreset::All)),
     ("mcp_mind", None),
-    ("mcp_retrieval", None),
     ("subagent_tools", None),
 ];
 
 const PLAN_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("mcp_coding", Some(ToolPreset::Safe)),
+    ("mcp_core", Some(ToolPreset::Safe)),
     ("mcp_mind", None),
-    ("mcp_retrieval", None),
     ("subagent_tools", None),
 ];
 
 const GENERAL_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("mcp_coding", Some(ToolPreset::All)),
+    ("mcp_core", Some(ToolPreset::All)),
     ("mcp_mind", None),
-    ("mcp_retrieval", None),
 ];
 
 const EXPLORE_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("mcp_coding", Some(ToolPreset::Safe)),
+    ("mcp_core", Some(ToolPreset::Safe)),
     ("mcp_mind", None),
-    ("mcp_retrieval", None),
 ];
 
 const VERIFICATION_CORE: &[(&str, Option<ToolPreset>)] = &[
-    ("mcp_coding", Some(ToolPreset::All)),
+    ("mcp_core", Some(ToolPreset::All)),
     ("mcp_mind", None),
-    ("mcp_retrieval", None),
 ];
 
 const WEB_OPTIONAL: &[(&str, Option<ToolPreset>)] = &[];
@@ -313,11 +308,10 @@ mod tests {
         }
     }
 
-    /// `mcp_coding` and `mcp_mind` are pinned as core capabilities on every built-in agent.
     #[test]
-    fn mcp_coding_and_mcp_mind_are_pinned_in_core() {
+    fn mcp_core_and_mcp_mind_are_pinned_in_core() {
         for spec in builtin_agents() {
-            for id in ["mcp_coding", "mcp_mind"] {
+            for id in ["mcp_core", "mcp_mind"] {
                 assert!(
                     spec.core.iter().any(|(tool, _)| *tool == id),
                     "{}: {id} must be pinned in core",

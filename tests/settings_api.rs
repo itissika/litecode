@@ -4,7 +4,6 @@ use litecode::config::{
     ConfigManager, SettingsWriter, TurnGuard, WorkspacePaths, WorkspaceState, global_db,
     init_workspace,
 };
-use litecode::engines::WorkspaceEngines;
 use litecode::serve::ServeState;
 use litecode::serve::router;
 use serde_json::Value;
@@ -65,14 +64,11 @@ fn test_state(
         common::catalog_for_db(&global_db_path),
     );
     let turn_guard = Arc::new(TurnGuard::new());
-    let (settings_writer, engine_manager) =
-        test_serve_settings_with_db(turn_guard.clone(), &global_db_path);
+    let settings_writer = test_serve_settings_with_db(turn_guard.clone(), &global_db_path);
     let state = ServeState::with_project(
         resolved,
         "default".into(),
         workspace,
-        engine_manager,
-        Arc::new(WorkspaceEngines::new()),
         None,
         None,
         project,
@@ -398,12 +394,7 @@ async fn set_session_model_persists_selectable_catalog_ref() {
     global_db::import_into(&db, &baseline).expect("seed");
 
     let guard = Arc::new(TurnGuard::new());
-    let (writer, engine_manager) = {
-        let mut w = SettingsWriter::with_path(&db, guard.clone());
-        let em = Arc::new(litecode::optional::EngineManager::new());
-        w.set_engine_manager(Arc::clone(&em));
-        (Arc::new(w), em)
-    };
+    let writer = Arc::new(SettingsWriter::with_path(&db, guard.clone()));
     let revision = writer.revision_handle();
 
     let settings = writer.load_settings().expect("load");
@@ -418,18 +409,12 @@ async fn set_session_model_persists_selectable_catalog_ref() {
         layer: Default::default(),
     };
     let resolved = ConfigManager::resolve(settings, workspace.clone(), common::catalog_for_db(&db));
-    let workspace_engines = Arc::new(WorkspaceEngines::new());
-    let ide = litecode::ide_base::IdeBaseHandle::open(
-        workspace.workspace_root.clone(),
-        Arc::clone(&workspace_engines),
-    )
-    .expect("ide");
+    let ide = litecode::ide_base::IdeBaseHandle::open(workspace.workspace_root.clone())
+        .expect("ide");
     let mut runtime = RuntimeHandle::new(
         resolved,
         "default".into(),
         workspace,
-        engine_manager,
-        workspace_engines,
         ide,
         revision,
         &db,

@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use litecode::config::{TurnGuard, WorkspacePaths, WorkspaceState, init_workspace};
-use litecode::engines::WorkspaceEngines;
 use litecode::serve::ServeState;
 use litecode::serve::router;
 use litecode::workspace::restart_watcher;
@@ -54,8 +53,6 @@ fn test_state(
         resolved,
         "default".into(),
         workspace,
-        serve.engine_manager.clone(),
-        Arc::new(WorkspaceEngines::new()),
         None,
         None,
         project,

@@ -103,6 +103,14 @@ fn meta_for_id(id: &str) -> Option<&'static ServerMeta> {
     SERVER_METAS.iter().find(|m| m.id == id)
 }
 
+pub fn auto_installable_server_id(program: &str) -> Option<&'static str> {
+    meta_for_program(program).and_then(|m| m.auto_installable.then_some(m.id))
+}
+
+pub fn known_server_ids() -> Vec<&'static str> {
+    SERVER_METAS.iter().map(|m| m.id).collect()
+}
+
 /// Map a full LS command string to a stable server id.
 pub fn server_id_from_command(command: &str) -> String {
     let program = program_from_command(command);
@@ -424,6 +432,12 @@ fn run_version_probe(binary: &LanguageServerBinary, cwd: Option<&Path>) -> Resul
     let display = binary.path.display().to_string();
     let mut command = Command::new(&program);
     command.args(&launch_args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     if let Some(dir) = cwd.filter(|d| d.is_dir()) {
         command.current_dir(dir);
     }

@@ -1,7 +1,7 @@
 //! TerminalHub — process-scoped interactive PTY session registry for humans.
 //!
-//! Agent shell execution and background job lifecycle live in `coding-mcp`
-//! (`coding://jobs` MCP resources + `coding.stop`).
+//! Agent shell execution and background job lifecycle live in `litecode-tools`
+//! (`tools://jobs` MCP resources + `stop`).
 
 mod error;
 mod pty;
@@ -42,7 +42,7 @@ pub(crate) fn kill_process_tree(pid: u32) {
     }
 }
 
-/// Wire projection of one background command job from `coding://jobs`.
+/// Wire projection of one background command job from `tools://jobs`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct BashJobWire {
     pub id: String,
@@ -65,7 +65,7 @@ pub struct BashWaitWire {
     pub deadline_ms: Option<i64>,
 }
 
-/// Session-scoped background job snapshot projected from `coding-mcp`.
+/// Session-scoped background job snapshot projected from `litecode-tools`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct BashJobsSnapshot {
     #[serde(default)]

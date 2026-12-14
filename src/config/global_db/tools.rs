@@ -1,19 +1,15 @@
-//! Core capability IDs for the MCP-first kernel.
-
 pub const BOT_TOOL_IDS: &[&str] = &["bot.create", "bot.list", "bot.send"];
 
-pub const BUILTIN_CODING_CAPABILITY_ID: &str = "mcp_coding";
+pub const BUILTIN_CORE_CAPABILITY_ID: &str = "mcp_core";
 pub const BUILTIN_MIND_CAPABILITY_ID: &str = "mcp_mind";
-pub const BUILTIN_RETRIEVAL_CAPABILITY_ID: &str = "mcp_retrieval";
 
 pub fn core_configurable_tools() -> &'static [&'static str] {
-    &[BUILTIN_CODING_CAPABILITY_ID]
+    &[BUILTIN_CORE_CAPABILITY_ID]
 }
 
 pub fn core_none_tools() -> &'static [&'static str] {
     &[
         BUILTIN_MIND_CAPABILITY_ID,
-        BUILTIN_RETRIEVAL_CAPABILITY_ID,
         crate::config::schema::SUBAGENT_CAPABILITY_ID,
     ]
 }
@@ -49,7 +45,6 @@ pub fn is_reserved_builtin(id: &str) -> bool {
     is_core_tool(id) || is_optional_builtin(id)
 }
 
-/// `run_code` belongs solely to the outer code transport.
 pub fn non_transport_name_rejection(name: &str) -> Option<&'static str> {
     if name == "run_code" {
         Some("run_code is reserved for the code transport")
@@ -58,8 +53,6 @@ pub fn non_transport_name_rejection(name: &str) -> Option<&'static str> {
     }
 }
 
-/// MCP tools own their own server namespace (`tools.<server>.<tool>`), so only
-/// the outer `run_code` transport name is reserved.
 pub fn reserved_command_name_rejection(_name: &str) -> Option<&'static str> {
     None
 }

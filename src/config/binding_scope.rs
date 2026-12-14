@@ -56,7 +56,7 @@ mod tests {
         assert_eq!(scope_of("subagent_tools"), BindingScope::PrimaryRootOnly);
         assert_eq!(scope_of("subagent.launch"), BindingScope::PrimaryRootOnly);
         assert_eq!(scope_of("subagent_foo"), BindingScope::All);
-        assert_eq!(scope_of("mcp_coding"), BindingScope::All);
+        assert_eq!(scope_of("mcp_core"), BindingScope::All);
     }
 
     #[test]

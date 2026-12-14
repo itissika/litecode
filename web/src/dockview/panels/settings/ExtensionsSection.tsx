@@ -22,6 +22,7 @@ import {
 import { Switch } from "../../../components/ui/Switch";
 import { useSessionStore } from "../../../stores/sessionStore";
 import { useSettingsStore } from "../../../stores/settingsStore";
+import { SettingsPageShell, SettingsSectionBlock } from "./shared";
 
 interface ExtensionsSectionProps {
   scope: "global" | "workspace";
@@ -43,13 +44,13 @@ function sourceLabel(source: LayerSource, t: (key: string) => string): string {
 function ItemKindIcon({ kind }: { kind: LayerExtensionItem["kind"] }) {
   switch (kind) {
     case "mcp":
-      return <PlugsConnected size={14} className="shrink-0 text-sky-400" aria-hidden />;
+      return <PlugsConnected size={14} className="shrink-0 text-(--_dk-cat-cyan)" aria-hidden />;
     case "app":
-      return <AppWindow size={14} className="shrink-0 text-emerald-400" aria-hidden />;
+      return <AppWindow size={14} className="shrink-0 text-(--_dk-cat-green)" aria-hidden />;
     case "rule":
-      return <Scroll size={14} className="shrink-0 text-amber-400" aria-hidden />;
+      return <Scroll size={14} className="shrink-0 text-(--_dk-cat-orange)" aria-hidden />;
     case "skill":
-      return <Sparkle size={14} className="shrink-0 text-violet-400" aria-hidden />;
+      return <Sparkle size={14} className="shrink-0 text-(--_dk-cat-purple)" aria-hidden />;
   }
 }
 
@@ -57,7 +58,7 @@ function ExtensionItemCard({ item }: { item: LayerExtensionItem }) {
   const [open, setOpen] = useState(false);
 
   return (
-    <div className="rounded-md border border-(--_dk-border) bg-(--_dk-bg-surface)/50">
+    <div className="rounded-md border border-(--_dk-line-visible) bg-(--_dk-surface-raised)/50">
       <button
         type="button"
         className="flex w-full items-center gap-2 px-2.5 py-2 text-left transition-colors hover:bg-(--_dk-ix-bg-hover)"
@@ -75,8 +76,8 @@ function ExtensionItemCard({ item }: { item: LayerExtensionItem }) {
         </span>
       </button>
       {open ? (
-        <div className="border-t border-(--_dk-border) px-3 py-2.5 space-y-1.5">
-          <pre className="max-h-72 overflow-auto rounded bg-(--_dk-bg-panel) p-2.5 font-mono text-[11px] leading-relaxed text-(--_dk-text-secondary) whitespace-pre-wrap break-words">
+        <div className="border-t border-(--_dk-line) px-3 py-2.5 space-y-1.5">
+          <pre className="max-h-72 overflow-auto rounded bg-(--_dk-surface-header) p-2.5 font-mono text-[11px] leading-relaxed text-(--_dk-text-secondary) whitespace-pre-wrap break-words">
             {item.config || "(empty)"}
           </pre>
           <p className="truncate font-mono text-[10px] text-(--_dk-text-disabled)" title={item.path}>
@@ -117,7 +118,7 @@ function ExtensionCard({
           ) : (
             <CaretRight size={13} className="shrink-0 text-(--_dk-text-disabled)" aria-hidden />
           )}
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-(--_dk-border) bg-(--_dk-bg-surface) text-(--_dk-text-secondary)">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-(--_dk-line-visible) bg-(--_dk-surface-raised) text-(--_dk-text-secondary)">
             <PuzzlePiece size={15} aria-hidden />
           </span>
           <span className="truncate text-xs font-medium text-(--_dk-text-primary)">
@@ -143,7 +144,7 @@ function ExtensionCard({
       </div>
 
       {open ? (
-        <div className="space-y-2.5 border-t border-(--_dk-border) px-3 py-2.5">
+        <div className="space-y-2.5 border-t border-(--_dk-line) px-3 py-2.5">
           {ext.description ? (
             <p className="text-xs leading-relaxed text-(--_dk-text-muted)">
               {ext.description}
@@ -227,8 +228,8 @@ export function ExtensionsSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-(--_dk-text-muted)">
           {scope === "workspace"
-            ? t("settings.extensions.subtitleWorkspace")
-            : t("settings.extensions.subtitleGlobal")}
+            ? t("settings.extensions.workspaceHint")
+            : t("settings.extensions.globalHint")}
         </p>
         <button
           type="button"
@@ -252,7 +253,7 @@ export function ExtensionsSection({
 
       {layer && layer.errors.length > 0 ? (
         <div
-          className="settings-card space-y-1 border-(--_dk-red-500) p-3"
+          className="space-y-1 rounded-md border border-(--_dk-red-500) p-3"
           role="alert"
         >
           <p className="flex items-center gap-1.5 text-xs font-medium text-(--_dk-red-500)">
@@ -294,21 +295,15 @@ export function ExtensionsSection({
 
   if (embedded) {
     return (
-      <section className="space-y-2">
-        <h3 className="text-sm font-medium text-(--_dk-text-primary)">
-          {t("settings.nav.extensions")}
-        </h3>
+      <SettingsSectionBlock title={t("settings.extensions.title")}>
         {body}
-      </section>
+      </SettingsSectionBlock>
     );
   }
 
   return (
-    <section className="space-y-4">
-      <h2 className="text-sm font-semibold text-(--_dk-text-primary)">
-        {t("settings.nav.extensions")}
-      </h2>
+    <SettingsPageShell title={t("settings.extensions.title")}>
       {body}
-    </section>
+    </SettingsPageShell>
   );
 }

@@ -9,7 +9,6 @@ use crate::client_protocol::connection::emit;
 use crate::client_protocol::protocol::{
     JsonRpcErrorBody, JsonRpcRequestEnvelope, JsonRpcResponse, methods,
 };
-use crate::engines::EngineState;
 use crate::runtime::RuntimeHandle;
 
 fn ok_response(id: serde_json::Value, result: serde_json::Value) -> JsonRpcResponse {
@@ -34,26 +33,46 @@ fn err_response(id: serde_json::Value, code: i64, message: impl Into<String>) ->
     }
 }
 
-fn lsp_unavailable_message(runtime: &RuntimeHandle) -> String {
-    let root = runtime.workspace_root().display();
-    match runtime.workspace_engines.state("lsp") {
-        Some(EngineState::Warming) => {
-            format!(
-                "LSP is loading for the current workspace (root={root}); please wait until it is Warm and retry."
-            )
+fn lsp_tool_for_method(method: &str, params: &serde_json::Value) -> Option<(&'static str, serde_json::Value)> {
+    let uri = params
+        .pointer("/textDocument/uri")
+        .and_then(|v| v.as_str())
+        .and_then(|u| url::Url::parse(u).ok())
+        .and_then(|u| u.to_file_path().ok())
+        .map(|p| p.display().to_string());
+    let line = params
+        .pointer("/position/line")
+        .and_then(|v| v.as_u64())
+        .map(|l| l + 1);
+    let character = params
+        .pointer("/position/character")
+        .and_then(|v| v.as_u64())
+        .map(|c| c + 1);
+    match method {
+        "textDocument/definition" => Some((
+            "go_to_definition",
+            serde_json::json!({ "path": uri?, "line": line?, "character": character? }),
+        )),
+        "textDocument/references" => Some((
+            "find_references",
+            serde_json::json!({ "path": uri?, "line": line?, "character": character? }),
+        )),
+        "textDocument/implementation" => Some((
+            "go_to_implementation",
+            serde_json::json!({ "path": uri?, "line": line?, "character": character? }),
+        )),
+        "textDocument/hover" => Some((
+            "hover",
+            serde_json::json!({ "path": uri?, "line": line?, "character": character? }),
+        )),
+        "textDocument/documentSymbol" => {
+            Some(("document_symbol", serde_json::json!({ "path": uri? })))
         }
-        Some(EngineState::Failed) => format!(
-            "LSP is unavailable for the current workspace (root={root}): {}. \
-             Check Settings → Engines → LSP, then retry.",
-            runtime
-                .workspace_engines
-                .last_error("lsp")
-                .unwrap_or_else(|| "language engine failed to start".into())
-        ),
-        _ => format!(
-            "LSP is not enabled for the current workspace (root={root}). \
-             Configure and start an LSP server in Settings → Engines → LSP."
-        ),
+        "workspace/symbol" => Some((
+            "workspace_symbol",
+            serde_json::json!({ "query": params.get("query").and_then(|v| v.as_str()).unwrap_or("") }),
+        )),
+        _ => None,
     }
 }
 
@@ -85,8 +104,8 @@ pub async fn handle_jsonrpc(
             struct Params {
                 method: String,
                 params: serde_json::Value,
-                #[serde(default)]
-                rpc_id: Option<u64>,
+                #[serde(default, rename = "rpc_id")]
+                _rpc_id: Option<u64>,
             }
             let params: Params = match serde_json::from_value(rpc.params) {
                 Ok(params) => params,
@@ -103,30 +122,42 @@ pub async fn handle_jsonrpc(
                     return;
                 }
             };
-            if !runtime.workspace_engines.is_warmed("lsp") {
-                // Hub-active (engine Warm / activate). Instance Running is
-                // enforced inside the Hub; unready servers return silence.
+            let Some((tool_name, tool_args)) = lsp_tool_for_method(&params.method, &params.params)
+            else {
                 emit(
                     sink,
                     serde_json::to_value(err_response(
                         id,
-                        -32001,
-                        lsp_unavailable_message(runtime),
+                        -32601,
+                        format!("unsupported LSP method: {}", params.method),
                     ))
                     .unwrap(),
                 );
                 return;
+            };
+            if let Err(error) = runtime.ensure_builtin_core_running().await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(id, -32001, error.to_string())).unwrap(),
+                );
+                return;
             }
-            let hub = runtime.workspace_engines.lsp_hub();
-            match hub
-                .request_ex(&params.method, params.params, params.rpc_id)
+            match runtime
+                .mcp_pool
+                .call_running_tool(crate::mcp::BUILTIN_CORE_POOL_KEY, tool_name, tool_args, 30)
                 .await
             {
-                Ok(result) => emit(
-                    sink,
-                    serde_json::to_value(ok_response(id, serde_json::json!({ "result": result })))
-                        .unwrap(),
-                ),
+                Ok(result) => {
+                    let payload = result
+                        .get("structuredContent")
+                        .cloned()
+                        .unwrap_or(result);
+                    emit(
+                        sink,
+                        serde_json::to_value(ok_response(id, serde_json::json!({ "result": payload })))
+                            .unwrap(),
+                    );
+                }
                 Err(error) => emit(
                     sink,
                     serde_json::to_value(err_response(id, -32000, error.to_string())).unwrap(),

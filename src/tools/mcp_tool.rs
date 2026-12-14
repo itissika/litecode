@@ -20,6 +20,7 @@ pub struct McpServerConnection {
 
 pub struct McpTool {
     tool_name: String,
+    capability_id: String,
     tool_description: String,
     input_schema: Value,
     output_schema: Option<Value>,
@@ -34,9 +35,15 @@ impl McpTool {
         input_schema: Value,
         server_connection: McpServerConnection,
     ) -> Self {
-        let tool_name = format!("{server_id}.{}", server_connection.tool_name);
+        let tool_name = if crate::mcp::is_adapted_builtin_server(server_id) {
+            server_connection.tool_name.clone()
+        } else {
+            format!("{server_id}.{}", server_connection.tool_name)
+        };
+        let capability_id = crate::config::global_db::tools::mcp_catalog_id(server_id);
         Self {
             tool_name,
+            capability_id,
             tool_description: description,
             input_schema,
             output_schema: None,
@@ -83,6 +90,10 @@ impl McpTool {
 impl Tool for McpTool {
     fn name(&self) -> &str {
         &self.tool_name
+    }
+
+    fn owner_capability_id(&self) -> Option<&str> {
+        Some(&self.capability_id)
     }
 
     fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {

@@ -46,10 +46,12 @@ pub struct CodeSearchHit {
     pub snippet: String,
 }
 
-/// Response payload shared across Retrieval IPC and `coding-mcp`'s `RetrievalBridge`.
+/// Response payload shared across Retrieval IPC and `litecode-tools`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CodeSearchResponse {
     pub hits: Vec<CodeSearchHit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }

@@ -16,9 +16,7 @@ use litecode::config::resolved::resolve;
 use litecode::config::schema::{AgentProfile, AgentRole};
 use litecode::config::TurnGuard;
 use litecode::context_pipeline::Context;
-use litecode::engines::WorkspaceEngines;
 use litecode::llm::{LlmProvider, ModelRequest};
-use litecode::optional::EngineManager;
 use litecode::permission::{PermissionEngine, deny_permission_sink};
 use litecode::session::SessionService;
 use litecode::session::manager::{SessionManager, SessionStatus};
@@ -62,18 +60,16 @@ fn launch_tool_with_hub(
     let workspace =
         litecode::workspace::WorkspaceService::new(resolved.workspace_root().to_path_buf())
             .expect("workspace");
-    let engines = WorkspaceEngines::new();
+    let path_index = Arc::new(litecode::workspace::PathIndex::new());
     let ide = litecode::ide_base::IdeBaseHandle::new(
         workspace,
-        Arc::new(engines.clone()),
+        path_index,
         Arc::new(litecode::terminal::TerminalHub::new()),
     );
     let runtime = litecode::runtime::RuntimeHandle::new(
         resolved.clone(),
         "default".into(),
         test_workspace(resolved.workspace_root()),
-        Arc::new(EngineManager::new()),
-        Arc::new(engines),
         ide,
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
         // Dummy global DB path: never applied (revision stays 0).

@@ -10,9 +10,7 @@ use common::SessionDataFixture;
 use litecode::client_protocol::controller::SessionController;
 use litecode::config::global_db;
 use litecode::config::{ConfigManager, SettingsWriter, TurnGuard, WorkspaceState};
-use litecode::engines::WorkspaceEngines;
-use litecode::mcp::{BuiltinMcpEndpoints, builtin_mcp_server_defs};
-use litecode::optional::EngineManager;
+use litecode::mcp::builtin_mcp_server_defs;
 use litecode::runtime::RuntimeHandle;
 use litecode::serve::mcp_projection::{read_coding_job_tail, stop_coding_job};
 use litecode::session::manager::SessionManager;
@@ -29,25 +27,17 @@ fn controller(
     global_db::import_into(&db, &baseline).expect("seed global db");
 
     let guard = Arc::new(TurnGuard::new());
-    let engine_manager = Arc::new(EngineManager::new());
-    let mut writer = SettingsWriter::with_path(&db, guard);
-    writer.set_engine_manager(Arc::clone(&engine_manager));
+    let writer = SettingsWriter::with_path(&db, guard);
     let revision = writer.revision_handle();
     let settings = writer.load_settings().expect("load");
     let workspace = WorkspaceState::new(workspace_root);
     let resolved = ConfigManager::resolve(settings, workspace.clone(), common::catalog_for_db(&db));
-    let workspace_engines = Arc::new(WorkspaceEngines::new());
-    let ide = litecode::ide_base::IdeBaseHandle::open(
-        workspace.workspace_root.clone(),
-        Arc::clone(&workspace_engines),
-    )
-    .expect("ide");
+    let ide = litecode::ide_base::IdeBaseHandle::open(workspace.workspace_root.clone())
+        .expect("ide");
     let runtime = RuntimeHandle::new(
         resolved,
         "default".into(),
         workspace,
-        engine_manager,
-        workspace_engines,
         ide,
         revision,
         &db,
@@ -71,9 +61,9 @@ async fn subscribe_hydrates_bash_jobs_and_clears_after_kill() {
     let root = fixture.dir.path();
     let mut ctrl = controller(Arc::clone(&sessions), root);
 
-    let defs = builtin_mcp_server_defs(root, &BuiltinMcpEndpoints::default());
-    let Some((pool_key, def)) = defs.get("coding").cloned() else {
-        eprintln!("skipping subscribe_bash_hydration: coding-mcp binary not built yet");
+    let defs = builtin_mcp_server_defs(root);
+    let Some((pool_key, def)) = defs.get("core").cloned() else {
+        eprintln!("skipping subscribe_bash_hydration: litecode-tools binary not built yet");
         return;
     };
 

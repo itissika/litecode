@@ -456,17 +456,14 @@ async fn no_miss_live_state_changes_without_compaction_and_survives_commit_fault
         .unwrap();
 
     let pool = Arc::new(litecode::mcp::McpConnectionPool::new());
-    let defs = litecode::mcp::builtin_mcp_server_defs(
-        fixture.dir.path(),
-        &litecode::mcp::BuiltinMcpEndpoints::default(),
-    );
+    let defs = litecode::mcp::builtin_mcp_server_defs(fixture.dir.path());
     let (mind_key, mind_def) = defs
         .get("mind")
         .cloned()
-        .expect("mind-mcp binary must be built for context_delivery_contract");
+        .expect("internal mind MCP must be registered for context_delivery_contract");
     pool.start(&mind_key, &mind_def, Some(fixture.dir.path().to_path_buf()))
         .await
-        .expect("start mind-mcp");
+        .expect("start internal mind MCP");
 
     let todo_uri = format!("mind://sessions/{sid}/todo");
     let plan_uri = format!("mind://sessions/{sid}/plan");

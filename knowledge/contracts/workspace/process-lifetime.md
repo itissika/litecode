@@ -21,6 +21,6 @@ y : 1836
 - 将引擎标记为 `Stopped` 时仍留有存活的 worker 或语言服务实体。
 
 **靠什么：**
-- 依据：[configure_parent_death](src/proc_lifetime.rs#configure_parent_death)、[bind_child_to_parent](src/proc_lifetime.rs#bind_child_to_parent)、[sweep_orphan_lsp_processes](src/proc_lifetime.rs#sweep_orphan_lsp_processes)、[WorkspaceEngines.stop_all](src/engines/mod.rs#WorkspaceEngines.stop_all)、[CodeSearchEngine.stop](crates/litecode-retrieval/src/code_search_engine.rs#CodeSearchEngine.stop)、[stop_during_warmup_leaves_no_zombie_worker](tests/optional_code_search.rs#stop_during_warmup_leaves_no_zombie_worker)
+- 依据：[configure_parent_death](src/proc_lifetime.rs#configure_parent_death)、[bind_child_to_parent](src/proc_lifetime.rs#bind_child_to_parent)、[sweep_orphan_lsp_processes](src/proc_lifetime.rs#sweep_orphan_lsp_processes)、[daemon/server.rs](crates/litecode-tools/src/daemon/server.rs)、[CodeSearchEngine.stop](crates/litecode-retrieval/src/code_search_engine.rs#CodeSearchEngine.stop)
 - 上层：[engine-lifecycle](knowledge/contracts/workspace/engine-lifecycle.md)
 - 相关：[lsp-hub-lifecycle](knowledge/contracts/workspace/lsp-hub-lifecycle.md)、[terminal-pty](knowledge/contracts/workspace/terminal-pty.md)

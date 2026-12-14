@@ -1055,7 +1055,7 @@ async fn put_excludes(
     match state.settings_writer.write_excludes(&root, file) {
         Ok(ack) => {
             reload_workspace_after_write(&state, &ack, "excludes write");
-            state.workspace_engines.request_index_sync(&root);
+            notify_core_reconcile(&state).await;
             match state.settings_writer.get_excludes(&root) {
                 Ok(saved) => ok_json(WorkspaceExcludesView::from_file(&saved)),
                 Err(e) => settings_error(e),
@@ -1081,6 +1081,7 @@ async fn put_engines(
     match state.settings_writer.write_engines(&root, body) {
         Ok(ack) => {
             reload_workspace_after_write(&state, &ack, "engines write");
+            notify_core_reconcile(&state).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -1095,6 +1096,27 @@ fn revision_body(ack: CommitAck) -> RevisionBody {
     RevisionBody {
         revision: ack.generation,
         docs: ack.docs,
+    }
+}
+
+async fn notify_core_reconcile(state: &ServeState) {
+    let rt = state.runtime.read().expect("runtime lock").clone();
+    if rt
+        .mcp_pool
+        .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
+        .await
+        .status
+        == crate::mcp::McpRunState::Running
+    {
+        let _ = rt
+            .mcp_pool
+            .call_running_tool(
+                crate::mcp::BUILTIN_CORE_POOL_KEY,
+                "engine_reconcile",
+                serde_json::json!({}),
+                15,
+            )
+            .await;
     }
 }
 

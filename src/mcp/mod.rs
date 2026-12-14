@@ -5,9 +5,8 @@ pub mod http;
 pub mod pool;
 
 pub use builtin_servers::{
-    BUILTIN_CODING_POOL_KEY, BUILTIN_CODING_SERVER_ID, BUILTIN_MIND_POOL_KEY,
-    BUILTIN_MIND_SERVER_ID, BUILTIN_RETRIEVAL_POOL_KEY, BUILTIN_RETRIEVAL_SERVER_ID,
-    BuiltinMcpEndpoints, builtin_mcp_server_defs,
+    BUILTIN_CORE_POOL_KEY, BUILTIN_CORE_SERVER_ID, BUILTIN_MIND_POOL_KEY,
+    BUILTIN_MIND_SERVER_ID, builtin_mcp_server_defs, is_adapted_builtin_server,
     resolve_builtin_mcp_binary,
 };
 pub use client::McpStdioClient;

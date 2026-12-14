@@ -1,0 +1,63 @@
+[package]
+name = "litecode-tools"
+version = "0.1.0"
+edition = "2024"
+description = "Unified standalone MCP 2025-06-18 tool server with built-in run_code mode and self-managed shared engine daemon"
+license = "MIT"
+
+[features]
+default = []
+ort-cuda = ["litecode-retrieval/ort-cuda"]
+
+[dependencies]
+litecode-codemode = { path = "../litecode-codemode" }
+litecode-knowledge = { path = "../litecode-knowledge" }
+litecode-lsp = { path = "../litecode-lsp" }
+litecode-retrieval = { path = "../litecode-retrieval", features = ["ipc-client", "lexical", "semantic"] }
+tokio = { version = "1", features = [
+  "rt",
+  "rt-multi-thread",
+  "net",
+  "process",
+  "io-util",
+  "io-std",
+  "sync",
+  "macros",
+  "fs",
+  "time",
+  "signal",
+] }
+tokio-util = { version = "0.7", features = ["rt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+clap = { version = "4", features = ["derive", "env"] }
+grep = "0.4"
+ignore = "0.4"
+glob = "0.3"
+regex = "1"
+base64 = "0.22"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+fs2 = "0.4"
+anyhow = "1"
+sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "system-proxy"] }
+futures-util = "0.3"
+flate2 = "1"
+tar = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

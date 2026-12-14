@@ -171,7 +171,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing card {id}"))
                 .locked
         };
-        for id in ["mcp_coding", "mcp_mind", "subagent_tools"] {
+        for id in ["mcp_core", "mcp_mind", "subagent_tools"] {
             assert!(locked(id), "{id} is core and must be locked");
         }
         assert!(!locked("mcp_demo"), "third-party mcp_demo must stay unlocked");
@@ -185,7 +185,7 @@ mod tests {
             .find(|tool| tool.id == "subagent_tools")
             .expect("subagent_tools");
         assert_eq!(subagent.members.len(), 5);
-        assert!(tools.iter().any(|tool| tool.id == "mcp_coding"));
+        assert!(tools.iter().any(|tool| tool.id == "mcp_core"));
         assert!(tools.iter().any(|tool| tool.id == "mcp_mind"));
     }
 
@@ -198,14 +198,14 @@ mod tests {
     #[test]
     fn status_is_projected_without_changing_the_card_set() {
         let resolved = resolved();
-        let statuses = HashMap::from([("mcp_coding".to_string(), AvailableStatus::Ready)]);
+        let statuses = HashMap::from([("mcp_core".to_string(), AvailableStatus::Ready)]);
         let payload = available_tools_payload(&resolved, statuses);
-        let coding = payload
+        let core = payload
             .tools
             .iter()
-            .find(|tool| tool.id == "mcp_coding")
-            .expect("mcp_coding card");
-        assert_eq!(coding.status, Some(AvailableStatus::Ready));
+            .find(|tool| tool.id == "mcp_core")
+            .expect("mcp_core card");
+        assert_eq!(core.status, Some(AvailableStatus::Ready));
         assert_eq!(
             payload.tools.len(),
             available_tools_payload(&resolved, HashMap::new()).tools.len()

@@ -343,37 +343,6 @@ async fn spawn_lane(
         }));
     }
 
-    {
-        let lsp_hub = instance.workspace_engines.lsp_hub();
-        let mut lsp_diag_rx = lsp_hub.subscribe_diagnostics();
-        let lsp_diag_tx = lane_tx.clone();
-        let lsp_ws = workspace_id.clone();
-        bg_tasks.push(tokio::spawn(async move {
-            loop {
-                match lsp_diag_rx.recv().await {
-                    Ok(ev) => {
-                        if lsp_diag_tx
-                            .send(project::notification_ws(
-                                methods::LSP_DIAGNOSTICS,
-                                &lsp_ws,
-                                serde_json::json!({
-                                    "uri": ev.uri,
-                                    "version": ev.version,
-                                    "diagnostics": ev.diagnostics,
-                                }),
-                            ))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        }));
-    }
-
     let loop_tx = lane_tx.clone();
     let loop_perm_tx = perm_tx.clone();
     let loop_hub = terminal_hub.clone();

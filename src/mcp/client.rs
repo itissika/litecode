@@ -59,7 +59,7 @@ impl Drop for CancelOnDrop {
 }
 
 pub struct McpStdioClient {
-    child: Arc<Mutex<Child>>,
+    child: Option<Arc<Mutex<Child>>>,
     pid: Option<u32>,
     tx: mpsc::UnboundedSender<String>,
     pending: Arc<PendingMap>,
@@ -283,7 +283,7 @@ impl McpStdioClient {
         }
 
         Ok(Self {
-            child: Arc::new(Mutex::new(child)),
+            child: Some(Arc::new(Mutex::new(child))),
             pid,
             tx,
             pending,
@@ -296,6 +296,171 @@ impl McpStdioClient {
             has_host_bridge,
             tasks: Mutex::new(tasks),
         })
+    }
+
+    /// Connect to an in-process MCP server over an arbitrary async reader/writer pair (e.g. `tokio::io::duplex`).
+    pub fn from_streams<R, W>(
+        server_id: &str,
+        reader_io: R,
+        mut writer_io: W,
+        bridge: Option<Arc<dyn McpHostBridge>>,
+        pool_notify_tx: Option<broadcast::Sender<McpServerNotification>>,
+        extra_tasks: Vec<AbortHandle>,
+    ) -> Self
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let has_host_bridge = bridge.is_some();
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let (notifications_tx, _) = broadcast::channel(64);
+        let mut tasks = extra_tasks;
+
+        {
+            let alive_w = Arc::clone(&alive);
+            let pending_w = Arc::clone(&pending);
+            let h = tokio::spawn(async move {
+                while let Some(line) = rx.recv().await {
+                    if writer_io.write_all(line.as_bytes()).await.is_err()
+                        || writer_io.flush().await.is_err()
+                    {
+                        alive_w.store(false, Ordering::Release);
+                        fail_all_pending(&pending_w, "in-process MCP write failed");
+                        return;
+                    }
+                }
+                let _ = writer_io.shutdown().await;
+            });
+            tasks.push(h.abort_handle());
+        }
+
+        {
+            let alive_r = Arc::clone(&alive);
+            let pending_r = Arc::clone(&pending);
+            let tx_r = tx.clone();
+            let sid = server_id.to_string();
+            let local_notify = notifications_tx.clone();
+            let h = tokio::spawn(async move {
+                let mut reader = BufReader::new(reader_io);
+                let mut line = String::new();
+                let mut bad_lines = 0u32;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) => {
+                            alive_r.store(false, Ordering::Release);
+                            fail_all_pending(&pending_r, "in-process MCP server closed stdout");
+                            return;
+                        }
+                        Err(e) => {
+                            alive_r.store(false, Ordering::Release);
+                            fail_all_pending(&pending_r, &format!("in-process MCP read failed: {e}"));
+                            return;
+                        }
+                        Ok(_) => {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            let msg: Value = match serde_json::from_str(trimmed) {
+                                Ok(v) => {
+                                    bad_lines = 0;
+                                    v
+                                }
+                                Err(_) => {
+                                    bad_lines += 1;
+                                    if bad_lines >= MAX_BAD_LINES {
+                                        alive_r.store(false, Ordering::Release);
+                                        fail_all_pending(
+                                            &pending_r,
+                                            "in-process MCP emitted too many non-JSON lines",
+                                        );
+                                        return;
+                                    }
+                                    continue;
+                                }
+                            };
+                            let method = msg.get("method").and_then(|v| v.as_str());
+                            let id = msg.get("id");
+                            match (method, id) {
+                                (Some(m), Some(req_id)) => {
+                                    let req_id_owned = req_id.clone();
+                                    let method_owned = m.to_string();
+                                    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                                    let tx_resp = tx_r.clone();
+                                    let bridge_opt = bridge.clone();
+                                    let sid_req = sid.clone();
+                                    tokio::spawn(async move {
+                                        dispatch_server_request(
+                                            &sid_req,
+                                            req_id_owned,
+                                            &method_owned,
+                                            params,
+                                            bridge_opt,
+                                            &tx_resp,
+                                        )
+                                        .await;
+                                    });
+                                }
+                                (Some(m), None) => {
+                                    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                                    let notif = classify_notification(&sid, m, params);
+                                    if let Some(b) = &bridge {
+                                        b.on_notification(notif.clone());
+                                    }
+                                    let _ = local_notify.send(notif.clone());
+                                    if let Some(pool_tx) = &pool_notify_tx {
+                                        let _ = pool_tx.send(notif);
+                                    }
+                                }
+                                (None, Some(resp_id)) => {
+                                    let Some(numeric_id) = parse_json_rpc_id(resp_id) else {
+                                        continue;
+                                    };
+                                    let waiter = pending_r
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .remove(&numeric_id);
+                                    if let Some(waiter) = waiter {
+                                        let outcome = if let Some(error) = msg.get("error") {
+                                            let emsg = error["message"]
+                                                .as_str()
+                                                .unwrap_or("unknown error");
+                                            let code = error["code"].as_i64().unwrap_or(-1);
+                                            Err(LitecodeError::ToolExecution(format!(
+                                                "MCP error (code {code}): {emsg}"
+                                            )))
+                                        } else {
+                                            Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+                                        };
+                                        let _ = waiter.send(outcome);
+                                    }
+                                }
+                                (None, None) => {}
+                            }
+                        }
+                    }
+                }
+            });
+            tasks.push(h.abort_handle());
+        }
+
+        Self {
+            child: None,
+            pid: None,
+            tx,
+            pending,
+            next_id: AtomicU64::new(1),
+            initialized: AtomicBool::new(false),
+            init_lock: tokio::sync::Mutex::new(()),
+            alive,
+            request_timeout_ms: AtomicU64::new(DEFAULT_MCP_REQUEST_TIMEOUT.as_millis() as u64),
+            notifications_tx,
+            has_host_bridge,
+            tasks: Mutex::new(tasks),
+        }
     }
 
     pub fn subscribe_notifications(&self) -> broadcast::Receiver<McpServerNotification> {
@@ -566,13 +731,17 @@ impl McpStdioClient {
         let _ = self.send_notification("notifications/roots/list_changed", Some(json!({})));
     }
 
-    /// True while both the stdio transport and the spawned server process are alive.
     pub async fn is_alive(&self) -> bool {
         if !self.alive.load(Ordering::Acquire) {
             return false;
         }
-        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        matches!(child.try_wait(), Ok(None))
+        match &self.child {
+            Some(child_mtx) => {
+                let mut child = child_mtx.lock().unwrap_or_else(|e| e.into_inner());
+                matches!(child.try_wait(), Ok(None))
+            }
+            None => true,
+        }
     }
 
     pub async fn kill(&self) {
@@ -586,7 +755,9 @@ impl McpStdioClient {
         if let Some(pid) = self.pid {
             kill_process_tree_pid(pid);
         }
-        if let Ok(mut child) = self.child.lock() {
+        if let Some(child_mtx) = &self.child
+            && let Ok(mut child) = child_mtx.lock()
+        {
             let _ = child.start_kill();
         }
     }
@@ -602,7 +773,9 @@ impl McpStdioClient {
         if let Some(pid) = self.pid {
             kill_process_tree_pid(pid);
         }
-        if let Ok(mut child) = self.child.lock() {
+        if let Some(child_mtx) = &self.child
+            && let Ok(mut child) = child_mtx.lock()
+        {
             let _ = child.start_kill();
         }
     }
