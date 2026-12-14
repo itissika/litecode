@@ -124,8 +124,8 @@ async fn a_proxy_of_a_plain_object_is_presented() {
 #[tokio::test]
 async fn removed_globals_return_actionable_hints() {
     for (expr, expected_hint) in [
-        ("setTimeout(() => {}, 10);", "tools.coding.wait"),
-        ("fs.ls('.');", "tools.coding.read"),
+        ("setTimeout(() => {}, 10);", "tools.wait"),
+        ("fs.ls('.');", "tools.read"),
         ("libs.stats.sum([1, 2]);", "standard JavaScript"),
     ] {
         let outcome = run(expr, Vec::new()).await;

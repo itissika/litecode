@@ -20,7 +20,7 @@ pub struct SearchHit {
     pub lexical_match: bool,
 }
 
-/// Request payload shared across Retrieval IPC and `coding-mcp`'s `RetrievalBridge`.
+/// Request payload shared across Retrieval IPC and `litecode-tools`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CodeSearchRequest {
     pub query: String,

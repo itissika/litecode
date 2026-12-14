@@ -2,7 +2,7 @@
 name = "litecode-knowledge"
 version = "0.1.0"
 edition = "2024"
-description = "Shared on-disk knowledge corpus parser, validator, and resident index for LiteCode and mind-mcp"
+description = "Shared on-disk knowledge corpus parser, validator, and resident index for LiteCode and litecode-tools"
 license = "MIT"
 
 [dependencies]

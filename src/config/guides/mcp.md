@@ -31,4 +31,4 @@
 }
 ```
 
-**怎么生效与调用。** 监视器自动热加载，下一个 turn 生效；启用后在 `run_code` 内通过对称命名空间 `tools.<id>.<tool>(args)` 调用（内置服务器为 `tools.coding.*`、`tools.mind.*` 与 `tools.retrieval.*`）。
+**怎么生效与调用。** 监视器自动热加载，下一个 turn 生效；内置核心工具平铺在 `tools.*` 下，自定义外部 MCP 服务器启用后在 `run_code` 内通过 `tools.<id>.<tool>(args)` 调用。

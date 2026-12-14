@@ -241,7 +241,7 @@ impl EmbeddedLsp {
     }
 }
 
-/// Unified Attach-or-Embed LSP backend for `coding-mcp` and standalone tools.
+/// Unified Attach-or-Embed LSP backend for `litecode-tools` and standalone tools.
 pub enum AttachOrEmbedLsp {
     Attached(Arc<LspIpcClient>),
     Embedded(Arc<EmbeddedLsp>),

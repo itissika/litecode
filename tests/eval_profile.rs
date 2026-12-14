@@ -9,7 +9,6 @@ use litecode::config::eval_profile::{self, AGENT_ID, Applied, EvalProfile, RUN_C
 use litecode::config::global_db::{self, EvalSurfaceOverride, store};
 use litecode::config::resolved::{ResolvedConfig, WorkspaceState};
 use litecode::config::schema::{AgentProfile, AgentToolBinding, GlobalSettings, ToolPreset};
-use litecode::config::workspace::workspace_engine_desired;
 use litecode::config::{ConfigManager, SettingsWriter, TurnGuard};
 use litecode::tool::availability::available_tools_payload;
 use litecode::tool::capability::capability_catalog;
@@ -122,27 +121,6 @@ impl Fixture {
     fn apply(&self, profile: &EvalProfile, web: WebMode) -> Result<Applied> {
         let writer = SettingsWriter::with_path(&self.db, Arc::new(TurnGuard::new()));
         eval_profile::apply(&writer, &self.resolved(), profile, Some(web))
-    }
-
-    fn binding_rows(&self) -> i64 {
-        let conn = rusqlite::Connection::open(&self.db).expect("open db");
-        conn.query_row(
-            "SELECT COUNT(*) FROM agent_tools WHERE agent_id = ?1",
-            [AGENT_ID],
-            |row| row.get(0),
-        )
-        .expect("count bindings")
-    }
-
-    fn agent_tool_row(&self, tool_id: &str) -> Option<bool> {
-        let conn = rusqlite::Connection::open(&self.db).expect("open db");
-        conn.query_row(
-            "SELECT enabled FROM agent_tools WHERE agent_id = ?1 AND tool_id = ?2",
-            [AGENT_ID, tool_id],
-            |row| Ok(row.get::<_, i64>(0)? != 0),
-        )
-        .optional()
-        .expect("read one binding row")
     }
 
     /// The raw `meta.eval_surface` text: `None` means no override is in force.
@@ -318,11 +296,6 @@ fn applying_twice_leaves_one_row_per_tool() {
         "the row records which agent the surface is for: {raw}"
     );
     assert_eq!(
-        fixture.binding_rows(),
-        0,
-        "a profile writes no user bindings: the surface lives in meta"
-    );
-    assert_eq!(
         fixture.default_tools(),
         tools_after_first,
         "the second apply must not change the resolved surface"
@@ -341,11 +314,6 @@ fn the_shell_tier_is_all() {
         fixture.default_tools()["mcp_core"].preset,
         Some(ToolPreset::All),
         "the resolved binding carries the tier"
-    );
-    assert_eq!(
-        fixture.agent_tool_row("mcp_core"),
-        None,
-        "the tier lives in the override, not in a user binding row"
     );
 }
 
@@ -624,34 +592,28 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
     // A settings write touches the user's non-core intent only: the evaluator's
     // override is neither rewritten nor erased.
     let writer = SettingsWriter::with_path(&fixture.db, Arc::new(TurnGuard::new()));
-    let mut request = writer
-        .load_settings()
-        .expect("load")
-        .agents
-        .get(AGENT_ID)
-        .cloned()
-        .expect("default agent");
-    request.tools.insert(
-        "mcp_github".to_string(),
-        AgentToolBinding {
-            enabled: false,
-            preset: None,
-            allowed_tools: None,
-        },
-    );
+    let def = litecode::config::schema::McpServerDefinition {
+        command: "npx".into(),
+        args: vec!["-y".into(), "demo-github-mcp".into()],
+        enabled: false,
+        ..Default::default()
+    };
     writer
-        .write_agent(AGENT_ID, request)
+        .write_mcp_server("github", def)
         .expect("a settings write succeeds");
 
     assert_eq!(
         fixture.eval_surface(),
         Some(surface),
-        "write_agent must not touch meta.eval_surface"
+        "a settings write must not touch meta.eval_surface"
     );
     assert_eq!(
-        fixture.agent_tool_row("mcp_github"),
+        writer
+            .get_mcp_server("github")
+            .expect("reload")
+            .map(|s| s.enabled),
         Some(false),
-        "the user's switch was recorded"
+        "the user's disabled MCP server was recorded in mcp.json"
     );
     assert_eq!(
         fixture.default_tools(),
@@ -669,22 +631,17 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
 
     // The user's own intent, recorded through the settings path before any
     // profile runs.
-    let mut request = writer
-        .load_settings()
-        .expect("load")
-        .agents
-        .get(AGENT_ID)
-        .cloned()
-        .expect("default agent");
-    request.tools.insert(
-        "mcp_github".to_string(),
-        AgentToolBinding {
-            enabled: false,
-            preset: None,
-            allowed_tools: None,
-        },
-    );
-    writer.write_agent(AGENT_ID, request).expect("user toggle");
+    writer
+        .write_mcp_server(
+            "github",
+            litecode::config::schema::McpServerDefinition {
+                command: "npx".into(),
+                args: vec!["-y".into(), "demo-github-mcp".into()],
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .expect("user mcp toggle");
 
     let profile = EvalProfile::parse(ABLATED).expect("parses");
     fixture.apply(&profile, WebMode::On).expect("apply");
@@ -708,9 +665,13 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
         Some(ToolPreset::All),
         "the spec's tier is back"
     );
-    assert!(
-        restored.get("mcp_github").is_some_and(|binding| !binding.enabled),
-        "the user's own off survived the whole round trip"
+    assert_eq!(
+        writer
+            .get_mcp_server("github")
+            .expect("reload after clear")
+            .map(|s| s.enabled),
+        Some(false),
+        "the user's own disabled MCP server survived the whole round trip"
     );
 
     // Nothing left to clear, and no error about it.

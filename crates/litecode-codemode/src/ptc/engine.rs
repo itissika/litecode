@@ -1665,10 +1665,10 @@ fn classify_value<'js>(
             "console is not defined — use inspect(value) to emit output".to_string()
         }
         "'setTimeout' is not defined" | "setTimeout is not defined" => {
-            "setTimeout is not defined — use await tools.coding.wait({ seconds }) to pause".to_string()
+            "setTimeout is not defined — use await tools.wait({ seconds }) to pause".to_string()
         }
         "'fs' is not defined" | "fs is not defined" => {
-            "fs is not defined — use await tools.coding.read / glob / exec for filesystem access".to_string()
+            "fs is not defined — use await tools.read / glob / exec for filesystem access".to_string()
         }
         "'libs' is not defined" | "libs is not defined" => {
             "libs is not defined — use standard JavaScript helpers instead".to_string()

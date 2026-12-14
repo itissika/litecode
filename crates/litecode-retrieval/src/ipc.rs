@@ -885,7 +885,7 @@ enum RetrievalBackend {
     Noop,
 }
 
-/// Unified Attach-or-Embed retrieval client ready to plug into `coding-mcp`'s `RetrievalBridge`.
+/// Unified Attach-or-Embed retrieval client ready to plug into `litecode-tools`.
 #[derive(Clone)]
 pub struct RetrievalClient {
     backend: Arc<RetrievalBackend>,
