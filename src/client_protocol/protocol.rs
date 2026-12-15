@@ -198,11 +198,12 @@ pub struct SettingsChanged {
 /// Periodic process memory sample for the Web status bar.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerStats {
-    /// Total RSS: core + embed + lsp child processes (KB).
+    /// Total RSS: core + embed + lsp + tools/MCP child processes (KB).
     pub rss_kb: Option<u64>,
     pub core_rss_kb: Option<u64>,
     pub embed_rss_kb: Option<u64>,
     pub lsp_rss_kb: Option<u64>,
+    pub tools_rss_kb: Option<u64>,
     pub ts_ms: i64,
 }
 

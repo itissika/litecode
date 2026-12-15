@@ -757,7 +757,7 @@ describe("composer placeholder", () => {
         manualCompacting: false,
         queuing: false,
       }),
-    ).toBe("@ file / knowledge · # symbol");
+    ).toBe("@ file / knowledge · # symbol · / skill");
     expect(
       composerPlaceholder({
         connected: true,

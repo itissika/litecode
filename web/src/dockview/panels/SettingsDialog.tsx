@@ -7,7 +7,6 @@ import {
   Cpu,
   FolderSimple,
   GearSix,
-  PlugsConnected,
   PuzzlePiece,
 } from "@phosphor-icons/react";
 
@@ -22,7 +21,6 @@ import { SettingsSkeleton } from "../../components/ui/Skeleton";
 import { FloatingDialog } from "../components/FloatingDialog";
 import { ProvidersSection } from "./settings/ProvidersSection";
 import { ModelsSection } from "./settings/ModelsSection";
-import { McpServersSection } from "./settings/McpServersSection";
 import { ExtensionsSection } from "./settings/ExtensionsSection";
 import { AdvancedSection } from "./settings/AdvancedSection";
 import { GlobalEnginesSection } from "./settings/engines/GlobalEnginesSection";
@@ -39,8 +37,7 @@ const GLOBAL_NAV: {
 }[] = [
   { id: "connection", labelKey: "settings.nav.provider", Icon: Link },
   { id: "models", labelKey: "settings.nav.models", Icon: Cube },
-  { id: "mcp", labelKey: "settings.nav.mcp", Icon: PlugsConnected },
-  { id: "extensions", labelKey: "settings.nav.extensions", Icon: PuzzlePiece },
+  { id: "plugins", labelKey: "settings.nav.plugins", Icon: PuzzlePiece },
   { id: "engines", labelKey: "settings.nav.engines", Icon: Cpu },
   { id: "advanced", labelKey: "settings.nav.advanced", Icon: GearSix },
 ];
@@ -51,9 +48,7 @@ function GlobalSectionContent({ section }: { section: GlobalSection }) {
       return <ProvidersSection />;
     case "models":
       return <ModelsSection />;
-    case "mcp":
-      return <McpServersSection scope="global" />;
-    case "extensions":
+    case "plugins":
       return <ExtensionsSection scope="global" />;
     case "engines":
       return <GlobalEnginesSection />;

@@ -4,21 +4,23 @@
 
 ---
 
-## 1. 目录与分层结构（3 层 + 8 域 1:1 对齐）
+## 1. 目录与分层结构（3 层 + 10 域 1:1 对齐）
 
 | 层级 | 目录 | 定位 | 归属规则 |
 |---|---|---|---|
 | **L0 根层** | `knowledge/` | 北极星（只放 `why.md`、`product-brief.md`） | `domain : root` |
-| **L1 架构域层** | `knowledge/domains/` | 各业务域的架构总览、核心机制与边界（目标收敛到 1 域 1 篇） | `domain : <8 个域之一>` |
+| **L1 架构域层** | `knowledge/domains/` | 各业务域的架构总览、核心机制与边界（目标收敛到 1 域 1 篇） | `domain : <10 个域之一>` |
 | **L2 契约层** | `knowledge/contracts/<domain>/` | 可机械校验的硬不变量与协议契约 | 子目录名与 `domain` 字段 1:1 完全一致 |
 
-8 个稳定域：
+10 个稳定域：
 - `agent`：原生 code mode、agent loop、turn 生命周期、subagent、bot
 - `session-context`：session 模型与写路径、压缩管线、上下文预算与投影
-- `tools`：工具注册与身份、执行管线、权限边界、输出整形与落盘、外部工具/MCP
-- `workspace`：多工作区托管、隔离与锁、终端 PTY、代码检索、LSP、文件监听、引擎生命周期
-- `client-ux`：客户端投影、Dockview 布局 SSOT、交互与 Ask 通道、主题 token、serve 认证
-- `model-config`：模型目录、平台旋钮、LLM 适配、配置提交与持久化
+- `tools`：工具合约与执行管线、权限边界、输出整形、`Plugin` 体系及独立 `litecode-tools` 运行时（`engine-daemon`、代码检索、LSP、子进程寿命）
+- `workspace`：LiteCode 本体多工作区托管、目录独占写锁、文件沙箱、唯一文件监听、终端 PTY
+- `serve`：唯一对外服务门、HTTP/WS 鉴权、强类型 API 契约、服务端事实行投影与连接级 Ask 转发
+- `client-ux`：Web 工作台 UX 体验、Dockview 布局 SSOT、人机协作面、知识库只读视图与主题 token
+- `config`：双写域配置提交、`SettingsWriter`、同构配置层与持久化
+- `llm`：模型目录、协议 codec 路由、唯一流式契约与平台旋钮（任意模型无缝无损切换）
 - `knowledge`：知识库解析、索引、引用权威与校验工具
 - `release`：桌面壳、打包与分发
 
@@ -32,15 +34,15 @@
 ```node
 node : <kebab-case，与文件名一致>
 status : enabled | pending
-summary : <1 句话，50 字内，说清定位与核心不变量，供检索与图谱卡片展示>
-domain : <必填，root 或 8 个稳定域之一>
+summary : <1 句话，50 字内，说清定位与核心不变量，供检索与节点列表展示>
+domain : <必填，root 或 10 个稳定域之一>
 x : <int>
 y : <int>
 ```
 ````
 
 - `status`：`enabled` 表示已确认生效；`pending` 表示待审或待收敛。
-- `w` / `h` 由图谱界面按需写入，手写时可省略。
+- `x` / `y` / `w` / `h` 为历史布局元数据，手写新节点时可省略。
 
 ---
 

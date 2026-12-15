@@ -157,7 +157,7 @@ fn compute_merged(
             SkillEntry {
                 id: "customize-litecode".into(),
                 name: "customize-litecode".into(),
-                description: "How to customize LiteCode (global & workspace settings.json, mcp.json, apps.json, rules, skills, plugins) and validate with `litecode config validate`".into(),
+                description: "How to customize LiteCode (global & workspace settings.json, mcp.json, apps.json, rules, skills, plugins) and verify via hot-reload plugins_list/plugins_get".into(),
                 path: readme_path,
                 source: super::layer::LayerSource::Builtin,
             },

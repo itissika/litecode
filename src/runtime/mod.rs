@@ -754,7 +754,16 @@ impl AgentRuntime {
             bot,
         });
 
-        let context_providers = context_providers::default_state_providers_with_mcp(
+        let rules_global_dir = if agent_name == "explore" {
+            None
+        } else {
+            runtime_handle
+                .global_db_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(std::path::Path::to_path_buf)
+        };
+        let context_providers = context_providers::default_state_providers_with_rules(
             Arc::clone(&runtime_handle.mcp_pool),
             crate::mcp::BUILTIN_MIND_POOL_KEY,
             vec![
@@ -763,6 +772,7 @@ impl AgentRuntime {
                 format!("mind://sessions/{session_id}/memory"),
                 "mind://knowledge/index".into(),
             ],
+            rules_global_dir,
         );
         let runtime = Self {
             resolved,
@@ -1060,14 +1070,17 @@ impl AgentRuntime {
         let data_root = self.sessions.data_root_path();
         let spill_threshold = output::DEFAULT_SPILL_THRESHOLD;
         let session_reader = self.sessions.reader();
-        let code_host = Some(Arc::new(CodeToolHost::new(
-            permission.clone(),
-            self.base_ctx.clone(),
-            params.agent_name.to_string(),
-            Arc::clone(&permission_sink),
-            data_root.clone(),
-            Some(session_reader.clone()),
-        )));
+        let code_host = Some(Arc::new(
+            CodeToolHost::new(
+                permission.clone(),
+                self.base_ctx.clone(),
+                params.agent_name.to_string(),
+                Arc::clone(&permission_sink),
+                data_root.clone(),
+                Some(session_reader.clone()),
+            )
+            .with_mcp_pool(Arc::clone(&params.runtime.mcp_pool)),
+        ));
 
         let tools_lap = crate::telemetry::latency::lap("build_tool_list");
         let tools = build_tool_list_with_resolution(
@@ -1263,6 +1276,25 @@ impl AgentRuntime {
         if !wake {
             let item = user_message(&user_input.text, &user_input.images);
             working.push(WorkingRow::pending(item));
+            if let Some(reminder) = crate::runtime::context_providers::build_skill_ref_reminder(
+                &user_input.text,
+                &self.base_ctx.skills,
+            ) {
+                self.sessions.deliver_context(
+                    &self.session_id,
+                    crate::session::ContextDelivery::Event {
+                        body: crate::session::ContextEventBody {
+                            source: "skill_ref".into(),
+                            event_id: format!("skill_ref:{turn_id}:init"),
+                            text: reminder,
+                            visible: false,
+                            display: None,
+                        },
+                        replace_key: None,
+                        wake: crate::session::WakePolicy::NoWake,
+                    },
+                );
+            }
         }
 
         // User Items are complete before any model stream. Persist

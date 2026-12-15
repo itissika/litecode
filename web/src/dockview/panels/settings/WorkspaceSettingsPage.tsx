@@ -10,7 +10,6 @@ import { useWorkspaceStore } from "../../../stores/workspaceStore";
 import { ErrorBoundary } from "../../../components/ErrorBoundary";
 import { SettingsSkeleton } from "../../../components/ui/Skeleton";
 import { FilesSection } from "./FilesSection";
-import { McpServersSection } from "./McpServersSection";
 import { RoleModelsCard } from "./RoleModelsCard";
 import { ExtensionsSection } from "./ExtensionsSection";
 import { EnginesSection } from "./engines/EnginesSection";
@@ -140,14 +139,7 @@ export function WorkspaceSettingsPage({
             <ErrorBoundary label="Models" resetKey={workspaceId} compact>
               <RoleModelsCard scope="workspace" workspaceId={workspaceId} />
             </ErrorBoundary>
-            <ErrorBoundary label="MCP Servers" resetKey={workspaceId} compact>
-              <McpServersSection
-                scope="workspace"
-                workspaceId={workspaceId}
-                embedded
-              />
-            </ErrorBoundary>
-            <ErrorBoundary label="Extensions" resetKey={workspaceId} compact>
+            <ErrorBoundary label="Plugins" resetKey={workspaceId} compact>
               <ExtensionsSection
                 scope="workspace"
                 workspaceId={workspaceId}

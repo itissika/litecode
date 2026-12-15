@@ -310,7 +310,7 @@ describe("SettingsDialog", () => {
       ".settings-workspace-body",
     ) as HTMLElement;
     expect(body).toBeTruthy();
-    for (const label of ["Engines", "Files", "MCP"]) {
+    for (const label of ["Engines", "Files", "Plugins"]) {
       expect(
         within(body).getAllByText(label, { selector: "h3" }).length,
       ).toBeGreaterThanOrEqual(1);

@@ -28,7 +28,7 @@ export type RetrievalEngineDetailView = { enabled: boolean, global_enabled: bool
 
 export type LspEngineDetailView = { enabled: boolean, auto_install: boolean, active: boolean, pids: Array<number>, installs: { [key in string]: LspInstallTaskView }, };
 
-export type DaemonGlobalStatus = { protocol_version: number, daemon_pid: number, embedding_model: EmbeddingModelStatus, embed_worker: EmbedWorkerView, retrieval_global_enabled: boolean, lsp_global_enabled: boolean, lsp_installs: { [key in string]: LspInstallTaskView }, };
+export type DaemonGlobalStatus = { protocol_version: number, daemon_pid: number, embedding_model: EmbeddingModelStatus, embed_worker: EmbedWorkerView, retrieval_global_enabled: boolean, lsp_global_enabled: boolean, lsp_installs: { [key in string]: LspInstallTaskView }, lsp_pids: Array<number>, };
 
 export type EngineStatusSnapshot = { protocol_version: number, daemon_pid: number, embedding_model: EmbeddingModelStatus, embed_worker: EmbedWorkerView, retrieval: RetrievalEngineDetailView, lsp: LspEngineDetailView, };
 

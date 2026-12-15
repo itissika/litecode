@@ -11,11 +11,16 @@ import { clearSymbolCache } from "./suggestions";
 const fetchMentionPaths = vi.hoisted(() => vi.fn());
 const fetchSymbols = vi.hoisted(() => vi.fn());
 const fetchSymbolAt = vi.hoisted(() => vi.fn());
+const fetchWorkspaceSkills = vi.hoisted(() => vi.fn());
 
 vi.mock("../../api/workspace", () => ({
   fetchMentionPaths,
   fetchSymbols,
   fetchSymbolAt,
+}));
+
+vi.mock("../../api/settings", () => ({
+  fetchWorkspaceSkills,
 }));
 
 const files = [
@@ -34,12 +39,48 @@ const symbols = [
   },
 ];
 
+if (typeof Range !== "undefined") {
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as DOMRectList;
+  }
+  if (!Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = () =>
+      ({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+        width: 0,
+        height: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+  }
+}
+
 beforeEach(() => {
   clearSymbolCache();
   fetchMentionPaths.mockReset();
   fetchSymbols.mockReset();
+  fetchWorkspaceSkills.mockReset();
   fetchMentionPaths.mockResolvedValue(files);
   fetchSymbols.mockResolvedValue(symbols);
+  fetchWorkspaceSkills.mockResolvedValue([
+    {
+      id: "deploy",
+      name: "deploy",
+      description: "Deploy workflow",
+      path: "/repo/.litecode/skills/deploy/SKILL.md",
+      source: "workspace",
+      overridden: false,
+    },
+  ]);
 });
 
 afterEach(() => {
@@ -287,6 +328,30 @@ describe("MentionEditor drops", () => {
     await waitFor(() => {
       const written = onChange.mock.calls.map((call) => String(call[0])).join("\n");
       expect(written).toContain("[Store.save](src/a.rs#Store.save)");
+    });
+  });
+});
+
+describe("MentionEditor / skill picker", () => {
+  it("opens skill menu on / when enableSkills is set and inserts [name](skill:id)", async () => {
+    const handle = editorHandle();
+    const onChange = vi.fn();
+    render(
+      <MentionEditor
+        handle={handle}
+        label="正文"
+        value=""
+        candidates={[]}
+        onChange={onChange}
+        enableSkills
+      />,
+    );
+    await typeQuery(handle, "/dep");
+    await screen.findByRole("option", { name: /\/deploy/ });
+    press("Enter");
+    await waitFor(() => {
+      const written = onChange.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(written).toContain("[deploy](skill:deploy)");
     });
   });
 });

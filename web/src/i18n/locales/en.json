@@ -110,7 +110,7 @@
     "mcpTest": "Test connection",
     "mcpPathRequired": "Paste the app's MCP URL or endpoint path first.",
     "mcpTokenRequired": "Enter the MCP authentication token.",
-    "mcpSaved": "Saved to workspace MCP. Enable {{id}} in Settings → Agents.",
+    "mcpSaved": "Saved to workspace plugins (MCP). {{id}} will take effect next turn (view in Settings → Plugins).",
     "mcpConnected": "MCP connected ({{count}} tools).",
     "mcpConnectFailed": "Failed to connect MCP.",
     "loading": "Loading…",
@@ -224,7 +224,7 @@
       },
       "toolGroupCount": "{{enabled}}/{{total}} on",
       "visibleToModel": "Visible to the model next turn",
-      "noToolsListed": "No tools listed. Start this MCP server from the MCP settings page.",
+      "noToolsListed": "No tools listed. Start this MCP server under Settings → Plugins.",
       "maxSteps": "Max steps",
       "maxStepsHint": "Long tasks may need ~200.",
       "allowedSubagents": "Allowed subagents",
@@ -255,10 +255,9 @@
       "workspaces": "Workspaces",
       "provider": "Providers",
       "models": "Models",
-      "mcp": "MCP Servers",
+      "plugins": "Plugins",
       "engines": "Engines",
-      "advanced": "Advanced",
-      "extensions": "Extensions"
+      "advanced": "Advanced"
     },
     "workspace": {
       "mounting": "Mounting workspace…",
@@ -456,9 +455,9 @@
       "loadFailed": "Failed to load settings"
     },
     "extensions": {
-      "title": "Extensions",
-      "globalHint": "Global rules, skills, and plugins stored under your LiteCode data directory. Workspaces inherit these unless overridden.",
-      "workspaceHint": "Effective rules, skills, and plugins for this workspace (Workspace > Global > Built-in).",
+      "title": "Plugins",
+      "globalHint": "Global plugins (combining MCP, Apps, rules, and skills in your LiteCode data directory). Workspaces inherit these unless overridden.",
+      "workspaceHint": "Effective plugins for this workspace (Workspace > Global > Built-in).",
       "tabRules": "Rules",
       "tabSkills": "Skills",
       "tabPlugins": "Plugins",
@@ -490,10 +489,10 @@
       "rolePrimary": "Primary",
       "roleSubagent": "Subagent",
       "inherited": "Inherited",
-      "askAgentGlobal": "Customize Global Extensions with Agent",
-      "askAgentWorkspace": "Customize Workspace Extensions with Agent",
-      "emptyExtensions": "No extensions configured yet.",
-      "emptyItems": "No items in this extension."
+      "askAgentGlobal": "Build Global Plugin with Agent",
+      "askAgentWorkspace": "Build Workspace Plugin with Agent",
+      "emptyExtensions": "No plugins yet. Ask the Agent to build one for you.",
+      "emptyItems": "No items in this plugin."
     }
   },
   "hub": {

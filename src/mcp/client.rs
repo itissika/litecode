@@ -74,6 +74,10 @@ pub struct McpStdioClient {
 }
 
 impl McpStdioClient {
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub fn new(
         command: &str,
         args: &[String],

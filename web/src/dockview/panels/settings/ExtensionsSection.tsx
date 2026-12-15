@@ -15,11 +15,15 @@ import type {
   LayerExtensionGroup,
   LayerExtensionItem,
   LayerSource,
+  McpProbeResult,
 } from "../../../api/settings";
+import type { McpRuntimeItem, McpRuntimeMap } from "../../../stores/settingsDocuments";
+
+const EMPTY_MCP_RUNTIME: McpRuntimeMap = {};
 import { Switch } from "../../../components/ui/Switch";
 import { useSessionStore } from "../../../stores/sessionStore";
 import { useSettingsStore } from "../../../stores/settingsStore";
-import { SettingsPageShell, SettingsSectionBlock } from "./shared";
+import { SettingsPageShell, SettingsSectionBlock, useSettingsSaveBlocked } from "./shared";
 
 interface ExtensionsSectionProps {
   scope: "global" | "workspace";
@@ -53,7 +57,108 @@ function ItemKindIcon({ kind }: { kind: LayerExtensionItem["kind"] }) {
   }
 }
 
-function ExtensionItemCard({ item }: { item: LayerExtensionItem }) {
+function McpItemRuntimePanel({
+  serverId,
+  workspaceId,
+  runtime,
+  saveBlocked,
+}: {
+  serverId: string;
+  workspaceId?: string;
+  runtime?: McpRuntimeItem;
+  saveBlocked: boolean;
+}) {
+  const { t } = useTranslation();
+  const startMcp = useSettingsStore((s) => s.startMcpServer);
+  const restartMcp = useSettingsStore((s) => s.restartMcpServer);
+  const stopMcp = useSettingsStore((s) => s.stopMcpServer);
+  const [busy, setBusy] = useState<"start" | "restart" | "stop" | null>(null);
+  const [probe, setProbe] = useState<McpProbeResult | null>(null);
+
+  const runAction = (
+    action: "start" | "restart" | "stop",
+    fn: () => Promise<McpProbeResult>,
+  ) => {
+    setBusy(action);
+    setProbe(null);
+    void (async () => {
+      try {
+        const result = await fn();
+        setProbe(result);
+      } catch (err) {
+        setProbe({
+          ready: false,
+          tools: [],
+          error: err instanceof Error ? err.message : t("settings.mcp.actionFailed"),
+        });
+      } finally {
+        setBusy(null);
+      }
+    })();
+  };
+
+  const status = runtime?.status;
+  const tools = probe?.tools?.length ? probe.tools : runtime?.tools;
+  const errorMsg = probe?.error ?? runtime?.error ?? null;
+
+  return (
+    <div className="space-y-1.5 pt-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="btn-outline btn-xs"
+          disabled={saveBlocked || busy !== null}
+          onClick={() => runAction("start", () => startMcp(serverId, workspaceId))}
+        >
+          {busy === "start" ? t("settings.mcp.starting") : t("settings.mcp.start")}
+        </button>
+        <button
+          type="button"
+          className="btn-outline btn-xs"
+          disabled={saveBlocked || busy !== null}
+          onClick={() => runAction("restart", () => restartMcp(serverId, workspaceId))}
+        >
+          {busy === "restart" ? t("settings.mcp.restarting") : t("settings.mcp.restart")}
+        </button>
+        <button
+          type="button"
+          className="btn-outline btn-xs"
+          disabled={saveBlocked || busy !== null || status === "stopped"}
+          onClick={() => runAction("stop", () => stopMcp(serverId, workspaceId))}
+        >
+          {busy === "stop" ? t("settings.mcp.stopping") : t("settings.mcp.stop")}
+        </button>
+        {status ? (
+          <span className="font-mono text-[11px] text-(--_dk-text-muted)">
+            {status}
+          </span>
+        ) : null}
+      </div>
+      {tools && tools.length > 0 ? (
+        <p className="text-[11px] text-(--_dk-cat-green)">
+          {t("settings.mcp.readyTools", {
+            tools: tools.map((tool) => tool.name).join(", "),
+          })}
+        </p>
+      ) : null}
+      {errorMsg ? (
+        <p className="text-[11px] text-(--_dk-red-500)">{errorMsg}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function ExtensionItemCard({
+  item,
+  workspaceId,
+  mcpRuntime,
+  saveBlocked,
+}: {
+  item: LayerExtensionItem;
+  workspaceId?: string;
+  mcpRuntime?: McpRuntimeItem;
+  saveBlocked: boolean;
+}) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -73,6 +178,11 @@ function ExtensionItemCard({ item }: { item: LayerExtensionItem }) {
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-(--_dk-text-primary)">
           {item.summary}
         </span>
+        {item.kind === "mcp" && mcpRuntime?.status ? (
+          <span className="tag tag-neutral tag-sm tag-soft shrink-0 font-mono">
+            {mcpRuntime.status}
+          </span>
+        ) : null}
       </button>
       {open ? (
         <div className="border-t border-(--_dk-line) px-3 py-2.5 space-y-1.5">
@@ -82,6 +192,14 @@ function ExtensionItemCard({ item }: { item: LayerExtensionItem }) {
           <p className="truncate font-mono text-[10px] text-(--_dk-text-disabled)" title={item.path}>
             {item.path}
           </p>
+          {item.kind === "mcp" ? (
+            <McpItemRuntimePanel
+              serverId={item.id}
+              workspaceId={workspaceId}
+              runtime={mcpRuntime}
+              saveBlocked={saveBlocked}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -91,11 +209,17 @@ function ExtensionItemCard({ item }: { item: LayerExtensionItem }) {
 function ExtensionCard({
   ext,
   scope,
+  workspaceId,
+  mcpRuntimeMap,
+  saveBlocked,
   busy,
   onToggle,
 }: {
   ext: LayerExtensionGroup;
   scope: "global" | "workspace";
+  workspaceId?: string;
+  mcpRuntimeMap: Record<string, McpRuntimeItem>;
+  saveBlocked: boolean;
   busy: boolean;
   onToggle: (ext: LayerExtensionGroup, next: boolean) => void;
 }) {
@@ -156,7 +280,13 @@ function ExtensionCard({
           ) : (
             <div className="space-y-1.5">
               {ext.items.map((item) => (
-                <ExtensionItemCard key={`${item.kind}:${item.id}:${item.path}`} item={item} />
+                <ExtensionItemCard
+                  key={`${item.kind}:${item.id}:${item.path}`}
+                  item={item}
+                  workspaceId={workspaceId}
+                  mcpRuntime={item.kind === "mcp" ? mcpRuntimeMap[item.id] : undefined}
+                  saveBlocked={saveBlocked}
+                />
               ))}
             </div>
           )}
@@ -176,6 +306,12 @@ export function ExtensionsSection({
   const layer = useSettingsStore((s) =>
     wsScope ? (s.byWorkspace[wsScope]?.layer ?? null) : s.layer,
   );
+  const mcpRuntimeMap = useSettingsStore((s) =>
+    wsScope
+      ? (s.byWorkspace[wsScope]?.mcpRuntime ?? EMPTY_MCP_RUNTIME)
+      : s.globalMcpRuntime,
+  );
+  const saveBlocked = useSettingsSaveBlocked(wsScope);
   const loadLayer = useSettingsStore((s) => s.loadLayer);
   const toggleLayerPlugin = useSettingsStore((s) => s.toggleLayerPlugin);
   const [error, setError] = useState<string | null>(null);
@@ -283,6 +419,9 @@ export function ExtensionsSection({
               key={`${ext.source}:${ext.id}`}
               ext={ext}
               scope={scope}
+              workspaceId={wsScope}
+              mcpRuntimeMap={mcpRuntimeMap}
+              saveBlocked={saveBlocked}
               busy={busy}
               onToggle={(e, next) => void handleTogglePlugin(e, next)}
             />

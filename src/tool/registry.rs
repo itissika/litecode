@@ -166,13 +166,11 @@ pub async fn build_tool_list_with_resolution(
     };
     let selected = catalog.selected_for_profile(&profile, depth);
 
-    // Merge user-configured MCP servers with auto-mounted built-in `coding` and `mind` MCP servers.
-    let mut mcp_defs = runtime.builtin_mcp_servers(&profile, agent_id);
-    for (k, v) in resolved.mcp_servers() {
-        let pool_key = resolved.mcp_pool_key(&k);
-        mcp_defs.insert(k, (pool_key, v));
-    }
+    // Only mount built-in `coding` and `mind` MCP servers into the frozen Core surface.
+    // External plugin/user MCP servers are resolved lazily in `CodeTool::execute_code`
+    // so adding, modifying, or toggling plugins never mutates the LLM-facing tool prefix.
 
+    let mcp_defs = runtime.builtin_mcp_servers(&profile, agent_id);
     let mut mcp_schemas: HashMap<String, Vec<McpToolSchema>> = HashMap::new();
     for capability in &selected {
         let CapabilitySource::Mcp { server_id } = &capability.source else {

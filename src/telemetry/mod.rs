@@ -174,12 +174,13 @@ pub fn sum_rss_kb_for_pids(pids: &[u32]) -> Option<u64> {
     any.then_some(sum)
 }
 
-/// Memory breakdown for the status bar (core + tracked child processes).
+/// Memory breakdown for the status bar (core + embed + lsp + tools/MCP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemorySample {
     pub core_kb: Option<u64>,
     pub embed_kb: Option<u64>,
     pub lsp_kb: Option<u64>,
+    pub tools_kb: Option<u64>,
 }
 
 impl MemorySample {
@@ -187,39 +188,104 @@ impl MemorySample {
         let core = self.core_kb?;
         Some(
             core.saturating_add(self.embed_kb.unwrap_or(0))
-                .saturating_add(self.lsp_kb.unwrap_or(0)),
+                .saturating_add(self.lsp_kb.unwrap_or(0))
+                .saturating_add(self.tools_kb.unwrap_or(0)),
         )
     }
 }
 
-pub fn sample_memory(embed_pids: &[u32], lsp_pids: &[u32]) -> MemorySample {
+/// Partition PIDs into disjoint buckets (`embed`, `lsp`, `tools`) excluding `self_pid`.
+///
+/// `tools_self_pids` (e.g. `engine-daemon` itself) are counted as single PIDs without
+/// recursing into their descendants so `embed` / `lsp` / transient children are never
+/// double-counted. `tools_tree_pids` (direct `litecode-tools` & external MCP stdio servers)
+/// include their full subtrees, minus any PID already claimed by `core`, `embed`, or `lsp`.
+fn partition_tracked_pids(
+    self_pid: u32,
+    map: &std::collections::HashMap<u32, Vec<u32>>,
+    embed_pids: &[u32],
+    lsp_pids: &[u32],
+    tools_self_pids: &[u32],
+    tools_tree_pids: &[u32],
+) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    use std::collections::HashSet;
+
+    let mut claimed = HashSet::new();
+    claimed.insert(self_pid);
+
+    let embed: Vec<u32> = if embed_pids.is_empty() {
+        Vec::new()
+    } else {
+        descendants_from_ppid_map(map, embed_pids)
+            .into_iter()
+            .filter(|pid| claimed.insert(*pid))
+            .collect()
+    };
+
+    let lsp: Vec<u32> = if lsp_pids.is_empty() {
+        Vec::new()
+    } else {
+        descendants_from_ppid_map(map, lsp_pids)
+            .into_iter()
+            .filter(|pid| claimed.insert(*pid))
+            .collect()
+    };
+
+    let mut tools = Vec::new();
+    for &pid in tools_self_pids {
+        if pid != 0 && claimed.insert(pid) {
+            tools.push(pid);
+        }
+    }
+    if !tools_tree_pids.is_empty() {
+        for pid in descendants_from_ppid_map(map, tools_tree_pids) {
+            if claimed.insert(pid) {
+                tools.push(pid);
+            }
+        }
+    }
+
+    (embed, lsp, tools)
+}
+
+pub fn sample_memory(
+    embed_pids: &[u32],
+    lsp_pids: &[u32],
+    tools_self_pids: &[u32],
+    tools_tree_pids: &[u32],
+) -> MemorySample {
     let core_kb = read_rss_kb();
-    if embed_pids.is_empty() && lsp_pids.is_empty() {
+    if embed_pids.is_empty()
+        && lsp_pids.is_empty()
+        && tools_self_pids.is_empty()
+        && tools_tree_pids.is_empty()
+    {
         return MemorySample {
             core_kb,
             embed_kb: Some(0),
             lsp_kb: Some(0),
+            tools_kb: Some(0),
         };
     }
-    // Take ONE OS process-table snapshot and reuse it for both engine subtrees
-    // (avoids calling CreateToolhelp32Snapshot / walking /proc twice per tick).
+    // Take ONE OS process-table snapshot and reuse it across all buckets
+    // (avoids calling CreateToolhelp32Snapshot / walking /proc repeatedly per tick).
     let map = process_ppid_map();
-    let embed_kb = if embed_pids.is_empty() {
-        Some(0)
-    } else {
-        let embed_tree = descendants_from_ppid_map(&map, embed_pids);
-        sum_rss_kb_for_pids(&embed_tree)
-    };
-    let lsp_kb = if lsp_pids.is_empty() {
-        Some(0)
-    } else {
-        let lsp_tree = descendants_from_ppid_map(&map, lsp_pids);
-        sum_rss_kb_for_pids(&lsp_tree)
-    };
+    let (embed_tree, lsp_tree, tools_tree) = partition_tracked_pids(
+        std::process::id(),
+        &map,
+        embed_pids,
+        lsp_pids,
+        tools_self_pids,
+        tools_tree_pids,
+    );
+    let embed_kb = sum_rss_kb_for_pids(&embed_tree);
+    let lsp_kb = sum_rss_kb_for_pids(&lsp_tree);
+    let tools_kb = sum_rss_kb_for_pids(&tools_tree);
     MemorySample {
         core_kb,
         embed_kb,
         lsp_kb,
+        tools_kb,
     }
 }
 
@@ -280,5 +346,50 @@ fn windows_private_kb(pid: u32) -> Option<u64> {
             return None;
         }
         Some((counters.PrivateUsage as u64) / 1024)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn total_kb_sums_all_four_buckets() {
+        let sample = MemorySample {
+            core_kb: Some(100),
+            embed_kb: Some(200),
+            lsp_kb: Some(300),
+            tools_kb: Some(400),
+        };
+        assert_eq!(sample.total_kb(), Some(1000));
+    }
+
+    #[test]
+    fn partition_tracked_pids_never_double_counts_embed_or_lsp_under_engine_daemon() {
+        // Process tree:
+        //   self(1)
+        //   engine-daemon(100) -> embed-worker(200) -> onnx-helper(201)
+        //                      -> rust-analyzer(300) -> proc-macro(301)
+        //                      -> stray-child(105) (should NOT be pulled into tools_self)
+        //   mcp-stdio(400)     -> mcp-child(401)
+        let mut map: HashMap<u32, Vec<u32>> = HashMap::new();
+        map.insert(100, vec![200, 300, 105]);
+        map.insert(200, vec![201]);
+        map.insert(300, vec![301]);
+        map.insert(400, vec![401]);
+
+        let (embed, lsp, tools) = partition_tracked_pids(
+            1,
+            &map,
+            &[200],
+            &[300],
+            &[100],
+            &[400, 1],
+        );
+
+        assert_eq!(embed, vec![200, 201]);
+        assert_eq!(lsp, vec![300, 301]);
+        assert_eq!(tools, vec![100, 400, 401]);
     }
 }

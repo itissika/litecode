@@ -2,11 +2,11 @@
 node : client-projection
 status : enabled
 summary : 客户端只按 session 与 seq 镜像服务端事实行，快照与增量负责补缺口，乐观气泡没有日志身份。
-domain : client-ux
 x : 270
 y : 558
 w : 416
 h : 414
+domain : serve
 ```
 
 **背景：** 客户端为了交互流畅需要本地缓存与乐观展示，但如果据此演化出独立于服务端日志的消息状态机，重连、回退与多标签切换必然出现行错乱或幽灵消息。
@@ -27,6 +27,5 @@ h : 414
 
 **靠什么：**
 - 依据：[LogState](src/session/model.rs#LogState)、[protocol.rs](src/client_protocol/protocol.rs)、[messageStore.ts](web/src/stores/messageStore.ts)
-- 上层：[client-ux](knowledge/domains/client-ux.md)
-- 下层：[connection-ask-registry](knowledge/contracts/client-ux/connection-ask-registry.md)
-- 相关：[session-model](knowledge/contracts/session-context/session-model.md)
+- 上层：[serve](knowledge/domains/serve.md)
+- 相关：[connection-ask-registry](knowledge/contracts/serve/connection-ask-registry.md)、[session-model](knowledge/contracts/session-context/session-model.md)

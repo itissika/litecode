@@ -900,6 +900,7 @@ pub fn server_stats(sample: crate::telemetry::MemorySample) -> serde_json::Value
             "core_rss_kb": sample.core_kb,
             "embed_rss_kb": sample.embed_kb,
             "lsp_rss_kb": sample.lsp_kb,
+            "tools_rss_kb": sample.tools_kb,
             "ts_ms": chrono::Utc::now().timestamp_millis(),
         }),
     )

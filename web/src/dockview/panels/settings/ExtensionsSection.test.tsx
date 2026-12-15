@@ -22,18 +22,55 @@ const mockedSetPluginEnabled = vi.mocked(setLayerPluginEnabled);
 describe("ExtensionsSection", () => {
   const origNewSession = useSessionStore.getState().newSession;
   const origCloseSettings = useSettingsStore.getState().closeSettings;
+  const origStartMcp = useSettingsStore.getState().startMcpServer;
+  const origRestartMcp = useSettingsStore.getState().restartMcpServer;
+  const origStopMcp = useSettingsStore.getState().stopMcpServer;
   let newSessionMock: ReturnType<typeof vi.fn>;
   let closeSettingsMock: ReturnType<typeof vi.fn>;
+  let startMcpMock: ReturnType<typeof vi.fn>;
+  let restartMcpMock: ReturnType<typeof vi.fn>;
+  let stopMcpMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     newSessionMock = vi.fn();
     closeSettingsMock = vi.fn();
+    startMcpMock = vi.fn().mockResolvedValue({
+      ready: true,
+      tools: [{ name: "ping", description: "Ping" }],
+      error: null,
+    });
+    restartMcpMock = vi.fn().mockResolvedValue({
+      ready: true,
+      tools: [{ name: "ping", description: "Ping" }],
+      error: null,
+    });
+    stopMcpMock = vi.fn().mockResolvedValue({
+      ready: false,
+      tools: [],
+      error: null,
+    });
     useSessionStore.setState({ newSession: newSessionMock as never });
     useSettingsStore.setState({
       layer: null,
-      byWorkspace: {},
+      byWorkspace: {
+        "ws-1": {
+          engines: null,
+          excludes: null,
+          layer: null,
+          mcpDefs: [],
+          mcpRuntime: {
+            fs: { status: "running", tools: [{ name: "read", description: "" }], error: null },
+          },
+          docClock: {},
+          loading: false,
+          error: null,
+        },
+      },
       closeSettings: closeSettingsMock as never,
+      startMcpServer: startMcpMock as never,
+      restartMcpServer: restartMcpMock as never,
+      stopMcpServer: stopMcpMock as never,
     });
 
     mockedFetchLayer.mockResolvedValue({
@@ -60,6 +97,13 @@ describe("ExtensionsSection", () => {
               config: "# Style rule body",
               path: "/ws/.litecode/plugins/demo-plugin/rules/style.md",
             },
+            {
+              kind: "mcp",
+              id: "fs",
+              summary: "fs · stdio",
+              config: "{\"command\":\"npx\"}",
+              path: "/ws/.litecode/plugins/demo-plugin/mcp.json",
+            },
           ],
         },
       ],
@@ -79,7 +123,12 @@ describe("ExtensionsSection", () => {
 
   afterEach(() => {
     useSessionStore.setState({ newSession: origNewSession });
-    useSettingsStore.setState({ closeSettings: origCloseSettings });
+    useSettingsStore.setState({
+      closeSettings: origCloseSettings,
+      startMcpServer: origStartMcp,
+      restartMcpServer: origRestartMcp,
+      stopMcpServer: origStopMcp,
+    });
     cleanup();
   });
 
@@ -97,9 +146,17 @@ describe("ExtensionsSection", () => {
     expect(screen.getByText("A unified test extension")).toBeTruthy();
     expect(screen.getByText("style · **/*.rs")).toBeTruthy();
 
-    // Expand inner item card to view config
+    // Expand inner rule card to view config
     fireEvent.click(screen.getByRole("button", { name: /style · \*\*\/\*\.rs/i }));
     expect(screen.getByText("# Style rule body")).toBeTruthy();
+
+    // Expand inner MCP card to view runtime & lifecycle buttons
+    fireEvent.click(screen.getByRole("button", { name: /fs · stdio/i }));
+    expect(screen.getByText(/Ready — tools: read/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Restart$/i }));
+    await waitFor(() => {
+      expect(restartMcpMock).toHaveBeenCalledWith("fs", "ws-1");
+    });
 
     // Toggle plugin switch
     fireEvent.click(screen.getByRole("switch", { name: "Demo Plugin" }));
@@ -108,7 +165,7 @@ describe("ExtensionsSection", () => {
     });
 
     // Click Agent button -> closes settings + newSession with skill chip
-    fireEvent.click(screen.getByRole("button", { name: /Customize Workspace Extensions with Agent/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Build Workspace Plugin with Agent/i }));
     expect(closeSettingsMock).toHaveBeenCalledTimes(1);
     expect(newSessionMock).toHaveBeenCalledWith(
       "ws-1",

@@ -2,9 +2,9 @@
 node : llm-stream-contract
 status : enabled
 summary : 流契约单口闸门：工具 delta 前先开行，中止按原 item_id 封口为 incomplete。
-domain : model-config
 x : 5094
 y : 1512
+domain : llm
 ```
 
 **背景：** 不同模型供应商的流式事件顺序差异很大，若工具参数 delta 早于 `output_item.added` 到达，或中断时另拼方言，会导致工具名迟到、前端投影开行失败与悬空调用。
@@ -24,5 +24,5 @@ y : 1512
 
 **靠什么：**
 - 依据：[forward_stream_event](src/llm/codec/stream_contract.rs#forward_stream_event)、[StreamItemAccumulator](src/llm/codec/stream_contract.rs#StreamItemAccumulator)、[mark_items_incomplete](src/llm/codec/stream_contract.rs#mark_items_incomplete)、[scope_compaction](src/llm/reconnect.rs#scope_compaction)
-- 上层：[model-config](knowledge/domains/model-config.md)、[llm-provider-surface](knowledge/contracts/model-config/llm-provider-surface.md)
-- 相关：[stream-projection](knowledge/contracts/session-context/stream-projection.md)
+- 上层：[llm](knowledge/domains/llm.md)
+- 相关：[llm-provider-surface](knowledge/contracts/llm/llm-provider-surface.md)、[stream-projection](knowledge/contracts/session-context/stream-projection.md)

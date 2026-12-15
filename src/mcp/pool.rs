@@ -53,12 +53,88 @@ impl Default for McpServerSnapshot {
     }
 }
 
+/// Deterministic SHA-256 fingerprint of an MCP server definition + working directory.
+/// Used to detect config changes and trigger automatic hot-restart without manual intervention.
+pub fn definition_hash(def: &McpServerDefinition, cwd: Option<&std::path::Path>) -> String {
+    use sha2::{Digest, Sha256};
+    const SEP: &[u8] = &[0u8];
+    let mut hasher = Sha256::new();
+    hasher.update(if def.enabled { b"1" } else { b"0" });
+    hasher.update(SEP);
+    hasher.update(def.command.as_bytes());
+    hasher.update(SEP);
+    for arg in &def.args {
+        hasher.update(arg.as_bytes());
+        hasher.update(SEP);
+    }
+    let mut env_pairs: Vec<(&String, &String)> = def.env.iter().collect();
+    env_pairs.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in env_pairs {
+        hasher.update(k.as_bytes());
+        hasher.update(b"=");
+        hasher.update(v.as_bytes());
+        hasher.update(SEP);
+    }
+    match &def.transport {
+        McpTransport::Stdio => {
+            hasher.update(b"stdio");
+            hasher.update(SEP);
+        }
+        McpTransport::Remote { url, headers } => {
+            hasher.update(b"remote");
+            hasher.update(SEP);
+            hasher.update(url.as_bytes());
+            hasher.update(SEP);
+            let mut hdrs: Vec<(&String, &String)> = headers.iter().collect();
+            hdrs.sort_by(|a, b| a.0.cmp(b.0));
+            for (k, v) in hdrs {
+                hasher.update(k.as_bytes());
+                hasher.update(b":");
+                hasher.update(v.as_bytes());
+                hasher.update(SEP);
+            }
+        }
+        McpTransport::App {
+            app_id,
+            path,
+            headers,
+        } => {
+            hasher.update(b"app");
+            hasher.update(SEP);
+            hasher.update(app_id.as_bytes());
+            hasher.update(SEP);
+            hasher.update(path.as_bytes());
+            hasher.update(SEP);
+            let mut hdrs: Vec<(&String, &String)> = headers.iter().collect();
+            hdrs.sort_by(|a, b| a.0.cmp(b.0));
+            for (k, v) in hdrs {
+                hasher.update(k.as_bytes());
+                hasher.update(b":");
+                hasher.update(v.as_bytes());
+                hasher.update(SEP);
+            }
+        }
+        McpTransport::InProcess { server_id } => {
+            hasher.update(b"in_process");
+            hasher.update(SEP);
+            hasher.update(server_id.as_bytes());
+            hasher.update(SEP);
+        }
+    }
+    hasher.update(def.timeout.to_le_bytes());
+    if let Some(dir) = cwd {
+        hasher.update(dir.to_string_lossy().as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
 struct Entry {
     status: McpRunState,
     error: Option<String>,
     client: Option<Arc<McpClient>>,
     schemas: Vec<McpToolSchema>,
     def: Option<McpServerDefinition>,
+    def_hash: Option<String>,
     cwd: Option<PathBuf>,
 }
 
@@ -70,6 +146,7 @@ impl Entry {
             client: None,
             schemas: Vec::new(),
             def: None,
+            def_hash: None,
             cwd: None,
         }
     }
@@ -128,6 +205,18 @@ impl McpConnectionPool {
 
     pub fn subscribe_notifications(&self) -> broadcast::Receiver<McpServerNotification> {
         self.notifications_tx.subscribe()
+    }
+
+    /// OS PIDs of all currently live stdio MCP child processes in this pool.
+    pub async fn active_pids(&self) -> Vec<u32> {
+        let guard = self.inner.lock().await;
+        let mut pids: Vec<u32> = guard
+            .values()
+            .filter_map(|entry| entry.client.as_ref().and_then(|client| client.pid()))
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
     }
 
     pub(crate) async fn on_hub<T: Send + 'static>(
@@ -253,6 +342,32 @@ impl McpConnectionPool {
         let _ = self
             .on_hub(async move {
                 stop_all_inner(&inner).await;
+            })
+            .await;
+    }
+
+    /// Stop and reap any external (`workspace:` / `global:`) MCP child processes whose pool key
+    /// is no longer present in `active_pool_keys` (e.g. plugin disabled or server removed).
+    /// Built-in core/mind servers are never touched.
+    pub async fn reconcile_external_servers(&self, active_pool_keys: &std::collections::HashSet<String>) {
+        let inner = Arc::clone(&self.inner);
+        let active = active_pool_keys.clone();
+        let _ = self
+            .on_hub(async move {
+                let stale: Vec<String> = {
+                    let map = inner.lock().await;
+                    map.keys()
+                        .filter(|k| {
+                            (k.starts_with("workspace:") || k.starts_with("global:"))
+                                && !active.contains(*k)
+                        })
+                        .cloned()
+                        .collect()
+                };
+                for key in stale {
+                    stop_inner(&inner, &key).await;
+                    inner.lock().await.remove(&key);
+                }
             })
             .await;
     }
@@ -574,13 +689,16 @@ async fn start_inner(
             "MCP stdio server command must not be empty".into(),
         ));
     }
+    let next_hash = definition_hash(def, cwd.as_deref());
     loop {
         {
             let mut map = inner.lock().await;
             let entry = map.entry(id.to_string()).or_insert_with(Entry::stopped);
             match entry.status {
                 McpRunState::Running => {
-                    let same_def = entry.def.as_ref() == Some(def) && entry.cwd == cwd;
+                    let same_def = entry.def_hash.as_deref() == Some(next_hash.as_str())
+                        && entry.def.as_ref() == Some(def)
+                        && entry.cwd == cwd;
                     if same_def && let Some(client) = &entry.client {
                         let client_clone = Arc::clone(client);
                         let schemas = entry.schemas.clone();
@@ -606,6 +724,7 @@ async fn start_inner(
                         client: None,
                         schemas: Vec::new(),
                         def: Some(def.clone()),
+                        def_hash: Some(next_hash.clone()),
                         cwd: cwd.clone(),
                     };
                 }
@@ -639,6 +758,7 @@ async fn start_inner(
                 client: Some(Arc::new(client)),
                 schemas: schemas.clone(),
                 def: Some(def.clone()),
+                def_hash: Some(next_hash),
                 cwd,
             };
             Ok(schemas)
@@ -651,6 +771,7 @@ async fn start_inner(
                 client: None,
                 schemas: Vec::new(),
                 def: Some(def.clone()),
+                def_hash: Some(next_hash),
                 cwd,
             };
             Err(LitecodeError::ToolExecution(msg))
@@ -672,6 +793,7 @@ async fn start_inner(
                 client: None,
                 schemas: Vec::new(),
                 def: Some(def.clone()),
+                def_hash: Some(next_hash),
                 cwd,
             };
             Err(LitecodeError::ToolExecution(msg))
@@ -815,6 +937,7 @@ mod tests {
                         },
                         ..Default::default()
                     }),
+                    def_hash: None,
                     cwd: None,
                 },
             );
@@ -830,6 +953,7 @@ mod tests {
                         args: vec!["other-mcp".into()],
                         ..Default::default()
                     }),
+                    def_hash: None,
                     cwd: None,
                 },
             );
@@ -1022,5 +1146,84 @@ mod tests {
             assert!(contents[0].text.as_deref().unwrap_or("").contains("ship mcp"));
             pool.stop("mind").await;
         }
+    }
+
+    #[test]
+    fn definition_hash_is_order_independent_for_env_and_detects_changes() {
+        let mut a = McpServerDefinition {
+            command: "node".into(),
+            args: vec!["server.js".into()],
+            ..Default::default()
+        };
+        a.env.insert("A".into(), "1".into());
+        a.env.insert("B".into(), "2".into());
+
+        let mut b = McpServerDefinition {
+            command: "node".into(),
+            args: vec!["server.js".into()],
+            ..Default::default()
+        };
+        b.env.insert("B".into(), "2".into());
+        b.env.insert("A".into(), "1".into());
+
+        assert_eq!(definition_hash(&a, None), definition_hash(&b, None));
+
+        b.args.push("--port=3000".into());
+        assert_ne!(definition_hash(&a, None), definition_hash(&b, None));
+    }
+
+    #[tokio::test]
+    async fn reconcile_external_servers_stops_removed_and_keeps_active_and_builtins() {
+        let pool = McpConnectionPool::new();
+        {
+            let mut map = pool.inner.lock().await;
+            map.insert(
+                "workspace:keep".into(),
+                Entry {
+                    status: McpRunState::Running,
+                    error: None,
+                    client: None,
+                    schemas: Vec::new(),
+                    def: None,
+                    def_hash: None,
+                    cwd: None,
+                },
+            );
+            map.insert(
+                "workspace:drop".into(),
+                Entry {
+                    status: McpRunState::Running,
+                    error: None,
+                    client: None,
+                    schemas: Vec::new(),
+                    def: None,
+                    def_hash: None,
+                    cwd: None,
+                },
+            );
+            map.insert(
+                crate::mcp::BUILTIN_MIND_POOL_KEY.into(),
+                Entry {
+                    status: McpRunState::Running,
+                    error: None,
+                    client: None,
+                    schemas: Vec::new(),
+                    def: None,
+                    def_hash: None,
+                    cwd: None,
+                },
+            );
+        }
+
+        let active: std::collections::HashSet<String> =
+            ["workspace:keep".to_string()].into_iter().collect();
+        pool.reconcile_external_servers(&active).await;
+
+        assert_eq!(pool.snapshot("workspace:keep").await.status, McpRunState::Running);
+        assert_eq!(pool.snapshot("workspace:drop").await.status, McpRunState::Stopped);
+        assert_eq!(
+            pool.snapshot(crate::mcp::BUILTIN_MIND_POOL_KEY).await.status,
+            McpRunState::Running
+        );
     }
 }

@@ -378,6 +378,15 @@ impl DaemonCore {
     fn global_status(&self) -> DaemonGlobalStatus {
         let global = read_global_tools_config();
         let embed_pid = self.embed_worker_pid();
+        let mut lsp_pids: Vec<u32> = self
+            .workspaces
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .flat_map(|slot| slot.lsp.hub().language_server_pids())
+            .collect();
+        lsp_pids.sort_unstable();
+        lsp_pids.dedup();
         DaemonGlobalStatus {
             protocol_version: ENGINE_PROTOCOL_VERSION,
             daemon_pid: std::process::id(),
@@ -389,6 +398,7 @@ impl DaemonCore {
             retrieval_global_enabled: global.retrieval.enabled,
             lsp_global_enabled: global.lsp.enabled,
             lsp_installs: self.lsp_installs_snapshot(),
+            lsp_pids,
         }
     }
 

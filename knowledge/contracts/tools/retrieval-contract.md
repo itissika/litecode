@@ -2,11 +2,11 @@
 node : retrieval-contract
 status : enabled
 summary : 磁盘文件与会话日志是唯一原文依据，索引命中必须回读核对，剔除回声并按证据与预算返回。
-domain : workspace
 x : 1224
 y : 700
 w : 434
 h : 378
+domain : tools
 ```
 
 **背景：** 向量与倒排索引天然可能滞后，且历史会话中包含检索工具此前吐出的结果副本；若不回读原文或不做回声剔除，检索会把过期片段或自我复制的噪音当成事实返回。
@@ -25,6 +25,6 @@ h : 378
 - 用界面展示分覆盖证据排序，或让索引构建阻塞实时检索请求。
 
 **靠什么：**
-- 依据：[semantic_search](crates/litecode-retrieval/src/code_search/retrieve.rs#semantic_search)、[bm25_cc_search](crates/litecode-retrieval/src/code_search/retrieve.rs#bm25_cc_search)、[execute](crates/retrieval-mcp/src/tools/code_search.rs#execute)、[result_keys](crates/retrieval-mcp/src/session_search/mod.rs#SessionTableHit)、[cmp_rank](crates/retrieval-mcp/src/session_search/ranking.rs#cmp_rank)
-- 上层：[workspace](knowledge/domains/workspace.md)、[tools](knowledge/domains/tools.md)
-- 相关：[engine-lifecycle](knowledge/contracts/workspace/engine-lifecycle.md)
+- 依据：[semantic_search](crates/litecode-retrieval/src/code_search/retrieve.rs#semantic_search)、[bm25_cc_search](crates/litecode-retrieval/src/code_search/retrieve.rs#bm25_cc_search)、[execute](crates/litecode-tools/src/tools/code_search.rs#execute)、[SessionTableHit](src/tools/internal_mind/session_search/mod.rs#SessionTableHit)、[cmp_rank](src/tools/internal_mind/session_search/ranking.rs#cmp_rank)
+- 上层：[tools](knowledge/domains/tools.md)
+- 相关：[litecode-tools-runtime](knowledge/contracts/tools/litecode-tools-runtime.md)

@@ -1,10 +1,10 @@
 ```node
-node : reminder-log
+node : context-delivery
 status : enabled
 summary : 去中心化上下文投递契约：内核只提供只读活脊骨视图与通用 ContextBox，活状态与一次性事件分离、原子落盘且同缝隙隐藏状态自动合并。
-domain : session-context
 x : 5094
 y : 1962
+domain : session-context
 ```
 
 **背景：** 过去中心化的 `src/reminder/` 引擎把具体业务耦合进了会话内核与上下文管线，一边在存储层解析业务字段，一边在请求缝隙做非原子排空与回滚，导致错报、重复、漏报且改业务要跨多层打补丁。

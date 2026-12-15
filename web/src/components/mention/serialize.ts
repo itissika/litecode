@@ -5,7 +5,7 @@ import { citationMarkdown, splitBodyRefs } from "../../lib/knowledge/markers";
 
 /** Single TipTap Mention configuration: serializes every chip as a standard Markdown link. */
 export function citationMentionOptions(
-  suggestion: MentionOptions["suggestion"],
+  suggestions: MentionOptions["suggestions"],
 ): Partial<MentionOptions> {
   return {
     HTMLAttributes: { class: "mention-chip" },
@@ -18,7 +18,7 @@ export function citationMentionOptions(
       const badLines = node.attrs.badLines == null ? null : String(node.attrs.badLines);
       return citationMarkdown({ path, label, symbol, lines, badLines });
     },
-    suggestion,
+    suggestions,
   };
 }
 

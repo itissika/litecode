@@ -2,7 +2,7 @@
 node : platform-knobs
 status : enabled
 summary : 产品只暴露思考强度与上下文模式两个意图，厂商参数留在模型目录，压缩复用同一前缀保缓存命中。
-domain : model-config
+domain : llm
 x : 5094
 y : 1728
 ```
@@ -23,5 +23,5 @@ y : 1728
 
 **靠什么：**
 - 依据：[ThinkingSpec](src/platform_knobs.rs#ThinkingSpec)、[ContextMode](src/platform_knobs.rs#ContextMode)、[effective_context_window](src/platform_knobs.rs#effective_context_window)、[CompactionRequestContext](src/llm/request.rs#CompactionRequestContext)、[TurnLlmBinding.compaction_context](src/runtime/llm_resolve.rs#TurnLlmBinding.compaction_context)、[death_list_gate.rs](src/types/death_list_gate.rs)
-- 上层：[model-config](knowledge/domains/model-config.md)
+- 上层：[llm](knowledge/domains/llm.md)
 - 相关：[agent](knowledge/domains/agent.md)、[turn-llm-binding](knowledge/contracts/agent/turn-llm-binding.md)

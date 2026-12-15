@@ -7,6 +7,7 @@ const INTRO: &str = include_str!("guides/intro.md");
 const SETUP: &str = include_str!("guides/setup.md");
 const EDITABLE: &str = include_str!("guides/editable.md");
 const EXCLUDES: &str = include_str!("guides/excludes.md");
+const PLUGINS: &str = include_str!("guides/plugins.md");
 const MCP: &str = include_str!("guides/mcp.md");
 const APPS: &str = include_str!("guides/apps.md");
 const READONLY: &str = include_str!("guides/readonly.md");
@@ -22,6 +23,8 @@ pub const WORKSPACE_README: &str = concat!(
     "\n---\n\n",
     include_str!("guides/excludes.md"),
     "\n---\n\n",
+    include_str!("guides/plugins.md"),
+    "\n---\n\n",
     include_str!("guides/mcp.md"),
     "\n---\n\n",
     include_str!("guides/apps.md"),
@@ -36,6 +39,7 @@ pub const FRAGMENTS: &[(&str, &str)] = &[
     ("setup", SETUP),
     ("editable", EDITABLE),
     ("excludes", EXCLUDES),
+    ("plugins", PLUGINS),
     ("mcp", MCP),
     ("apps", APPS),
     ("readonly", READONLY),

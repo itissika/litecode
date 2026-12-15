@@ -141,7 +141,7 @@ pub fn daemon_router() -> Router<DaemonState> {
         .route("/layer/models", put(put_global_layer_models))
         .route("/layer/rules", post(post_global_rule))
         .route("/layer/rules/{id}", delete(delete_global_rule))
-        .route("/layer/skills", post(post_global_skill))
+        .route("/layer/skills", get(get_global_skills).post(post_global_skill))
         .route("/layer/skills/{id}", delete(delete_global_skill))
         .route("/layer/plugins/{id}/enabled", put(put_global_plugin_enabled))
         // An unknown settings path is an API 404, not a static-file response. The
@@ -187,7 +187,7 @@ pub fn workspace_router() -> Router<ServeState> {
         .route("/layer/models", put(put_workspace_layer_models))
         .route("/layer/rules", post(post_workspace_rule))
         .route("/layer/rules/{id}", delete(delete_workspace_rule))
-        .route("/layer/skills", post(post_workspace_skill))
+        .route("/layer/skills", get(get_workspace_skills).post(post_workspace_skill))
         .route("/layer/skills/{id}", delete(delete_workspace_skill))
         .route("/layer/plugins/{id}/enabled", put(put_workspace_plugin_enabled))
         .route("/mcp-servers", get(list_workspace_mcp_servers))
@@ -1520,35 +1520,7 @@ async fn get_workspace_layer(State(state): State<ServeState>) -> Response {
         })
         .collect();
 
-    let mut skills_map = std::collections::BTreeMap::new();
-    let readme_path = ws_dir.join("README.md");
-    if readme_path.is_file() {
-        skills_map.insert(
-            "customize-litecode".to_string(),
-            LayerSkillItem {
-                id: "customize-litecode".into(),
-                name: "customize-litecode".into(),
-                description: "How to customize LiteCode (global & workspace settings.json, mcp.json, apps.json, rules, skills, plugins)".into(),
-                path: readme_path.display().to_string(),
-                source: crate::config::layer::LayerSource::Builtin,
-                overridden: false,
-            },
-        );
-    }
-    for s in merged.skills.values() {
-        skills_map.insert(
-            s.id.clone(),
-            LayerSkillItem {
-                id: s.id.clone(),
-                name: s.name.clone(),
-                description: s.description.clone(),
-                path: s.path.display().to_string(),
-                source: s.source,
-                overridden: s.source == crate::config::layer::LayerSource::Workspace
-                    && global_loaded.config.skills.contains_key(&s.id),
-            },
-        );
-    }
+    let skills = collect_workspace_skills(&global_loaded, &merged, &ws_dir);
 
     let mut plugins: Vec<LayerPluginItem> = Vec::new();
     for p in crate::config::layer::list_plugins(
@@ -1599,10 +1571,87 @@ async fn get_workspace_layer(State(state): State<ServeState>) -> Response {
         effective_models: merged.settings.models.clone(),
         extensions,
         rules,
-        skills: skills_map.into_values().collect(),
+        skills,
         plugins,
         errors,
     })
+}
+
+fn collect_workspace_skills(
+    global_loaded: &crate::config::layer::LayerLoadResult,
+    merged: &crate::config::layer::LayerConfig,
+    ws_dir: &std::path::Path,
+) -> Vec<LayerSkillItem> {
+    let mut skills_map = std::collections::BTreeMap::new();
+    let readme_path = ws_dir.join("README.md");
+    if readme_path.is_file() {
+        skills_map.insert(
+            "customize-litecode".to_string(),
+            LayerSkillItem {
+                id: "customize-litecode".into(),
+                name: "customize-litecode".into(),
+                description: "How to customize LiteCode (global & workspace settings.json, mcp.json, apps.json, rules, skills, plugins)".into(),
+                path: readme_path.display().to_string(),
+                source: crate::config::layer::LayerSource::Builtin,
+                overridden: false,
+            },
+        );
+    }
+    for s in merged.skills.values() {
+        skills_map.insert(
+            s.id.clone(),
+            LayerSkillItem {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                description: s.description.clone(),
+                path: s.path.display().to_string(),
+                source: s.source,
+                overridden: s.source == crate::config::layer::LayerSource::Workspace
+                    && global_loaded.config.skills.contains_key(&s.id),
+            },
+        );
+    }
+    skills_map.into_values().collect()
+}
+
+/// Lightweight read-only skill list for the global layer (`GET /api/settings/layer/skills`).
+async fn get_global_skills(State(daemon): State<DaemonState>) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    let loaded = crate::config::layer::load_layer(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    );
+    let skills: Vec<LayerSkillItem> = loaded
+        .config
+        .skills
+        .values()
+        .map(|s| LayerSkillItem {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            description: s.description.clone(),
+            path: s.path.display().to_string(),
+            source: s.source,
+            overridden: false,
+        })
+        .collect();
+    ok_json(skills)
+}
+
+/// Lightweight read-only merged skill list for a workspace (`GET /api/workspaces/{id}/settings/layer/skills`).
+async fn get_workspace_skills(State(state): State<ServeState>) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(state.settings_writer.db_path());
+    let ws_root = workspace_root(&state);
+    let ws_dir = ws_root.join(".litecode");
+    let global_loaded = crate::config::layer::load_layer(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    );
+    let ws_loaded = crate::config::layer::load_layer(
+        &ws_dir,
+        crate::config::layer::LayerSource::Workspace,
+    );
+    let merged = crate::config::layer::merge_layers(&global_loaded.config, &ws_loaded.config);
+    ok_json(collect_workspace_skills(&global_loaded, &merged, &ws_dir))
 }
 
 fn sync_workspace_layer_runtime(state: &ServeState) {

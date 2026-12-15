@@ -25,4 +25,4 @@ h : 506
 **靠什么：**
 - 依据：[PermissionRequest](web/src/api/types.ts#PermissionRequest)、[PermissionCard](web/src/components/PermissionModal.tsx#PermissionCard)、[PendingPermission](web/src/stores/turnStore.ts#PendingPermission)、[AskUserCard](web/src/components/AskUserCard.tsx#AskUserCard)
 - 上层：[client-ux](knowledge/domains/client-ux.md)
-- 相关：[client-projection](knowledge/contracts/client-ux/client-projection.md)、[connection-ask-registry](knowledge/contracts/client-ux/connection-ask-registry.md)、[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)
+- 相关：[client-projection](knowledge/contracts/serve/client-projection.md)、[connection-ask-registry](knowledge/contracts/serve/connection-ask-registry.md)、[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)

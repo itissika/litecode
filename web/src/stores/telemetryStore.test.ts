@@ -16,45 +16,49 @@ describe("formatRssMb", () => {
 });
 
 describe("memory breakdown labels", () => {
-  it("shows total and core when optional engines are off", () => {
+  it("formats compact RSS total in the status bar", () => {
     const label = formatMemoryLabel(
       memoryFromStats({
         rss_kb: 12_288,
         core_rss_kb: 12_288,
         embed_rss_kb: 0,
         lsp_rss_kb: 0,
+        tools_rss_kb: 0,
         ts_ms: 1,
       }),
     );
-    expect(label).toBe("12.0M total · core 12.0M");
+    expect(label).toBe("RSS 12.0M");
   });
 
-  it("includes embed and lsp when non-zero", () => {
+  it("formats large aggregate RSS total across all 4 tiers", () => {
     const label = formatMemoryLabel(
       memoryFromStats({
-        rss_kb: 577_536,
+        rss_kb: 600_064,
         core_rss_kb: 12_288,
         embed_rss_kb: 520_192,
         lsp_rss_kb: 45_056,
+        tools_rss_kb: 22_528,
         ts_ms: 1,
       }),
     );
-    expect(label).toContain("564M total");
-    expect(label).toContain("embed 508M");
-    expect(label).toContain("lsp 44.0M");
+    expect(label).toBe("RSS 586M");
   });
 
-  it("title lists all buckets", () => {
+  it("title lists all 4 buckets (Core, Embed, LSP, Tools)", () => {
     const title = formatMemoryTitle(
       memoryFromStats({
-        rss_kb: 12_288,
+        rss_kb: 600_064,
         core_rss_kb: 12_288,
-        embed_rss_kb: 0,
-        lsp_rss_kb: 0,
+        embed_rss_kb: 520_192,
+        lsp_rss_kb: 45_056,
+        tools_rss_kb: 22_528,
         ts_ms: 1,
       }),
     );
-    expect(title).toContain("Core (serve)");
-    expect(title).toContain("Embed (code_search worker)");
+    expect(title).toContain("Total: 586M");
+    expect(title).toContain("Core: 12.0M");
+    expect(title).toContain("Embed: 508M");
+    expect(title).toContain("LSP: 44.0M");
+    expect(title).toContain("Tools: 22.0M");
   });
 });

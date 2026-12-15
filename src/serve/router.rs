@@ -283,27 +283,36 @@ pub(crate) async fn spawn_workspace_upkeep(
         let workspace = state.workspace.clone();
         let path_index = Arc::clone(&state.ide.path_index);
         let runtime = state.runtime.clone();
-        let turn_guard = state.turn_guard.clone();
         handles.push(tokio::spawn(async move {
             let mut rx = workspace.subscribe_changes();
             loop {
                 match rx.recv().await {
                     Ok(change) => {
                         knowledge.notify_paths(&change.paths);
-                        // Sole per-workspace reload of mcp.json.
-                        if !turn_guard.is_turn_in_progress()
-                            && change
-                                .paths
-                                .iter()
-                                .any(|p| crate::config::workspace::is_workspace_tool_defs_rel(p))
+                        // External plugin/MCP/rule/skill changes hot-sync immediately even during an active turn
+                        // (turn_guard protects only Core prompt/tool prefix, never external plugins).
+                        if change
+                            .paths
+                            .iter()
+                            .any(|p| crate::config::workspace::is_workspace_tool_defs_rel(p))
                         {
                             let rt = runtime.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                rt.write()
-                                    .expect("runtime lock")
-                                    .sync_workspace_tool_readiness();
+                            let synced = tokio::task::spawn_blocking(move || {
+                                let mut guard = rt.write().expect("runtime lock");
+                                guard.sync_workspace_tool_readiness();
+                                let active_keys: std::collections::HashSet<String> = guard
+                                    .resolved
+                                    .mcp_servers()
+                                    .into_iter()
+                                    .filter(|(_, def)| def.enabled)
+                                    .map(|(id, _)| guard.resolved.mcp_pool_key(&id))
+                                    .collect();
+                                (Arc::clone(&guard.mcp_pool), active_keys)
                             })
                             .await;
+                            if let Ok((pool, active_keys)) = synced {
+                                pool.reconcile_external_servers(&active_keys).await;
+                            }
                         }
                         let deleted = change.kind == "deleted";
                         path_index.notify_fs_changes(&change.paths, deleted);

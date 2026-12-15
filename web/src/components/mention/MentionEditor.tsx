@@ -39,14 +39,17 @@ import {
   dedupeFileCandidates,
   fileCandidates,
   fileDisplayName,
+  filterSkills,
   filterSymbols,
   knowledgeItems,
   lockedQuery,
   phaseForQuery,
+  skillCandidates,
   symbolCandidate,
   symbolsFor,
   type FileCandidate,
   type LockedFile,
+  type SkillCandidate,
   type SymbolCandidate,
 } from "./suggestions";
 
@@ -58,7 +61,8 @@ export interface MentionEditorHandle {
 type MenuItem =
   | ({ kind: "node" } & KnowledgeMentionCandidate)
   | ({ kind: "file" } & FileCandidate)
-  | ({ kind: "symbol" } & SymbolCandidate);
+  | ({ kind: "symbol" } & SymbolCandidate)
+  | ({ kind: "skill" } & SkillCandidate);
 
 type MentionAttrs = {
   id: string;
@@ -155,6 +159,7 @@ interface MentionEditorProps {
   candidates: readonly KnowledgeMentionCandidate[];
   rows?: number;
   placeholder?: string;
+  autoFocus?: boolean;
   className?: string;
   style?: CSSProperties;
   submitOnEnter?: boolean;
@@ -166,6 +171,8 @@ interface MentionEditorProps {
   onDropText?: (text: string) => boolean;
   /** File, path, and code-span drops become mention chips at the caret. */
   onMentionDrop?: boolean;
+  /** Enable `/` skill command picker (chat composers only). */
+  enableSkills?: boolean;
   onEscape?: () => void;
   handle?: Ref<MentionEditorHandle>;
 }
@@ -210,6 +217,16 @@ function MentionList({
       command({
         id: item.path,
         label: fileDisplayName(item.path),
+        symbol: null,
+        lines: null,
+        badLines: null,
+      });
+      return;
+    }
+    if (item.kind === "skill") {
+      command({
+        id: `skill:${item.id}`,
+        label: item.name,
         symbol: null,
         lines: null,
         badLines: null,
@@ -329,6 +346,24 @@ function MentionList({
             </div>
           );
         }
+        if (item.kind === "skill") {
+          return (
+            <button
+              type="button"
+              role="option"
+              aria-selected={active}
+              className={`${className} knowledge-mention-node`}
+              key={`skill:${item.id}`}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => selectItem(index)}
+            >
+              <span className="knowledge-mention-node-key">/{item.name}</span>
+              {item.description ? (
+                <span className="knowledge-mention-node-path">{item.description}</span>
+              ) : null}
+            </button>
+          );
+        }
         return (
           <button
             type="button"
@@ -440,6 +475,38 @@ function unifiedSuggestion(
   };
 }
 
+function skillSuggestion(pluginKey: PluginKey) {
+  return {
+    char: "/",
+    pluginKey,
+    items: async ({ query }: { query: string }) => {
+      const skills = await skillCandidates();
+      return filterSkills(skills, query).map((item) => ({
+        kind: "skill" as const,
+        ...item,
+      }));
+    },
+    render: () => {
+      let menu: MentionMenu | null = null;
+      return {
+        onStart: (props: SuggestionProps<MenuItem, MentionAttrs>) => {
+          menu = mountMentionList(props, pluginKey);
+        },
+        onUpdate(props: SuggestionProps<MenuItem, MentionAttrs>) {
+          menu?.update(props);
+        },
+        onKeyDown(props: { event: KeyboardEvent }) {
+          return menu?.onKeyDown(props) ?? false;
+        },
+        onExit() {
+          menu?.destroy();
+          menu = null;
+        },
+      };
+    },
+  };
+}
+
 export function MentionEditor({
   label,
   sourceId = "",
@@ -447,6 +514,7 @@ export function MentionEditor({
   candidates,
   rows,
   placeholder = "",
+  autoFocus = false,
   className,
   style,
   submitOnEnter = false,
@@ -457,6 +525,7 @@ export function MentionEditor({
   onPaste,
   onDropText,
   onMentionDrop,
+  enableSkills = false,
   onEscape,
   handle,
 }: MentionEditorProps) {
@@ -488,9 +557,13 @@ export function MentionEditor({
   const initialContent = useRef(bodyToContent(value));
   const insertChips = useRef<((pos: number, text: string) => void) | null>(null);
   const mentionKey = useMemo(() => new PluginKey("unifiedMention"), []);
+  const skillKey = useMemo(() => new PluginKey("skillMention"), []);
 
-  const extensions = useMemo(
-    () => [
+  const extensions = useMemo(() => {
+    const triggers = enableSkills
+      ? [unifiedSuggestion(candidatesRef, mentionKey), skillSuggestion(skillKey)]
+      : [unifiedSuggestion(candidatesRef, mentionKey)];
+    return [
       Document,
       Paragraph,
       Text,
@@ -513,10 +586,9 @@ export function MentionEditor({
             { as: "span" },
           );
         },
-      }).configure(citationMentionOptions(unifiedSuggestion(candidatesRef, mentionKey))),
-    ],
-    [mentionKey],
-  );
+      }).configure(citationMentionOptions(triggers)),
+    ];
+  }, [enableSkills, mentionKey, skillKey]);
 
   const editorProps = useMemo(
     () => ({
@@ -526,7 +598,10 @@ export function MentionEditor({
         "aria-label": label,
       },
       handleKeyDown: (view: EditorView, event: KeyboardEvent) => {
-        const suggesting = Boolean(mentionKey.getState(view.state)?.active);
+        const suggesting = Boolean(
+          mentionKey.getState(view.state)?.active ||
+            skillKey.getState(view.state)?.active,
+        );
         if (event.key === "Escape" && onEscapeRef.current && !suggesting) {
           event.preventDefault();
           onEscapeRef.current();
@@ -585,7 +660,7 @@ export function MentionEditor({
         },
       },
     }),
-    [label, mentionKey],
+    [label, mentionKey, skillKey],
   );
 
   const editor = useEditor({
@@ -632,6 +707,11 @@ export function MentionEditor({
     if (!editor) return;
     (editor.view.dom as HTMLElement & { litecodeEditor?: typeof editor }).litecodeEditor = editor;
   }, [editor]);
+
+  useEffect(() => {
+    if (!editor || !autoFocus) return;
+    editor.commands.focus("end", { scrollIntoView: false });
+  }, [editor, autoFocus]);
 
   useEffect(() => {
     if (!editor) return;

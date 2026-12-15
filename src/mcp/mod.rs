@@ -261,6 +261,13 @@ pub enum McpClient {
 }
 
 impl McpClient {
+    pub fn pid(&self) -> Option<u32> {
+        match self {
+            Self::Stdio(c) => c.pid(),
+            Self::Http(_) => None,
+        }
+    }
+
     pub async fn initialize(&self) -> Result<Value> {
         match self {
             Self::Stdio(c) => c.initialize().await,

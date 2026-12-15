@@ -2,9 +2,9 @@
 node : llm-provider-surface
 status : enabled
 summary : LLM 产品面唯一流式入口，按目录协议路由 codec，方言不外泄且无平行非流式入口。
-domain : model-config
 x : 5364
 y : 1566
+domain : llm
 ```
 
 **背景：** 如果各供应商协议方言泄漏到业务层，或同时存在流式与非流式两套产品入口，运行时投影、turn 绑定与客户端事件回放就会分叉失控。
@@ -24,6 +24,5 @@ y : 1566
 
 **靠什么：**
 - 依据：[LlmProvider](src/llm/provider.rs#LlmProvider)、[provider_from_model](src/llm/mod.rs#provider_from_model)、[build](src/llm/codec/mod.rs#build)、[ResponsesCodec.LlmProvider.complete_with_stream_events](src/llm/codec/responses.rs#ResponsesCodec.LlmProvider.complete_with_stream_events)、[ChatCompletionsCodec.LlmProvider.complete_with_stream_events](src/llm/codec/chat.rs#ChatCompletionsCodec.LlmProvider.complete_with_stream_events)、[MessagesCodec.LlmProvider.complete_with_stream_events](src/llm/codec/messages.rs#MessagesCodec.LlmProvider.complete_with_stream_events)
-- 上层：[model-config](knowledge/domains/model-config.md)
-- 下层：[llm-stream-contract](knowledge/contracts/model-config/llm-stream-contract.md)
-- 相关：[turn-llm-binding](knowledge/contracts/agent/turn-llm-binding.md)
+- 上层：[llm](knowledge/domains/llm.md)
+- 相关：[llm-stream-contract](knowledge/contracts/llm/llm-stream-contract.md)、[turn-llm-binding](knowledge/contracts/agent/turn-llm-binding.md)

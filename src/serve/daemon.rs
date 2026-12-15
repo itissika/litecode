@@ -255,9 +255,9 @@ impl DaemonState {
         }
     }
 
-    /// Process RSS sample (daemon process only; external engine daemon is sampled via MCP status).
+    /// Synchronous fallback RSS sample (daemon process only).
     pub fn memory_sample(&self) -> crate::telemetry::MemorySample {
-        crate::telemetry::sample_memory(&[], &[])
+        crate::telemetry::sample_memory(&[], &[], &[], &[])
     }
 
     /// Subscribe to the daemon-wide memory telemetry stream.
@@ -268,7 +268,8 @@ impl DaemonState {
     }
 
     /// One sampler per process: 5s ticks on the blocking pool, only while a WS
-    /// subscriber is connected. It dies with the daemon, never with a mount.
+    /// subscriber is connected. Aggregates core + embed + lsp + tools/MCP PIDs
+    /// across the shared engine daemon and all mounted workspaces.
     pub fn ensure_stats_sampler(&self) {
         if self
             .stats_sampler_started
@@ -282,6 +283,7 @@ impl DaemonState {
             return;
         };
         let weak_tx = Arc::downgrade(&self.stats_tx);
+        let weak_instances = Arc::downgrade(&self.instances);
         handle.spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(5));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -294,8 +296,63 @@ impl DaemonState {
                     continue;
                 }
                 let started = Instant::now();
-                let Ok(sample) = tokio::task::spawn_blocking(|| {
-                    crate::telemetry::sample_memory(&[], &[])
+
+                // 1. Read-only status probe to shared engine-daemon (never spawns).
+                let (embed_pids, lsp_pids, tools_self_pids) =
+                    match crate::serve::engine_rpc::query_daemon_status().await {
+                        Some(status) => {
+                            let embed = if status.embed_worker.alive {
+                                status.embed_worker.pid.into_iter().collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let tools_self = if status.daemon_pid != 0 {
+                                vec![status.daemon_pid]
+                            } else {
+                                Vec::new()
+                            };
+                            (embed, status.lsp_pids, tools_self)
+                        }
+                        None => (Vec::new(), Vec::new(), Vec::new()),
+                    };
+
+                // 2. Active stdio MCP child PIDs across every mounted workspace.
+                let pools: Vec<Arc<crate::mcp::McpConnectionPool>> = weak_instances
+                    .upgrade()
+                    .map(|instances| {
+                        let mounted: Vec<Arc<MountedWorkspace>> = instances
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .values()
+                            .cloned()
+                            .collect();
+                        mounted
+                            .into_iter()
+                            .map(|mw| {
+                                Arc::clone(
+                                    &mw.state
+                                        .runtime
+                                        .read()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .mcp_pool,
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let mut tools_tree_pids = Vec::new();
+                for pool in pools {
+                    tools_tree_pids.extend(pool.active_pids().await);
+                }
+
+                let Ok(sample) = tokio::task::spawn_blocking(move || {
+                    crate::telemetry::sample_memory(
+                        &embed_pids,
+                        &lsp_pids,
+                        &tools_self_pids,
+                        &tools_tree_pids,
+                    )
                 })
                 .await
                 else {

@@ -2,7 +2,7 @@
 node : serve-bind-auth
 status : enabled
 summary : 服务入口安全门：非回环必须认证；/api 只认 Bearer，/ws 可用 query token。
-domain : client-ux
+domain : serve
 x : 5094
 y : 2556
 ```
@@ -22,4 +22,4 @@ y : 2556
 
 **靠什么：**
 - 依据：[validate_serve_bind](src/serve/run.rs#validate_serve_bind)、[middleware](src/serve/auth.rs#middleware)、[extract_token](src/serve/auth.rs#extract_token)、[extract_query_token](src/serve/auth.rs#extract_query_token)、[bind_auth_matrix](tests/serve_bind_auth.rs#bind_auth_matrix)
-- 上层：[client-ux](knowledge/domains/client-ux.md)
+- 上层：[serve](knowledge/domains/serve.md)

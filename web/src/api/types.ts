@@ -444,6 +444,7 @@ export interface ServerStats {
   core_rss_kb?: number | null;
   embed_rss_kb?: number | null;
   lsp_rss_kb?: number | null;
+  tools_rss_kb?: number | null;
   ts_ms: number;
 }
 

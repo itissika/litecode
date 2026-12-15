@@ -262,12 +262,12 @@ describe("ensureSectionLoaded", () => {
   it("does not paint a failed Provider load onto another global page", async () => {
     mockedLlm.mockRejectedValue(new Error("catalog boom"));
     useSettingsStore.getState().openSettings("connection");
-    await useSettingsStore.getState().setSection("mcp");
+    await useSettingsStore.getState().setSection("plugins");
     await waitFor(() => {
       expect(mockedMcp).toHaveBeenCalled();
     });
     await Promise.resolve();
-    expect(useSettingsStore.getState().section).toBe("mcp");
+    expect(useSettingsStore.getState().section).toBe("plugins");
     expect(useSettingsStore.getState().loadError).toBeNull();
   });
 });
@@ -384,7 +384,7 @@ describe("reopen settings rereads gate docs", () => {
       docClock: { mcp: 1 },
     });
     mockedMcp.mockResolvedValue([{ id: "fs", command: "uvx", origin: "global" }]);
-    useSettingsStore.getState().openSettings("mcp");
+    useSettingsStore.getState().openSettings("plugins");
     await waitFor(() => {
       expect(useSettingsStore.getState().globalMcpDefs).toEqual([
         expect.objectContaining({ id: "fs", command: "uvx" }),
@@ -396,14 +396,14 @@ describe("reopen settings rereads gate docs", () => {
   it("does not drop clocks when settings is already open", async () => {
     useSettingsStore.setState({
       open: true,
-      section: "mcp",
+      section: "plugins",
       revision: 1,
       globalMcpDefs: [],
       globalMcpRuntime: {},
-      docClock: { mcp: 1 },
+      docClock: { mcp: 1, layer: 1 },
     });
     mockedMcp.mockClear();
-    useSettingsStore.getState().openSettings("mcp");
+    useSettingsStore.getState().openSettings("plugins");
     await Promise.resolve();
     expect(mockedMcp).not.toHaveBeenCalled();
   });

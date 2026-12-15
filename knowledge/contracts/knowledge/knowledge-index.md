@@ -2,9 +2,9 @@
 node : knowledge-index
 status : enabled
 summary : 常驻索引按工作区单实例运行，提供可订阅快照，所有读入口共享同一 Content。
-domain : knowledge
 x : 5364
 y : 1170
+domain : knowledge
 ```
 
 **背景：** 如果 HTTP API、Turn 提醒、`knowledge` 工具与符号查询各自扫描磁盘并独立计算结果，不仅重复消耗 I/O，还会因时序差和口径漂移让同一工作区出现互相打架的结论。
@@ -23,4 +23,4 @@ y : 1170
 **靠什么：**
 - 依据：[start](crates/litecode-knowledge/src/index.rs#start)、[KnowledgeIndex.snapshot](crates/litecode-knowledge/src/index.rs#KnowledgeIndex.snapshot)、[fresh_content](crates/litecode-knowledge/src/index.rs#fresh_content)、[turn_note](crates/litecode-knowledge/src/index.rs#turn_note)、[Engine.query_symbols](crates/litecode-knowledge/src/index.rs#Engine.query_symbols)
 - 上层：[knowledge](knowledge/domains/knowledge.md)
-- 相关：[knowledge-ref-authority](knowledge/contracts/knowledge/knowledge-ref-authority.md)、[knowledge-tool](knowledge/contracts/knowledge/knowledge-tool.md)
+- 相关：[knowledge-ref-resolve](knowledge/contracts/knowledge/knowledge-ref-resolve.md)、[knowledge-tool](knowledge/contracts/knowledge/knowledge-tool.md)

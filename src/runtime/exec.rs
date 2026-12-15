@@ -766,6 +766,10 @@ impl AgentDeps for AgentRuntime {
             && !claimed.is_empty()
         {
             let merged = crate::session::manager::merge_pending(&claimed);
+            let skill_reminder = crate::runtime::context_providers::build_skill_ref_reminder(
+                &merged.text,
+                &self.base_ctx.skills,
+            );
             if let Err(error) = self
                 .sessions
                 .append_user_message(&self.session_id, merged)
@@ -774,6 +778,23 @@ impl AgentDeps for AgentRuntime {
                 self.sessions
                     .restore_pending_messages(&self.session_id, claimed);
                 return Err(crate::types::LitecodeError::Anyhow(error));
+            }
+            if let Some(reminder) = skill_reminder {
+                let _ = self
+                    .sessions
+                    .commit_context_batch(
+                        &self.session_id,
+                        vec![crate::session::ContextCommitEntry::Event(
+                            crate::session::ContextEventBody {
+                                source: "skill_ref".into(),
+                                event_id: format!("skill_ref:{turn_id}:step:{step}"),
+                                text: reminder,
+                                visible: false,
+                                display: None,
+                            },
+                        )],
+                    )
+                    .await;
             }
             appended = true;
         }

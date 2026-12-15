@@ -111,7 +111,7 @@ export function composerPlaceholder(input: {
   if (!input.hasModel) return "Add a model in Settings";
   if (input.manualCompacting) return "Compacting context…";
   if (input.queuing) return "Queue a follow-up…";
-  return "@ file / knowledge · # symbol";
+  return "@ file / knowledge · # symbol · / skill";
 }
 
 export function AgentPicker({
@@ -910,6 +910,7 @@ export function AgentChatInput({
             onSubmit={submitFromKeys}
             onPaste={onPasteImage}
             onMentionDrop
+            enableSkills
             onFocus={() => {
               noteComposerFocus(sessionId);
               if (knowledgeAsked.current) return;

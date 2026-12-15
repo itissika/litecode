@@ -2,9 +2,9 @@
 node : turn-llm-binding
 status : enabled
 summary : 创建会话时自动选定首个可用模型，回合内锁定供应商与模型且压缩原样复用，回合间可自由切换。
-domain : agent
 x : 5598
 y : 1566
+domain : agent
 ```
 
 **背景：** 如果运行时临时猜模型、在单轮对话或压缩中途换供应商，不仅会导致前缀缓存失效与口吻跳变，还会让错误难以定位；跨模态输入若不做入口区分，也会污染会话真源。
@@ -25,5 +25,5 @@ y : 1566
 
 **靠什么：**
 - 依据：[seed_model_ref](src/runtime/llm_resolve.rs#seed_model_ref)、[TurnLlmBinding](src/runtime/llm_resolve.rs#TurnLlmBinding)、[resolve_session_llm](src/runtime/llm_resolve.rs#resolve_session_llm)、[validate_llm_input_capabilities](src/runtime/llm_resolve.rs#validate_llm_input_capabilities)、[TurnLlmBinding.compaction_context](src/runtime/llm_resolve.rs#TurnLlmBinding.compaction_context)、[AgentRuntime.AgentDeps.call_model](src/runtime/exec.rs#AgentRuntime.AgentDeps.call_model)
-- 上层：[agent](knowledge/domains/agent.md)、[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)
-- 相关：[model-config](knowledge/domains/model-config.md)、[config-commit](knowledge/contracts/model-config/config-commit.md)、[llm-provider-surface](knowledge/contracts/model-config/llm-provider-surface.md)
+- 上层：[agent](knowledge/domains/agent.md)
+- 相关：[llm](knowledge/domains/llm.md)、[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)、[config-commit](knowledge/contracts/config/config-commit.md)、[llm-provider-surface](knowledge/contracts/llm/llm-provider-surface.md)

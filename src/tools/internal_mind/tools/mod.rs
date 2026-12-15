@@ -1,6 +1,7 @@
 pub mod ask_user;
 pub mod memory;
 pub mod plan;
+pub mod plugins;
 pub mod session_search;
 pub mod todo;
 
@@ -39,6 +40,7 @@ impl ToolRegistry {
         defs.extend(memory::definitions());
         defs.extend(ask_user::definitions());
         defs.extend(session_search::definitions());
+        defs.extend(plugins::definitions());
         Self { defs }
     }
 
@@ -61,6 +63,8 @@ impl ToolRegistry {
             "memory_delete" => memory::run_delete(args, ctx).await,
             "ask_user" => ask_user::run_ask_user(args, ctx).await,
             "session_search" => session_search::run_search(args, ctx).await,
+            "plugins_list" => plugins::run_list(args, ctx).await,
+            "plugins_get" => plugins::run_get(args, ctx).await,
             _ => {
                 return Err(JsonRpcError::new(
                     ERR_INVALID_PARAMS,

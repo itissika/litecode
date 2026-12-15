@@ -25,14 +25,9 @@ vi.mock("./RoleModelsCard", () => ({
     <div data-testid="models">models:{workspaceId}</div>
   ),
 }));
-vi.mock("./McpServersSection", () => ({
-  McpServersSection: ({ workspaceId }: { workspaceId: string }) => (
-    <div data-testid="mcp">mcp:{workspaceId}</div>
-  ),
-}));
 vi.mock("./ExtensionsSection", () => ({
   ExtensionsSection: ({ workspaceId }: { workspaceId?: string }) => (
-    <div data-testid="extensions">extensions:{workspaceId}</div>
+    <div data-testid="plugins">plugins:{workspaceId}</div>
   ),
 }));
 
@@ -89,17 +84,16 @@ afterEach(() => {
 });
 
 describe("WorkspaceSettingsPage", () => {
-  it("stacks all five workspace sections scoped to the same id", () => {
+  it("stacks all four workspace sections scoped to the same id", () => {
     render(<WorkspaceSettingsPage workspaceId="ws-a" />);
     expect(screen.getByTestId("engines").textContent).toBe("engines:ws-a");
     expect(screen.getByTestId("files").textContent).toBe("files:ws-a");
     expect(screen.getByTestId("models").textContent).toBe("models:ws-a");
-    expect(screen.getByTestId("mcp").textContent).toBe("mcp:ws-a");
-    expect(screen.getByTestId("extensions").textContent).toBe("extensions:ws-a");
+    expect(screen.getByTestId("plugins").textContent).toBe("plugins:ws-a");
     const ids = Array.from(
       document.querySelectorAll("[data-testid]"),
     ).map((el) => el.getAttribute("data-testid"));
-    expect(ids).toEqual(["engines", "files", "models", "mcp", "extensions"]);
+    expect(ids).toEqual(["engines", "files", "models", "plugins"]);
   });
 
   it("labels the page from the roster row and shows its root path", () => {

@@ -124,6 +124,8 @@ pub struct DaemonGlobalStatus {
     pub lsp_global_enabled: bool,
     #[serde(default)]
     pub lsp_installs: BTreeMap<String, LspInstallTaskView>,
+    #[serde(default)]
+    pub lsp_pids: Vec<u32>,
 }
 
 /// Full `tools://engine/status` resource snapshot emitted by `litecode-tools engine-daemon`.

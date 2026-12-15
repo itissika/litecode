@@ -5,8 +5,12 @@ use crate::config::global_db::{
 use crate::context_pipeline::env::Context;
 
 /// Unified entry: harness header + code runtime + editable layers
-/// + primary-only citations + workspace `AGENTS.md` then `CLAUDE.md`
-/// (skipped for `explore`).
+/// + primary-only citations.
+///
+/// Workspace instruction files (`AGENTS.md`, `CLAUDE.md`), declarative rules,
+/// and plugin skills are intentionally excluded from the system prompt prefix
+/// to preserve KV-Cache hit rates; they are delivered as a single path-only
+/// tail reminder via `RulesIndexStateProvider` and `plugins_list` / `plugins_get`.
 pub fn build_system_prompt(
     agent_id: &str,
     agent_config: &AgentConfig,
@@ -16,42 +20,28 @@ pub fn build_system_prompt(
 }
 
 /// Same stack with an engine-owned platform segment between the editable body
-/// and citations. The platform is engine-owned, so no production caller passes
-/// one today: [`build_system_prompt`] always passes `None` and bot sessions use
-/// [`build_system_prompt_for_bot`], which owns the `# Bot Role` segment and the
-/// platform together. The parameter stays on this seam so the one splice keeps
-/// a single ordering rule instead of growing a second builder.
+/// and citations.
 pub fn build_system_prompt_with_platform(
     agent_id: &str,
     agent_config: &AgentConfig,
-    ctx: Option<&Context>,
+    _ctx: Option<&Context>,
     platform: Option<&str>,
 ) -> String {
     let editable = resolve_body(agent_id, &agent_config.system_prompt);
     let is_primary = agent_config.role == "primary";
-    let body = splice_harness(&editable, is_primary, platform);
-    if agent_id == "explore" {
-        return body;
-    }
-    splice_workspace_docs(body, ctx)
+    splice_harness(&editable, is_primary, platform)
 }
 
 /// System prompt for a bot session (D2 + D8):
 /// `harness/system` → `harness/code_runtime` → `DEFAULT_PROMPT` → optional
-/// `# Bot Role\n<role>` → platform → citations → `AGENTS.md` → `CLAUDE.md`.
-///
-/// A bot sits on the locked `default` base, so the editable block is always the
-/// compile-time `DEFAULT_PROMPT`, never a stored body. `bot_role` is the user's
-/// role/identity text; it is skipped when absent or blank, so no empty heading
-/// and no stray blank line is produced.
+/// `# Bot Role\n<role>` → platform → citations.
 pub fn build_system_prompt_for_bot(
-    ctx: Option<&Context>,
+    _ctx: Option<&Context>,
     bot_role: Option<&str>,
     platform: &str,
 ) -> String {
     let bot_role = bot_role.map(str::trim).filter(|role| !role.is_empty());
-    let body = splice_harness_with_role(DEFAULT_PROMPT.trim(), bot_role, true, Some(platform));
-    splice_workspace_docs(body, ctx)
+    splice_harness_with_role(DEFAULT_PROMPT.trim(), bot_role, true, Some(platform))
 }
 
 /// Fixed LiteCode layers around the editable block. An empty editable block still
@@ -92,110 +82,6 @@ fn splice_harness_with_role(
     parts.join("\n\n")
 }
 
-/// Workspace instruction files, appended in a stable order: `AGENTS.md` then
-/// `CLAUDE.md`. An absent file adds no bytes, so a CLAUDE-only workspace keeps
-/// the same suffix it had before.
-fn splice_workspace_docs(body: String, ctx: Option<&Context>) -> String {
-    let agents_md = ctx.and_then(|c| c.agents_md.as_deref()).unwrap_or("");
-    let claude_md = ctx.and_then(|c| c.claude_md.as_deref()).unwrap_or("");
-    let mut body = splice_instruction_file(&body, "AGENTS.md", agents_md);
-    body = splice_instruction_file(&body, "CLAUDE.md", claude_md);
-    if let Some(c) = ctx {
-        body = splice_rules(body, &c.rules);
-        body = splice_skills(body, &c.skills);
-    }
-    body
-}
-
-fn splice_rules(
-    body: String,
-    rules: &std::collections::BTreeMap<String, crate::config::layer::RuleDoc>,
-) -> String {
-    if rules.is_empty() {
-        return body;
-    }
-    let mut sections = Vec::new();
-    let mut scoped_index = Vec::new();
-    for rule in rules.values() {
-        if rule.always {
-            let trimmed = rule.body.trim();
-            if !trimmed.is_empty() {
-                sections.push(format!(
-                    "<rule id=\"{}\" source=\"{}\">\n{}\n</rule>",
-                    rule.id,
-                    rule.source.as_str(),
-                    trimmed
-                ));
-            }
-        } else {
-            scoped_index.push(format!(
-                "- `{}` (paths: {}, source: {}, file: `{}`)",
-                rule.id,
-                rule.paths.join(", "),
-                rule.source.as_str(),
-                rule.path.display()
-            ));
-        }
-    }
-    if !scoped_index.is_empty() {
-        sections.push(format!(
-            "<scoped_rules>
-Read the matching rule file when working on these paths:
-{}
-</scoped_rules>",
-            scoped_index.join("
-")
-        ));
-    }
-    if sections.is_empty() {
-        return body;
-    }
-    format!("{body}
-
-<rules>
-{}
-</rules>
-", sections.join("
-
-"))
-}
-
-fn splice_skills(
-    body: String,
-    skills: &std::collections::BTreeMap<String, crate::config::layer::SkillEntry>,
-) -> String {
-    if skills.is_empty() {
-        return body;
-    }
-    let lines: Vec<String> = skills
-        .values()
-        .map(|s| {
-            let desc = if s.description.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", s.description)
-            };
-            format!(
-                "- `{}` ({}){} — read `{}` when relevant",
-                s.name,
-                s.source.as_str(),
-                desc,
-                s.path.display()
-            )
-        })
-        .collect();
-    format!(
-        "{body}
-
-<available_skills>
-{}
-</available_skills>
-",
-        lines.join("
-")
-    )
-}
-
 /// The editable block of the system prompt.
 ///
 /// I1: a built-in agent id (one `builtin_prompt_for` knows) always resolves to
@@ -217,12 +103,7 @@ fn resolve_body(agent_id: &str, stored: &str) -> String {
     stored.to_string()
 }
 
-fn splice_instruction_file(body: &str, filename: &str, content: &str) -> String {
-    if content.is_empty() {
-        return body.to_string();
-    }
-    format!("{body}\n\n<context from=\"{filename}\">\n{content}\n</context>\n")
-}
+
 
 #[cfg(test)]
 mod tests {
@@ -251,61 +132,46 @@ mod tests {
     }
 
     #[test]
-    fn primary_splices_agents_md_then_claude_md() {
+    fn primary_keeps_core_prefix_frozen_without_workspace_docs_or_rules() {
         let ctx = make_ctx(Some("# contract"), Some("follow agents"));
+        let without = build_system_prompt("default", &cfg("primary", "builtin:general"), None);
         let prompt = build_system_prompt("default", &cfg("primary", "builtin:general"), Some(&ctx));
+        assert_eq!(prompt, without, "workspace docs/rules must never mutate system prompt prefix");
         let harness = prompt.find("# System").unwrap();
         let code_rt = prompt.find("# Tool Runtime (`run_code`)").unwrap();
         let body = prompt.find("LiteCode's default coding agent").unwrap();
-        let agents = prompt.find("<context from=\"AGENTS.md\">").unwrap();
-        let claude = prompt.find("<context from=\"CLAUDE.md\">").unwrap();
+        let citations = prompt.find("# Citations").unwrap();
         assert!(harness < code_rt);
         assert!(code_rt < body);
-        assert!(prompt.find("# Citations").unwrap() < agents);
-        assert!(agents < claude);
-        assert!(prompt.contains("follow agents"));
-        assert!(prompt.contains("# contract"));
+        assert!(body < citations);
+        assert!(!prompt.contains("<context from=\"AGENTS.md\">"));
+        assert!(!prompt.contains("<context from=\"CLAUDE.md\">"));
+        assert!(!prompt.contains("<rules>"));
+        assert!(!prompt.contains("<available_skills>"));
     }
 
     #[test]
-    fn subagents_omit_citations_and_explore_skips_workspace_docs() {
+    fn subagents_omit_citations_and_keep_core_prefix_frozen() {
         let ctx = make_ctx(Some("# contract"), Some("follow agents"));
-
-        let general = build_system_prompt("general", &cfg("subagent", "builtin:general"), Some(&ctx));
-        assert!(general.contains("# System"));
-        assert!(general.contains("# Tool Runtime (`run_code`)"));
-        assert!(!general.contains("# Citations"));
-        assert!(general.contains("<context from=\"AGENTS.md\">"));
-        assert!(general.contains("<context from=\"CLAUDE.md\">"));
-
-        let verification = build_system_prompt(
-            "verification",
-            &cfg("subagent", "builtin:verification"),
-            Some(&ctx),
-        );
-        assert!(verification.contains("# System"));
-        assert!(verification.contains("# Tool Runtime (`run_code`)"));
-        assert!(!verification.contains("# Citations"));
-        assert!(verification.contains("<context from=\"AGENTS.md\">"));
-        assert!(verification.contains("<context from=\"CLAUDE.md\">"));
-
-        let explore = build_system_prompt("explore", &cfg("subagent", "builtin:explore"), Some(&ctx));
-        assert!(explore.contains("# System"));
-        assert!(explore.contains("# Tool Runtime (`run_code`)"));
-        assert!(!explore.contains("# Citations"));
-        assert!(!explore.contains("<context from=\"AGENTS.md\">"));
-        assert!(!explore.contains("<context from=\"CLAUDE.md\">"));
+        for id in ["general", "verification", "explore"] {
+            let prompt = build_system_prompt(id, &cfg("subagent", &format!("builtin:{id}")), Some(&ctx));
+            assert!(prompt.contains("# System"));
+            assert!(prompt.contains("# Tool Runtime (`run_code`)"));
+            assert!(!prompt.contains("# Citations"));
+            assert!(!prompt.contains("<context from=\"AGENTS.md\">"));
+            assert!(!prompt.contains("<context from=\"CLAUDE.md\">"));
+        }
     }
 
     #[test]
-    fn plan_primary_keeps_citations_and_workspace_docs() {
+    fn plan_primary_keeps_citations_and_frozen_prefix() {
         let ctx = make_ctx(Some("# contract"), Some("follow agents"));
         let plan = build_system_prompt("plan", &cfg("primary", "builtin:plan"), Some(&ctx));
         assert!(plan.contains("# System"));
         assert!(plan.contains("# Tool Runtime (`run_code`)"));
         assert!(plan.contains("# Citations"));
-        assert!(plan.contains("<context from=\"AGENTS.md\">"));
-        assert!(plan.contains("<context from=\"CLAUDE.md\">"));
+        assert!(!plan.contains("<context from=\"AGENTS.md\">"));
+        assert!(!plan.contains("<context from=\"CLAUDE.md\">"));
     }
 
     #[test]
@@ -328,17 +194,13 @@ mod tests {
             .expect("bot role segment");
         let platform = prompt.find("BOT PLATFORM").expect("platform");
         let citations = prompt.find("# Citations").expect("citations");
-        let agents = prompt.find("<context from=\"AGENTS.md\">").expect("agents");
-        let claude = prompt.find("<context from=\"CLAUDE.md\">").expect("claude");
         assert!(harness < code_rt, "{prompt}");
         assert!(code_rt < default);
         assert!(default < role);
         assert!(role < platform);
         assert!(platform < citations);
-        assert!(citations < agents);
-        assert!(agents < claude);
-        // D8: exactly one heading, and the role sits between the pack and the
-        // platform segment on `\n\n` boundaries.
+        assert!(!prompt.contains("<context from=\"AGENTS.md\">"));
+        assert!(!prompt.contains("<context from=\"CLAUDE.md\">"));
         assert_eq!(prompt.matches("# Bot Role").count(), 1);
         assert!(prompt.contains("captain.\n\nBOT PLATFORM"));
     }
@@ -360,13 +222,10 @@ mod tests {
                 "LiteCode's default coding agent",
                 "BOT PLATFORM",
                 "# Citations",
-                "<context from=\"AGENTS.md\">",
-                "<context from=\"CLAUDE.md\">",
             ];
             for anchor in anchors {
                 assert!(prompt.contains(anchor), "{role:?} missing {anchor}");
             }
-            // No empty segment: every layer boundary is exactly one `\n\n`.
             assert!(prompt.contains(&format!("{}\n\nBOT PLATFORM", DEFAULT_PROMPT.trim())));
         }
     }
@@ -380,15 +239,11 @@ mod tests {
             Some(&ctx),
             Some("BOT PLATFORM"),
         );
-        // `default` is locked, so the body anchor is the built-in pack, not
-        // any text the caller stored.
         let body = prompt.find("LiteCode's default coding agent").expect("body");
         let platform = prompt.find("BOT PLATFORM").expect("platform");
         let citations = prompt.find("# Citations").expect("citations");
-        let agents = prompt.find("<context from=\"AGENTS.md\">").expect("agents");
         assert!(body < platform);
         assert!(platform < citations);
-        assert!(citations < agents);
     }
 
     #[test]
@@ -440,22 +295,20 @@ mod tests {
             let config = cfg(role, &format!("builtin:{id}"));
             let nocontext = build_system_prompt(id, &config, None);
             let withcontext = build_system_prompt(id, &config, Some(&ctx));
-            let (want_len, want_fnv, want_len_ctx, want_fnv_ctx) = LOCKED_GOLDEN
+            let (want_len, want_fnv) = LOCKED_GOLDEN
                 .iter()
                 .find(|row| row.0 == id)
-                .map(|row| (row.1, row.2, row.3, row.4))
+                .map(|row| (row.1, row.2))
                 .unwrap_or_else(|| panic!("{id} missing from LOCKED_GOLDEN"));
 
             let got_len = nocontext.len();
             let got_fnv = fnv1a64(nocontext.as_bytes());
-            let got_len_ctx = withcontext.len();
-            let got_fnv_ctx = fnv1a64(withcontext.as_bytes());
-            if (got_len, got_fnv, got_len_ctx, got_fnv_ctx)
-                != (want_len, want_fnv, want_len_ctx, want_fnv_ctx)
-            {
-                mismatches.push(format!(
-                    "({id:?}, {got_len}, 0x{got_fnv:016x}, {got_len_ctx}, 0x{got_fnv_ctx:016x}),"
-                ));
+            assert_eq!(
+                withcontext, nocontext,
+                "{id}: workspace context must not mutate frozen core system prompt"
+            );
+            if (got_len, got_fnv) != (want_len, want_fnv) {
+                mismatches.push(format!("({id:?}, {got_len}, 0x{got_fnv:016x}),"));
             }
         }
         assert!(
@@ -468,13 +321,13 @@ mod tests {
     /// `(id, nocontext len, nocontext fnv, withcontext len, withcontext fnv)`
     /// — the baseline `.tmp/agent-lockdown/w0-report.md` §12.3 recorded from the
     /// pre-lockdown code. Both halves must stay byte-identical through the lock.
-    const LOCKED_GOLDEN: [(&str, usize, u64, usize, u64); 6] = [
-        ("default", 7053, 0x68e9_a28e_fef5_286d, 7163, 0x37c1_9f38_03eb_c463),
-        ("plan", 6248, 0xeef9_686a_a8f2_bf55, 6358, 0xcbd0_a6ba_5ec3_c0ab),
-        ("orchestrator", 6540, 0xcf43_f814_2ebe_43a9, 6650, 0x3cd4_4aa1_95a7_1e0f),
-        ("explore", 4156, 0x2d51_832b_7767_e966, 4156, 0x2d51_832b_7767_e966),
-        ("general", 4323, 0x0012_099f_594a_6ad9, 4433, 0xa74c_3988_a360_c27f),
-        ("verification", 6362, 0x64fa_3151_6fb6_e1c1, 6472, 0xaafd_e649_2c4a_e107),
+    const LOCKED_GOLDEN: [(&str, usize, u64); 6] = [
+        ("default", 7053, 0x68e9_a28e_fef5_286d),
+        ("plan", 6248, 0xeef9_686a_a8f2_bf55),
+        ("orchestrator", 6540, 0xcf43_f814_2ebe_43a9),
+        ("explore", 4156, 0x2d51_832b_7767_e966),
+        ("general", 4323, 0x0012_099f_594a_6ad9),
+        ("verification", 6362, 0x64fa_3151_6fb6_e1c1),
     ];
 
     /// Every built-in id with the role its spec gives it.

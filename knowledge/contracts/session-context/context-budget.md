@@ -2,9 +2,9 @@
 node : context-budget
 status : enabled
 summary : 上下文计量以供应商真实账单为准、仅本地估算新增后缀，按三道门槛平滑触发压缩与拒发。
-domain : session-context
 x : 5094
 y : 720
+domain : session-context
 ```
 
 **背景：** 全量靠本地拍脑袋估算会在阈值附近剧烈抖动，既可能过早打断对话，也可能在临近上限时突发超限拒发。
@@ -25,5 +25,5 @@ y : 720
 
 **靠什么：**
 - 依据：[ContextMeter.measure](src/context_pipeline/context_meter.rs#ContextMeter.measure)、[ContextMeter.should_compact](src/context_pipeline/context_meter.rs#ContextMeter.should_compact)、[ContextMeter.hard_limit](src/context_pipeline/context_meter.rs#ContextMeter.hard_limit)、[ContextMeter.is_at_wait_line](src/context_pipeline/context_meter.rs#ContextMeter.is_at_wait_line)、[compact_wait_margin](src/context_pipeline/limits.rs#compact_wait_margin)、[ProviderPromptBaseline.invalidate](src/context_pipeline/budget.rs#ProviderPromptBaseline.invalidate)、[check_request_media_budget](src/context_pipeline/media_budget.rs#check_request_media_budget)、[input_content_media_tokens](src/context_pipeline/media/tokens.rs#input_content_media_tokens)、[tests.provider_bill_covers_its_prefix_and_estimates_only_the_suffix](src/context_pipeline/budget.rs#tests.provider_bill_covers_its_prefix_and_estimates_only_the_suffix)
-- 上层：[context-view](knowledge/contracts/session-context/context-view.md)
-- 相关：[context-compact](knowledge/contracts/session-context/context-compact.md)
+- 上层：[session-context](knowledge/domains/session-context.md)
+- 相关：[context-view](knowledge/contracts/session-context/context-view.md)、[context-compact](knowledge/contracts/session-context/context-compact.md)

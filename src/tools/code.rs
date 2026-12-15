@@ -33,6 +33,7 @@ pub struct CodeToolHost {
     permission_sink: Arc<dyn PermissionSink>,
     data_root: std::path::PathBuf,
     session: Option<crate::session::SessionDataReader>,
+    mcp_pool: Option<Arc<crate::mcp::McpConnectionPool>>,
 }
 
 impl CodeToolHost {
@@ -51,7 +52,13 @@ impl CodeToolHost {
             permission_sink,
             data_root,
             session,
+            mcp_pool: None,
         }
+    }
+
+    pub fn with_mcp_pool(mut self, mcp_pool: Arc<crate::mcp::McpConnectionPool>) -> Self {
+        self.mcp_pool = Some(mcp_pool);
+        self
     }
 
     fn sink(&self) -> Arc<dyn PermissionSink> {
@@ -345,13 +352,24 @@ impl CodeTool {
             }
         };
 
-        let runner = CodeModeRunner::new(Arc::clone(&self.surface))
+        let (exec_bundle, exec_surface) = match self
+            .resolve_lazy_external_mcp(&code, &execution.workspace_root)
+            .await
+        {
+            Ok(Some((bundle, surface))) => (Arc::new(bundle), surface),
+            Ok(None) => (Arc::clone(&self.bundle), Arc::clone(&self.surface)),
+            Err(message) => {
+                return ToolCallResult::error_with_kind(ToolErrorKind::Internal, message, true);
+            }
+        };
+
+        let runner = CodeModeRunner::new(exec_surface)
             .with_run_timeout_ms(self.run_timeout_ms)
             .with_wall_timeout_ms(self.wall_timeout_ms)
             .with_spill_workspace(Some(execution.workspace_root.clone()));
 
         let kernel_host: Arc<dyn CodeHost> = Arc::new(KernelCodeHost {
-            bundle: Arc::clone(&self.bundle),
+            bundle: exec_bundle,
             host: Arc::clone(&self.host),
             session_id: execution.session_id.clone(),
             parent_call_id: execution.call_id.clone(),
@@ -383,6 +401,144 @@ impl CodeTool {
         result.data = out.data;
         result
     }
+
+    /// Lazily start (or hot-restart on definition hash change) any enabled external MCP servers
+    /// referenced as `tools.<server_id>.*` in `code`, building an ephemeral per-call surface
+    /// without ever mutating the frozen LLM-facing `self.surface`.
+    async fn resolve_lazy_external_mcp(
+        &self,
+        code: &str,
+        workspace_root: &std::path::Path,
+    ) -> std::result::Result<Option<(Vec<Arc<dyn Tool>>, Arc<CodeSurface>)>, String> {
+        let Some(pool) = self.host.mcp_pool.as_ref() else {
+            return Ok(None);
+        };
+        let referenced = extract_referenced_external_servers(code, &self.surface);
+        if referenced.is_empty() {
+            return Ok(None);
+        }
+
+        let live = load_live_external_mcp_servers(workspace_root);
+        let active_keys: std::collections::HashSet<String> =
+            live.values().map(|(key, _)| key.clone()).collect();
+        pool.reconcile_external_servers(&active_keys).await;
+
+        let mut dynamic_tools: Vec<Arc<dyn Tool>> = Vec::new();
+        for server_id in referenced {
+            let Some((pool_key, def)) = live.get(&server_id) else {
+                continue;
+            };
+            let schemas = pool
+                .start(pool_key, def, Some(workspace_root.to_path_buf()))
+                .await
+                .map_err(|err| format!("Failed to start external MCP server '{server_id}': {err}"))?;
+            let mut seen = std::collections::HashSet::new();
+            for schema in &schemas {
+                if crate::config::global_db::tools::non_transport_name_rejection(&schema.name)
+                    .is_some()
+                    || !seen.insert(schema.name.clone())
+                {
+                    continue;
+                }
+                dynamic_tools.push(Arc::new(crate::tools::mcp_tool::McpTool::from_schema(
+                    &server_id,
+                    schema,
+                    crate::tools::mcp_tool::McpServerConnection {
+                        tool_name: schema.name.clone(),
+                        server_name: pool_key.clone(),
+                        def: def.clone(),
+                        cwd: Some(workspace_root.to_path_buf()),
+                        pool: Arc::clone(pool),
+                    },
+                )) as Arc<dyn Tool>);
+            }
+        }
+        if dynamic_tools.is_empty() {
+            return Ok(None);
+        }
+
+        let mut merged_bundle: Vec<Arc<dyn Tool>> = Vec::with_capacity(self.bundle.len() + dynamic_tools.len());
+        merged_bundle.extend(self.bundle.iter().cloned());
+        merged_bundle.extend(dynamic_tools);
+
+        let projected = crate::tool::project::project_tools(merged_bundle);
+        let Some(surface) = projected.code_surface else {
+            return Ok(None);
+        };
+        Ok(Some((projected.code_tools, surface)))
+    }
+}
+
+/// Extract candidate external MCP server namespace identifiers from `tools.<id>.`
+/// (excluding tools/namespaces already present in the frozen Core surface).
+fn extract_referenced_external_servers(code: &str, core_surface: &CodeSurface) -> Vec<String> {
+    let mut existing_roots: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for key in core_surface.bindings.keys() {
+        if let Some(root) = key.split('.').next() {
+            existing_roots.insert(root);
+        }
+    }
+    let bytes = code.as_bytes();
+    let needle = b"tools.";
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut i = 0;
+    while i + needle.len() < bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'$' || bytes[i - 1] == b'.');
+            if prev_ok {
+                let start = i + needle.len();
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+                {
+                    end += 1;
+                }
+                if end > start && end < bytes.len() && bytes[end] == b'.' {
+                    let candidate = &code[start..end];
+                    if !existing_roots.contains(candidate) && seen.insert(candidate.to_string()) {
+                        out.push(candidate.to_string());
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Load enabled external MCP server definitions from disk (`Workspace > Global`),
+/// respecting `disabled_plugins` and per-server `enabled` flags.
+fn load_live_external_mcp_servers(
+    workspace_root: &std::path::Path,
+) -> std::collections::HashMap<String, (String, crate::config::schema::McpServerDefinition)> {
+    use crate::config::global_db::{default_db_path, global_dir_for};
+    use crate::config::layer::{LayerSource, load_layer};
+
+    let mut merged = std::collections::HashMap::new();
+    let global_dir = global_dir_for(&default_db_path());
+    if global_dir.is_dir() {
+        let global = load_layer(&global_dir, LayerSource::Global).config;
+        for (id, def) in global.mcp_servers {
+            if def.enabled {
+                merged.insert(id.clone(), (format!("global:{id}"), def));
+            }
+        }
+    }
+    let ws_dir = workspace_root.join(".litecode");
+    if ws_dir.is_dir() {
+        let ws = load_layer(&ws_dir, LayerSource::Workspace).config;
+        for (id, def) in ws.mcp_servers {
+            if def.enabled {
+                merged.insert(id.clone(), (format!("workspace:{id}"), def));
+            } else {
+                merged.remove(&id);
+            }
+        }
+    }
+    merged
 }
 
 impl Tool for CodeTool {

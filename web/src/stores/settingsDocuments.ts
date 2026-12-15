@@ -16,8 +16,7 @@ import type {
 export type GlobalSettingsSection =
   | "connection"
   | "models"
-  | "mcp"
-  | "extensions"
+  | "plugins"
   | "engines"
   | "advanced";
 
@@ -27,8 +26,7 @@ export type SettingsSection = GlobalSettingsSection | "workspace";
 export const GLOBAL_SECTIONS: readonly GlobalSettingsSection[] = [
   "connection",
   "models",
-  "mcp",
-  "extensions",
+  "plugins",
   "engines",
   "advanced",
 ];
@@ -60,8 +58,7 @@ export const SECTION_DOCUMENTS: Record<
 > = {
   connection: ["summary", "llm"],
   models: ["summary", "llm", "layer"],
-  mcp: ["mcp"],
-  extensions: ["layer"],
+  plugins: ["layer", "mcp"],
   engines: [],
   advanced: ["log"],
 };
@@ -214,7 +211,7 @@ export function sectionNeedsSkeleton(
     return !workspaceBucketReady(state.byWorkspace[workspaceId]);
   }
   return SECTION_DOCUMENTS[section].some((doc) => {
-    if (doc === "summary" || doc === "layer") return false;
+    if (doc === "summary" || doc === "layer" || doc === "mcp") return false;
     return !globalDocumentHasData(doc, state);
   });
 }

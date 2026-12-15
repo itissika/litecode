@@ -1,4 +1,4 @@
-import { apiFetch } from "./auth";
+import { apiFetch, getActiveWorkspaceId } from "./auth";
 import type {
   ExtensionGroup as GeneratedExtensionGroup,
   ExtensionItem as GeneratedExtensionItem,
@@ -771,6 +771,13 @@ export async function fetchLayer(
   workspaceId?: string | null,
 ): Promise<LayerResponse> {
   return requestJson<LayerResponse>(layerBaseUrl(workspaceId));
+}
+
+export async function fetchWorkspaceSkills(
+  workspaceId?: string | null,
+): Promise<LayerSkillItem[]> {
+  const target = workspaceId ?? getActiveWorkspaceId();
+  return requestJson<LayerSkillItem[]>(`${layerBaseUrl(target)}/skills`);
 }
 
 export async function putLayerModels(

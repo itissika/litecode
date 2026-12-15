@@ -15,7 +15,7 @@ h : 362
 
 **必须做到：**
 - **人掌灵魂**：关键环节必须由人亲自追问、动手、确认；不是 Agent 做不到，而是人不该放手自己作品的灵魂。
-- **资产归己**：真正有护城河的不是 Agent Harness（所以它开源），而是沉淀在自己机器上的 session、知识库、custom tool、apps 与多家模型订阅。
+- **资产归己**：真正有护城河的不是 Agent Harness（所以它开源），而是沉淀在自己机器上的 session、知识库、个人 Plugin（工具、应用、规则与技能）与多家模型订阅。
 - **分工演进**：人在屏幕前定调、打磨有态度的约束与设计；随着模型基座变强，推进与落实交给 Agent 和异步 Bot，人不必时刻盯盘。
 
 **绝对不做：**
@@ -24,4 +24,3 @@ h : 362
 
 **靠什么：**
 - 下层：[product-brief](knowledge/product-brief.md)
-- 相关：[tools](knowledge/domains/tools.md)
