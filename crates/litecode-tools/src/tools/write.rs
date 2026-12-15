@@ -3,18 +3,17 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::bridges::FileDiagnostic;
+use crate::bridges::LspDiagnosticItem;
 use crate::fs_util::{atomic_write_bytes, display_path};
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
-use crate::tools::ToolContext;
+use crate::tools::{ToolContext, diagnostic_item_schema};
 
 #[derive(Serialize)]
 struct WriteOutput {
     path: String,
     bytes: usize,
-    encoding: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    diagnostics: Vec<FileDiagnostic>,
+    diagnostics: Vec<LspDiagnosticItem>,
 }
 
 pub fn definition() -> ToolDefinition {
@@ -48,23 +47,12 @@ pub fn definition() -> ToolDefinition {
             "properties": {
                 "path": { "type": "string" },
                 "bytes": { "type": "integer", "minimum": 0 },
-                "encoding": { "type": "string", "enum": ["utf8", "base64"] },
                 "diagnostics": {
                     "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "code": { "type": "string" },
-                            "severity": { "type": "string" },
-                            "message": { "type": "string" },
-                            "text": { "type": "string" }
-                        },
-                        "required": ["code", "severity", "message", "text"],
-                        "additionalProperties": false
-                    }
+                    "items": diagnostic_item_schema()
                 }
             },
-            "required": ["path", "bytes", "encoding"],
+            "required": ["path", "bytes"],
             "additionalProperties": false
         })),
         annotations: ToolAnnotations {
@@ -155,7 +143,6 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let out = WriteOutput {
         path: shown_path,
         bytes: byte_len,
-        encoding,
         diagnostics,
     };
     ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())

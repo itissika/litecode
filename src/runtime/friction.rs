@@ -32,6 +32,15 @@ const MAX_TRACKED_SESSIONS: usize = 64;
 /// Threshold for `fat_output_or_empty_inspect` byte-size check on `run_code`.
 pub const FAT_OUTPUT_BYTES_THRESHOLD: usize = 16_384;
 
+/// Number of `read` calls inside a single `run_code` that marks a batch compute scan.
+const CODE_BATCH_READ_THRESHOLD: usize = 5;
+
+/// Repeated file threshold within a batch `run_code` scan to emit one `code_batch_reread` event.
+const CODE_BATCH_REREAD_MIN_REPEATED: usize = 3;
+
+/// Latency threshold (ms) for `slow_readonly_tool`.
+pub const SLOW_READONLY_TOOL_MS: u64 = 3_000;
+
 /// Short sliding window for `ctx_reminder_churn`.
 const REMINDER_CHURN_WINDOW: Duration = Duration::from_secs(600);
 
@@ -41,11 +50,14 @@ const POST_COMPACT_WATCH_READS: usize = 3;
 /// Step-bloat threshold percentage (`delta_tokens * 100 > window_tokens * 15`).
 const STEP_BLOAT_PERCENT: usize = 15;
 
-// Rule names (8 deterministic rules: 4 tool + 4 ctx).
+// Rule names (deterministic rules: tool + ctx).
 pub const RULE_TOOL_SURFACE_OR_INPUT: &str = "tool_surface_or_input";
 pub const RULE_TOOL_ERROR: &str = "tool_error";
 pub const RULE_TOOL_RETRY_LOOP: &str = "tool_retry_loop";
 pub const RULE_FAT_OUTPUT_OR_EMPTY_INSPECT: &str = "fat_output_or_empty_inspect";
+pub const RULE_CODE_BATCH_REREAD: &str = "code_batch_reread";
+pub const RULE_EXEC_BG_HANDOFF: &str = "exec_bg_handoff";
+pub const RULE_SLOW_READONLY_TOOL: &str = "slow_readonly_tool";
 pub const RULE_CTX_REREAD_SAME_RANGE: &str = "ctx_reread_same_range";
 pub const RULE_CTX_POST_COMPACT_REREAD: &str = "ctx_post_compact_reread";
 pub const RULE_CTX_REMINDER_CHURN: &str = "ctx_reminder_churn";
@@ -111,6 +123,8 @@ pub struct ToolOutcomeRecord<'a> {
     pub output_spilled: bool,
     pub read_range: Option<ReadRange>,
     pub written_paths: Vec<String>,
+    pub tool_status: Option<&'a str>,
+    pub explicit_background: bool,
 }
 
 /// Covered inclusive 1-based line range from a successful `read` call.
@@ -192,6 +206,13 @@ pub fn extract_read_range(
     input: &serde_json::Value,
     output_data: Option<&serde_json::Value>,
 ) -> Option<ReadRange> {
+    if let Some(kind) = output_data
+        .and_then(|d| d.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        && kind != "text"
+    {
+        return None;
+    }
     let path = output_data
         .and_then(|d| d.get("path").and_then(serde_json::Value::as_str))
         .or_else(|| {
@@ -375,6 +396,14 @@ struct RecentCall {
     ok: bool,
 }
 
+#[derive(Debug, Clone)]
+struct PendingCodeRead {
+    range: ReadRange,
+    input_keys: Vec<String>,
+    duration_ms: Option<u64>,
+    output_bytes: usize,
+}
+
 #[derive(Debug, Default)]
 struct SessionState {
     last_used_tick: u64,
@@ -384,8 +413,10 @@ struct SessionState {
     recent_calls: VecDeque<RecentCall>,
     /// Merged inclusive `(start_line, end_line)` intervals per normalized path.
     read_ranges: HashMap<String, Vec<(usize, usize)>>,
-    /// Nested `tools.read` ranges buffered until the enclosing `run_code` settles cleanly.
-    pending_code_reads: Vec<ReadRange>,
+    /// Nested `tools.read` calls buffered until the enclosing `run_code` settles.
+    pending_code_reads: Vec<PendingCodeRead>,
+    /// Normalized paths previously read inside large batch `run_code` scans.
+    code_batch_read_paths: HashSet<String>,
     /// Highest observed compaction checkpoint seq.
     last_checkpoint_seq: Option<u64>,
     /// Normalized paths read prior to the latest compaction.
@@ -606,6 +637,75 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
             }
         }
 
+        // Slow readonly tool telemetry
+        let base_tool = record.tool.rsplit('.').next().unwrap_or(record.tool);
+        if matches!(
+            base_tool,
+            "read"
+                | "glob"
+                | "grep"
+                | "stat"
+                | "knowledge_list"
+                | "knowledge_check"
+                | "knowledge_refs"
+        ) && record.duration_ms.is_some_and(|ms| ms > SLOW_READONLY_TOOL_MS)
+        {
+            let ms = record.duration_ms.unwrap_or(0);
+            events_to_emit.push(FrictionEvent {
+                ts: ts.clone(),
+                dim: "tool",
+                rule: RULE_SLOW_READONLY_TOOL,
+                session_id: record.session_id.to_string(),
+                model: resolved_model.clone(),
+                agent: record.agent.map(str::to_string),
+                caller: record.caller.map(str::to_string),
+                tool: Some(record.tool.to_string()),
+                tool_origin,
+                input_keys: record.input_keys.clone(),
+                error_code: None,
+                error_brief: None,
+                detail: Some(truncate_utf8(
+                    &format!("slow_readonly: duration_ms={ms}"),
+                    MAX_TEXT_CHARS,
+                )),
+                duration_ms: record.duration_ms,
+                output_bytes: Some(record.output_bytes),
+                prev_call: prev_call.clone(),
+            });
+        }
+
+        // Unrequested exec background promotion (timeout handoff)
+        if record.ok
+            && matches!(base_tool, "exec" | "exec_command")
+            && record.tool_status == Some("running")
+            && !record.explicit_background
+        {
+            events_to_emit.push(FrictionEvent {
+                ts: ts.clone(),
+                dim: "tool",
+                rule: RULE_EXEC_BG_HANDOFF,
+                session_id: record.session_id.to_string(),
+                model: resolved_model.clone(),
+                agent: record.agent.map(str::to_string),
+                caller: record.caller.map(str::to_string),
+                tool: Some(record.tool.to_string()),
+                tool_origin,
+                input_keys: record.input_keys.clone(),
+                error_code: None,
+                error_brief: None,
+                detail: Some(truncate_utf8(
+                    &format!(
+                        "bg_handoff: duration_ms={}",
+                        record.duration_ms.unwrap_or(0)
+                    ),
+                    MAX_TEXT_CHARS,
+                )),
+                duration_ms: record.duration_ms,
+                output_bytes: Some(record.output_bytes),
+                prev_call: prev_call.clone(),
+            });
+        }
+
         // Rule 4: fat_output_or_empty_inspect (for run_code)
         if record.tool == crate::tools::code::CODE_TOOL_NAME {
             let is_fat =
@@ -646,12 +746,63 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
                     prev_call: prev_call.clone(),
                 });
             }
+            let pending_reads = std::mem::take(&mut state.pending_code_reads);
             if record.ok && !record.output_spilled {
-                for pending in std::mem::take(&mut state.pending_code_reads) {
-                    state.record_read_range(pending.path, pending.start_line, pending.end_line);
+                if pending_reads.len() >= CODE_BATCH_READ_THRESHOLD {
+                    let mut unique_batch: HashSet<String> = HashSet::new();
+                    let mut repeated = 0usize;
+                    for item in &pending_reads {
+                        if unique_batch.insert(item.range.path.clone())
+                            && state.code_batch_read_paths.contains(&item.range.path)
+                        {
+                            repeated += 1;
+                        }
+                    }
+                    if repeated >= CODE_BATCH_REREAD_MIN_REPEATED {
+                        events_to_emit.push(FrictionEvent {
+                            ts: ts.clone(),
+                            dim: "tool",
+                            rule: RULE_CODE_BATCH_REREAD,
+                            session_id: record.session_id.to_string(),
+                            model: resolved_model.clone(),
+                            agent: record.agent.map(str::to_string),
+                            caller: record.caller.map(str::to_string),
+                            tool: Some(record.tool.to_string()),
+                            tool_origin,
+                            input_keys: record.input_keys.clone(),
+                            error_code: None,
+                            error_brief: None,
+                            detail: Some(truncate_utf8(
+                                &format!(
+                                    "batch_reads={} repeated_paths={repeated}",
+                                    pending_reads.len()
+                                ),
+                                MAX_TEXT_CHARS,
+                            )),
+                            duration_ms: record.duration_ms,
+                            output_bytes: Some(record.output_bytes),
+                            prev_call: prev_call.clone(),
+                        });
+                    }
+                    state.code_batch_read_paths.extend(unique_batch);
+                } else {
+                    for pending in pending_reads {
+                        evaluate_and_commit_context_read(
+                            state,
+                            &mut events_to_emit,
+                            &ts,
+                            record.session_id,
+                            resolved_model.as_ref(),
+                            record.agent,
+                            Some("code"),
+                            pending.input_keys,
+                            pending.duration_ms,
+                            pending.output_bytes,
+                            prev_call.as_ref(),
+                            pending.range,
+                        );
+                    }
                 }
-            } else {
-                state.pending_code_reads.clear();
             }
         }
 
@@ -660,7 +811,8 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
             for path in &record.written_paths {
                 let norm = normalize_path(path);
                 state.read_ranges.remove(&norm);
-                state.pending_code_reads.retain(|r| r.path != norm);
+                state.code_batch_read_paths.remove(&norm);
+                state.pending_code_reads.retain(|r| r.range.path != norm);
             }
         }
 
@@ -670,80 +822,33 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
             && let Some(range) = record.read_range
         {
             let norm_path = normalize_path(&range.path);
-            let mut fired_post_compact = false;
-
-            // Rule 6: ctx_post_compact_reread (first 3 reads after compaction)
-            if state.last_checkpoint_seq.is_some()
-                && state.reads_since_compact < POST_COMPACT_WATCH_READS
-            {
-                state.reads_since_compact += 1;
-                if state.pre_compact_reads.contains(&norm_path) {
-                    fired_post_compact = true;
-                    events_to_emit.push(FrictionEvent {
-                        ts: ts.clone(),
-                        dim: "ctx",
-                        rule: RULE_CTX_POST_COMPACT_REREAD,
-                        session_id: record.session_id.to_string(),
-                        model: resolved_model.clone(),
-                        agent: record.agent.map(str::to_string),
-                        caller: record.caller.map(str::to_string),
-                        tool: Some("read".to_string()),
-                        tool_origin: "ctx",
-                        input_keys: record.input_keys.clone(),
-                        error_code: None,
-                        error_brief: None,
-                        detail: Some(truncate_utf8(
-                            &format!(
-                                "path={norm_path} lines={}..={} read_after_compact={}",
-                                range.start_line, range.end_line, state.reads_since_compact
-                            ),
-                            MAX_TEXT_CHARS,
-                        )),
-                        duration_ms: record.duration_ms,
-                        output_bytes: Some(record.output_bytes),
-                        prev_call: prev_call.clone(),
-                    });
-                }
-            }
-
-            // Rule 5: ctx_reread_same_range
-            if !fired_post_compact
-                && state.is_range_covered(&norm_path, range.start_line, range.end_line)
-            {
-                events_to_emit.push(FrictionEvent {
-                    ts: ts.clone(),
-                    dim: "ctx",
-                    rule: RULE_CTX_REREAD_SAME_RANGE,
-                    session_id: record.session_id.to_string(),
-                    model: resolved_model.clone(),
-                    agent: record.agent.map(str::to_string),
-                    caller: record.caller.map(str::to_string),
-                    tool: Some("read".to_string()),
-                    tool_origin: "ctx",
-                    input_keys: record.input_keys.clone(),
-                    error_code: None,
-                    error_brief: None,
-                    detail: Some(truncate_utf8(
-                        &format!(
-                            "path={norm_path} lines={}..={}",
-                            range.start_line, range.end_line
-                        ),
-                        MAX_TEXT_CHARS,
-                    )),
-                    duration_ms: record.duration_ms,
-                    output_bytes: Some(record.output_bytes),
-                    prev_call: prev_call.clone(),
-                });
-            }
-
+            let norm_range = ReadRange {
+                path: norm_path,
+                start_line: range.start_line,
+                end_line: range.end_line,
+            };
             if record.caller == Some("code") {
-                state.pending_code_reads.push(ReadRange {
-                    path: norm_path,
-                    start_line: range.start_line,
-                    end_line: range.end_line,
+                state.pending_code_reads.push(PendingCodeRead {
+                    range: norm_range,
+                    input_keys: record.input_keys.clone(),
+                    duration_ms: record.duration_ms,
+                    output_bytes: record.output_bytes,
                 });
             } else {
-                state.record_read_range(norm_path, range.start_line, range.end_line);
+                evaluate_and_commit_context_read(
+                    state,
+                    &mut events_to_emit,
+                    &ts,
+                    record.session_id,
+                    resolved_model.as_ref(),
+                    record.agent,
+                    record.caller,
+                    record.input_keys.clone(),
+                    record.duration_ms,
+                    record.output_bytes,
+                    prev_call.as_ref(),
+                    norm_range,
+                );
             }
         }
 
@@ -759,6 +864,86 @@ pub fn record_tool_outcome(record: ToolOutcomeRecord<'_>) {
     for event in &events_to_emit {
         append_event(record.workspace_root, event);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_and_commit_context_read(
+    state: &mut SessionState,
+    events_to_emit: &mut Vec<FrictionEvent>,
+    ts: &str,
+    session_id: &str,
+    resolved_model: Option<&String>,
+    agent: Option<&str>,
+    caller: Option<&str>,
+    input_keys: Vec<String>,
+    duration_ms: Option<u64>,
+    output_bytes: usize,
+    prev_call: Option<&PrevCallSummary>,
+    range: ReadRange,
+) {
+    let mut fired_post_compact = false;
+    if state.last_checkpoint_seq.is_some()
+        && state.reads_since_compact < POST_COMPACT_WATCH_READS
+    {
+        state.reads_since_compact += 1;
+        if state.pre_compact_reads.contains(&range.path) {
+            fired_post_compact = true;
+            events_to_emit.push(FrictionEvent {
+                ts: ts.to_string(),
+                dim: "ctx",
+                rule: RULE_CTX_POST_COMPACT_REREAD,
+                session_id: session_id.to_string(),
+                model: resolved_model.cloned(),
+                agent: agent.map(str::to_string),
+                caller: caller.map(str::to_string),
+                tool: Some("read".to_string()),
+                tool_origin: "ctx",
+                input_keys: input_keys.clone(),
+                error_code: None,
+                error_brief: None,
+                detail: Some(truncate_utf8(
+                    &format!(
+                        "path={} lines={}..={} read_after_compact={}",
+                        range.path, range.start_line, range.end_line, state.reads_since_compact
+                    ),
+                    MAX_TEXT_CHARS,
+                )),
+                duration_ms,
+                output_bytes: Some(output_bytes),
+                prev_call: prev_call.cloned(),
+            });
+        }
+    }
+
+    if !fired_post_compact && state.is_range_covered(&range.path, range.start_line, range.end_line)
+    {
+        events_to_emit.push(FrictionEvent {
+            ts: ts.to_string(),
+            dim: "ctx",
+            rule: RULE_CTX_REREAD_SAME_RANGE,
+            session_id: session_id.to_string(),
+            model: resolved_model.cloned(),
+            agent: agent.map(str::to_string),
+            caller: caller.map(str::to_string),
+            tool: Some("read".to_string()),
+            tool_origin: "ctx",
+            input_keys,
+            error_code: None,
+            error_brief: None,
+            detail: Some(truncate_utf8(
+                &format!(
+                    "path={} lines={}..={}",
+                    range.path, range.start_line, range.end_line
+                ),
+                MAX_TEXT_CHARS,
+            )),
+            duration_ms,
+            output_bytes: Some(output_bytes),
+            prev_call: prev_call.cloned(),
+        });
+    }
+
+    state.record_read_range(range.path, range.start_line, range.end_line);
 }
 
 /// Rule 6 setup: called when `build_view` observes a compaction checkpoint.
@@ -784,6 +969,7 @@ pub fn record_compaction(
     state.pre_compact_reads = state.read_ranges.keys().cloned().collect();
     state.read_ranges.clear();
     state.pending_code_reads.clear();
+    state.code_batch_read_paths.clear();
     state.reads_since_compact = 0;
     state.last_view_tokens = None;
 }
@@ -1082,6 +1268,8 @@ mod tests {
             output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
+            tool_status: None,
+            explicit_background: false,
         });
 
         // Intervening success of a different tool (distance stays <=2 for bash)
@@ -1103,6 +1291,8 @@ mod tests {
             output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
+            tool_status: None,
+            explicit_background: false,
         });
 
         // 2nd failure of bash within <=2 adjacent calls -> tool_error + tool_retry_loop
@@ -1124,6 +1314,8 @@ mod tests {
             output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
+            tool_status: None,
+            explicit_background: false,
         });
 
         let events = read_events(ws.path());
@@ -1164,6 +1356,8 @@ mod tests {
             output_spilled: true,
             read_range: None,
             written_paths: Vec::new(),
+            tool_status: None,
+            explicit_background: false,
         });
 
         // Background log path in small run_code output must NOT trigger fat_output
@@ -1185,6 +1379,8 @@ mod tests {
             output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
+            tool_status: None,
+            explicit_background: false,
         });
 
         // Empty inspect output
@@ -1206,6 +1402,8 @@ mod tests {
             output_spilled: false,
             read_range: None,
             written_paths: Vec::new(),
+            tool_status: None,
+            explicit_background: false,
         });
 
         let events = read_events(ws.path());
@@ -1245,6 +1443,8 @@ mod tests {
                 output_spilled,
                 read_range: None,
                 written_paths: Vec::new(),
+                tool_status: None,
+                explicit_background: false,
             });
         };
 
@@ -1271,6 +1471,8 @@ mod tests {
                     end_line: end,
                 }),
                 written_paths: Vec::new(),
+                tool_status: None,
+                explicit_background: false,
             });
             settle_code(true, false);
         };
@@ -1298,6 +1500,8 @@ mod tests {
             output_spilled: false,
             read_range: None,
             written_paths: vec!["src/main.rs".into()],
+            tool_status: None,
+            explicit_background: false,
         });
         settle_code(true, false);
         // 3b. Read inside a spilled run_code is NOT committed -> follow-up read is not a reread
@@ -1323,6 +1527,8 @@ mod tests {
                 end_line: 500,
             }),
             written_paths: Vec::new(),
+            tool_status: None,
+            explicit_background: false,
         });
         settle_code(true, true);
         do_read("src/spilled.rs", 200, 260);
@@ -1435,5 +1641,162 @@ mod tests {
             workspace_root: root,
             session_id: "sess-79".into(),
         }));
+    }
+
+    #[test]
+    fn batch_code_reads_aggregate_instead_of_spamming_ctx_reread() {
+        let ws = setup_workspace();
+        let sid = "s-batch";
+
+        let run_batch = |files: &[&str]| {
+            for p in files {
+                record_tool_outcome(ToolOutcomeRecord {
+                    workspace_root: ws.path(),
+                    session_id: sid,
+                    agent: None,
+                    model: None,
+                    caller: Some("code"),
+                    tool: "read",
+                    is_custom_tool: false,
+                    input_keys: vec!["path".into()],
+                    ok: true,
+                    error_code: None,
+                    error_brief: None,
+                    duration_ms: Some(4),
+                    output_bytes: 200,
+                    output_content: "ok",
+                    output_spilled: false,
+                    read_range: Some(ReadRange {
+                        path: (*p).into(),
+                        start_line: 1,
+                        end_line: 50,
+                    }),
+                    written_paths: Vec::new(),
+                    tool_status: None,
+                    explicit_background: false,
+                });
+            }
+            record_tool_outcome(ToolOutcomeRecord {
+                workspace_root: ws.path(),
+                session_id: sid,
+                agent: None,
+                model: None,
+                caller: Some("transport"),
+                tool: crate::tools::code::CODE_TOOL_NAME,
+                is_custom_tool: false,
+                input_keys: vec!["code".into()],
+                ok: true,
+                error_code: None,
+                error_brief: None,
+                duration_ms: Some(50),
+                output_bytes: 400,
+                output_content: "summary",
+                output_spilled: false,
+                read_range: None,
+                written_paths: Vec::new(),
+                tool_status: None,
+                explicit_background: false,
+            });
+        };
+
+        let docs = ["k/1.md", "k/2.md", "k/3.md", "k/4.md", "k/5.md", "k/6.md"];
+        run_batch(&docs);
+        run_batch(&docs);
+
+        let events = read_events(ws.path());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["rule"], RULE_CODE_BATCH_REREAD);
+        assert_eq!(events[0]["dim"], "tool");
+        assert!(events[0]["detail"].as_str().unwrap().contains("repeated_paths=6"));
+    }
+
+    #[test]
+    fn rules_exec_bg_handoff_and_slow_readonly_and_non_text_read_skip() {
+        let ws = setup_workspace();
+        let sid = "s-blindspots";
+
+        assert!(
+            extract_read_range(
+                &serde_json::json!({ "path": "missing.rs" }),
+                Some(&serde_json::json!({ "path": "missing.rs", "kind": "unavailable", "reason": "not_found" }))
+            )
+            .is_none()
+        );
+
+        // Unrequested exec background promotion -> triggers exec_bg_handoff
+        record_tool_outcome(ToolOutcomeRecord {
+            workspace_root: ws.path(),
+            session_id: sid,
+            agent: None,
+            model: None,
+            caller: Some("code"),
+            tool: "exec",
+            is_custom_tool: false,
+            input_keys: vec!["cmd".into()],
+            ok: true,
+            error_code: None,
+            error_brief: None,
+            duration_ms: Some(60_010),
+            output_bytes: 120,
+            output_content: "running",
+            output_spilled: false,
+            read_range: None,
+            written_paths: Vec::new(),
+            tool_status: Some("running"),
+            explicit_background: false,
+        });
+
+        // Explicit background: true -> does NOT trigger exec_bg_handoff
+        record_tool_outcome(ToolOutcomeRecord {
+            workspace_root: ws.path(),
+            session_id: sid,
+            agent: None,
+            model: None,
+            caller: Some("code"),
+            tool: "exec",
+            is_custom_tool: false,
+            input_keys: vec!["cmd".into(), "background".into()],
+            ok: true,
+            error_code: None,
+            error_brief: None,
+            duration_ms: Some(260),
+            output_bytes: 120,
+            output_content: "running",
+            output_spilled: false,
+            read_range: None,
+            written_paths: Vec::new(),
+            tool_status: Some("running"),
+            explicit_background: true,
+        });
+
+        // Slow glob (> 3000ms) -> triggers slow_readonly_tool
+        record_tool_outcome(ToolOutcomeRecord {
+            workspace_root: ws.path(),
+            session_id: sid,
+            agent: None,
+            model: None,
+            caller: Some("code"),
+            tool: "glob",
+            is_custom_tool: false,
+            input_keys: vec!["pattern".into()],
+            ok: true,
+            error_code: None,
+            error_brief: None,
+            duration_ms: Some(12_500),
+            output_bytes: 80,
+            output_content: "[]",
+            output_spilled: false,
+            read_range: None,
+            written_paths: Vec::new(),
+            tool_status: None,
+            explicit_background: false,
+        });
+
+        let events = read_events(ws.path());
+        let rules: Vec<&str> = events
+            .iter()
+            .map(|e| e["rule"].as_str().unwrap())
+            .collect();
+        assert_eq!(rules, vec![RULE_EXEC_BG_HANDOFF, RULE_SLOW_READONLY_TOOL]);
     }
 }

@@ -118,6 +118,10 @@ pub struct DiagnosticItem {
     pub line: u64,
     pub character: u64,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 pub(crate) const MAX_LOCATIONS: usize = 100;
@@ -182,11 +186,11 @@ pub(crate) fn extract_diagnostic_items(result: &Value, file_path: &str) -> Vec<D
         .iter()
         .filter_map(|diag| {
             let severity = match diag["severity"].as_u64().unwrap_or(0) {
-                1 => "Error",
-                2 => "Warning",
-                3 => "Information",
-                4 => "Hint",
-                _ => "Unknown",
+                1 => "error",
+                2 => "warning",
+                3 => "info",
+                4 => "hint",
+                _ => "unknown",
             };
             let message = diag["message"].as_str()?.to_string();
             let start = diag.get("range").and_then(|r| r.get("start"));
@@ -198,12 +202,26 @@ pub(crate) fn extract_diagnostic_items(result: &Value, file_path: &str) -> Vec<D
                 .and_then(|s| s["character"].as_u64())
                 .map(|c| c + 1)
                 .unwrap_or(1);
+            let source = diag
+                .get("source")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let code = diag.get("code").and_then(|c| {
+                c.as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| c.as_i64().map(|n| n.to_string()))
+                    .or_else(|| c.as_u64().map(|n| n.to_string()))
+            });
             Some(DiagnosticItem {
                 severity: severity.into(),
                 path: file_path.to_string(),
                 line,
                 character,
                 message,
+                source,
+                code,
             })
         })
         .collect()

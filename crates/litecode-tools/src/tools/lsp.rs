@@ -4,10 +4,15 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::bridges::{
-    LspDiagnosticItem, LspLocation, LspQueryRequest, LspQueryResponse, LspSymbolItem,
+    BridgeError, LspDiagnosticItem, LspLocation, LspQueryRequest, LspQueryResponse, LspSymbolItem,
 };
+use crate::fs_util::{display_path, resolve_path_sandboxed};
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
-use crate::tools::ToolContext;
+use crate::tools::{ToolContext, diagnostic_item_schema};
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 fn readonly_annotations() -> ToolAnnotations {
     ToolAnnotations {
@@ -68,20 +73,21 @@ fn locations_output_schema() -> Value {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
-                        "line": { "type": "integer", "minimum": 1 },
-                        "character": { "type": "integer", "minimum": 1 },
+                        "start_line": { "type": "integer", "minimum": 1 },
+                        "start_character": { "type": "integer", "minimum": 1 },
                         "end_line": { "type": "integer", "minimum": 1 },
                         "end_character": { "type": "integer", "minimum": 1 }
                     },
-                    "required": ["path", "line", "character"],
+                    "required": ["path", "start_line", "start_character"],
                     "additionalProperties": false
                 }
             },
-            "state": { "type": "string", "description": "LSP readiness state (e.g. ready, indexing, unavailable)." },
-            "truncated": { "type": "boolean", "description": "True if results were capped." },
-            "content_modified": { "type": "boolean", "description": "True if the file changed while querying." }
+            "status": { "type": "string", "description": "LSP readiness status (e.g. ready, indexing, not_found, unavailable)." },
+            "has_more": { "type": "boolean" },
+            "content_modified": { "type": "boolean", "description": "Present when true if the file changed while querying." },
+            "notice": { "type": "string" }
         },
-        "required": ["locations", "state", "truncated", "content_modified"],
+        "required": ["locations", "status", "has_more"],
         "additionalProperties": false
     })
 }
@@ -91,10 +97,11 @@ fn hover_output_schema() -> Value {
         "type": "object",
         "properties": {
             "markdown": { "type": "string" },
-            "state": { "type": "string", "description": "LSP readiness state (e.g. ready, indexing, unavailable)." },
-            "content_modified": { "type": "boolean", "description": "True if the file changed while querying." }
+            "status": { "type": "string", "description": "LSP readiness status (e.g. ready, indexing, not_found, unavailable)." },
+            "content_modified": { "type": "boolean", "description": "Present when true if the file changed while querying." },
+            "notice": { "type": "string" }
         },
-        "required": ["markdown", "state", "content_modified"],
+        "required": ["markdown", "status"],
         "additionalProperties": false
     })
 }
@@ -103,28 +110,16 @@ fn diagnostics_output_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "items": {
+            "diagnostics": {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "line": { "type": "integer", "minimum": 1 },
-                        "character": { "type": "integer", "minimum": 1 },
-                        "severity": { "type": "string" },
-                        "message": { "type": "string" },
-                        "source": { "type": "string" },
-                        "code": { "type": "string" }
-                    },
-                    "required": ["path", "line", "character", "severity", "message"],
-                    "additionalProperties": false
-                }
+                "items": diagnostic_item_schema()
             },
-            "state": { "type": "string", "description": "LSP readiness state (e.g. ready, indexing, unavailable)." },
-            "truncated": { "type": "boolean", "description": "True if results were capped." },
-            "content_modified": { "type": "boolean", "description": "True if the file changed while querying." }
+            "status": { "type": "string", "description": "LSP readiness status (e.g. ready, indexing, not_found, unavailable)." },
+            "has_more": { "type": "boolean" },
+            "content_modified": { "type": "boolean", "description": "Present when true if the file changed while querying." },
+            "notice": { "type": "string" }
         },
-        "required": ["items", "state", "truncated", "content_modified"],
+        "required": ["diagnostics", "status", "has_more"],
         "additionalProperties": false
     })
 }
@@ -140,21 +135,22 @@ fn symbols_output_schema() -> Value {
                     "properties": {
                         "name": { "type": "string" },
                         "kind": { "type": "string" },
-                        "line": { "type": "integer", "minimum": 1 },
-                        "character": { "type": "integer", "minimum": 1 },
+                        "start_line": { "type": "integer", "minimum": 1 },
+                        "start_character": { "type": "integer", "minimum": 1 },
                         "end_line": { "type": "integer", "minimum": 1 },
                         "end_character": { "type": "integer", "minimum": 1 },
                         "path": { "type": "string" }
                     },
-                    "required": ["name", "kind", "line", "character"],
+                    "required": ["name", "kind", "start_line", "start_character"],
                     "additionalProperties": false
                 }
             },
-            "state": { "type": "string", "description": "LSP readiness state (e.g. ready, indexing, unavailable)." },
-            "truncated": { "type": "boolean", "description": "True if results were capped." },
-            "content_modified": { "type": "boolean", "description": "True if the file changed while querying." }
+            "status": { "type": "string", "description": "LSP readiness status (e.g. ready, indexing, not_found, unavailable)." },
+            "has_more": { "type": "boolean" },
+            "content_modified": { "type": "boolean", "description": "Present when true if the file changed while querying." },
+            "notice": { "type": "string" }
         },
-        "required": ["symbols", "state", "truncated", "content_modified"],
+        "required": ["symbols", "status", "has_more"],
         "additionalProperties": false
     })
 }
@@ -238,32 +234,44 @@ pub fn definitions() -> Vec<ToolDefinition> {
 #[derive(Serialize)]
 struct LocationsOutput {
     locations: Vec<LspLocation>,
-    state: String,
-    truncated: bool,
+    status: String,
+    has_more: bool,
+    #[serde(skip_serializing_if = "is_false")]
     content_modified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
 }
 
 #[derive(Serialize)]
 struct HoverOutput {
     markdown: String,
-    state: String,
+    status: String,
+    #[serde(skip_serializing_if = "is_false")]
     content_modified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
 }
 
 #[derive(Serialize)]
 struct DiagnosticsOutput {
-    items: Vec<LspDiagnosticItem>,
-    state: String,
-    truncated: bool,
+    diagnostics: Vec<LspDiagnosticItem>,
+    status: String,
+    has_more: bool,
+    #[serde(skip_serializing_if = "is_false")]
     content_modified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
 }
 
 #[derive(Serialize)]
 struct SymbolsOutput {
     symbols: Vec<LspSymbolItem>,
-    state: String,
-    truncated: bool,
+    status: String,
+    has_more: bool,
+    #[serde(skip_serializing_if = "is_false")]
     content_modified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
 }
 
 pub async fn execute(name: &str, args: Value, ctx: ToolContext) -> ToolCallOutcome {
@@ -272,10 +280,102 @@ pub async fn execute(name: &str, args: Value, ctx: ToolContext) -> ToolCallOutco
         Err(msg) => return ToolCallOutcome::err(msg),
     };
 
-    match ctx.bridges.lsp.query(req, &ctx.cancel).await {
+    if let Some(target_path) = request_file_path(&req) {
+        let raw = target_path.to_string_lossy();
+        let resolved =
+            match resolve_path_sandboxed(&ctx.workspace_root, &raw, ctx.config.sandbox) {
+                Ok(p) => p,
+                Err(e) => return ToolCallOutcome::err(e),
+            };
+        if !resolved.is_file() {
+            let shown = display_path(&ctx.workspace_root, &resolved);
+            return soft_unavailable_outcome(
+                &req,
+                "not_found",
+                format!("file not found: {shown}"),
+            );
+        }
+    }
+
+    match ctx.bridges.lsp.query(req.clone(), &ctx.cancel).await {
         Ok(resp) => present_response(resp),
+        Err(BridgeError::Unavailable(msg)) => {
+            let status = classify_unavailable_status(&msg);
+            soft_unavailable_outcome(&req, status, msg)
+        }
         Err(err) => ToolCallOutcome::err(err.to_string()),
     }
+}
+
+fn request_file_path(req: &LspQueryRequest) -> Option<&std::path::Path> {
+    match req {
+        LspQueryRequest::GoToDefinition { path, .. }
+        | LspQueryRequest::FindReferences { path, .. }
+        | LspQueryRequest::GoToImplementation { path, .. }
+        | LspQueryRequest::Hover { path, .. }
+        | LspQueryRequest::Diagnostics { path }
+        | LspQueryRequest::DocumentSymbol { path } => Some(path.as_path()),
+        LspQueryRequest::WorkspaceSymbol { .. } => None,
+    }
+}
+
+fn classify_unavailable_status(msg: &str) -> &'static str {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("disabled") {
+        "disabled"
+    } else if lower.contains("no language server") || lower.contains("unsupported") {
+        "unsupported_language"
+    } else if lower.contains("not found") || lower.contains("install") || lower.contains("missing")
+    {
+        "server_missing"
+    } else {
+        "unavailable"
+    }
+}
+
+fn soft_unavailable_outcome(
+    req: &LspQueryRequest,
+    status: &'static str,
+    notice: String,
+) -> ToolCallOutcome {
+    let data = match req {
+        LspQueryRequest::GoToDefinition { .. }
+        | LspQueryRequest::FindReferences { .. }
+        | LspQueryRequest::GoToImplementation { .. } => serde_json::to_value(LocationsOutput {
+            locations: Vec::new(),
+            status: status.into(),
+            has_more: false,
+            content_modified: false,
+            notice: Some(notice.clone()),
+        })
+        .unwrap(),
+        LspQueryRequest::Hover { .. } => serde_json::to_value(HoverOutput {
+            markdown: String::new(),
+            status: status.into(),
+            content_modified: false,
+            notice: Some(notice.clone()),
+        })
+        .unwrap(),
+        LspQueryRequest::Diagnostics { .. } => serde_json::to_value(DiagnosticsOutput {
+            diagnostics: Vec::new(),
+            status: status.into(),
+            has_more: false,
+            content_modified: false,
+            notice: Some(notice.clone()),
+        })
+        .unwrap(),
+        LspQueryRequest::DocumentSymbol { .. } | LspQueryRequest::WorkspaceSymbol { .. } => {
+            serde_json::to_value(SymbolsOutput {
+                symbols: Vec::new(),
+                status: status.into(),
+                has_more: false,
+                content_modified: false,
+                notice: Some(notice.clone()),
+            })
+            .unwrap()
+        }
+    };
+    ToolCallOutcome::ok(notice, data)
 }
 
 fn parse_request(name: &str, args: &Value) -> Result<LspQueryRequest, String> {
@@ -380,15 +480,16 @@ fn present_response(resp: LspQueryResponse) -> ToolCallOutcome {
             } else {
                 locations
                     .iter()
-                    .map(|l| format!("{}:{}:{}", l.path, l.line, l.character))
+                    .map(|l| format!("{}:{}:{}", l.path, l.start_line, l.start_character))
                     .collect::<Vec<_>>()
                     .join("\n")
             };
             let out = LocationsOutput {
                 locations,
-                state,
-                truncated,
+                status: state,
+                has_more: truncated,
                 content_modified,
+                notice: None,
             };
             ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())
         }
@@ -404,8 +505,9 @@ fn present_response(resp: LspQueryResponse) -> ToolCallOutcome {
             };
             let out = HoverOutput {
                 markdown,
-                state,
+                status: state,
                 content_modified,
+                notice: None,
             };
             ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())
         }
@@ -425,10 +527,11 @@ fn present_response(resp: LspQueryResponse) -> ToolCallOutcome {
                     .join("\n")
             };
             let out = DiagnosticsOutput {
-                items,
-                state,
-                truncated,
+                diagnostics: items,
+                status: state,
+                has_more: truncated,
                 content_modified,
+                notice: None,
             };
             ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())
         }
@@ -444,17 +547,18 @@ fn present_response(resp: LspQueryResponse) -> ToolCallOutcome {
                 symbols
                     .iter()
                     .map(|s| match &s.path {
-                        Some(p) => format!("{} {} ({}:{})", s.kind, s.name, p, s.line),
-                        None => format!("{} {} (L{})", s.kind, s.name, s.line),
+                        Some(p) => format!("{} {} ({}:{})", s.kind, s.name, p, s.start_line),
+                        None => format!("{} {} (L{})", s.kind, s.name, s.start_line),
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
             };
             let out = SymbolsOutput {
                 symbols,
-                state,
-                truncated,
+                status: state,
+                has_more: truncated,
                 content_modified,
+                notice: None,
             };
             ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())
         }

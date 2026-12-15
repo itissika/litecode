@@ -487,6 +487,29 @@ pub fn split_keep_eol(s: &str) -> (Vec<&str>, Vec<&str>) {
     (bodies, eols)
 }
 
+/// Format Unix epoch seconds as RFC3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn format_rfc3339_utc(unix_secs: i64) -> String {
+    let days = unix_secs.div_euclid(86_400);
+    let secs_of_day = unix_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 fn to_lf_with_index_map(s: &str) -> (String, Vec<usize>) {
     let bytes = s.as_bytes();
     let mut lf = String::new();
@@ -542,4 +565,71 @@ pub fn path_sort_key(p: &str) -> (usize, &str, &str) {
         None => ("", p),
     };
     (depth, parent, name)
+}
+
+/// Workspace `search_exclude` matcher loaded from `.litecode/excludes.json`.
+#[derive(Clone, Default)]
+pub struct SearchExcludes {
+    segment_globs: Vec<glob::Pattern>,
+    path_globs: Vec<glob::Pattern>,
+}
+
+impl SearchExcludes {
+    pub fn load(workspace_root: &Path) -> Self {
+        let path = workspace_root.join(".litecode").join("excludes.json");
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Self::default();
+        };
+        let Some(arr) = val.get("search_exclude").and_then(|v| v.as_array()) else {
+            return Self::default();
+        };
+        let mut out = Self::default();
+        for item in arr {
+            let Some(s) = item.as_str() else { continue };
+            let trimmed = s.trim().replace('\\', "/");
+            let clean = trimmed.trim_start_matches("./").trim_end_matches('/');
+            if clean.is_empty() || clean.starts_with('#') {
+                continue;
+            }
+            if let Some(rest) = clean.strip_prefix("**/") {
+                if !rest.contains('/') {
+                    if let Ok(p) = glob::Pattern::new(rest) {
+                        out.segment_globs.push(p);
+                    }
+                } else if let Ok(p) = glob::Pattern::new(clean) {
+                    out.path_globs.push(p);
+                    if let Ok(p2) = glob::Pattern::new(rest) {
+                        out.path_globs.push(p2);
+                    }
+                }
+            } else if !clean.contains('/') {
+                if let Ok(p) = glob::Pattern::new(clean) {
+                    out.segment_globs.push(p);
+                }
+            } else if let Ok(p) = glob::Pattern::new(clean) {
+                out.path_globs.push(p);
+            }
+        }
+        out
+    }
+
+    pub fn is_excluded(&self, rel_to_workspace: &str, file_name: &str) -> bool {
+        if self.segment_globs.is_empty() && self.path_globs.is_empty() {
+            return false;
+        }
+        if self.segment_globs.iter().any(|p| p.matches(file_name)) {
+            return true;
+        }
+        let opts = glob::MatchOptions {
+            case_sensitive: true,
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
+        };
+        self.path_globs
+            .iter()
+            .any(|p| p.matches_with(rel_to_workspace, opts))
+    }
 }

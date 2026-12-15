@@ -35,13 +35,11 @@ pub fn definitions() -> Vec<ToolDefinition> {
         output_schema: json!({
             "type": "object",
             "properties": {
-                "total": { "type": "integer", "minimum": 0 },
-                "pending": { "type": "integer", "minimum": 0 },
-                "in_progress": { "type": "integer", "minimum": 0 },
-                "completed": { "type": "integer", "minimum": 0 },
-                "cleared": { "type": "boolean" }
+                "cleared": { "type": "boolean" },
+                "summary": { "type": "string" }
             },
-            "required": ["total", "pending", "in_progress", "completed", "cleared"]
+            "required": ["cleared", "summary"],
+            "additionalProperties": false
         }),
         annotations: ToolAnnotations {
             read_only_hint: false,
@@ -119,17 +117,17 @@ pub async fn run_write(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     ctx.notifier.notify_session_updated(&ctx.state_session_id, "todo");
 
     let cleared = committed.is_empty() && completed > 0;
-    let data = json!({
-        "total": todos.len(),
-        "pending": pending,
-        "in_progress": in_progress,
-        "completed": completed,
-        "cleared": cleared,
-    });
-    let text = if cleared {
-        format!("OK. All {completed} todos completed; task list cleared.")
+    let summary = if cleared {
+        format!("All {completed} todos completed; task list cleared.")
     } else {
-        format!("OK. Status — pending: {pending}, in_progress: {in_progress}, completed: {completed}")
+        format!(
+            "{} todos (pending: {pending}, in_progress: {in_progress}, completed: {completed})",
+            todos.len()
+        )
     };
-    ToolCallOutcome::ok(text, data)
+    let data = json!({
+        "cleared": cleared,
+        "summary": summary,
+    });
+    ToolCallOutcome::ok(summary, data)
 }

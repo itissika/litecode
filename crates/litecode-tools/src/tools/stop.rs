@@ -7,8 +7,7 @@ use crate::tools::ToolContext;
 #[derive(Serialize)]
 struct StopOutput {
     job_id: String,
-    stopped: bool,
-    already_exited: bool,
+    status: &'static str,
     exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     output_file: Option<String>,
@@ -35,12 +34,11 @@ pub fn definition() -> ToolDefinition {
             "type": "object",
             "properties": {
                 "job_id": { "type": "string" },
-                "stopped": { "type": "boolean" },
-                "already_exited": { "type": "boolean" },
+                "status": { "type": "string", "enum": ["stopped", "already_exited"] },
                 "exit_code": { "type": ["integer", "null"] },
                 "output_file": { "type": "string" }
             },
-            "required": ["job_id", "stopped", "already_exited", "exit_code"],
+            "required": ["job_id", "status", "exit_code"],
             "additionalProperties": false
         })),
         annotations: ToolAnnotations {
@@ -65,10 +63,10 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             } else {
                 format!("Background job {} had already exited.", res.job_id)
             };
+            let status = if res.stopped { "stopped" } else { "already_exited" };
             let out = StopOutput {
                 job_id: res.job_id,
-                stopped: res.stopped,
-                already_exited: res.already_exited,
+                status,
                 exit_code: res.exit_code,
                 output_file: res.output_file,
             };

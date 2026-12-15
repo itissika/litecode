@@ -40,17 +40,16 @@ pub fn definitions() -> Vec<ToolDefinition> {
                             "properties": {
                                 "id": { "type": "string" },
                                 "text": { "type": "string" },
-                                "updated_at": { "type": "integer" }
+                                "updated_at": { "type": "string", "description": "RFC3339 UTC timestamp." }
                             },
-                            "required": ["id", "text", "updated_at"]
+                            "required": ["id", "text", "updated_at"],
+                            "additionalProperties": false
                         }
                     },
-                    "count": { "type": "integer", "minimum": 0 },
-                    "total": { "type": "integer", "minimum": 0 },
-                    "limit": { "type": "integer", "minimum": 1 },
                     "total_chars": { "type": "integer", "minimum": 0 }
                 },
-                "required": ["entries", "count", "total", "limit", "total_chars"]
+                "required": ["entries", "total_chars"],
+                "additionalProperties": false
             }),
             annotations: ToolAnnotations {
                 read_only_hint: true,
@@ -141,9 +140,6 @@ pub fn definitions() -> Vec<ToolDefinition> {
 #[derive(Debug, Serialize)]
 struct MemoryListData {
     entries: Vec<MemoryEntryData>,
-    count: usize,
-    total: usize,
-    limit: usize,
     total_chars: usize,
 }
 
@@ -167,7 +163,7 @@ struct MemoryDeleteData {
 struct MemoryEntryData {
     id: String,
     text: String,
-    updated_at: i64,
+    updated_at: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -180,11 +176,17 @@ struct RejectedData {
     detail: Option<String>,
 }
 
+fn format_rfc3339_ms(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).expect("unix epoch"))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 fn entry_data(entry: &MemoryEntry) -> MemoryEntryData {
     MemoryEntryData {
         id: entry.id.clone(),
         text: entry.text.clone(),
-        updated_at: entry.updated_at,
+        updated_at: format_rfc3339_ms(entry.updated_at),
     }
 }
 
@@ -203,9 +205,6 @@ fn rejected_data(items: &[MemoryReject]) -> Vec<RejectedData> {
 fn list_data(memory: &SessionMemory) -> MemoryListData {
     let entries: Vec<MemoryEntryData> = memory.entries.iter().map(entry_data).collect();
     MemoryListData {
-        count: entries.len(),
-        total: memory.entries.len(),
-        limit: MEMORY_MAX_ENTRIES,
         total_chars: memory.total_chars(),
         entries,
     }
@@ -234,7 +233,10 @@ pub async fn run_list(_args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let data = list_data(&state.memory);
     let summary = format!(
         "{} memory entry(s) ({}/{} entries, {} chars).",
-        data.count, data.total, data.limit, data.total_chars
+        data.entries.len(),
+        data.entries.len(),
+        MEMORY_MAX_ENTRIES,
+        data.total_chars
     );
     ToolCallOutcome::ok(summary, serde_json::to_value(data).unwrap_or_else(|_| json!({})))
 }

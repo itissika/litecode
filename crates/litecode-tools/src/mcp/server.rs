@@ -272,7 +272,7 @@ impl CodeHost for DirectToolHost {
                         let ws_str = new_root.display().to_string();
                         NestedOutcome::ok(
                             format!("Activated workspace: {ws_str}"),
-                            json!({ "workspace": ws_str, "active": true }),
+                            json!({ "workspace": ws_str }),
                         )
                     }
                     Err(e) => NestedOutcome::error("invalid_args", e, false),
@@ -881,7 +881,7 @@ impl McpServer {
                                                     let ws_str = new_root.display().to_string();
                                                     Ok(ToolCallOutcome::ok(
                                                         format!("Activated workspace: {ws_str}"),
-                                                        json!({ "workspace": ws_str, "active": true }),
+                                                        json!({ "workspace": ws_str }),
                                                     ))
                                                 }
                                                 Err(e) => Ok(ToolCallOutcome::err(e)),

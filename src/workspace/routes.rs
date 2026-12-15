@@ -551,15 +551,13 @@ async fn search_sessions_via_mind(
     #[derive(serde::Deserialize)]
     struct MindHit {
         #[serde(default)]
-        session: String,
-        #[serde(default)]
         session_id: String,
         #[serde(default)]
         trashed: bool,
         #[serde(default)]
-        created_time: i64,
+        created_at: String,
         #[serde(default)]
-        updated_time: i64,
+        updated_at: String,
         #[serde(default)]
         line: u32,
         #[serde(default)]
@@ -572,7 +570,7 @@ async fn search_sessions_via_mind(
         #[serde(default)]
         hits: Vec<MindHit>,
         #[serde(default)]
-        truncated: bool,
+        has_more: bool,
     }
 
     let rt = state.runtime.read().expect("runtime lock").clone();
@@ -612,15 +610,18 @@ async fn search_sessions_via_mind(
     let mut groups_map: std::collections::HashMap<String, SessionSearchGroup> =
         std::collections::HashMap::new();
 
+    let parse_ms = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or(0)
+    };
     for hit in data.hits {
-        let sid = if !hit.session_id.is_empty() {
-            hit.session_id
-        } else {
-            hit.session
-        };
+        let sid = hit.session_id;
         if sid.is_empty() {
             continue;
         }
+        let created_time = parse_ms(&hit.created_at);
+        let updated_time = parse_ms(&hit.updated_at);
         let entry = groups_map.entry(sid.clone()).or_insert_with(|| {
             group_order.push(sid.clone());
             SessionSearchGroup {
@@ -629,8 +630,8 @@ async fn search_sessions_via_mind(
                     .bot_owner_for_session(&sid)
                     .map(|owner| owner.name),
                 trashed: hit.trashed,
-                created_time: hit.created_time,
-                updated_time: hit.updated_time,
+                created_time,
+                updated_time,
                 path: format!(".litecode/sessions/{sid}.txt"),
                 match_count: 0,
                 hits: Vec::new(),
@@ -654,7 +655,7 @@ async fn search_sessions_via_mind(
         groups,
         offset,
         next_offset: offset.saturating_add(returned_count),
-        has_more: data.truncated,
+        has_more: data.has_more,
     })
 }
 

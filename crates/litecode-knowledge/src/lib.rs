@@ -8,6 +8,7 @@ pub mod enclosing;
 pub mod fsref;
 pub mod index;
 pub mod mentions;
+pub mod ref_audit;
 pub mod root;
 pub mod status;
 pub mod validate;

@@ -17,6 +17,8 @@ y : 540
 - **多传参数无中间态与语义校验**：schema 设 `additionalProperties: false` 时多传键直接拒报 `unknown parameter`，未关死则静默忽略，不存在带 Warning 继续执行；形状通过后才调 `validate_input` 做业务语义校验，任一关不过不进入实现。
 - **执行上下文单点注入**：每次生产调用在 `run_tool` 内一次性构造 `ToolExecutionContext`（工作区根取本轮上下文、`path_mode` 取权限引擎裁决、取消令牌为本轮子令牌），工具必须经 `Tool.execute` 消费。
 - **单工具实现边界**：通过 `Tool.effects` 声明读写资源键供调度加锁，专注业务操作并返回结构化 `ToolCallResult`，不独自裁决授权、不手写信号前缀、不私造超限落盘。
+- **只读探索软失败与硬错边界**：只读探索工具（`read`/`glob`/`grep`/`stat`/`lsp`/`code_search`/`knowledge_*`）遇到可预期探索信号（路径不存在统一 `"not_found"`、目录误读、文件超限、语言不支持、节点缺失、引擎未就绪）返回结构化成功信号而非抛错中断整批 `run_code`；仅参数非法、沙箱越界、权限拒绝、取消或不可恢复系统异常返回硬错。
+- **跨工具字段心智统一**：分页/截断统一 `has_more`；行号统一 1-based（区间 `start_line`/`end_line`、单点 `line`），批处理下标 `index` 与分页偏移 `offset` 统一 0-based；超时入参统一 `timeout_ms`，时间戳输出统一 RFC3339 UTC；路径过滤统一 `glob`；写后与查询 LSP 诊断共用同一结构化 `diagnostics`；内置列表工具必须声明完整元素 schema，禁止 `items: { type: "object" }` 黑盒。
 
 **绝对不做：**
 - 绕过执行器自行拼装 `ToolExecutionContext`，或从模型参数推导工作区与权限事实。

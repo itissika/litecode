@@ -296,8 +296,31 @@ const OUTPUT_LIMIT_MARK: &str = " [output limit reached]";
 /// A program that stopped at call N must still see what 1..N-1 did — a write that
 /// already landed is not undone by the failure. Compressed to tool, outcome and a
 /// one-line digest.
+fn is_readonly_manifest_tool(tool: &str) -> bool {
+    let base = tool.rsplit('.').next().unwrap_or(tool);
+    matches!(
+        base,
+        "read"
+            | "glob"
+            | "grep"
+            | "stat"
+            | "code_search"
+            | "knowledge_list"
+            | "knowledge_check"
+            | "knowledge_refs"
+            | "go_to_definition"
+            | "find_references"
+            | "hover"
+            | "diagnostics"
+            | "document_symbol"
+            | "workspace_symbol"
+            | "go_to_implementation"
+            | "session_search"
+    )
+}
+
 fn render_completed_calls(report: &RunReport) -> Option<String> {
-    const MANIFEST_MAX_BYTES: usize = RUN_CODE_VIEW_MAX_BYTES / 3;
+    const MANIFEST_MAX_BYTES: usize = 8_192;
     if report.failure_kind.is_none() || did_not_start(report) {
         return None;
     }
@@ -313,7 +336,38 @@ fn render_completed_calls(report: &RunReport) -> Option<String> {
     let mut lines = Vec::with_capacity(settled.len());
     let mut used = 0usize;
     let mut shown = 0usize;
-    for call in &settled {
+    let mut i = 0usize;
+    while i < settled.len() {
+        let call = settled[i];
+        let is_ok = !call.state.starts_with("error") && call.state != "cancelled";
+        if is_ok && is_readonly_manifest_tool(&call.tool) {
+            let mut j = i + 1;
+            while j < settled.len()
+                && settled[j].tool == call.tool
+                && !settled[j].state.starts_with("error")
+                && settled[j].state != "cancelled"
+            {
+                j += 1;
+            }
+            let run_len = j - i;
+            if run_len >= 3 {
+                let line = format!(
+                    "#{}..#{} {} ({run_len} ok)",
+                    call.seq,
+                    settled[j - 1].seq,
+                    tool_path(&call.tool)
+                );
+                let cost = line.len() + usize::from(!lines.is_empty());
+                if used + cost + 24 > MANIFEST_MAX_BYTES && !lines.is_empty() {
+                    break;
+                }
+                used += cost;
+                shown += run_len;
+                lines.push(line);
+                i = j;
+                continue;
+            }
+        }
         let status = if call.state.starts_with("error") {
             match &call.error_code {
                 Some(code) => format!("failed({code})"),
@@ -342,6 +396,7 @@ fn render_completed_calls(report: &RunReport) -> Option<String> {
         used += cost;
         shown += 1;
         lines.push(line);
+        i += 1;
     }
     let hidden = call_total(report).saturating_sub(report.calls.len())
         + settled.len().saturating_sub(shown);
@@ -362,7 +417,7 @@ pub(super) fn reminders_for_call(tool: &str, value: &Value) -> Vec<String> {
 }
 
 pub(super) fn reminders_for_call_with_metadata(
-    _tool: &str,
+    tool: &str,
     value: &Value,
     metadata: Option<&Value>,
 ) -> Vec<String> {
@@ -380,17 +435,24 @@ pub(super) fn reminders_for_call_with_metadata(
     if object.get("ok").and_then(Value::as_bool) == Some(false) {
         return out;
     }
-    generic_shape_reminders(object, &mut out);
+    generic_shape_reminders(tool, object, &mut out);
     out
 }
 
-/// Tool-agnostic shape-driven reminders (diagnostics, background jobs, truncation, clamps).
-fn generic_shape_reminders(object: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
-    lsp_diagnostics_reminder(None, object, out);
+/// Tool-agnostic shape-driven reminders (diagnostics, background jobs, hard caps, clamps).
+fn generic_shape_reminders(
+    tool: &str,
+    object: &serde_json::Map<String, Value>,
+    out: &mut Vec<String>,
+) {
+    let is_diag_query = tool == "diagnostics" || tool.ends_with(".diagnostics");
+    if !is_diag_query {
+        lsp_diagnostics_reminder(None, object, out);
+    }
     if let Some(results) = object.get("results").and_then(Value::as_array) {
         for (index, item) in results.iter().enumerate() {
             if let Some(item) = item.as_object() {
-                lsp_diagnostics_reminder(Some(&format!("item #{}", index + 1)), item, out);
+                lsp_diagnostics_reminder(Some(&format!("item #{index}")), item, out);
             }
         }
     }
@@ -405,18 +467,24 @@ fn generic_shape_reminders(object: &serde_json::Map<String, Value>, out: &mut Ve
             .filter(|p| !p.is_empty())
             .map(|p| format!("; log: {p}"))
             .unwrap_or_default();
-        out.push(format!("bg job_id={job_id}{log_part}"));
+        let still_running = object.get("status").and_then(Value::as_str) == Some("running");
+        if still_running {
+            out.push(format!(
+                "bg job_id={job_id} still running; wait before reading outputs{log_part}"
+            ));
+        } else {
+            out.push(format!("bg job_id={job_id}{log_part}"));
+        }
     }
-    if object.get("truncated").and_then(Value::as_bool) == Some(true) {
-        let ctx_omitted = object.get("context_omitted").and_then(Value::as_bool) == Some(true);
-        let output_capped = object.get("output_capped").and_then(Value::as_bool) == Some(true);
-        let msg = match (ctx_omitted, output_capped) {
-            (true, true) => "results were truncated; context omitted and hits capped by size budget",
-            (true, false) => "results were truncated; context omitted to fit size budget",
-            (false, true) => "results were truncated; hits capped by size budget",
-            (false, false) => "results were truncated; more exist",
-        };
-        out.push(msg.to_string());
+    let surface_notice = object.get("kind").and_then(Value::as_str) == Some("unavailable")
+        || object.get("has_more").and_then(Value::as_bool) == Some(true);
+    if surface_notice
+        && let Some(notice) = object
+            .get("notice")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    {
+        out.push(notice.to_string());
     }
     match object.get("empty_reason").and_then(Value::as_str) {
         Some("glob_no_files") => {
@@ -427,6 +495,12 @@ fn generic_shape_reminders(object: &serde_json::Map<String, Value>, out: &mut Ve
                 "0 searchable files under path (check .gitignore or pass no_ignore: true)"
                     .to_string(),
             );
+        }
+        Some("not_found" | "path_not_found") => {
+            out.push("path does not exist".to_string());
+        }
+        Some("not_a_directory") => {
+            out.push("path is not a directory".to_string());
         }
         _ => {}
     }
@@ -493,6 +567,7 @@ fn lsp_diagnostics_reminder(
     let mut snippets: Vec<String> = Vec::new();
     for diag in diagnostics {
         let Some(map) = diag.as_object() else { continue };
+        let line_prefix = map.get("line").and_then(Value::as_u64).map(|l| format!("L{l}: "));
         let raw = map
             .get("details")
             .and_then(|details| details.get("text"))
@@ -504,10 +579,16 @@ fn lsp_diagnostics_reminder(
                     .filter(|text| !text.trim().is_empty())
             });
         let Some(raw) = raw else { continue };
-        for line in raw.lines() {
+        for (idx, line) in raw.lines().enumerate() {
             let trimmed = line.trim();
             if !trimmed.is_empty() {
-                snippets.push(trimmed.to_string());
+                if idx == 0
+                    && let Some(ref lp) = line_prefix
+                {
+                    snippets.push(format!("{lp}{trimmed}"));
+                } else {
+                    snippets.push(trimmed.to_string());
+                }
                 if snippets.len() >= 4 {
                     break;
                 }
@@ -1802,8 +1883,8 @@ mod tests {
         let cases: Vec<(&str, Value, Vec<&str>)> = vec![
             (
                 "coding.glob",
-                json!({ "paths": ["a.rs"], "total": 200, "truncated": true }),
-                vec!["results were truncated; more exist"],
+                json!({ "paths": ["a.rs"], "total": 200, "has_more": true }),
+                vec![],
             ),
             (
                 "coding.read",
@@ -1816,59 +1897,67 @@ mod tests {
             (
                 "coding.write",
                 json!({
-                    "file": {"path": "a.txt"},
+                    "path": "a.txt",
                     "diagnostics": [{
-                        "code": "lsp_error",
-                        "severity": "warning",
-                        "message": "m",
-                        "details": {"text": "error[E0308]: mismatched types"}
+                        "path": "a.txt",
+                        "line": 12,
+                        "character": 5,
+                        "severity": "error",
+                        "message": "mismatched types",
+                        "code": "E0308"
                     }]
                 }),
-                vec!["LSP (a.txt): error[E0308]: mismatched types"],
+                vec!["LSP (a.txt): L12: mismatched types"],
+            ),
+            (
+                "coding.diagnostics",
+                json!({
+                    "status": "ready",
+                    "has_more": false,
+                    "diagnostics": [{
+                        "path": "a.txt",
+                        "line": 12,
+                        "character": 5,
+                        "severity": "error",
+                        "message": "mismatched types"
+                    }]
+                }),
+                vec![],
             ),
             (
                 "coding.apply_edits",
                 json!({
                     "results": [
                         {
+                            "index": 0,
                             "path": "a.txt",
                             "diagnostics": [
-                                {"code": "lsp_error", "severity": "warning", "message": "m"}
+                                {"path": "a.txt", "line": 4, "character": 1, "severity": "error", "message": "m"}
                             ],
                         },
                     ]
                 }),
-                vec!["item #1 (a.txt): LSP: m"],
+                vec!["item #0 (a.txt): LSP: L4: m"],
             ),
             (
                 "coding.grep",
-                json!({ "hits": [], "truncated": false, "empty_reason": "glob_no_files" }),
+                json!({ "hits": [], "has_more": false, "empty_reason": "glob_no_files" }),
                 vec!["glob matched 0 files (globs are relative to path)"],
             ),
             (
                 "coding.grep",
-                json!({ "hits": [], "truncated": false, "empty_reason": "no_files" }),
+                json!({ "hits": [], "has_more": false, "empty_reason": "no_files" }),
                 vec!["0 searchable files under path (check .gitignore or pass no_ignore: true)"],
             ),
             (
                 "coding.grep",
-                json!({ "hits": [], "truncated": false, "empty_reason": "no_match" }),
+                json!({ "hits": [], "has_more": false, "empty_reason": "no_match" }),
                 vec![],
             ),
             (
                 "coding.grep",
-                json!({ "hits": [], "truncated": true, "context_omitted": true, "output_capped": false }),
-                vec!["results were truncated; context omitted to fit size budget"],
-            ),
-            (
-                "coding.grep",
-                json!({ "hits": [], "truncated": true, "context_omitted": false, "output_capped": true }),
-                vec!["results were truncated; hits capped by size budget"],
-            ),
-            (
-                "coding.grep",
-                json!({ "hits": [], "truncated": true, "context_omitted": true, "output_capped": true }),
-                vec!["results were truncated; context omitted and hits capped by size budget"],
+                json!({ "hits": [], "has_more": true, "notice": "hits capped to fit 32 KiB budget" }),
+                vec!["hits capped to fit 32 KiB budget"],
             ),
         ];
         for (tool, value, expected) in cases {
@@ -2217,19 +2306,17 @@ mod tests {
     #[test]
     fn a_cut_is_reported_above_the_stream() {
         let value = json!({
-            "paths": ["a.txt"],
-            "total": 9,
-            "truncated": true,
-            "outside_workspace": false,
-            "empty_reason": null,
+            "hits": [{"path": "a.txt", "line": 1, "text": "x"}],
+            "has_more": true,
+            "notice": "hits capped to fit 32 KiB budget",
         });
         let mut report = base_report();
         set_value(&mut report, value.clone());
-        report.reminders = reminders_for_call("glob", &value)
+        report.reminders = reminders_for_call("grep", &value)
             .into_iter()
             .map(|text| CallReminder {
                 seq: 1,
-                tool: "glob".into(),
+                tool: "grep".into(),
                 kind: ReminderKind::Boundary,
                 dedupe: None,
                 text,
@@ -2239,11 +2326,11 @@ mod tests {
         let lines: Vec<&str> = out.lines().collect();
         let cut = lines
             .iter()
-            .position(|line| line.starts_with("↳ #1 tools.glob: results were truncated"))
+            .position(|line| line.starts_with("↳ #1 tools.grep: hits capped to fit 32 KiB budget"))
             .expect("the cut line");
         let stream = lines
             .iter()
-            .position(|line| line.contains("\"truncated\""))
+            .position(|line| line.contains("\"has_more\""))
             .expect("the value");
         assert!(cut < stream, "{out}");
     }
@@ -3338,5 +3425,74 @@ mod metadata_reminder_tests {
             "job_id": "bg_42"
         });
         assert_eq!(render_result_body(&bg), "(running in background)");
+    }
+
+    #[test]
+    fn completed_calls_folds_consecutive_readonly_and_keeps_writes() {
+        let mut calls = Vec::new();
+        for seq in 1..=5 {
+            calls.push(LedgerSnap {
+                seq,
+                tool: "read".into(),
+                summary: format!("path=f{seq}.md"),
+                state: "ok".into(),
+                error_code: None,
+                brief: Some("ok".into()),
+            });
+        }
+        calls.push(LedgerSnap {
+            seq: 6,
+            tool: "write".into(),
+            summary: "path=out.txt".into(),
+            state: "ok".into(),
+            error_code: None,
+            brief: Some("written".into()),
+        });
+        let report = RunReport {
+            entries: Vec::new(),
+            read_paging: Vec::new(),
+            reminders: Vec::new(),
+            warnings: Vec::new(),
+            field_miss_warnings: Vec::new(),
+            failure_text: Some("boom".into()),
+            failure_kind: Some(FailureKind::Exception),
+            resource: None,
+            timeout_ms: 120_000,
+            duration_ms: 20,
+            calls,
+            calls_omitted: 0,
+            by_tool: BTreeMap::new(),
+            error_counts: BTreeMap::new(),
+            call_total: Some(7),
+            unsettled_total: Some(0),
+            failure_location: None,
+            failure_at_end: false,
+            failure_stack: None,
+            source: String::new(),
+            tool_error: None,
+            uncaught_type_error: false,
+            dropped_undefined: None,
+        };
+        let manifest = render_completed_calls(&report).expect("manifest");
+        assert!(manifest.contains("#1..#5 tools.read (5 ok)"), "{manifest}");
+        assert!(manifest.contains("#6 tools.write path=out.txt → ok: written"), "{manifest}");
+    }
+
+    #[test]
+    fn shape_reminders_surface_soft_signals_and_running_bg() {
+        let r1 = reminders_for_call("grep", &json!({ "hits": [], "empty_reason": "not_found" }));
+        assert!(r1.iter().any(|s| s.contains("path does not exist")));
+
+        let r2 = reminders_for_call(
+            "read",
+            &json!({ "path": "a.rs", "kind": "unavailable", "reason": "not_found", "notice": "file not found: a.rs" }),
+        );
+        assert!(r2.iter().any(|s| s.contains("file not found: a.rs")));
+
+        let r3 = reminders_for_call(
+            "exec",
+            &json!({ "status": "running", "job_id": "bg_9", "output_file": "x.log" }),
+        );
+        assert!(r3.iter().any(|s| s.contains("still running; wait before reading outputs")));
     }
 }

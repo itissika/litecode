@@ -25,18 +25,14 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "wait".into(),
         title: "Wait for Background Jobs or Delay".into(),
-        description: "Synchronously block for a duration (seconds/timeout_ms) or until background job(s) exit, returning current job status and log tail.".into(),
+        description: "Synchronously block for timeout_ms or until background job(s) exit, returning current job status and log tail.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "job_ids": {
                     "type": "array",
                     "items": { "type": "string", "minLength": 1 },
-                    "description": "Optional list of background job_id values returned by exec. If omitted or empty, sleeps for the requested duration."
-                },
-                "seconds": {
-                    "type": "number",
-                    "description": "Convenience wait duration in seconds (clamped to 0..=300). Overrides default timeout when provided."
+                    "description": "Optional list of background job_id values returned by exec. If omitted or empty, sleeps for timeout_ms."
                 },
                 "timeout_ms": {
                     "type": "integer",
@@ -127,37 +123,11 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     };
 
     let mut clamped = Vec::new();
-    let timeout_ms: u64 = if let Some(v) = args.get("timeout_ms").filter(|v| !v.is_null()) {
-        let Some(raw) = v.as_i64() else {
-            return ToolCallOutcome::err("parameter 'timeout_ms' must be an integer");
-        };
-        let applied = raw.clamp(0, MAX_WAIT_MS);
-        if applied != raw {
-            clamped.push(ClampNote {
-                parameter: "timeout_ms".into(),
-                requested: raw,
-                applied,
-            });
-        }
-        applied as u64
-    } else if let Some(v) = args.get("seconds").filter(|v| !v.is_null()) {
-        let Some(secs) = v.as_f64().filter(|n| n.is_finite()) else {
-            return ToolCallOutcome::err("parameter 'seconds' must be a finite number");
-        };
-        let raw_ms = (secs * 1000.0).round() as i64;
-        let applied = raw_ms.clamp(0, MAX_WAIT_MS);
-        if applied != raw_ms {
-            clamped.push(ClampNote {
-                parameter: "timeout_ms".into(),
-                requested: raw_ms,
-                applied,
-            });
-        }
-        applied as u64
-    } else if job_ids.is_empty() {
-        DEFAULT_SLEEP_WAIT_MS
-    } else {
-        DEFAULT_JOB_WAIT_MS
+    let timeout_ms: u64 = match clamp_i64(&args, "timeout_ms", 0, MAX_WAIT_MS, &mut clamped) {
+        Ok(Some(v)) => v as u64,
+        Ok(None) if job_ids.is_empty() => DEFAULT_SLEEP_WAIT_MS,
+        Ok(None) => DEFAULT_JOB_WAIT_MS,
+        Err(e) => return ToolCallOutcome::err(e),
     };
 
     let tail_bytes = match clamp_i64(&args, "tail_bytes", 0, MAX_TAIL_BYTES, &mut clamped) {

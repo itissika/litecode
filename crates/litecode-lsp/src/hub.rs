@@ -18,7 +18,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::conn::LspDiagnosticEvent;
 use crate::deps;
-use crate::format::{format_action_result, format_error_diagnostics_block};
+use crate::format::{
+    DiagnosticItem, MAX_DIAGNOSTIC_ITEMS, extract_diagnostic_items, format_action_result,
+    format_error_diagnostics_block,
+};
 use crate::server::{IndexReadiness, LspServer, MAX_AUTO_RESTARTS, RESTART_COOLDOWN};
 
 /// Restart budget after an LSP server exit: a server that survived at least
@@ -1189,6 +1192,49 @@ impl LspHub {
             Ok(Err(e)) => LspDiagFeedback::Unavailable(short_feedback_reason(&e.to_string())),
             Err(_) => LspDiagFeedback::Silence,
         }
+    }
+
+    /// Structured Error-only diagnostics for post-write feedback (Warm hub only).
+    pub async fn file_error_diagnostics_items(
+        self: &Arc<Self>,
+        file_path: &Path,
+        display_path: &str,
+    ) -> Vec<DiagnosticItem> {
+        if !self.is_active() {
+            return Vec::new();
+        }
+        const BUDGET: Duration = Duration::from_millis(750);
+        let fut = self.collect_file_error_diagnostic_items(file_path, display_path);
+        match tokio::time::timeout(BUDGET, fut).await {
+            Ok(Ok(items)) => items,
+            Ok(Err(_)) | Err(_) => Vec::new(),
+        }
+    }
+
+    async fn collect_file_error_diagnostic_items(
+        &self,
+        file_path: &Path,
+        display_path: &str,
+    ) -> Result<Vec<DiagnosticItem>> {
+        let file_path = crate::lap::strip_verbatim(file_path);
+        let uri = file_to_uri(&file_path);
+        let key = self.resolve_server_key(&file_path).await?;
+        let server = self.server_arc(&key)?;
+        if !server.is_running() {
+            return Ok(Vec::new());
+        }
+        if !server.is_doc_open(&uri).await {
+            server.sync_document_from_disk(&file_path, &uri).await?;
+        }
+        let found = server
+            .wait_file_diagnostics(&uri, Duration::from_millis(600))
+            .await;
+        let mut items: Vec<DiagnosticItem> = extract_diagnostic_items(&found, display_path)
+            .into_iter()
+            .filter(|d| d.severity == "error")
+            .collect();
+        items.truncate(MAX_DIAGNOSTIC_ITEMS);
+        Ok(items)
     }
 
     async fn collect_file_error_diagnostics(&self, file_path: &Path) -> Result<Option<String>> {

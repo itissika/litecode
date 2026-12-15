@@ -11,17 +11,25 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridges::ScopeEnricher;
-use crate::fs_util::{display_path, path_sort_key};
+use crate::fs_util::{SearchExcludes, display_path, path_sort_key};
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
 use crate::tools::glob::{PathGlob, split_glob_list};
 use crate::tools::{ClampNote, ToolContext, clamp_i64};
 
 pub const DEFAULT_GREP_LIMIT: usize = 40;
-pub const MAX_GREP_LIMIT: usize = 100;
+pub const MAX_GREP_LIMIT: usize = 200;
+pub const DEFAULT_GREP_FILES_LIMIT: usize = 200;
+pub const MAX_GREP_FILES_LIMIT: usize = 500;
 pub const MAX_CONTEXT_LINES: usize = 40;
 pub const MAX_MATCH_LINE_CHARS: usize = 500;
 /// ~8K tokens conservative serialized payload cap.
 pub const MAX_GREP_DATA_BYTES: usize = 32_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputMode {
+    Content,
+    Files,
+}
 
 #[derive(Clone)]
 struct ContextLine {
@@ -50,12 +58,27 @@ struct GrepHitRow {
 }
 
 #[derive(Serialize)]
+struct GrepFileRow {
+    path: String,
+    match_count: usize,
+}
+
+#[derive(Serialize)]
 struct GrepOutput {
     hits: Vec<GrepHitRow>,
-    truncated: bool,
-    at_limit_cap: bool,
-    context_omitted: bool,
-    output_capped: bool,
+    has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    clamped: Vec<ClampNote>,
+}
+
+#[derive(Serialize)]
+struct GrepFilesOutput {
+    files: Vec<GrepFileRow>,
+    has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     empty_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -97,7 +120,12 @@ pub fn definition() -> ToolDefinition {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of hits to return (default: 40, clamped to 1..=100)."
+                    "description": "Maximum results to return (content: default 40, clamped 1..=200; files: default 200, clamped 1..=500)."
+                },
+                "output_mode": {
+                    "type": "string",
+                    "enum": ["content", "files"],
+                    "description": "Result mode: 'content' (default, matching lines) or 'files' (deduplicated file list with match counts)."
                 },
                 "before": {
                     "type": "integer",
@@ -112,46 +140,85 @@ pub fn definition() -> ToolDefinition {
             "additionalProperties": false
         }),
         output_schema: Some(json!({
-            "type": "object",
-            "properties": {
-                "hits": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "path": { "type": "string" },
-                            "line": { "type": "integer", "minimum": 1 },
-                            "text": { "type": "string" },
-                            "scope": { "type": "string" }
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "hits": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "path": { "type": "string" },
+                                    "line": { "type": "integer", "minimum": 1 },
+                                    "text": { "type": "string" },
+                                    "scope": { "type": "string" }
+                                },
+                                "required": ["path", "line", "text"],
+                                "additionalProperties": false
+                            }
                         },
-                        "required": ["path", "line", "text"],
-                        "additionalProperties": false
-                    }
-                },
-                "truncated": { "type": "boolean" },
-                "at_limit_cap": { "type": "boolean" },
-                "context_omitted": { "type": "boolean" },
-                "output_capped": { "type": "boolean" },
-                "empty_reason": {
-                    "type": "string",
-                    "enum": ["no_match", "no_files", "glob_no_files"]
-                },
-                "clamped": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "parameter": { "type": "string" },
-                            "requested": { "type": "integer" },
-                            "applied": { "type": "integer" }
+                        "has_more": { "type": "boolean" },
+                        "empty_reason": {
+                            "type": "string",
+                            "enum": ["no_match", "no_files", "glob_no_files", "not_found"]
                         },
-                        "required": ["parameter", "requested", "applied"],
-                        "additionalProperties": false
-                    }
+                        "notice": { "type": "string" },
+                        "clamped": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "parameter": { "type": "string" },
+                                    "requested": { "type": "integer" },
+                                    "applied": { "type": "integer" }
+                                },
+                                "required": ["parameter", "requested", "applied"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["hits", "has_more"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "files": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "path": { "type": "string" },
+                                    "match_count": { "type": "integer", "minimum": 1 }
+                                },
+                                "required": ["path", "match_count"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "has_more": { "type": "boolean" },
+                        "empty_reason": {
+                            "type": "string",
+                            "enum": ["no_match", "no_files", "glob_no_files", "not_found"]
+                        },
+                        "clamped": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "parameter": { "type": "string" },
+                                    "requested": { "type": "integer" },
+                                    "applied": { "type": "integer" }
+                                },
+                                "required": ["parameter", "requested", "applied"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["files", "has_more"],
+                    "additionalProperties": false
                 }
-            },
-            "required": ["hits", "truncated", "at_limit_cap", "context_omitted", "output_capped"],
-            "additionalProperties": false
+            ]
         })),
         annotations: ToolAnnotations {
             read_only_hint: true,
@@ -171,6 +238,7 @@ struct GrepArgs {
     ignore_case: bool,
     literal: bool,
     no_ignore: bool,
+    output_mode: OutputMode,
     limit: usize,
     before: usize,
     after: usize,
@@ -234,9 +302,20 @@ fn parse_args(args: &Value) -> Result<GrepArgs, String> {
         }
     }
 
+    let output_mode = match args.get("output_mode") {
+        None | Some(Value::Null) => OutputMode::Content,
+        Some(Value::String(s)) if s == "content" => OutputMode::Content,
+        Some(Value::String(s)) if s == "files" => OutputMode::Files,
+        _ => return Err("parameter 'output_mode' must be 'content' or 'files'".into()),
+    };
+
     let mut clamped = Vec::new();
-    let limit = clamp_i64(args, "limit", 1, MAX_GREP_LIMIT as i64, &mut clamped)?
-        .map_or(DEFAULT_GREP_LIMIT, |v| v as usize);
+    let (default_lim, max_lim) = match output_mode {
+        OutputMode::Content => (DEFAULT_GREP_LIMIT, MAX_GREP_LIMIT),
+        OutputMode::Files => (DEFAULT_GREP_FILES_LIMIT, MAX_GREP_FILES_LIMIT),
+    };
+    let limit = clamp_i64(args, "limit", 1, max_lim as i64, &mut clamped)?
+        .map_or(default_lim, |v| v as usize);
     let before = clamp_i64(args, "before", 0, MAX_CONTEXT_LINES as i64, &mut clamped)?
         .map_or(0, |v| v as usize);
     let after = clamp_i64(args, "after", 0, MAX_CONTEXT_LINES as i64, &mut clamped)?
@@ -251,6 +330,7 @@ fn parse_args(args: &Value) -> Result<GrepArgs, String> {
         ignore_case,
         literal,
         no_ignore,
+        output_mode,
         limit,
         before,
         after,
@@ -277,7 +357,9 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     };
 
     if !search_root.exists() {
-        return ToolCallOutcome::err(format!("path does not exist: {}", search_root.display()));
+        let shown = display_path(&ctx.workspace_root, &search_root);
+        let payload = empty_grep_payload(opts.output_mode, Some("not_found"), opts.clamped);
+        return ToolCallOutcome::ok(format!("Path does not exist: {shown}"), payload);
     }
 
     let workspace_root = ctx.workspace_root.clone();
@@ -310,19 +392,8 @@ fn run_grep(
         } else {
             Some("no_files")
         };
-        let out = GrepOutput {
-            hits: Vec::new(),
-            truncated: false,
-            at_limit_cap: false,
-            context_omitted: false,
-            output_capped: false,
-            empty_reason,
-            clamped: opts.clamped.clone(),
-        };
-        return Ok(ToolCallOutcome::ok(
-            "No files to search.",
-            serde_json::to_value(out).unwrap(),
-        ));
+        let payload = empty_grep_payload(opts.output_mode, empty_reason, opts.clamped.clone());
+        return Ok(ToolCallOutcome::ok("No files to search.", payload));
     }
 
     let matcher = RegexMatcherBuilder::new()
@@ -330,6 +401,10 @@ fn run_grep(
         .case_insensitive(opts.ignore_case)
         .build(&opts.pattern)
         .map_err(|e| format!("invalid pattern: {e}"))?;
+
+    if opts.output_mode == OutputMode::Files {
+        return run_grep_files(&candidates, &matcher, opts, cancel);
+    }
 
     let mut searcher = SearcherBuilder::new()
         .binary_detection(BinaryDetection::quit(b'\x00'))
@@ -366,11 +441,10 @@ fn run_grep(
         hits.extend(sink.hits);
     }
 
-    let mut truncated = hits.len() > opts.limit;
-    if truncated {
+    let mut has_more = hits.len() > opts.limit;
+    if has_more {
         hits.truncate(opts.limit);
     }
-    let at_limit_cap = truncated && opts.limit >= MAX_GREP_LIMIT;
 
     // Enrich kept hits with optional enclosing scope breadcrumbs (reading each matched file once).
     let mut file_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
@@ -391,7 +465,7 @@ fn run_grep(
     let mut rows = build_rows(&hits, with_context);
     if with_context && serialized_bytes(&rows) > MAX_GREP_DATA_BYTES {
         context_omitted = true;
-        truncated = true;
+        has_more = true;
         rows = build_rows(&hits, false);
     }
     if serialized_bytes(&rows) > MAX_GREP_DATA_BYTES {
@@ -399,8 +473,15 @@ fn run_grep(
             rows.pop();
         }
         output_capped = true;
-        truncated = true;
+        has_more = true;
     }
+
+    let notice = match (context_omitted, output_capped) {
+        (true, true) => Some("context omitted and hits capped to fit 32 KiB budget".to_string()),
+        (true, false) => Some("context omitted to fit 32 KiB budget".to_string()),
+        (false, true) => Some("hits capped to fit 32 KiB budget".to_string()),
+        (false, false) => None,
+    };
 
     let summary = if rows.is_empty() {
         format!("No matches for '{}'.", opts.pattern)
@@ -412,18 +493,117 @@ fn run_grep(
                 None => format!("{}:{} {}", r.path, r.line, r.text),
             })
             .collect();
-        if truncated {
-            lines.push(format!("... (results truncated at {} hits)", rows.len()));
+        if has_more {
+            lines.push(format!("... (more matches beyond {} hits)", rows.len()));
         }
         lines.join("\n")
     };
 
     let out = GrepOutput {
         hits: rows,
-        truncated,
-        at_limit_cap,
-        context_omitted,
-        output_capped,
+        has_more,
+        empty_reason,
+        notice,
+        clamped: opts.clamped.clone(),
+    };
+    Ok(ToolCallOutcome::ok(
+        summary,
+        serde_json::to_value(out).unwrap(),
+    ))
+}
+
+fn empty_grep_payload(
+    mode: OutputMode,
+    empty_reason: Option<&'static str>,
+    clamped: Vec<ClampNote>,
+) -> Value {
+    match mode {
+        OutputMode::Content => serde_json::to_value(GrepOutput {
+            hits: Vec::new(),
+            has_more: false,
+            empty_reason,
+            notice: None,
+            clamped,
+        })
+        .unwrap(),
+        OutputMode::Files => serde_json::to_value(GrepFilesOutput {
+            files: Vec::new(),
+            has_more: false,
+            empty_reason,
+            clamped,
+        })
+        .unwrap(),
+    }
+}
+
+struct CountSink<'a> {
+    count: usize,
+    cancel: &'a CancellationToken,
+}
+
+impl Sink for CountSink<'_> {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _searcher: &Searcher, _mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        if self.cancel.is_cancelled() {
+            return Ok(false);
+        }
+        self.count += 1;
+        Ok(true)
+    }
+}
+
+fn run_grep_files(
+    candidates: &[(PathBuf, String)],
+    matcher: &RegexMatcher,
+    opts: &GrepArgs,
+    cancel: &CancellationToken,
+) -> Result<ToolCallOutcome, String> {
+    let mut searcher = SearcherBuilder::new()
+        .binary_detection(BinaryDetection::quit(b'\x00'))
+        .line_number(false)
+        .build();
+    let target = opts.limit + 1;
+    let mut files: Vec<GrepFileRow> = Vec::new();
+    for (abs_path, display) in candidates {
+        if cancel.is_cancelled() {
+            return Err("grep cancelled".into());
+        }
+        if files.len() >= target {
+            break;
+        }
+        let mut sink = CountSink { count: 0, cancel };
+        let _ = searcher.search_path(matcher, abs_path, &mut sink);
+        if cancel.is_cancelled() {
+            return Err("grep cancelled".into());
+        }
+        if sink.count > 0 {
+            files.push(GrepFileRow {
+                path: display.clone(),
+                match_count: sink.count,
+            });
+        }
+    }
+    let has_more = files.len() > opts.limit;
+    if has_more {
+        files.truncate(opts.limit);
+    }
+    let empty_reason = files.is_empty().then_some("no_match");
+    let summary = if files.is_empty() {
+        format!("No matches for '{}'.", opts.pattern)
+    } else {
+        let mut lines: Vec<String> = files
+            .iter()
+            .map(|f| format!("{} ({})", f.path, f.match_count))
+            .collect();
+        if has_more {
+            lines.push(format!("... (more files beyond {})", files.len()));
+        }
+        lines.join("\n")
+    };
+    let out = GrepFilesOutput {
+        files,
+        has_more,
         empty_reason,
         clamped: opts.clamped.clone(),
     };
@@ -463,16 +643,33 @@ fn collect_candidates(
         .ignore(!opts.no_ignore)
         .require_git(false);
     let skip_noisy = !opts.no_ignore;
+    let search_excludes = if skip_noisy {
+        SearchExcludes::load(workspace_root)
+    } else {
+        SearchExcludes::default()
+    };
+    let ws_root_owned = workspace_root.to_path_buf();
     builder.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
         }
+        let name = entry.file_name().to_string_lossy();
         if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-            let name = entry.file_name().to_string_lossy();
             if name == ".git" || name == ".litecode" {
                 return false;
             }
             if skip_noisy && name == "node_modules" {
+                return false;
+            }
+        }
+        if skip_noisy {
+            let rel_ws = entry
+                .path()
+                .strip_prefix(&ws_root_owned)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            if search_excludes.is_excluded(&rel_ws, &name) {
                 return false;
             }
         }

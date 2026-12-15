@@ -4,16 +4,16 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::bridges::FileDiagnostic;
+use crate::bridges::LspDiagnosticItem;
 use crate::fs_util::{
     atomic_write_str, decode_error_message, decode_utf8_bytes, display_path, reattach_utf8_bom,
 };
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
-use crate::tools::ToolContext;
 use crate::tools::edit_matcher::{
     self, CANCELLED_MESSAGE, EMPTY_FILE_MESSAGE, EditSpec, PlanFail, nearest_line_preview,
     public_reason,
 };
+use crate::tools::{ToolContext, diagnostic_item_schema};
 
 #[derive(Serialize)]
 struct EditItemResult {
@@ -25,14 +25,13 @@ struct EditItemResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    diagnostics: Vec<FileDiagnostic>,
+    diagnostics: Vec<LspDiagnosticItem>,
 }
 
 #[derive(Serialize)]
 struct ApplyEditsOutput {
     ok: bool,
     applied: usize,
-    total: usize,
     results: Vec<EditItemResult>,
 }
 
@@ -83,13 +82,12 @@ pub fn definition() -> ToolDefinition {
             "properties": {
                 "ok": { "type": "boolean" },
                 "applied": { "type": "integer", "minimum": 0 },
-                "total": { "type": "integer", "minimum": 1 },
                 "results": {
                     "type": "array",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "index": { "type": "integer", "minimum": 1, "description": "1-based index into the input edits array." },
+                            "index": { "type": "integer", "minimum": 0, "description": "0-based index into the input edits array." },
                             "ok": { "type": "boolean" },
                             "path": { "type": "string" },
                             "reason": {
@@ -99,17 +97,7 @@ pub fn definition() -> ToolDefinition {
                             "detail": { "type": "string" },
                             "diagnostics": {
                                 "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "code": { "type": "string" },
-                                        "severity": { "type": "string" },
-                                        "message": { "type": "string" },
-                                        "text": { "type": "string" }
-                                    },
-                                    "required": ["code", "severity", "message", "text"],
-                                    "additionalProperties": false
-                                }
+                                "items": diagnostic_item_schema()
                             }
                         },
                         "required": ["index", "ok", "path"],
@@ -117,7 +105,7 @@ pub fn definition() -> ToolDefinition {
                     }
                 }
             },
-            "required": ["ok", "applied", "total", "results"],
+            "required": ["ok", "applied", "results"],
             "additionalProperties": false
         })),
         annotations: ToolAnnotations {
@@ -199,7 +187,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         if ctx.cancel.is_cancelled() {
             return ToolCallOutcome::err(CANCELLED_MESSAGE);
         }
-        let item_index = idx + 1;
+        let item_index = idx;
         let (item_res, written) = apply_one_item(&ctx, item_index, raw_path, spec).await;
         let Some(item_res) = item_res else {
             return ToolCallOutcome::err(CANCELLED_MESSAGE);
@@ -239,7 +227,6 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let out = ApplyEditsOutput {
         ok: all_ok,
         applied,
-        total,
         results,
     };
     let structured = serde_json::to_value(&out).unwrap();

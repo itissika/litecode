@@ -8,6 +8,7 @@ pub mod knowledge;
 pub mod lsp;
 pub mod read;
 pub mod set_workspace;
+pub mod stat;
 pub mod stop;
 pub mod wait;
 pub mod write;
@@ -16,8 +17,26 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+
+/// Shared JSON schema for a single structured LSP diagnostic item.
+pub fn diagnostic_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string" },
+            "line": { "type": "integer", "minimum": 1 },
+            "character": { "type": "integer", "minimum": 1 },
+            "severity": { "type": "string" },
+            "message": { "type": "string" },
+            "source": { "type": "string" },
+            "code": { "type": "string" }
+        },
+        "required": ["path", "line", "character", "severity", "message"],
+        "additionalProperties": false
+    })
+}
 
 use crate::bridges::Bridges;
 use crate::config::EffectiveToolsConfig;
@@ -88,7 +107,12 @@ impl ToolRegistry {
         code_search_ready: bool,
         include_set_workspace: bool,
     ) -> Self {
-        let mut definitions = vec![read::definition(), glob::definition(), grep::definition()];
+        let mut definitions = vec![
+            read::definition(),
+            glob::definition(),
+            grep::definition(),
+            stat::definition(),
+        ];
         if include_set_workspace {
             definitions.push(set_workspace::definition());
         }
@@ -139,6 +163,7 @@ impl ToolRegistry {
             "read" => Ok(read::execute(args, ctx).await),
             "glob" => Ok(glob::execute(args, ctx).await),
             "grep" => Ok(grep::execute(args, ctx).await),
+            "stat" => Ok(stat::execute(args, ctx).await),
             "write" if !self.read_only => Ok(write::execute(args, ctx).await),
             "apply_edits" if !self.read_only => Ok(apply_edits::execute(args, ctx).await),
             "exec" if !self.read_only => Ok(exec::execute(args, ctx).await),

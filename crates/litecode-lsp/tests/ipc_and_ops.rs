@@ -10,7 +10,7 @@ use litecode_lsp::ops::{
     shape_diagnostics, shape_hover, shape_locations, shape_symbols, validate_position_on_file,
 };
 use litecode_lsp::{
-    AttachConfig, AttachOrEmbedLsp, DiscoveryRecord, EmbeddedLsp, Error, FileDiagnostic,
+    AttachConfig, AttachOrEmbedLsp, DiagnosticItem, DiscoveryRecord, EmbeddedLsp, Error,
     HubResolverHandler, IndexReadiness, LocationItem, LspHub, LspIpcClient, LspIpcServer,
     LspQueryRequest, LspQueryResponse, LspToolOutput, LspWorkspaceHandler, Result,
     post_write_diagnostics_on_hub,
@@ -55,14 +55,23 @@ impl LspWorkspaceHandler for MockHandler {
     fn post_write<'a>(
         &'a self,
         _workspace_root: &'a Path,
-        _path: &'a Path,
+        path: &'a Path,
         _content: Option<&'a str>,
         _cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Vec<FileDiagnostic>> {
+    ) -> BoxFuture<'a, Vec<DiagnosticItem>> {
         let block = self.warm_error_block.lock().unwrap().clone();
+        let display = path.to_string_lossy().replace('\\', "/");
         Box::pin(async move {
             match block {
-                Some(text) => vec![FileDiagnostic::lsp_error(text)],
+                Some(text) => vec![DiagnosticItem {
+                    severity: "error".into(),
+                    path: display,
+                    line: 2,
+                    character: 1,
+                    message: text,
+                    source: Some("rustc".into()),
+                    code: Some("E0425".into()),
+                }],
                 None => Vec::new(),
             }
         })
@@ -375,14 +384,15 @@ async fn ipc_error_variants_and_warm_error_only_write_feedback() {
         .await;
     assert!(silent.is_empty(), "clean write must be silent");
 
-    // Warm Error => returns lsp_error diagnostic.
-    handler.set_warm_error(Some("error[E0425]: cannot find value `x` (L2)"));
+    // Warm Error => returns structured error diagnostic.
+    handler.set_warm_error(Some("cannot find value `x`"));
     let diags = client
         .post_write(Path::new("src/main.rs"), Some("fn main() { x }"), &cancel)
         .await;
     assert_eq!(diags.len(), 1);
-    assert_eq!(diags[0].code, "lsp_error");
-    assert!(diags[0].text.contains("E0425"));
+    assert_eq!(diags[0].severity, "error");
+    assert_eq!(diags[0].code.as_deref(), Some("E0425"));
+    assert!(diags[0].message.contains("cannot find value `x`"));
 
     // After server shutdown, post_write degrades silently (Warm+Error-only invariant).
     server.shutdown();

@@ -8,18 +8,14 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::format::{
     DiagnosticItem, LocationItem, MAX_DIAGNOSTIC_ITEMS, MAX_LOCATIONS, MAX_SYMBOLS, SymbolItem,
-    extract_diagnostic_items, extract_hover_markdown, extract_location_items, extract_symbol_items,
-    format_line_label,
+    display_path as format_display_path, extract_diagnostic_items, extract_hover_markdown,
+    extract_location_items, extract_symbol_items, format_line_label,
 };
-use crate::hub::{LspDiagFeedback, LspHub, LspToolOutput};
+use crate::hub::{LspHub, LspToolOutput};
 use crate::lap::{canon_abs_lossy, is_under, strip_verbatim};
 use crate::server::{IndexReadiness, index_degraded_message};
 use crate::server_map::{program_from_command, server_command_for_ext};
 use crate::status::{LspInstanceStatus, LspLifecycle};
-
-pub const LSP_ERROR_CODE: &str = "lsp_error";
-pub const LSP_ERROR_MESSAGE: &str =
-    "LSP reported errors in this file. Safe to ignore if intentional — fix when convenient.";
 
 pub const LSP_TOOL_NAMES: &[&str] = &[
     "go_to_definition",
@@ -30,26 +26,6 @@ pub const LSP_TOOL_NAMES: &[&str] = &[
     "workspace_symbol",
     "go_to_implementation",
 ];
-
-/// Write/edit post-hook diagnostic (Warm + Error only; empty vec = silence).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileDiagnostic {
-    pub code: String,
-    pub severity: String,
-    pub message: String,
-    pub text: String,
-}
-
-impl FileDiagnostic {
-    pub fn lsp_error(block: impl Into<String>) -> Self {
-        Self {
-            code: LSP_ERROR_CODE.to_string(),
-            severity: "warning".to_string(),
-            message: LSP_ERROR_MESSAGE.to_string(),
-            text: block.into(),
-        }
-    }
-}
 
 /// 1-based line and UTF-16 character requests for the 7 structured LSP operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,17 +393,14 @@ pub async fn execute_query_on_hub(
     }
 }
 
-/// Warm+Error-only write feedback invariant:
-/// - Syncs document content into `hub` (if `is_warm && hub.file_has_lsp_coverage`).
-/// - Returns Error diagnostics only. Cold, Warming, Failed, timeout, clean publish,
-///   warnings-only, or uncovered paths return `Vec::new()` (silence).
+/// Warm+Error-only write feedback returning structured Error diagnostics (silence on cold/clean).
 pub async fn post_write_diagnostics_on_hub(
     hub: &std::sync::Arc<LspHub>,
     is_warm: bool,
     file_path: &Path,
     content: Option<&str>,
     cancel: &CancellationToken,
-) -> Vec<FileDiagnostic> {
+) -> Vec<DiagnosticItem> {
     if !is_warm || cancel.is_cancelled() {
         return Vec::new();
     }
@@ -446,13 +419,18 @@ pub async fn post_write_diagnostics_on_hub(
             res = hub.apply_document(&path, text) => res,
         };
     }
-    let feedback = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Vec::new(),
-        res = hub.file_error_diagnostics_feedback_ex(&path) => res,
+    let display = if let Some(ws) = hub.workspace_root() {
+        let canon_ws = std::fs::canonicalize(&ws)
+            .map(|p| strip_verbatim(&p))
+            .unwrap_or_else(|_| ws.clone());
+        let roots: [&Path; 2] = [canon_ws.as_path(), ws.as_path()];
+        format_display_path(&path, &roots)
+    } else {
+        file_path.to_string_lossy().replace('\\', "/")
     };
-    match feedback {
-        LspDiagFeedback::Errors(block) => vec![FileDiagnostic::lsp_error(block)],
-        LspDiagFeedback::Unavailable(_) | LspDiagFeedback::Silence => Vec::new(),
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Vec::new(),
+        items = hub.file_error_diagnostics_items(&path, &display) => items,
     }
 }

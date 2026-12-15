@@ -16,8 +16,8 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridges::{
-    BoxFuture, BridgeError, FileDiagnostic, LspBridge, LspDiagnosticItem, LspLocation,
-    LspQueryRequest, LspQueryResponse, LspSymbolItem,
+    BoxFuture, BridgeError, LspBridge, LspDiagnosticItem, LspLocation, LspQueryRequest,
+    LspQueryResponse, LspSymbolItem,
 };
 use crate::config::{
     CliOverrides, engine_discovery_path, engine_lock_path, resolve_tools_config,
@@ -391,7 +391,7 @@ impl LspBridge for SharedEngineClient {
         path: &'a Path,
         content: Option<&'a str>,
         cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Vec<FileDiagnostic>> {
+    ) -> BoxFuture<'a, Vec<LspDiagnosticItem>> {
         Box::pin(async move {
             if !self.current_lsp_enabled() || cancel.is_cancelled() {
                 return Vec::new();
@@ -406,14 +406,17 @@ impl LspBridge for SharedEngineClient {
             };
             let params = json!({ "path": path, "content": content });
             match conn.request(METHOD_LSP_POST_WRITE, params, cancel).await {
-                Ok(val) => serde_json::from_value::<Vec<litecode_lsp::FileDiagnostic>>(val)
+                Ok(val) => serde_json::from_value::<Vec<litecode_lsp::DiagnosticItem>>(val)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|d| FileDiagnostic {
-                        code: d.code,
+                    .map(|d| LspDiagnosticItem {
+                        path: d.path,
+                        line: d.line as u32,
+                        character: d.character as u32,
                         severity: d.severity,
                         message: d.message,
-                        text: d.text,
+                        source: d.source,
+                        code: d.code,
                     })
                     .collect(),
                 Err(_) => Vec::new(),
@@ -586,8 +589,8 @@ fn from_engine_response(resp: EngineLspResp) -> LspQueryResponse {
                 .into_iter()
                 .map(|l| LspLocation {
                     path: l.path,
-                    line: l.line as u32,
-                    character: l.character as u32,
+                    start_line: l.line as u32,
+                    start_character: l.character as u32,
                     end_line: l.end_line.map(|v| v as u32),
                     end_character: l.end_character.map(|v| v as u32),
                 })
@@ -619,8 +622,8 @@ fn from_engine_response(resp: EngineLspResp) -> LspQueryResponse {
                     character: d.character as u32,
                     severity: d.severity,
                     message: d.message,
-                    source: None,
-                    code: None,
+                    source: d.source,
+                    code: d.code,
                 })
                 .collect(),
             state,
@@ -638,8 +641,8 @@ fn from_engine_response(resp: EngineLspResp) -> LspQueryResponse {
                 .map(|s| LspSymbolItem {
                     name: s.name,
                     kind: s.kind,
-                    line: s.line as u32,
-                    character: s.character as u32,
+                    start_line: s.line as u32,
+                    start_character: s.character as u32,
                     end_line: s.end_line.map(|v| v as u32),
                     end_character: s.end_character.map(|v| v as u32),
                     path: s.path,

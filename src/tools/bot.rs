@@ -139,8 +139,24 @@ impl Tool for BotListTool {
                 "required": ["caller_id", "bots"],
                 "properties": {
                     "caller_id": { "type": "string" },
-                    "bots": { "type": "array", "items": { "type": "object" } }
-                }
+                    "bots": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "name", "session_id", "status", "is_self"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "name": { "type": "string" },
+                                "session_id": { "type": "string" },
+                                "status": { "type": "string" },
+                                "is_self": { "type": "boolean" },
+                                "description": { "type": ["string", "null"] }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
             })),
         })
     }

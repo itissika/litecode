@@ -49,7 +49,6 @@ pub fn definitions() -> Vec<ToolDefinition> {
                         "properties": {
                             "id": { "type": "string", "minLength": 1 },
                             "prompt": { "type": "string", "minLength": 1 },
-                            "question": { "type": "string", "minLength": 1 },
                             "multi_select": { "type": "boolean" },
                             "options": {
                                 "type": "array",
@@ -65,7 +64,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
                                 }
                             }
                         },
-                        "required": ["id", "options"]
+                        "required": ["id", "prompt", "options"],
+                        "additionalProperties": false
                     }
                 }
             },
@@ -88,12 +88,14 @@ pub fn definitions() -> Vec<ToolDefinition> {
                             "selected": { "type": "array", "items": { "type": "string" } },
                             "free_text": { "type": "string" }
                         },
-                        "required": ["id", "selected"]
+                        "required": ["id", "selected"],
+                        "additionalProperties": false
                     }
                 },
-                "text": { "type": "string" }
+                "notice": { "type": "string" }
             },
-            "required": ["outcome", "answers", "text"]
+            "required": ["outcome", "answers"],
+            "additionalProperties": false
         }),
         annotations: ToolAnnotations {
             read_only_hint: true,
@@ -397,46 +399,46 @@ pub async fn run_ask_user(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     match ctx.client.elicit(message, schema, ctx.active_session_id.as_deref(), &ctx.cancel, None).await {
         ElicitationResponse::Aborted => ToolCallOutcome::err("ask_user aborted (cancelled)"),
         ElicitationResponse::Unsupported => {
-            let text = "Client does not support MCP elicitation; ask the user directly in your next message.".to_string();
+            let notice = "Client does not support MCP elicitation; ask the user directly in your next message.".to_string();
             ToolCallOutcome::ok(
-                text.clone(),
+                notice.clone(),
                 json!({
                     "outcome": "unsupported",
                     "answers": [],
-                    "text": text,
+                    "notice": notice,
                 }),
             )
         }
         ElicitationResponse::Declined => {
-            let text = "User skipped the question(s) (no answer).".to_string();
+            let notice = "User skipped the question(s) (no answer).".to_string();
             ToolCallOutcome::ok(
-                text.clone(),
+                notice.clone(),
                 json!({
                     "outcome": "skipped",
                     "answers": [],
-                    "text": text,
+                    "notice": notice,
                 }),
             )
         }
         ElicitationResponse::Cancelled => {
-            let text = "User cancelled the question prompt.".to_string();
+            let notice = "User cancelled the question prompt.".to_string();
             ToolCallOutcome::ok(
-                text.clone(),
+                notice.clone(),
                 json!({
                     "outcome": "cancelled",
                     "answers": [],
-                    "text": text,
+                    "notice": notice,
                 }),
             )
         }
         ElicitationResponse::Error(err) => {
-            let text = format!("User did not answer (no foreground session: {err}).");
+            let notice = format!("User did not answer (no foreground session: {err}).");
             ToolCallOutcome::ok(
-                text.clone(),
+                notice.clone(),
                 json!({
                     "outcome": "no_foreground_session",
                     "answers": [],
-                    "text": text,
+                    "notice": notice,
                 }),
             )
         }
@@ -468,11 +470,10 @@ pub async fn run_ask_user(args: Value, ctx: ToolContext) -> ToolCallOutcome {
                 })
                 .collect();
             ToolCallOutcome::ok(
-                text.clone(),
+                text,
                 json!({
                     "outcome": "answered",
                     "answers": answers,
-                    "text": text,
                 }),
             )
         }

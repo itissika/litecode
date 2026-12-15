@@ -26,10 +26,9 @@ pub fn definition() -> ToolDefinition {
         output_schema: Some(json!({
             "type": "object",
             "properties": {
-                "workspace": { "type": "string" },
-                "active": { "type": "boolean" }
+                "workspace": { "type": "string" }
             },
-            "required": ["workspace", "active"],
+            "required": ["workspace"],
             "additionalProperties": false
         })),
         annotations: ToolAnnotations {

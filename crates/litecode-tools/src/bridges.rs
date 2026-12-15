@@ -29,20 +29,11 @@ impl std::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
-/// Write/edit post-hook diagnostic (Warm + Error only; empty vec = silence, field omitted).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileDiagnostic {
-    pub code: String,
-    pub severity: String,
-    pub message: String,
-    pub text: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspLocation {
     pub path: String,
-    pub line: u32,
-    pub character: u32,
+    pub start_line: u32,
+    pub start_character: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,8 +57,8 @@ pub struct LspDiagnosticItem {
 pub struct LspSymbolItem {
     pub name: String,
     pub kind: String,
-    pub line: u32,
-    pub character: u32,
+    pub start_line: u32,
+    pub start_character: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,7 +121,7 @@ pub trait LspBridge: Send + Sync {
         _path: &'a Path,
         _content: Option<&'a str>,
         _cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Vec<FileDiagnostic>> {
+    ) -> BoxFuture<'a, Vec<LspDiagnosticItem>> {
         Box::pin(std::future::ready(Vec::new()))
     }
 

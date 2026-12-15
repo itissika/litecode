@@ -301,7 +301,7 @@ pub fn call_reads_sessions(name: &str, arguments: Option<&str>) -> bool {
         let source = code.as_deref().unwrap_or(raw);
         return source.contains("session_search") || text_targets_session_dir(source);
     }
-    if matches!(base, "read" | "grep" | "glob") {
+    if matches!(base, "read" | "grep" | "glob" | "stat") {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
             return false;
         };

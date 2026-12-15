@@ -192,7 +192,7 @@ async fn tool_errors_throw_structured_error_in_js() {
 }
 
 #[tokio::test]
-async fn generic_shape_reminders_surface_diagnostics_and_truncation() {
+async fn generic_shape_reminders_surface_diagnostics_and_budget_notice() {
     let dir = tempfile::tempdir().unwrap();
     let (edit_tool, _) = MockDynamicTool::new(
         "apply_edits",
@@ -208,7 +208,8 @@ async fn generic_shape_reminders_surface_diagnostics_and_truncation() {
                 "diagnostics": [
                     { "severity": "error", "line": 12, "message": "mismatched types" }
                 ],
-                "truncated": true
+                "has_more": true,
+                "notice": "hits capped to fit 32 KiB budget"
             }))
         },
     );
@@ -222,12 +223,8 @@ async fn generic_shape_reminders_surface_diagnostics_and_truncation() {
     )
     .await;
     assert!(result.error.is_none(), "{}", result.content);
-    assert!(
-        result.content.contains("mismatched types") || result.content.contains("diagnostics"),
-        "{}",
-        result.content
-    );
-    assert!(result.content.contains("truncated"), "{}", result.content);
+    assert!(result.content.contains("L12: mismatched types"), "{}", result.content);
+    assert!(result.content.contains("hits capped to fit 32 KiB budget"), "{}", result.content);
 }
 
 #[tokio::test]

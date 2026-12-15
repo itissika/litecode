@@ -523,6 +523,8 @@ pub async fn execute_tool_call(
                     output_spilled: false,
                     read_range: None,
                     written_paths: Vec::new(),
+                    tool_status: None,
+                    explicit_background: false,
                 },
             );
             return present_for_caller(
@@ -726,6 +728,15 @@ pub async fn execute_tool_call(
         } else {
             Vec::new()
         };
+        let tool_status = output
+            .data
+            .as_ref()
+            .and_then(|d| d.get("status"))
+            .and_then(serde_json::Value::as_str);
+        let explicit_background = effective_input
+            .get("background")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         crate::runtime::friction::record_tool_outcome(
             crate::runtime::friction::ToolOutcomeRecord {
                 workspace_root: &ctx.cwd,
@@ -750,6 +761,8 @@ pub async fn execute_tool_call(
                     .unwrap_or(false),
                 read_range,
                 written_paths,
+                tool_status,
+                explicit_background,
             },
         );
     }

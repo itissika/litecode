@@ -19,9 +19,9 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::hub::LspHub;
 use crate::lap::canon_abs_lossy;
+use crate::format::DiagnosticItem;
 use crate::ops::{
-    FileDiagnostic, LspQueryRequest, LspQueryResponse, execute_query_on_hub,
-    post_write_diagnostics_on_hub,
+    LspQueryRequest, LspQueryResponse, execute_query_on_hub, post_write_diagnostics_on_hub,
 };
 
 pub const ENV_LSP_IPC_ADDR: &str = "LITECODE_LSP_IPC_ADDR";
@@ -138,7 +138,7 @@ pub trait LspWorkspaceHandler: Send + Sync + 'static {
         path: &'a Path,
         content: Option<&'a str>,
         cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Vec<FileDiagnostic>>;
+    ) -> BoxFuture<'a, Vec<DiagnosticItem>>;
 
     fn query<'a>(
         &'a self,
@@ -175,7 +175,7 @@ where
         path: &'a Path,
         content: Option<&'a str>,
         cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Vec<FileDiagnostic>> {
+    ) -> BoxFuture<'a, Vec<DiagnosticItem>> {
         let resolved = (self.resolve)(workspace_root);
         Box::pin(async move {
             let Some((hub, is_warm)) = resolved else {
@@ -694,7 +694,7 @@ impl LspIpcClient {
         path: &Path,
         content: Option<&str>,
         cancel: &CancellationToken,
-    ) -> Vec<FileDiagnostic> {
+    ) -> Vec<DiagnosticItem> {
         let Ok(params) = serde_json::to_value(PostWriteParams {
             path: path.to_path_buf(),
             content: content.map(str::to_string),

@@ -22,13 +22,18 @@ struct ReadLine {
     text: String,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize)]
 struct ReadTextOutput {
     path: String,
     kind: &'static str,
-    offset: usize,
+    start_line: usize,
     total_lines: usize,
     has_more: bool,
+    #[serde(skip_serializing_if = "is_zero")]
     truncated_lines: usize,
     lines: Vec<ReadLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -58,6 +63,32 @@ struct ReadImageOutput {
     height: Option<u32>,
 }
 
+#[derive(Serialize)]
+struct ReadUnavailableOutput {
+    path: String,
+    kind: &'static str,
+    reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
+    notice: String,
+}
+
+fn unavailable_outcome(
+    path: String,
+    reason: &'static str,
+    bytes: Option<u64>,
+    notice: String,
+) -> ToolCallOutcome {
+    let out = ReadUnavailableOutput {
+        path,
+        kind: "unavailable",
+        reason,
+        bytes,
+        notice: notice.clone(),
+    };
+    ToolCallOutcome::ok(notice, serde_json::to_value(out).unwrap())
+}
+
 pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "read".into(),
@@ -71,7 +102,7 @@ pub fn definition() -> ToolDefinition {
                     "minLength": 1,
                     "description": "Path to the file (relative to workspace or absolute)."
                 },
-                "offset": {
+                "start_line": {
                     "type": "integer",
                     "description": "1-based starting line number for text reads (default: 1, clamped >= 1)."
                 },
@@ -95,10 +126,10 @@ pub fn definition() -> ToolDefinition {
                     "properties": {
                         "path": { "type": "string" },
                         "kind": { "const": "text" },
-                        "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line number." },
+                        "start_line": { "type": "integer", "minimum": 1, "description": "1-based starting line number." },
                         "total_lines": { "type": "integer", "minimum": 0, "description": "Total lines in file (or lines scanned for >20MB files)." },
                         "has_more": { "type": "boolean", "description": "True if more lines follow." },
-                        "truncated_lines": { "type": "integer", "minimum": 0, "description": "Count of lines truncated to 1500 chars." },
+                        "truncated_lines": { "type": "integer", "minimum": 1, "description": "Count of lines truncated to 1500 chars (present only when > 0)." },
                         "lines": {
                             "type": "array",
                             "items": {
@@ -125,7 +156,7 @@ pub fn definition() -> ToolDefinition {
                             }
                         }
                     },
-                    "required": ["path", "kind", "offset", "total_lines", "has_more", "truncated_lines", "lines"],
+                    "required": ["path", "kind", "start_line", "total_lines", "has_more", "lines"],
                     "additionalProperties": false
                 },
                 {
@@ -153,6 +184,18 @@ pub fn definition() -> ToolDefinition {
                     },
                     "required": ["path", "kind", "mime_type", "bytes"],
                     "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "kind": { "const": "unavailable" },
+                        "reason": { "type": "string", "enum": ["not_found", "is_directory", "too_large"] },
+                        "bytes": { "type": "integer", "minimum": 0 },
+                        "notice": { "type": "string" }
+                    },
+                    "required": ["path", "kind", "reason", "notice"],
+                    "additionalProperties": false
                 }
             ]
         })),
@@ -178,7 +221,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     .to_string();
 
     let mut clamped = Vec::new();
-    let offset = match clamp_i64(&args, "offset", 1, i64::MAX, &mut clamped) {
+    let start_line = match clamp_i64(&args, "start_line", 1, i64::MAX, &mut clamped) {
         Ok(Some(v)) => v as usize,
         Ok(None) => 1,
         Err(e) => return ToolCallOutcome::err(e),
@@ -197,42 +240,72 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let cancel = ctx.cancel.clone();
 
     let explicit_range = args.get("limit").is_some_and(|v| !v.is_null())
-        || args.get("offset").is_some_and(|v| !v.is_null());
+        || args.get("start_line").is_some_and(|v| !v.is_null());
     let stream_large_text = encoding == "utf8" && explicit_range;
 
-    let io_res = tokio::task::spawn_blocking(move || -> std::io::Result<Option<ReadPayload>> {
-        let meta = std::fs::metadata(&resolved)?;
+    enum ReadProbe {
+        Payload(ReadPayload),
+        Unavailable {
+            reason: &'static str,
+            bytes: Option<u64>,
+            notice: String,
+        },
+    }
+
+    let shown_for_worker = shown_path.clone();
+    let io_res = tokio::task::spawn_blocking(move || -> std::io::Result<Option<ReadProbe>> {
+        let meta = match std::fs::metadata(&resolved) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Some(ReadProbe::Unavailable {
+                    reason: "not_found",
+                    bytes: None,
+                    notice: format!("file not found: {shown_for_worker}"),
+                }));
+            }
+            Err(e) => return Err(e),
+        };
         if meta.is_dir() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("path is a directory, not a file: {}", resolved.display()),
-            ));
+            return Ok(Some(ReadProbe::Unavailable {
+                reason: "is_directory",
+                bytes: None,
+                notice: format!("path is a directory, not a file: {shown_for_worker}"),
+            }));
         }
         if meta.len() > MAX_FILE_BYTES {
             if !stream_large_text {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!(
-                        "file exceeds maximum supported size ({} > {} bytes); pass explicit offset/limit to read a bounded line slice",
+                return Ok(Some(ReadProbe::Unavailable {
+                    reason: "too_large",
+                    bytes: Some(meta.len()),
+                    notice: format!(
+                        "file exceeds maximum supported size ({} > {} bytes); pass explicit start_line/limit to read a bounded line slice",
                         meta.len(),
                         MAX_FILE_BYTES
                     ),
-                ));
+                }));
             }
-            return read_large_text_slice(&resolved, offset, limit, &cancel);
+            return Ok(read_large_text_slice(&resolved, start_line, limit, &cancel)?
+                .map(ReadProbe::Payload));
         }
-        Ok(read_file_cancellable(&resolved, &cancel)?.map(ReadPayload::FullBytes))
+        Ok(read_file_cancellable(&resolved, &cancel)?
+            .map(ReadPayload::FullBytes)
+            .map(ReadProbe::Payload))
     })
     .await;
 
     let bytes = match io_res {
-        Ok(Ok(Some(ReadPayload::FullBytes(bytes)))) => bytes,
-        Ok(Ok(Some(ReadPayload::StreamedLines {
+        Ok(Ok(Some(ReadProbe::Unavailable {
+            reason,
+            bytes,
+            notice,
+        }))) => return unavailable_outcome(shown_path, reason, bytes, notice),
+        Ok(Ok(Some(ReadProbe::Payload(ReadPayload::FullBytes(bytes))))) => bytes,
+        Ok(Ok(Some(ReadProbe::Payload(ReadPayload::StreamedLines {
             lines,
             total_lines,
             has_more,
             truncated_lines,
-        }))) => {
+        })))) => {
             let mut summary = String::new();
             for item in &lines {
                 summary.push_str(&format!("{}: {}\n", item.line, item.text));
@@ -245,7 +318,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             let out = ReadTextOutput {
                 path: shown_path,
                 kind: "text",
-                offset,
+                start_line,
                 total_lines,
                 has_more,
                 truncated_lines,
@@ -258,9 +331,6 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             );
         }
         Ok(Ok(None)) => return ToolCallOutcome::err("read cancelled"),
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return ToolCallOutcome::err(format!("file not found: {shown_path}"));
-        }
         Ok(Err(e)) => return ToolCallOutcome::err(format!("read {shown_path}: {e}")),
         Err(e) => return ToolCallOutcome::err(format!("read worker failed: {e}")),
     };
@@ -339,10 +409,10 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let mut lines = Vec::new();
     let mut truncated_lines = 0usize;
     let mut text_bytes = 0usize;
-    let covered_end = if offset > total_lines {
+    let covered_end = if start_line > total_lines {
         total_lines
     } else {
-        let start = offset - 1;
+        let start = start_line - 1;
         let end = (start + limit).min(total_lines);
         let mut reached = start;
         for (idx, raw) in all_lines[start..end].iter().enumerate() {
@@ -381,7 +451,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let out = ReadTextOutput {
         path: shown_path,
         kind: "text",
-        offset,
+        start_line,
         total_lines,
         has_more,
         truncated_lines,

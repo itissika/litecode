@@ -5,6 +5,7 @@ use litecode_retrieval::{
     CodeSearchToolOutput as CodeSearchOutput,
 };
 
+use crate::bridges::BridgeError;
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
 use crate::tools::ToolContext;
 
@@ -24,7 +25,7 @@ pub fn definition() -> ToolDefinition {
                     "minLength": 1,
                     "description": "Natural language or symbol query."
                 },
-                "include_pattern": {
+                "glob": {
                     "type": "string",
                     "description": "Optional glob pattern restricting searched files (e.g. 'src/**/*.rs')."
                 },
@@ -71,6 +72,7 @@ pub fn definition() -> ToolDefinition {
                 },
                 "status": { "type": "string" },
                 "sync_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+                "notice": { "type": "string" },
                 "clamped": {
                     "type": "array",
                     "items": {
@@ -104,7 +106,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "query" | "include_pattern" | "limit" | "min_score"
+            "query" | "glob" | "limit" | "min_score"
         ) {
             return ToolCallOutcome::err(format!("unknown parameter '{key}'"));
         }
@@ -113,11 +115,11 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
         _ => return ToolCallOutcome::err("parameter 'query' must be a non-empty string"),
     };
-    let include_pattern = match obj.get("include_pattern") {
+    let include_pattern = match obj.get("glob") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.trim().is_empty() => None,
         Some(Value::String(s)) => Some(s.trim().to_string()),
-        _ => return ToolCallOutcome::err("parameter 'include_pattern' must be a string"),
+        _ => return ToolCallOutcome::err("parameter 'glob' must be a string"),
     };
     let mut clamped = Vec::new();
     let top_k = match obj.get("limit") {
@@ -198,9 +200,20 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
                     .collect(),
                 status,
                 sync_pct: resp.sync_pct,
+                notice: None,
                 clamped,
             };
             ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())
+        }
+        Err(BridgeError::Unavailable(msg)) => {
+            let out = CodeSearchOutput {
+                hits: Vec::new(),
+                status: Some("unavailable".to_string()),
+                sync_pct: None,
+                notice: Some(msg.clone()),
+                clamped,
+            };
+            ToolCallOutcome::ok(msg, serde_json::to_value(out).unwrap())
         }
         Err(err) => ToolCallOutcome::err(err.to_string()),
     }

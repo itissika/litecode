@@ -285,6 +285,7 @@ async fn set_workspace_exposed_only_when_unbound_and_switches_in_run_code() {
         true,
         ServerMode::RunCode,
         CliOverrides {
+            sandbox: Some(SandboxMode::Workspace),
             disable_code_search: true,
             ..Default::default()
         },
@@ -308,7 +309,7 @@ async fn set_workspace_exposed_only_when_unbound_and_switches_in_run_code() {
         "shared types should be hoisted in slimmed TS SDK"
     );
     assert!(
-        explicit_desc.len() < 12_500,
+        explicit_desc.len() < 13_500,
         "slimmed TS SDK should be compact, got {} bytes",
         explicit_desc.len()
     );
@@ -320,6 +321,7 @@ async fn set_workspace_exposed_only_when_unbound_and_switches_in_run_code() {
         false,
         ServerMode::RunCode,
         CliOverrides {
+            sandbox: Some(SandboxMode::Workspace),
             disable_code_search: true,
             ..Default::default()
         },
@@ -399,4 +401,116 @@ async fn max_output_bytes_caps_run_code_response() {
         "output exceeded max_output_bytes=2048: {} bytes",
         text.len()
     );
+}
+
+#[tokio::test]
+async fn readonly_soft_failures_stat_excludes_and_knowledge_audit_never_abort_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".litecode")).unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::create_dir_all(dir.path().join("dev/huge")).unwrap();
+    std::fs::create_dir_all(dir.path().join("knowledge")).unwrap();
+    std::fs::write(
+        dir.path().join(".litecode/excludes.json"),
+        r#"{"search_exclude": ["dev"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/demo.rs"),
+        "pub fn active_fn() {}\n// FIND_ME\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("dev/huge/noise.rs"),
+        "// FIND_ME should be pruned by search_exclude\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("knowledge/sample.md"),
+        "```node\nnode : sample\nstatus : enabled\nsummary : sample\n```\nSee [OldSym](src/demo.rs#active_fn).\n",
+    )
+    .unwrap();
+
+    let code = r#"
+const [rMiss, rDir, rOk, gMiss, glMiss, glExact, gSearch, gFiles, st, kRefMiss, kAudit] = await Promise.all([
+  tools.read({ path: "no_such_file.rs" }),
+  tools.read({ path: "src" }),
+  tools.read({ path: "src/demo.rs", start_line: 1, limit: 5 }),
+  tools.grep({ pattern: "FIND_ME", path: "no_such_dir" }),
+  tools.glob({ pattern: "**/*.rs", path: "no_such_dir" }),
+  tools.glob({ pattern: "src/demo.rs", no_ignore: true }),
+  tools.grep({ pattern: "FIND_ME" }),
+  tools.grep({ pattern: "FIND_ME", output_mode: "files" }),
+  tools.stat({ paths: ["src/demo.rs", "src", "no_such_file.rs", "../escape.rs"] }),
+  tools.knowledge_refs({ key: "nonexistent-node" }),
+  tools.knowledge_check({ include_graph_audit: true, nodes: ["sample", "missing-key"] }),
+]);
+inspect({
+  rMiss: { kind: rMiss.kind, reason: rMiss.reason },
+  rDir: { kind: rDir.kind, reason: rDir.reason },
+  rStart: rOk.start_line,
+  gMiss: gMiss.empty_reason,
+  glMiss: glMiss.empty_reason,
+  glExact: glExact.paths,
+  gSearchPaths: gSearch.hits.map(h => h.path),
+  gHasMore: gSearch.has_more,
+  gFiles: gFiles.files,
+  statKinds: st.entries.map(e => [e.path, e.exists, e.kind]),
+  statMtimeZ: typeof st.entries[0].mtime === "string" && st.entries[0].mtime.endsWith("Z"),
+  kRefFound: [kRefMiss.found, kRefMiss.reason],
+  kMissing: kAudit.missing_nodes,
+  kAuditCodes: kAudit.audit_issues.map(i => i.code).sort(),
+});
+"#;
+
+    let res = run_session_with_explicit(
+        dir.path().to_path_buf(),
+        true,
+        ServerMode::RunCode,
+        CliOverrides {
+            sandbox: Some(SandboxMode::Workspace),
+            disable_code_search: true,
+            ..Default::default()
+        },
+        vec![
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "run_code",
+                    "arguments": { "code": code }
+                }
+            }),
+        ],
+    )
+    .await;
+
+    assert!(
+        res[1]["result"]["isError"] != Value::Bool(true),
+        "batch must not fail: {}",
+        res[1]
+    );
+    let text = res[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("\"kind\":\"unavailable\""), "{text}");
+    assert!(text.contains("\"reason\":\"not_found\""), "{text}");
+    assert!(text.contains("\"reason\":\"is_directory\""), "{text}");
+    assert!(text.contains("\"rStart\":1"), "{text}");
+    assert!(text.contains("\"gMiss\":\"not_found\""), "{text}");
+    assert!(text.contains("\"glMiss\":\"not_found\""), "{text}");
+    assert!(text.contains("\"gHasMore\":false"), "{text}");
+    assert!(text.contains("src/demo.rs,1"), "{text}");
+    assert!(text.contains("\"statMtimeZ\":true"), "{text}");
+    assert!(text.contains("src/demo.rs"), "{text}");
+    assert!(!text.contains("dev/huge/noise.rs"), "search_exclude failed: {text}");
+    assert!(text.contains("outside_sandbox"), "{text}");
+    assert!(text.contains("label_symbol_mismatch"), "{text}");
+    assert!(text.contains("orphan_node"), "{text}");
+    assert!(text.contains("missing-key"), "{text}");
 }

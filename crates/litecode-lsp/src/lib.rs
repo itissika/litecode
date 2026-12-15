@@ -26,8 +26,8 @@ pub use format::{DiagnosticItem, LocationItem, SymbolItem};
 pub use hub::{LspDiagFeedback, LspHub, LspToolOutput, SharedLspHub};
 pub use ipc::{DiscoveryRecord, HubResolverHandler, LspIpcClient, LspIpcServer, LspWorkspaceHandler};
 pub use ops::{
-    FileDiagnostic, LSP_ERROR_CODE, LSP_ERROR_MESSAGE, LSP_TOOL_NAMES, LspQueryRequest,
-    LspQueryResponse, execute_query_on_hub, post_write_diagnostics_on_hub,
+    LSP_TOOL_NAMES, LspQueryRequest, LspQueryResponse, execute_query_on_hub,
+    post_write_diagnostics_on_hub,
 };
 pub use server::IndexReadiness;
 pub use server_map::{

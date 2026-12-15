@@ -11,9 +11,9 @@ use crate::error::{Error, Result};
 use crate::hub::LspHub;
 use crate::ipc::{DiscoveryRecord, ENV_ENGINE_IPC_TOKEN, ENV_LSP_IPC_ADDR, LspIpcClient};
 use crate::lap::canon_abs_lossy;
+use crate::format::DiagnosticItem;
 use crate::ops::{
-    FileDiagnostic, LspQueryRequest, LspQueryResponse, execute_query_on_hub,
-    post_write_diagnostics_on_hub,
+    LspQueryRequest, LspQueryResponse, execute_query_on_hub, post_write_diagnostics_on_hub,
 };
 use crate::server_map::{
     detect_needed_server_commands, program_from_command, server_command_for_ext,
@@ -225,7 +225,7 @@ impl EmbeddedLsp {
         path: &Path,
         content: Option<&str>,
         cancel: &CancellationToken,
-    ) -> Vec<FileDiagnostic> {
+    ) -> Vec<DiagnosticItem> {
         let is_warm = self.hub.is_active();
         post_write_diagnostics_on_hub(&self.hub, is_warm, path, content, cancel).await
     }
@@ -311,7 +311,7 @@ impl AttachOrEmbedLsp {
         path: &Path,
         content: Option<&str>,
         cancel: &CancellationToken,
-    ) -> Vec<FileDiagnostic> {
+    ) -> Vec<DiagnosticItem> {
         match self {
             Self::Attached(client) => client.post_write(path, content, cancel).await,
             Self::Embedded(embedded) => embedded.post_write(path, content, cancel).await,

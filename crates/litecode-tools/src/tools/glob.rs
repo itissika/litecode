@@ -5,7 +5,7 @@ use ignore::WalkBuilder;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::fs_util::{display_path, sort_paths_deterministically};
+use crate::fs_util::{SearchExcludes, display_path, sort_paths_deterministically};
 use crate::mcp::protocol::{ToolAnnotations, ToolCallOutcome, ToolDefinition};
 use crate::tools::{ClampNote, ToolContext, clamp_i64};
 
@@ -16,7 +16,7 @@ pub const MAX_GLOB_LIMIT: usize = 5_000;
 struct GlobOutput {
     paths: Vec<String>,
     total: usize,
-    truncated: bool,
+    has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     empty_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -60,8 +60,11 @@ pub fn definition() -> ToolDefinition {
                     "items": { "type": "string" }
                 },
                 "total": { "type": "integer", "minimum": 0 },
-                "truncated": { "type": "boolean" },
-                "empty_reason": { "type": "string", "enum": ["no_match"] },
+                "has_more": { "type": "boolean" },
+                "empty_reason": {
+                    "type": "string",
+                    "enum": ["no_match", "not_found", "not_a_directory"]
+                },
                 "clamped": {
                     "type": "array",
                     "items": {
@@ -76,7 +79,7 @@ pub fn definition() -> ToolDefinition {
                     }
                 }
             },
-            "required": ["paths", "total", "truncated"],
+            "required": ["paths", "total", "has_more"],
             "additionalProperties": false
         })),
         annotations: ToolAnnotations {
@@ -273,6 +276,14 @@ pub fn pattern_reaches_parent(pattern: &str) -> bool {
     norm == ".." || norm.starts_with("../") || norm.contains("/../") || norm.ends_with("/..")
 }
 
+fn is_literal_path_pattern(pattern: &str) -> bool {
+    let norm = normalize_glob(pattern);
+    norm.contains('/')
+        && !norm
+            .bytes()
+            .any(|b| matches!(b, b'*' | b'?' | b'[' | b']' | b'{' | b'}' | b'!'))
+}
+
 pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let pattern = match args.get("pattern").and_then(Value::as_str) {
         Some(p) if !p.trim().is_empty() => p.to_string(),
@@ -314,13 +325,60 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     };
 
     if !search_root.exists() {
-        return ToolCallOutcome::err(format!("path does not exist: {}", search_root.display()));
+        let shown = display_path(&ctx.workspace_root, &search_root);
+        let out = GlobOutput {
+            paths: Vec::new(),
+            total: 0,
+            has_more: false,
+            empty_reason: Some("not_found"),
+            clamped,
+        };
+        return ToolCallOutcome::ok(
+            format!("Path does not exist: {shown}"),
+            serde_json::to_value(out).unwrap(),
+        );
     }
     if !search_root.is_dir() {
-        return ToolCallOutcome::err(format!(
-            "path is not a directory: {}",
-            search_root.display()
-        ));
+        let shown = display_path(&ctx.workspace_root, &search_root);
+        let out = GlobOutput {
+            paths: Vec::new(),
+            total: 0,
+            has_more: false,
+            empty_reason: Some("not_a_directory"),
+            clamped,
+        };
+        return ToolCallOutcome::ok(
+            format!("Path is not a directory: {shown}"),
+            serde_json::to_value(out).unwrap(),
+        );
+    }
+
+    // O(1) fast path for exact file patterns without glob metacharacters.
+    if is_literal_path_pattern(&pattern) {
+        let norm = normalize_glob(&pattern);
+        let trimmed = norm.trim_end_matches('/');
+        let mut hits = Vec::new();
+        if !trimmed.is_empty() && !norm.ends_with('/') {
+            let candidate = search_root.join(trimmed);
+            if candidate.is_file() {
+                hits.push(display_path(&ctx.workspace_root, &candidate));
+            }
+        }
+        let total = hits.len();
+        let empty_reason = hits.is_empty().then_some("no_match");
+        let summary = if hits.is_empty() {
+            format!("No files matched '{pattern}'.")
+        } else {
+            hits.join("\n")
+        };
+        let out = GlobOutput {
+            paths: hits,
+            total,
+            has_more: false,
+            empty_reason,
+            clamped,
+        };
+        return ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap());
     }
 
     let workspace_root = ctx.workspace_root.clone();
@@ -339,15 +397,15 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
 
     sort_paths_deterministically(&mut hits);
     let total = hits.len();
-    let truncated = total > limit;
-    if truncated {
+    let has_more = total > limit;
+    if has_more {
         hits.truncate(limit);
     }
     let empty_reason = hits.is_empty().then_some("no_match");
 
     let summary = if hits.is_empty() {
         format!("No files matched '{pattern}'.")
-    } else if truncated {
+    } else if has_more {
         format!(
             "{}\n... ({} more files; total={total})",
             hits.join("\n"),
@@ -360,7 +418,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let out = GlobOutput {
         paths: hits,
         total,
-        truncated,
+        has_more,
         empty_reason,
         clamped,
     };
@@ -385,16 +443,33 @@ fn walk_glob(
         .require_git(false);
 
     let skip_noisy = !no_ignore;
+    let search_excludes = if skip_noisy {
+        SearchExcludes::load(workspace_root)
+    } else {
+        SearchExcludes::default()
+    };
+    let ws_root_owned = workspace_root.to_path_buf();
     builder.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
         }
+        let name = entry.file_name().to_string_lossy();
         if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-            let name = entry.file_name().to_string_lossy();
             if name == ".git" {
                 return false;
             }
             if skip_noisy && (name == "node_modules" || name == ".litecode") {
+                return false;
+            }
+        }
+        if skip_noisy {
+            let rel_ws = entry
+                .path()
+                .strip_prefix(&ws_root_owned)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            if search_excludes.is_excluded(&rel_ws, &name) {
                 return false;
             }
         }

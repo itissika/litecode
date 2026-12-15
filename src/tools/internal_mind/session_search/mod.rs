@@ -23,15 +23,11 @@ const SEMANTIC_MAX_CANDIDATES: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionTableHit {
-    pub session: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session_id: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub trashed: bool,
-    #[serde(default)]
-    pub created_time: i64,
-    #[serde(default)]
-    pub updated_time: i64,
+    pub created_at: String,
+    pub updated_at: String,
     pub age: String,
     pub line: u32,
     #[serde(default)]
@@ -45,7 +41,7 @@ pub struct SessionTableHit {
 pub struct SearchOutcome {
     pub hits: Vec<SessionTableHit>,
     pub total: usize,
-    pub truncated: bool,
+    pub has_more: bool,
     pub semantic: bool,
 }
 
@@ -66,7 +62,7 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
         return Ok(SearchOutcome {
             hits: Vec::new(),
             total: 0,
-            truncated: false,
+            has_more: false,
             semantic: false,
         });
     }
@@ -98,7 +94,7 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
         return Ok(SearchOutcome {
             hits: Vec::new(),
             total: 0,
-            truncated: false,
+            has_more: false,
             semantic: false,
         });
     }
@@ -226,17 +222,6 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
     }
 
     let total = hydrated.len();
-    let hydrated_sids: Vec<String> = {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for (sid, _, _, _, _, _) in &hydrated {
-            if seen.insert(sid.clone()) {
-                out.push(sid.clone());
-            }
-        }
-        out
-    };
-    let handles = unique_handles(&hydrated_sids);
     let now_ms = chrono::Utc::now().timestamp_millis();
 
     let hits: Vec<SessionTableHit> = hydrated
@@ -244,20 +229,18 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
         .skip(params.offset)
         .take(params.limit)
         .map(|(sid, line, seq, role, layers, summary)| {
-            let session = handles.get(&sid).cloned().unwrap_or_else(|| sid.clone());
             let ts: Option<&SessionTimestamps> = meta.get(&sid);
-            let created_time = ts.map(|m| m.created_at).unwrap_or(0);
-            let updated_time = ts.map(|m| m.updated_at).unwrap_or(0);
+            let created_at = format_rfc3339_ms(ts.map(|m| m.created_at).unwrap_or(0));
+            let updated_at = format_rfc3339_ms(ts.map(|m| m.updated_at).unwrap_or(0));
             let age = ts
                 .map(|m| format_age(now_ms, m.updated_at))
                 .unwrap_or_else(|| "unknown".into());
             let trashed = ts.map(|m| m.trashed).unwrap_or(false);
             SessionTableHit {
-                session,
                 session_id: sid,
                 trashed,
-                created_time,
-                updated_time,
+                created_at,
+                updated_at,
                 age,
                 line,
                 seq,
@@ -268,13 +251,19 @@ pub fn execute_search(params: SearchParams<'_>) -> Result<SearchOutcome, String>
         })
         .collect();
 
-    let truncated = total > params.offset.saturating_add(hits.len());
+    let has_more = total > params.offset.saturating_add(hits.len());
     Ok(SearchOutcome {
         hits,
         total,
-        truncated,
+        has_more,
         semantic: semantic_used,
     })
+}
+
+fn format_rfc3339_ms(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).expect("unix epoch"))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 fn try_semantic(
@@ -388,35 +377,6 @@ fn format_age(now_ms: i64, then_ms: i64) -> String {
     } else {
         format!("{}y+ ago", secs / YEAR)
     }
-}
-
-fn unique_handles(ids: &[String]) -> HashMap<String, String> {
-    let longest = ids.iter().map(|id| id.chars().count()).max().unwrap_or(0);
-    let mut len = HANDLE_MIN_LEN;
-    loop {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut unique = true;
-        let mut out = HashMap::new();
-        for id in ids {
-            let handle = tail_chars(id, len);
-            if !seen.insert(handle.clone()) {
-                unique = false;
-            }
-            out.insert(id.clone(), handle);
-        }
-        if unique || len >= longest {
-            return out;
-        }
-        len += 1;
-    }
-}
-
-fn tail_chars(text: &str, n: usize) -> String {
-    let count = text.chars().count();
-    if count <= n {
-        return text.to_string();
-    }
-    text.chars().skip(count - n).collect()
 }
 
 pub fn rank_band_name(band: RankBand) -> &'static str {

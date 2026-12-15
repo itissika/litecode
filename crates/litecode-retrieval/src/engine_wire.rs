@@ -229,6 +229,8 @@ pub struct CodeSearchToolOutput {
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clamped: Vec<CodeSearchToolClamp>,
 }

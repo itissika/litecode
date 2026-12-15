@@ -88,7 +88,7 @@ async fn caught_tool_error_is_counted_and_stated_once() {
     let text = captured_run_code(
         r#"
         try {
-          await tools.read({ path: "missing.txt" });
+          await tools.grep({ pattern: "[" });
         } catch (e) {
           inspect(["caught", e.code]);
         }
@@ -100,7 +100,7 @@ async fn caught_tool_error_is_counted_and_stated_once() {
     let lines: Vec<&str> = text.lines().collect();
     let anchor = lines
         .iter()
-        .position(|line| line.starts_with("↳ #1 tools.read: failed("))
+        .position(|line| line.starts_with("↳ #1 tools.grep: failed("))
         .unwrap_or_else(|| panic!("{text}"));
     assert!(
         anchor < lines.len() - 1,
@@ -116,13 +116,13 @@ async fn caught_tool_error_is_counted_and_stated_once() {
 #[tokio::test(flavor = "current_thread")]
 async fn uncaught_tool_error_names_the_call() {
     let text = captured_run(
-        json!({ "code": r#"await tools.read({ path: "missing.txt" });"# }),
+        json!({ "code": r#"await tools.grep({ pattern: "[" });"# }),
         |_| {},
     )
     .await;
     assert!(
         text.contains("run_code failed")
-            && text.contains("from call #1 tools.read path=missing.txt"),
+            && text.contains("from call #1 tools.grep pattern=["),
         "{text}"
     );
     assert!(!text.contains("calls ("), "{text}");

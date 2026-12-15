@@ -18,7 +18,7 @@ struct Clamp {
 struct SessionSearchData {
     hits: Vec<SessionTableHit>,
     total: usize,
-    truncated: bool,
+    has_more: bool,
     semantic: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     clamped: Vec<Clamp>,
@@ -69,11 +69,10 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "session": { "type": "string" },
                             "session_id": { "type": "string" },
                             "trashed": { "type": "boolean" },
-                            "created_time": { "type": "integer" },
-                            "updated_time": { "type": "integer" },
+                            "created_at": { "type": "string", "description": "RFC3339 UTC timestamp." },
+                            "updated_at": { "type": "string", "description": "RFC3339 UTC timestamp." },
                             "age": { "type": "string" },
                             "line": { "type": "integer", "minimum": 1 },
                             "seq": { "type": "integer" },
@@ -81,11 +80,12 @@ pub fn definitions() -> Vec<ToolDefinition> {
                             "via": { "type": "string" },
                             "summary": { "type": "string" }
                         },
-                        "required": ["session", "age", "line", "role", "via", "summary"]
+                        "required": ["session_id", "trashed", "created_at", "updated_at", "age", "line", "seq", "role", "via", "summary"],
+                        "additionalProperties": false
                     }
                 },
                 "total": { "type": "integer", "minimum": 0 },
-                "truncated": { "type": "boolean" },
+                "has_more": { "type": "boolean" },
                 "semantic": { "type": "boolean" },
                 "clamped": {
                     "type": "array",
@@ -100,7 +100,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     }
                 }
             },
-            "required": ["hits", "total", "truncated", "semantic"]
+            "required": ["hits", "total", "has_more", "semantic"]
         }),
         annotations: ToolAnnotations {
             read_only_hint: true,
@@ -248,7 +248,7 @@ pub async fn run_search(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             let data = SessionSearchData {
                 hits: outcome.hits,
                 total: outcome.total,
-                truncated: outcome.truncated,
+                has_more: outcome.has_more,
                 semantic: outcome.semantic,
                 clamped,
             };
