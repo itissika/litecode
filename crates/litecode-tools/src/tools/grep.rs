@@ -89,7 +89,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "grep".into(),
         title: "Search File Contents".into(),
-        description: "Fast bounded content search respecting .gitignore (set no_ignore: true to search ignored paths like build outputs). Returns hits sorted by path with optional context and enclosing scope.".into(),
+        description: "Fast bounded content search respecting .gitignore. Returns hits sorted by path with optional context and enclosing scope.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -120,7 +120,7 @@ pub fn definition() -> ToolDefinition {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum results to return (content: default 40, clamped 1..=200; files: default 200, clamped 1..=500)."
+                    "description": "Maximum results to return (content: default 40, max: 200; files: default 200, max: 500)."
                 },
                 "output_mode": {
                     "type": "string",
@@ -129,11 +129,11 @@ pub fn definition() -> ToolDefinition {
                 },
                 "before": {
                     "type": "integer",
-                    "description": "Context lines before each match (default: 0, clamped to 0..=40)."
+                    "description": "Context lines before each match (default: 0, max: 40)."
                 },
                 "after": {
                     "type": "integer",
-                    "description": "Context lines after each match (default: 0, clamped to 0..=40)."
+                    "description": "Context lines after each match (default: 0, max: 40)."
                 }
             },
             "required": ["pattern"],

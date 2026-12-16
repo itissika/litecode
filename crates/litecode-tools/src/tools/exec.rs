@@ -26,7 +26,10 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "exec".into(),
         title: "Execute Shell Command".into(),
-        description: "Run a stateless non-interactive shell command (stdin is /dev/null). Waits up to timeout_ms (default 60s), automatically promoting long-running commands to background and returning job_id + output_file.".into(),
+        description: format!(
+            "Run a stateless non-interactive {} command (stdin is /dev/null). Waits up to timeout_ms before promoting to background.",
+            crate::jobs::shell_label()
+        ),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -41,11 +44,11 @@ pub fn definition() -> ToolDefinition {
                 },
                 "timeout_ms": {
                     "type": "integer",
-                    "description": "Foreground wait timeout in ms before auto-promoting to background (default: 60000, clamped to 100..=300000)."
+                    "description": "Foreground wait timeout in ms before promoting to background (default: 60000, max: 300000)."
                 },
                 "background": {
                     "type": "boolean",
-                    "description": "Start directly in background after a 250ms initial output capture (default: false)."
+                    "description": "Start directly in background (default: false)."
                 }
             },
             "required": ["cmd"],

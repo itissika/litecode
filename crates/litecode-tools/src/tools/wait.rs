@@ -13,9 +13,7 @@ pub const MAX_TAIL_BYTES: i64 = 65_536;
 
 #[derive(Serialize)]
 struct WaitOutput {
-    waited_ms: u64,
     timed_out: bool,
-    cancelled: bool,
     jobs: Vec<WaitJobResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     clamped: Vec<ClampNote>,
@@ -25,27 +23,27 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "wait".into(),
         title: "Wait for Background Jobs or Delay".into(),
-        description: "Synchronously block for timeout_ms or until background job(s) exit, returning current job status and log tail.".into(),
+        description: "Wait for background job(s) to exit or sleep for timeout_ms, returning job status and log tail.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "job_ids": {
                     "type": "array",
                     "items": { "type": "string", "minLength": 1 },
-                    "description": "Optional list of background job_id values returned by exec. If omitted or empty, sleeps for timeout_ms."
+                    "description": "Background job_id list from exec (omit to sleep for timeout_ms)."
                 },
                 "timeout_ms": {
                     "type": "integer",
-                    "description": "Maximum wait time in ms (default: 30000 with job_ids, 1000 for sleep; clamped to 0..=300000)."
+                    "description": "Maximum wait time in ms (default: 30000 with job_ids, 1000 for sleep; max: 300000)."
                 },
                 "mode": {
                     "type": "string",
                     "enum": ["any", "all"],
-                    "description": "For multiple job_ids: 'any' returns on first exit (default); 'all' waits until all exit or timeout."
+                    "description": "Multiple jobs: 'any' returns on first exit (default); 'all' waits for all."
                 },
                 "tail_bytes": {
                     "type": "integer",
-                    "description": "Max trailing log bytes per job (default: 8192, clamped to 0..=65536; 0 omits tail)."
+                    "description": "Max trailing log bytes per job (default: 8192, max: 65536; 0 omits tail)."
                 }
             },
             "additionalProperties": false
@@ -53,12 +51,9 @@ pub fn definition() -> ToolDefinition {
         output_schema: Some(json!({
             "type": "object",
             "properties": {
-                "waited_ms": { "type": "integer", "minimum": 0, "description": "Elapsed wait time in milliseconds." },
-                "timed_out": { "type": "boolean", "description": "True if job_ids wait reached timeout before satisfying mode." },
-                "cancelled": { "type": "boolean", "description": "True if the wait was interrupted by cancellation." },
+                "timed_out": { "type": "boolean" },
                 "jobs": {
                     "type": "array",
-                    "description": "Status and log tail for each requested job_id (empty for pure sleep).",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -66,8 +61,7 @@ pub fn definition() -> ToolDefinition {
                             "status": { "type": "string", "enum": ["running", "exited", "not_found"] },
                             "exit_code": { "type": ["integer", "null"] },
                             "output_file": { "type": "string" },
-                            "tail": { "type": "string" },
-                            "truncated_on_disk": { "type": "boolean" }
+                            "tail": { "type": "string" }
                         },
                         "required": ["job_id", "status", "exit_code"],
                         "additionalProperties": false
@@ -87,7 +81,7 @@ pub fn definition() -> ToolDefinition {
                     }
                 }
             },
-            "required": ["waited_ms", "timed_out", "cancelled", "jobs"],
+            "required": ["timed_out", "jobs"],
             "additionalProperties": false
         })),
         annotations: ToolAnnotations {
@@ -162,9 +156,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     };
 
     let out = WaitOutput {
-        waited_ms: outcome.waited_ms,
         timed_out: outcome.timed_out,
-        cancelled: outcome.cancelled,
         jobs: outcome.jobs,
         clamped,
     };

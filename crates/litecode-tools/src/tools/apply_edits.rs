@@ -44,7 +44,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "apply_edits".into(),
         title: "Apply Batch Edits".into(),
-        description: "Apply an ordered batch of exact text replacements across one or more files. Executes serially: per-item failures skip and continue without aborting the batch, returning one result per input item with clear mismatch diagnostics.".into(),
+        description: "Apply exact text replacements serially across one or more files; failed items are skipped and reported per item.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {

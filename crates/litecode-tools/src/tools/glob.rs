@@ -42,7 +42,7 @@ pub fn definition() -> ToolDefinition {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of paths to return (default: 500, clamped to 1..=5000)."
+                    "description": "Maximum number of paths to return (default: 500, max: 5000)."
                 },
                 "no_ignore": {
                     "type": "boolean",

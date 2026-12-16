@@ -432,7 +432,7 @@ async fn readonly_soft_failures_stat_excludes_and_knowledge_audit_never_abort_ba
     .unwrap();
 
     let code = r#"
-const [rMiss, rDir, rOk, gMiss, glMiss, glExact, gSearch, gFiles, st, kRefMiss, kAudit] = await Promise.all([
+const [rMiss, rDir, rOk, gMiss, glMiss, glExact, gSearch, gFiles, st, kRefMiss, kAll, kSingle, kMiss] = await Promise.all([
   tools.read({ path: "no_such_file.rs" }),
   tools.read({ path: "src" }),
   tools.read({ path: "src/demo.rs", start_line: 1, limit: 5 }),
@@ -443,7 +443,9 @@ const [rMiss, rDir, rOk, gMiss, glMiss, glExact, gSearch, gFiles, st, kRefMiss, 
   tools.grep({ pattern: "FIND_ME", output_mode: "files" }),
   tools.stat({ paths: ["src/demo.rs", "src", "no_such_file.rs", "../escape.rs"] }),
   tools.knowledge_refs({ key: "nonexistent-node" }),
-  tools.knowledge_check({ include_graph_audit: true, nodes: ["sample", "missing-key"] }),
+  tools.knowledge_check({}),
+  tools.knowledge_check({ path: "sample" }),
+  tools.knowledge_check({ path: "missing-key" }),
 ]);
 inspect({
   rMiss: { kind: rMiss.kind, reason: rMiss.reason },
@@ -458,8 +460,9 @@ inspect({
   statKinds: st.entries.map(e => [e.path, e.exists, e.kind]),
   statMtimeZ: typeof st.entries[0].mtime === "string" && st.entries[0].mtime.endsWith("Z"),
   kRefFound: [kRefMiss.found, kRefMiss.reason],
-  kMissing: kAudit.missing_nodes,
-  kAuditCodes: kAudit.audit_issues.map(i => i.code).sort(),
+  kAllCodes: kAll.issues.map(i => i.code).sort(),
+  kSingleCodes: kSingle.issues.map(i => i.code).sort(),
+  kMissChecked: kMiss.checked,
 });
 "#;
 
@@ -513,5 +516,6 @@ inspect({
     assert!(text.contains("outside_sandbox"), "{text}");
     assert!(text.contains("label_symbol_mismatch"), "{text}");
     assert!(text.contains("orphan_node"), "{text}");
-    assert!(text.contains("missing-key"), "{text}");
+    assert!(text.contains("\"kSingleCodes\":[\"label_symbol_mismatch\"]"), "{text}");
+    assert!(text.contains("\"kMissChecked\":0"), "{text}");
 }

@@ -1,5 +1,6 @@
-use std::collections::HashSet;
 use std::path::Path;
+
+const MAX_CHECK_ISSUES: usize = 100;
 
 use serde_json::{Value, json};
 
@@ -40,18 +41,12 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         "required": ["key", "path", "status", "summary"]
     });
-    let scope_input = json!({
+    let path_scope_input = json!({
         "type": "object",
         "properties": {
-            "folders": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Optional list of knowledge subfolders (workspace-relative or relative to knowledge root)."
-            },
-            "nodes": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Optional list of specific knowledge node keys."
+            "path": {
+                "type": "string",
+                "description": "Optional knowledge folder, file path, or node key (omit for entire knowledge base)."
             }
         },
         "additionalProperties": false
@@ -61,8 +56,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "knowledge_list".into(),
             title: "List Knowledge Nodes".into(),
-            description: "List workspace knowledge nodes under knowledge/ or .litecode/knowledge/ with incoming link and issue counts.".into(),
-            input_schema: scope_input.clone(),
+            description: "List workspace knowledge nodes with incoming link and issue counts.".into(),
+            input_schema: path_scope_input.clone(),
             output_schema: Some(json!({
                 "type": "object",
                 "properties": {
@@ -83,8 +78,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                             "required": ["key", "folder", "path", "status", "incoming_count", "issue_count", "summary"]
                         }
                     },
-                    "missing_folders": { "type": "array", "items": { "type": "string" } },
-                    "missing_nodes": { "type": "array", "items": { "type": "string" } }
+                    "empty_reason": { "type": "string" }
                 },
                 "required": ["root", "nodes"]
             })),
@@ -98,36 +92,16 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "knowledge_check".into(),
             title: "Validate Knowledge Citations".into(),
-            description: "Validate knowledge node declarations, cross-node citations, workspace file paths, line ranges, and tree-sitter symbol anchors.".into(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "folders": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional list of knowledge subfolders (workspace-relative or relative to knowledge root)."
-                    },
-                    "nodes": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional list of specific knowledge node keys."
-                    },
-                    "include_graph_audit": {
-                        "type": "boolean",
-                        "description": "Also report reference-graph warnings (label_symbol_mismatch, orphan_node)."
-                    }
-                },
-                "additionalProperties": false
-            }),
+            description: "Validate knowledge nodes, citations, file paths, symbol anchors, and reference graph.".into(),
+            input_schema: path_scope_input,
             output_schema: Some(json!({
                 "type": "object",
                 "properties": {
                     "root": { "type": ["string", "null"] },
                     "checked": { "type": "integer", "minimum": 0 },
                     "issues": { "type": "array", "items": issue_schema.clone() },
-                    "audit_issues": { "type": "array", "items": issue_schema.clone() },
-                    "missing_folders": { "type": "array", "items": { "type": "string" } },
-                    "missing_nodes": { "type": "array", "items": { "type": "string" } }
+                    "omitted_issues": { "type": "integer", "minimum": 1 },
+                    "empty_reason": { "type": "string" }
                 },
                 "required": ["root", "checked", "issues"]
             })),
@@ -141,32 +115,48 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "knowledge_refs".into(),
             title: "Inspect Knowledge Node References".into(),
-            description: "Return a knowledge node's markdown body, incoming/outgoing node links, missing refs, and validation issues.".into(),
+            description: "Return a knowledge node's body, incoming/outgoing links, missing refs, and validation issues.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "minLength": 1 }
+                    "key": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Knowledge node key to inspect."
+                    }
                 },
                 "required": ["key"],
                 "additionalProperties": false
             }),
             output_schema: Some(json!({
-                "type": "object",
-                "properties": {
-                    "found": { "type": "boolean" },
-                    "reason": { "type": "string", "enum": ["no_knowledge_root", "not_found"] },
-                    "key": { "type": "string" },
-                    "folder": { "type": "string" },
-                    "path": { "type": "string" },
-                    "status": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "body": { "type": "string" },
-                    "incoming": { "type": "array", "items": ref_edge_schema.clone() },
-                    "outgoing": { "type": "array", "items": ref_edge_schema },
-                    "missing": { "type": "array", "items": { "type": "string" } },
-                    "issues": { "type": "array", "items": issue_schema }
-                },
-                "required": ["found", "key", "folder", "path", "status", "summary", "body", "incoming", "outgoing", "missing", "issues"]
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "found": { "const": true },
+                            "key": { "type": "string" },
+                            "folder": { "type": "string" },
+                            "path": { "type": "string" },
+                            "status": { "type": "string" },
+                            "summary": { "type": "string" },
+                            "body": { "type": "string" },
+                            "incoming": { "type": "array", "items": ref_edge_schema.clone() },
+                            "outgoing": { "type": "array", "items": ref_edge_schema },
+                            "missing": { "type": "array", "items": { "type": "string" } },
+                            "issues": { "type": "array", "items": issue_schema }
+                        },
+                        "required": ["found", "key", "folder", "path", "status", "summary", "body", "incoming", "outgoing", "missing", "issues"]
+                    },
+                    {
+                        "type": "object",
+                        "properties": {
+                            "found": { "const": false },
+                            "key": { "type": "string" },
+                            "reason": { "type": "string", "enum": ["no_knowledge_root", "not_found"] }
+                        },
+                        "required": ["found", "key", "reason"]
+                    }
+                ]
             })),
             annotations: ToolAnnotations {
                 read_only_hint: true,
@@ -178,14 +168,27 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "knowledge_create".into(),
             title: "Create Knowledge Node".into(),
-            description: "Atomically create a new pending knowledge node markdown file.".into(),
+            description: "Create a new pending knowledge node markdown file.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "minLength": 1 },
-                    "folder": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "body": { "type": "string" }
+                    "key": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Unique lowercase slug key for the new knowledge node."
+                    },
+                    "folder": {
+                        "type": "string",
+                        "description": "Optional subfolder under the knowledge root."
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Optional one-line summary of the node."
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Optional markdown body content."
+                    }
                 },
                 "required": ["key"],
                 "additionalProperties": false
@@ -239,7 +242,7 @@ pub async fn run_create(args: Value, ctx: ToolContext) -> ToolCallOutcome {
 }
 
 fn do_list(input: &Value, workspace: &Path) -> ToolCallOutcome {
-    let scope = match parse_scope(input) {
+    let path_scope = match parse_path_scope(input) {
         Ok(scope) => scope,
         Err(err) => return ToolCallOutcome::err(err),
     };
@@ -253,7 +256,7 @@ fn do_list(input: &Value, workspace: &Path) -> ToolCallOutcome {
             }),
         );
     };
-    let selected = select_nodes(&snap.corpus, workspace, &root, &scope);
+    let selected = select_by_path(&snap.corpus, workspace, &root, path_scope.as_deref());
     let rows: Vec<Value> = selected
         .nodes
         .iter()
@@ -277,7 +280,9 @@ fn do_list(input: &Value, workspace: &Path) -> ToolCallOutcome {
         "root": root,
         "nodes": rows,
     });
-    attach_missing_scope(&mut payload, &selected);
+    if selected.not_found {
+        payload["empty_reason"] = json!("not_found");
+    }
     ToolCallOutcome::ok(
         format!("Listed {total} knowledge node(s) in `{root}`."),
         payload,
@@ -285,28 +290,22 @@ fn do_list(input: &Value, workspace: &Path) -> ToolCallOutcome {
 }
 
 fn do_check(input: &Value, workspace: &Path) -> ToolCallOutcome {
-    let scope = match parse_scope(input) {
+    let path_scope = match parse_path_scope(input) {
         Ok(scope) => scope,
         Err(err) => return ToolCallOutcome::err(err),
     };
-    let include_graph_audit = match input.get("include_graph_audit") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        _ => return ToolCallOutcome::err("'include_graph_audit' must be a boolean"),
-    };
     let snap = index::inspect_workspace(workspace);
     let Some(root) = snap.corpus.root.clone() else {
-        let mut payload = json!({
-            "root": null,
-            "checked": 0,
-            "issues": [],
-        });
-        if include_graph_audit {
-            payload["audit_issues"] = json!([]);
-        }
-        return ToolCallOutcome::ok("No knowledge directory in this workspace.", payload);
+        return ToolCallOutcome::ok(
+            "No knowledge directory in this workspace.",
+            json!({
+                "root": null,
+                "checked": 0,
+                "issues": [],
+            }),
+        );
     };
-    let selected = select_nodes(&snap.corpus, workspace, &root, &scope);
+    let selected = select_by_path(&snap.corpus, workspace, &root, path_scope.as_deref());
     let checked = selected.nodes.len();
     let mut rows = Vec::new();
     for node in &selected.nodes {
@@ -314,27 +313,37 @@ fn do_check(input: &Value, workspace: &Path) -> ToolCallOutcome {
             rows.push(issue_row(&root, node, &issue));
         }
     }
-    let issue_count = rows.len();
+    for issue in ref_audit::audit_references(workspace, &snap.corpus, &selected.nodes, &snap.issues)
+    {
+        if selected.single_node && issue.code == "orphan_node" {
+            continue;
+        }
+        rows.push(audit_issue_row(&root, &issue));
+    }
+    sort_issue_rows(&mut rows);
+    let total_issues = rows.len();
+    let omitted_issues = total_issues.saturating_sub(MAX_CHECK_ISSUES);
+    if omitted_issues > 0 {
+        rows.truncate(MAX_CHECK_ISSUES);
+    }
     let mut payload = json!({
         "root": root,
         "checked": checked,
         "issues": rows,
     });
-    let summary = if include_graph_audit {
-        let audit_rows: Vec<Value> =
-            ref_audit::audit_references(workspace, &snap.corpus, &selected.nodes, &snap.issues)
-                .iter()
-                .map(|issue| audit_issue_row(&root, issue))
-                .collect();
-        let audit_count = audit_rows.len();
-        payload["audit_issues"] = json!(audit_rows);
+    if omitted_issues > 0 {
+        payload["omitted_issues"] = json!(omitted_issues);
+    }
+    if selected.not_found {
+        payload["empty_reason"] = json!("not_found");
+    }
+    let summary = if omitted_issues > 0 {
         format!(
-            "Checked {checked} knowledge node(s); {issue_count} issue(s), {audit_count} audit warning(s)."
+            "Checked {checked} knowledge node(s); {total_issues} issue(s) ({omitted_issues} omitted)."
         )
     } else {
-        format!("Checked {checked} knowledge node(s); {issue_count} issue(s).")
+        format!("Checked {checked} knowledge node(s); {total_issues} issue(s).")
     };
-    attach_missing_scope(&mut payload, &selected);
     ToolCallOutcome::ok(summary, payload)
 }
 
@@ -356,15 +365,6 @@ fn do_refs(input: &Value, workspace: &Path) -> ToolCallOutcome {
                 "found": false,
                 "reason": "no_knowledge_root",
                 "key": key,
-                "folder": "",
-                "path": "",
-                "status": "",
-                "summary": "",
-                "body": "",
-                "incoming": [],
-                "outgoing": [],
-                "missing": [],
-                "issues": [],
             }),
         );
     };
@@ -375,15 +375,6 @@ fn do_refs(input: &Value, workspace: &Path) -> ToolCallOutcome {
                 "found": false,
                 "reason": "not_found",
                 "key": key,
-                "folder": "",
-                "path": "",
-                "status": "",
-                "summary": "",
-                "body": "",
-                "incoming": [],
-                "outgoing": [],
-                "missing": [],
-                "issues": [],
             }),
         );
     };
@@ -515,73 +506,108 @@ fn do_create(input: &Value, workspace: &Path) -> ToolCallOutcome {
     )
 }
 
-struct ScopeFilter {
-    folders: Option<Vec<String>>,
-    nodes: Option<Vec<String>>,
-}
-
-fn parse_scope(input: &Value) -> Result<ScopeFilter, String> {
-    let folders = parse_string_list(input.get("folders"), "folders")?.map(|items| {
-        items
-            .into_iter()
-            .map(|item| item.trim_end_matches('/').to_string())
-            .collect::<Vec<_>>()
-    });
-    if let Some(list) = &folders {
-        for folder in list {
-            if !folder_ok(folder) {
-                return Err(format!("invalid folder `{folder}` (cannot contain . or ..)"));
-            }
-        }
-    }
-    let nodes = parse_string_list(input.get("nodes"), "nodes")?.map(|items| {
-        items
-            .into_iter()
-            .map(|item| normalize_key(&item))
-            .filter(|k| !k.is_empty())
-            .collect::<Vec<_>>()
-    });
-    Ok(ScopeFilter {
-        folders: folders.filter(|v| !v.is_empty()),
-        nodes: nodes.filter(|v| !v.is_empty()),
-    })
-}
-
-fn parse_string_list(value: Option<&Value>, field: &str) -> Result<Option<Vec<String>>, String> {
-    let Some(value) = value else {
+fn parse_path_scope(input: &Value) -> Result<Option<String>, String> {
+    let Some(value) = input.get("path") else {
         return Ok(None);
     };
     if value.is_null() {
         return Ok(None);
     }
-    let arr = value
-        .as_array()
-        .ok_or_else(|| format!("'{field}' must be an array"))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for (idx, item) in arr.iter().enumerate() {
-        let s = item
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("{field}[{idx}] must be a non-empty string"))?;
-        out.push(s.to_string());
+    let raw = value
+        .as_str()
+        .ok_or_else(|| "'path' must be a string".to_string())?;
+    let trimmed = raw.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(None);
     }
-    Ok(Some(out))
+    if !folder_ok(trimmed) {
+        return Err(format!("invalid path `{raw}` (cannot contain . or ..)"));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
-struct SelectedScope<'a> {
+struct SelectedPath<'a> {
     nodes: Vec<&'a Node>,
-    missing_folders: Vec<String>,
-    missing_nodes: Vec<String>,
+    single_node: bool,
+    not_found: bool,
 }
 
-fn attach_missing_scope(payload: &mut Value, selected: &SelectedScope<'_>) {
-    if !selected.missing_folders.is_empty() {
-        payload["missing_folders"] = json!(selected.missing_folders);
+fn select_by_path<'a>(
+    corpus: &'a Corpus,
+    workspace: &Path,
+    root: &str,
+    path: Option<&str>,
+) -> SelectedPath<'a> {
+    let Some(raw) = path else {
+        return SelectedPath {
+            nodes: corpus.nodes.iter().collect(),
+            single_node: false,
+            not_found: false,
+        };
+    };
+    let sub = normalize_folder(root, raw);
+    if sub.is_empty() {
+        return SelectedPath {
+            nodes: corpus.nodes.iter().collect(),
+            single_node: false,
+            not_found: false,
+        };
     }
-    if !selected.missing_nodes.is_empty() {
-        payload["missing_nodes"] = json!(selected.missing_nodes);
+    if let Some(node) = corpus
+        .nodes
+        .iter()
+        .find(|n| n.path == sub || n.path == format!("{sub}.md"))
+    {
+        return SelectedPath {
+            nodes: vec![node],
+            single_node: true,
+            not_found: false,
+        };
     }
+    if !sub.contains('/') {
+        let key = normalize_key(sub.strip_suffix(".md").unwrap_or(sub));
+        if !key.is_empty()
+            && let Some(node) = corpus.by_key(&key)
+        {
+            return SelectedPath {
+                nodes: vec![node],
+                single_node: true,
+                not_found: false,
+            };
+        }
+    }
+    let dir = workspace.join(root).join(sub);
+    let in_dir = corpus.in_folder(sub);
+    if dir.is_dir() || !in_dir.is_empty() {
+        return SelectedPath {
+            nodes: in_dir,
+            single_node: false,
+            not_found: false,
+        };
+    }
+    SelectedPath {
+        nodes: Vec::new(),
+        single_node: false,
+        not_found: true,
+    }
+}
+
+fn issue_sort_key(v: &Value) -> (&str, &str, u8, &str, &str) {
+    let folder = v.get("folder").and_then(Value::as_str).unwrap_or("");
+    let path = v.get("path").and_then(Value::as_str).unwrap_or("");
+    let sev_rank = match v.get("severity").and_then(Value::as_str) {
+        Some("error") => 0u8,
+        Some("warning") => 1u8,
+        _ => 2u8,
+    };
+    let code = v.get("code").and_then(Value::as_str).unwrap_or("");
+    let message = v.get("message").and_then(Value::as_str).unwrap_or("");
+    (folder, path, sev_rank, code, message)
+}
+
+fn sort_issue_rows(rows: &mut [Value]) {
+    rows.sort_by(|a, b| issue_sort_key(a).cmp(&issue_sort_key(b)));
 }
 
 fn audit_issue_row(root: &str, issue: &AuditIssue) -> Value {
@@ -595,59 +621,6 @@ fn audit_issue_row(root: &str, issue: &AuditIssue) -> Value {
         "ref_key": issue.ref_key,
         "message": issue.message,
     })
-}
-
-fn select_nodes<'a>(
-    corpus: &'a Corpus,
-    workspace: &Path,
-    root: &str,
-    scope: &ScopeFilter,
-) -> SelectedScope<'a> {
-    if scope.folders.is_none() && scope.nodes.is_none() {
-        return SelectedScope {
-            nodes: corpus.nodes.iter().collect(),
-            missing_folders: Vec::new(),
-            missing_nodes: Vec::new(),
-        };
-    }
-    let mut matched_paths = HashSet::<String>::new();
-    let mut missing_folders = Vec::new();
-    let mut missing_nodes = Vec::new();
-    if let Some(folders) = &scope.folders {
-        for folder in folders {
-            let sub = normalize_folder(root, folder);
-            let dir = if sub.is_empty() {
-                workspace.join(root)
-            } else {
-                workspace.join(root).join(sub)
-            };
-            if !dir.is_dir() {
-                missing_folders.push(folder.clone());
-                continue;
-            }
-            for node in corpus.in_folder(sub) {
-                matched_paths.insert(node.path.clone());
-            }
-        }
-    }
-    if let Some(nodes) = &scope.nodes {
-        for key in nodes {
-            let Some(node) = corpus.by_key(key) else {
-                missing_nodes.push(key.clone());
-                continue;
-            };
-            matched_paths.insert(node.path.clone());
-        }
-    }
-    SelectedScope {
-        nodes: corpus
-            .nodes
-            .iter()
-            .filter(|node| matched_paths.contains(&node.path))
-            .collect(),
-        missing_folders,
-        missing_nodes,
-    }
 }
 
 fn status_label(node: &Node) -> &'static str {

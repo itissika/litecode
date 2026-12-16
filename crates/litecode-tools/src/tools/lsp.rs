@@ -160,7 +160,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "go_to_definition".into(),
             title: "Go to Definition".into(),
-            description: "Jump to the definition(s) of a symbol at a 1-based file line and UTF-16 character via LSP.".into(),
+            description: "Jump to symbol definition(s).".into(),
             input_schema: position_input_schema(),
             output_schema: Some(locations_output_schema()),
             annotations: readonly_annotations(),
@@ -168,7 +168,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "find_references".into(),
             title: "Find References".into(),
-            description: "Find all references to a symbol at a 1-based file line and UTF-16 character via LSP.".into(),
+            description: "Find all references to a symbol.".into(),
             input_schema: position_input_schema(),
             output_schema: Some(locations_output_schema()),
             annotations: readonly_annotations(),
@@ -176,7 +176,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "hover".into(),
             title: "Hover Documentation".into(),
-            description: "Retrieve type signature and documentation markdown for a symbol at a 1-based position via LSP.".into(),
+            description: "Get type signature and documentation markdown for a symbol.".into(),
             input_schema: position_input_schema(),
             output_schema: Some(hover_output_schema()),
             annotations: readonly_annotations(),
@@ -184,7 +184,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "diagnostics".into(),
             title: "File Diagnostics".into(),
-            description: "Retrieve current LSP diagnostics (errors/warnings) for a source file.".into(),
+            description: "Get diagnostics (errors/warnings) for a source file.".into(),
             input_schema: file_input_schema(),
             output_schema: Some(diagnostics_output_schema()),
             annotations: readonly_annotations(),
@@ -192,7 +192,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "document_symbol".into(),
             title: "Document Symbols".into(),
-            description: "List the symbol outline (functions, structs, classes, methods) of a source file via LSP.".into(),
+            description: "List the symbol outline of a source file.".into(),
             input_schema: file_input_schema(),
             output_schema: Some(symbols_output_schema()),
             annotations: readonly_annotations(),
@@ -200,7 +200,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "workspace_symbol".into(),
             title: "Workspace Symbols".into(),
-            description: "Search symbols across the workspace by name query via LSP.".into(),
+            description: "Search symbols across the workspace by name.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -223,7 +223,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "go_to_implementation".into(),
             title: "Go to Implementation".into(),
-            description: "Find implementations of a trait, interface, or abstract method at a 1-based position via LSP.".into(),
+            description: "Find implementations of a trait, interface, or abstract method.".into(),
             input_schema: position_input_schema(),
             output_schema: Some(locations_output_schema()),
             annotations: readonly_annotations(),

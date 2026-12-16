@@ -485,6 +485,19 @@ fn generic_shape_reminders(
     if object.get("content_modified").and_then(Value::as_bool) == Some(true) {
         out.push("file changed during query; positions may be stale".to_string());
     }
+    if let Some(n) = object.get("truncated_lines").and_then(Value::as_u64)
+        && n > 0
+    {
+        out.push(format!("{n} line(s) truncated"));
+    }
+    if object.get("results_truncated").and_then(Value::as_bool) == Some(true) {
+        out.push("results truncated".to_string());
+    }
+    if let Some(n) = object.get("omitted_issues").and_then(Value::as_u64)
+        && n > 0
+    {
+        out.push(format!("{n} more issue(s) omitted; narrow path"));
+    }
     let surface_notice = notice_from_metadata
         || object.get("kind").and_then(Value::as_str) == Some("unavailable")
         || object.get("has_more").and_then(Value::as_bool) == Some(true);

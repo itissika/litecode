@@ -31,11 +31,11 @@ pub fn definition() -> ToolDefinition {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of hits to return (default: 10, clamped to 1..=30)."
+                    "description": "Maximum number of hits to return (default: 10, max: 30)."
                 },
                 "min_score": {
                     "type": "number",
-                    "description": "Optional minimum dense similarity threshold (clamped to 0.0..=1.0)."
+                    "description": "Optional minimum similarity threshold (0.0..=1.0)."
                 }
             },
             "required": ["query"],

@@ -302,7 +302,7 @@ fn split_codemode_sidecar(tool_name: &str, mut data: Value) -> (Value, Option<Va
         return (data, None);
     };
     let mut meta = serde_json::Map::new();
-    for key in ["clamped", "empty_reason", "content_modified"] {
+    for key in ["clamped", "empty_reason", "content_modified", "truncated_lines", "omitted_issues"] {
         if let Some(val) = obj.remove(key) {
             meta.insert(key.to_string(), val);
         }
@@ -316,6 +316,23 @@ fn split_codemode_sidecar(tool_name: &str, mut data: Value) -> (Value, Option<Va
         && let Some(val) = obj.remove("diagnostics")
     {
         meta.insert("diagnostics".to_string(), val);
+    }
+    if tool_suite(tool_name) == "lsp" {
+        obj.remove("status");
+        if obj.remove("has_more").and_then(|v| v.as_bool()) == Some(true) {
+            meta.insert("results_truncated".to_string(), Value::Bool(true));
+        }
+    }
+    if tool_name == "code_search" {
+        obj.remove("status");
+        if let Some(hits) = obj.get_mut("hits").and_then(Value::as_array_mut) {
+            for hit in hits {
+                if let Some(hit_obj) = hit.as_object_mut() {
+                    hit_obj.remove("via");
+                    hit_obj.remove("dense_similarity");
+                }
+            }
+        }
     }
     if tool_name == "apply_edits"
         && let Some(results) = obj.get_mut("results").and_then(Value::as_array_mut)
@@ -354,7 +371,7 @@ fn prune_schema_object(tool_name: &str, schema: &mut Value) {
         return;
     };
     if let Some(props) = obj.get_mut("properties").and_then(Value::as_object_mut) {
-        for key in ["clamped", "empty_reason", "content_modified"] {
+        for key in ["clamped", "empty_reason", "content_modified", "truncated_lines", "omitted_issues"] {
             props.remove(key);
         }
         if tool_name != "read" {
@@ -362,6 +379,33 @@ fn prune_schema_object(tool_name: &str, schema: &mut Value) {
         }
         if tool_name == "write" {
             props.remove("diagnostics");
+        }
+        if tool_suite(tool_name) == "lsp" {
+            props.remove("status");
+            props.remove("has_more");
+        }
+        if tool_name == "code_search" {
+            props.remove("status");
+            if let Some(hit_schema) = props
+                .get_mut("hits")
+                .and_then(Value::as_object_mut)
+                .and_then(|h| h.get_mut("items"))
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(hit_props) = hit_schema
+                    .get_mut("properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    hit_props.remove("via");
+                    hit_props.remove("dense_similarity");
+                }
+                if let Some(req) = hit_schema
+                    .get_mut("required")
+                    .and_then(Value::as_array_mut)
+                {
+                    req.retain(|v| !matches!(v.as_str(), Some("via" | "dense_similarity")));
+                }
+            }
         }
         if tool_name == "apply_edits"
             && let Some(item_props) = props
@@ -374,6 +418,11 @@ fn prune_schema_object(tool_name: &str, schema: &mut Value) {
         {
             item_props.remove("diagnostics");
         }
+    }
+    if tool_suite(tool_name) == "lsp"
+        && let Some(req) = obj.get_mut("required").and_then(Value::as_array_mut)
+    {
+        req.retain(|v| !matches!(v.as_str(), Some("status" | "has_more")));
     }
     for branch_key in ["oneOf", "anyOf"] {
         if let Some(variants) = obj.get_mut(branch_key).and_then(Value::as_array_mut) {

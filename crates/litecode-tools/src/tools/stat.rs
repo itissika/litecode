@@ -18,8 +18,6 @@ struct StatEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    is_symlink: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     target_kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mtime: Option<String>,
@@ -44,7 +42,7 @@ pub fn definition() -> ToolDefinition {
                     "type": "array",
                     "minItems": 1,
                     "items": { "type": "string", "minLength": 1 },
-                    "description": "Paths to inspect (clamped to 200)."
+                    "description": "Paths to inspect (max: 200)."
                 }
             },
             "required": ["paths"],
@@ -65,7 +63,6 @@ pub fn definition() -> ToolDefinition {
                                 "enum": ["file", "dir", "symlink", "missing", "outside_sandbox"]
                             },
                             "bytes": { "type": "integer", "minimum": 0 },
-                            "is_symlink": { "type": "boolean" },
                             "target_kind": { "type": "string", "enum": ["file", "dir", "broken"] },
                             "mtime": { "type": "string", "description": "RFC3339 UTC modification timestamp." }
                         },
@@ -172,7 +169,6 @@ fn probe_one(
             exists: false,
             kind: "missing",
             bytes: None,
-            is_symlink: None,
             target_kind: None,
             mtime: None,
         };
@@ -185,7 +181,6 @@ fn probe_one(
                 exists: false,
                 kind: "outside_sandbox",
                 bytes: None,
-                is_symlink: None,
                 target_kind: None,
                 mtime: None,
             };
@@ -200,7 +195,6 @@ fn probe_one(
                 exists: false,
                 kind: "missing",
                 bytes: None,
-                is_symlink: None,
                 target_kind: None,
                 mtime: None,
             };
@@ -220,7 +214,6 @@ fn probe_one(
                     exists: true,
                     kind: "symlink",
                     bytes,
-                    is_symlink: Some(true),
                     target_kind: Some(target_kind),
                     mtime: mtime_rfc3339(&target),
                 }
@@ -230,7 +223,6 @@ fn probe_one(
                 exists: false,
                 kind: "symlink",
                 bytes: None,
-                is_symlink: Some(true),
                 target_kind: Some("broken"),
                 mtime: None,
             },
@@ -241,7 +233,6 @@ fn probe_one(
             exists: true,
             kind: "dir",
             bytes: None,
-            is_symlink: None,
             target_kind: None,
             mtime: mtime_rfc3339(&sym),
         }
@@ -251,7 +242,6 @@ fn probe_one(
             exists: true,
             kind: "file",
             bytes: Some(sym.len()),
-            is_symlink: None,
             target_kind: None,
             mtime: mtime_rfc3339(&sym),
         }

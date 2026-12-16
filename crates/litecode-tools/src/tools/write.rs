@@ -20,7 +20,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "write".into(),
         title: "Write File".into(),
-        description: "Write UTF-8 text or base64-encoded binary content to a file, automatically creating parent directories.".into(),
+        description: "Write content to a file, creating parent directories if needed.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {

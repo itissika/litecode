@@ -22,6 +22,21 @@ pub struct ShellSpec {
     pub args: Vec<OsString>,
 }
 
+pub fn shell_label() -> &'static str {
+    let prog = shell_command("").program;
+    let name = prog
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sh");
+    if name.eq_ignore_ascii_case("bash") {
+        "bash"
+    } else if name.eq_ignore_ascii_case("powershell") || name.eq_ignore_ascii_case("pwsh") {
+        "powershell"
+    } else {
+        "sh"
+    }
+}
+
 pub fn shell_command(command: &str) -> ShellSpec {
     #[cfg(windows)]
     {
@@ -323,7 +338,8 @@ pub struct WaitJobResult {
     pub output_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub truncated_on_disk: Option<bool>,
 }
 

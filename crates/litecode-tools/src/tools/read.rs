@@ -93,7 +93,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "read".into(),
         title: "Read File".into(),
-        description: "Read a UTF-8 text file with 1-based line paging (soft-capped at ~64 KiB per call; check has_more), an image, or raw binary with encoding='base64' (non-UTF-8 files under default utf8 return metadata without error).".into(),
+        description: "Read a UTF-8 text file with 1-based line paging, an image, or raw binary with encoding='base64'.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -104,11 +104,11 @@ pub fn definition() -> ToolDefinition {
                 },
                 "start_line": {
                     "type": "integer",
-                    "description": "1-based starting line number for text reads (default: 1, clamped >= 1)."
+                    "description": "1-based starting line number (default: 1)."
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of lines to return (default: 2000, clamped to 1..=5000; also soft-capped at ~64 KiB)."
+                    "description": "Maximum lines to return (default: 2000, max: 5000; ~64 KiB cap)."
                 },
                 "encoding": {
                     "type": "string",
@@ -180,7 +180,8 @@ pub fn definition() -> ToolDefinition {
                         "mime_type": { "type": "string" },
                         "bytes": { "type": "integer", "minimum": 0 },
                         "width": { "type": "integer", "minimum": 1 },
-                        "height": { "type": "integer", "minimum": 1 }
+                        "height": { "type": "integer", "minimum": 1 },
+                        "media": { "type": "array", "items": {} }
                     },
                     "required": ["path", "kind", "mime_type", "bytes"],
                     "additionalProperties": false

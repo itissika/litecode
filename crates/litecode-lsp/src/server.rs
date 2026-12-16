@@ -1134,11 +1134,10 @@ pub(crate) fn index_degraded_error(reason: Option<&str>) -> LitecodeError {
 }
 
 /// Shared "index not ready" error; `tools/lsp.rs` maps the text to `unavailable`.
-pub(crate) fn index_not_ready_error(method: &str) -> LitecodeError {
-    LitecodeError::ToolExecution(format!(
-        "language server is still starting: index not ready (method={method}), so no result \
-         was produced. Retry in a few seconds — do not treat this as 'not found'."
-    ))
+pub(crate) fn index_not_ready_error(_method: &str) -> LitecodeError {
+    LitecodeError::ToolExecution(
+        "language server is still starting; index not ready".to_string(),
+    )
 }
 
 /// Empty-result test for [`LspServer::request_nav_with_retry`].
@@ -1243,8 +1242,7 @@ mod tests {
     #[test]
     fn index_not_ready_error_maps_to_unavailable_wording() {
         let msg = index_not_ready_error("workspace/symbol").to_string();
-        assert!(msg.contains("index not ready"), "{msg}");
-        assert!(msg.contains("workspace/symbol"), "{msg}");
+        assert_eq!(msg, "language server is still starting; index not ready");
     }
 
     /// Regression test for Pyright 1.1.403 hang: when `capabilities.workspace.workspaceFolders`
