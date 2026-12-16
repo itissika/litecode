@@ -32,7 +32,23 @@ export function formatMemoryLabel(memory: MemoryBreakdown): string {
   if (memory.totalKb == null) {
     return "RSS —";
   }
-  return `RSS ${formatRssMb(memory.totalKb)}`;
+  const parts = [`${formatRssMb(memory.totalKb)} total`];
+  if (memory.coreKb != null) {
+    parts.push(`core ${formatRssMb(memory.coreKb)}`);
+  }
+  const embed = memory.embedKb ?? 0;
+  const lsp = memory.lspKb ?? 0;
+  const tools = memory.toolsKb ?? 0;
+  if (embed > 0) {
+    parts.push(`embed ${formatRssMb(embed)}`);
+  }
+  if (lsp > 0) {
+    parts.push(`lsp ${formatRssMb(lsp)}`);
+  }
+  if (tools > 0) {
+    parts.push(`tools ${formatRssMb(tools)}`);
+  }
+  return parts.join(" · ");
 }
 
 /** Aggregate daemon-tree RSS: daemon + shared engines + all workspace MCPs. */

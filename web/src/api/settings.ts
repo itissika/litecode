@@ -777,7 +777,10 @@ export async function fetchWorkspaceSkills(
   workspaceId?: string | null,
 ): Promise<LayerSkillItem[]> {
   const target = workspaceId ?? getActiveWorkspaceId();
-  return requestJson<LayerSkillItem[]>(`${layerBaseUrl(target)}/skills`);
+  const res = await requestJson<{ skills?: LayerSkillItem[] }>(
+    `${layerBaseUrl(target)}/skills`,
+  );
+  return res.skills ?? [];
 }
 
 export async function putLayerModels(

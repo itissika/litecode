@@ -1614,6 +1614,11 @@ fn collect_workspace_skills(
     skills_map.into_values().collect()
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct LayerSkillsResponse {
+    skills: Vec<LayerSkillItem>,
+}
+
 /// Lightweight read-only skill list for the global layer (`GET /api/settings/layer/skills`).
 async fn get_global_skills(State(daemon): State<DaemonState>) -> Response {
     let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
@@ -1634,7 +1639,7 @@ async fn get_global_skills(State(daemon): State<DaemonState>) -> Response {
             overridden: false,
         })
         .collect();
-    ok_json(skills)
+    ok_json(LayerSkillsResponse { skills })
 }
 
 /// Lightweight read-only merged skill list for a workspace (`GET /api/workspaces/{id}/settings/layer/skills`).
@@ -1651,7 +1656,8 @@ async fn get_workspace_skills(State(state): State<ServeState>) -> Response {
         crate::config::layer::LayerSource::Workspace,
     );
     let merged = crate::config::layer::merge_layers(&global_loaded.config, &ws_loaded.config);
-    ok_json(collect_workspace_skills(&global_loaded, &merged, &ws_dir))
+    let skills = collect_workspace_skills(&global_loaded, &merged, &ws_dir);
+    ok_json(LayerSkillsResponse { skills })
 }
 
 fn sync_workspace_layer_runtime(state: &ServeState) {

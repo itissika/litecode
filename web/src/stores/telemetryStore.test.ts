@@ -16,7 +16,7 @@ describe("formatRssMb", () => {
 });
 
 describe("memory breakdown labels", () => {
-  it("formats compact RSS total in the status bar", () => {
+  it("shows total and core when optional engines and tools are zero", () => {
     const label = formatMemoryLabel(
       memoryFromStats({
         rss_kb: 12_288,
@@ -27,10 +27,10 @@ describe("memory breakdown labels", () => {
         ts_ms: 1,
       }),
     );
-    expect(label).toBe("RSS 12.0M");
+    expect(label).toBe("12.0M total · core 12.0M");
   });
 
-  it("formats large aggregate RSS total across all 4 tiers", () => {
+  it("shows inline breakdown for all non-zero tiers (core, embed, lsp, tools)", () => {
     const label = formatMemoryLabel(
       memoryFromStats({
         rss_kb: 600_064,
@@ -41,7 +41,7 @@ describe("memory breakdown labels", () => {
         ts_ms: 1,
       }),
     );
-    expect(label).toBe("RSS 586M");
+    expect(label).toBe("586M total · core 12.0M · embed 508M · lsp 44.0M · tools 22.0M");
   });
 
   it("title lists all 4 buckets (Core, Embed, LSP, Tools)", () => {
