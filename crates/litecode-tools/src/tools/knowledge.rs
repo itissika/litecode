@@ -17,6 +17,7 @@ use crate::tools::ToolContext;
 pub fn definitions() -> Vec<ToolDefinition> {
     let issue_schema = json!({
         "type": "object",
+        "title": "KnowledgeIssue",
         "properties": {
             "key": { "type": "string" },
             "folder": { "type": "string" },
@@ -30,6 +31,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     });
     let ref_edge_schema = json!({
         "type": "object",
+        "title": "KnowledgeLink",
         "properties": {
             "key": { "type": "string" },
             "path": { "type": "string" },

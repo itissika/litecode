@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use litecode_codemode::{
     CODE_TOOL_NAME, CodeHost, CodeModeRunner, CodeToolSpec, MediaPayload, NestedOutcome,
-    build_surface,
+    build_surface_with_suites,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -290,14 +290,101 @@ impl CodeHost for DirectToolHost {
                 cancel,
             };
             match registry.call(&name, args, ctx).await {
-                Ok(outcome) => outcome_to_nested(outcome),
+                Ok(outcome) => outcome_to_nested(&name, outcome),
                 Err(rpc_err) => NestedOutcome::error("invalid_args", rpc_err.message, false),
             }
         })
     }
 }
 
-fn outcome_to_nested(outcome: ToolCallOutcome) -> NestedOutcome {
+fn split_codemode_sidecar(tool_name: &str, mut data: Value) -> (Value, Option<Value>) {
+    let Some(obj) = data.as_object_mut() else {
+        return (data, None);
+    };
+    let mut meta = serde_json::Map::new();
+    for key in ["clamped", "empty_reason", "content_modified"] {
+        if let Some(val) = obj.remove(key) {
+            meta.insert(key.to_string(), val);
+        }
+    }
+    if tool_name != "read"
+        && let Some(val) = obj.remove("notice")
+    {
+        meta.insert("notice".to_string(), val);
+    }
+    if tool_name == "write"
+        && let Some(val) = obj.remove("diagnostics")
+    {
+        meta.insert("diagnostics".to_string(), val);
+    }
+    if tool_name == "apply_edits"
+        && let Some(results) = obj.get_mut("results").and_then(Value::as_array_mut)
+    {
+        let mut meta_results = Vec::with_capacity(results.len());
+        let mut any_diags = false;
+        for item in results.iter_mut() {
+            let mut m = serde_json::Map::new();
+            if let Some(item_obj) = item.as_object_mut() {
+                if let Some(path) = item_obj.get("path").cloned() {
+                    m.insert("path".to_string(), path);
+                }
+                if let Some(diags) = item_obj.remove("diagnostics") {
+                    if diags.as_array().is_some_and(|a| !a.is_empty()) {
+                        any_diags = true;
+                    }
+                    m.insert("diagnostics".to_string(), diags);
+                }
+            }
+            meta_results.push(Value::Object(m));
+        }
+        if any_diags {
+            meta.insert("results".to_string(), Value::Array(meta_results));
+        }
+    }
+    let metadata = if meta.is_empty() {
+        None
+    } else {
+        Some(Value::Object(meta))
+    };
+    (data, metadata)
+}
+
+fn prune_schema_object(tool_name: &str, schema: &mut Value) {
+    let Some(obj) = schema.as_object_mut() else {
+        return;
+    };
+    if let Some(props) = obj.get_mut("properties").and_then(Value::as_object_mut) {
+        for key in ["clamped", "empty_reason", "content_modified"] {
+            props.remove(key);
+        }
+        if tool_name != "read" {
+            props.remove("notice");
+        }
+        if tool_name == "write" {
+            props.remove("diagnostics");
+        }
+        if tool_name == "apply_edits"
+            && let Some(item_props) = props
+                .get_mut("results")
+                .and_then(Value::as_object_mut)
+                .and_then(|r| r.get_mut("items"))
+                .and_then(Value::as_object_mut)
+                .and_then(|i| i.get_mut("properties"))
+                .and_then(Value::as_object_mut)
+        {
+            item_props.remove("diagnostics");
+        }
+    }
+    for branch_key in ["oneOf", "anyOf"] {
+        if let Some(variants) = obj.get_mut(branch_key).and_then(Value::as_array_mut) {
+            for variant in variants {
+                prune_schema_object(tool_name, variant);
+            }
+        }
+    }
+}
+
+fn outcome_to_nested(tool_name: &str, outcome: ToolCallOutcome) -> NestedOutcome {
     let mut texts = Vec::new();
     let mut media = Vec::new();
     for block in outcome.content {
@@ -322,14 +409,31 @@ fn outcome_to_nested(outcome: ToolCallOutcome) -> NestedOutcome {
     if outcome.is_error {
         return NestedOutcome::error("tool_error", joined, false);
     }
-    let mut res = NestedOutcome::ok(
-        joined,
-        outcome
-            .structured_content
-            .unwrap_or_else(|| json!({ "text": "" })),
-    );
+    let raw = outcome
+        .structured_content
+        .unwrap_or_else(|| json!({ "text": "" }));
+    let (data, metadata) = split_codemode_sidecar(tool_name, raw);
+    let mut res = NestedOutcome::ok(joined, data);
+    res.metadata = metadata;
     res.media = media;
     res
+}
+
+fn tool_suite(name: &str) -> &'static str {
+    match name {
+        "read" | "write" | "apply_edits" | "stat" | "set_workspace" => "files",
+        "glob" | "grep" | "code_search" => "search",
+        "exec" | "wait" | "stop" => "shell",
+        "diagnostics"
+        | "document_symbol"
+        | "find_references"
+        | "go_to_definition"
+        | "go_to_implementation"
+        | "hover"
+        | "workspace_symbol" => "lsp",
+        _ if name.starts_with("knowledge_") => "knowledge",
+        _ => "core",
+    }
 }
 
 fn build_codemode_runner(
@@ -337,21 +441,29 @@ fn build_codemode_runner(
     spill_workspace: Option<PathBuf>,
     max_output_bytes: Option<usize>,
 ) -> Option<CodeModeRunner> {
+    let mut suites = std::collections::BTreeMap::new();
     let specs: Vec<CodeToolSpec> = registry
         .definitions()
         .iter()
-        .map(|d| CodeToolSpec {
-            name: d.name.clone(),
-            description: d.description.clone(),
-            input_schema: d.input_schema.clone(),
-            output_schema: d.output_schema.clone(),
-            sdk_note: None,
+        .map(|d| {
+            suites.insert(d.name.clone(), tool_suite(&d.name).to_string());
+            let output_schema = d.output_schema.clone().map(|mut s| {
+                prune_schema_object(&d.name, &mut s);
+                s
+            });
+            CodeToolSpec {
+                name: d.name.clone(),
+                description: d.description.clone(),
+                input_schema: d.input_schema.clone(),
+                output_schema,
+                sdk_note: None,
+            }
         })
         .collect();
     if specs.is_empty() {
         return None;
     }
-    let surface = build_surface(&specs).ok()?;
+    let surface = build_surface_with_suites(&specs, &suites).ok()?;
     let mut runner = CodeModeRunner::new(Arc::new(surface)).with_spill_workspace(spill_workspace);
     if let Some(max_bytes) = max_output_bytes {
         runner = runner.with_max_output_bytes(max_bytes);

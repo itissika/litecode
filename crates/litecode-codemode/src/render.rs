@@ -435,7 +435,12 @@ pub(super) fn reminders_for_call_with_metadata(
     if object.get("ok").and_then(Value::as_bool) == Some(false) {
         return out;
     }
-    generic_shape_reminders(tool, object, &mut out);
+    let notice_from_metadata = metadata
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("notice"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    generic_shape_reminders(tool, object, notice_from_metadata, &mut out);
     out
 }
 
@@ -443,6 +448,7 @@ pub(super) fn reminders_for_call_with_metadata(
 fn generic_shape_reminders(
     tool: &str,
     object: &serde_json::Map<String, Value>,
+    notice_from_metadata: bool,
     out: &mut Vec<String>,
 ) {
     let is_diag_query = tool == "diagnostics" || tool.ends_with(".diagnostics");
@@ -476,7 +482,11 @@ fn generic_shape_reminders(
             out.push(format!("bg job_id={job_id}{log_part}"));
         }
     }
-    let surface_notice = object.get("kind").and_then(Value::as_str) == Some("unavailable")
+    if object.get("content_modified").and_then(Value::as_bool) == Some(true) {
+        out.push("file changed during query; positions may be stale".to_string());
+    }
+    let surface_notice = notice_from_metadata
+        || object.get("kind").and_then(Value::as_str) == Some("unavailable")
         || object.get("has_more").and_then(Value::as_bool) == Some(true);
     if surface_notice
         && let Some(notice) = object
@@ -564,9 +574,16 @@ fn lsp_diagnostics_reminder(
         })
         .filter(|s| !s.is_empty());
 
+    let mut saw_error = false;
     let mut snippets: Vec<String> = Vec::new();
     for diag in diagnostics {
         let Some(map) = diag.as_object() else { continue };
+        if let Some(sev) = map.get("severity").and_then(Value::as_str)
+            && !sev.eq_ignore_ascii_case("error")
+        {
+            continue;
+        }
+        saw_error = true;
         let line_prefix = map.get("line").and_then(Value::as_u64).map(|l| format!("L{l}: "));
         let raw = map
             .get("details")
@@ -598,6 +615,9 @@ fn lsp_diagnostics_reminder(
             break;
         }
     }
+    if !saw_error {
+        return;
+    }
     let body = if snippets.is_empty() {
         "LSP reported errors".to_string()
     } else {
@@ -623,12 +643,21 @@ fn clamp_reminders(object: &serde_json::Map<String, Value>) -> Vec<String> {
     let Some(clamped) = object.get("clamped").and_then(Value::as_array) else {
         return Vec::new();
     };
+    let no_more_results = object.get("has_more").and_then(Value::as_bool) == Some(false);
     clamped
         .iter()
         .filter_map(|clamp| {
             let parameter = clamp.get("parameter")?.as_str()?;
             let requested = clamp.get("requested")?;
             let applied = clamp.get("applied")?;
+            let req_num = requested.as_f64()?;
+            let app_num = applied.as_f64()?;
+            if req_num <= app_num {
+                return None;
+            }
+            if parameter == "limit" && no_more_results {
+                return None;
+            }
             Some(format!(
                 "{parameter} {} used instead of {}",
                 compact_number(applied),
@@ -3494,5 +3523,64 @@ mod metadata_reminder_tests {
             &json!({ "status": "running", "job_id": "bg_9", "output_file": "x.log" }),
         );
         assert!(r3.iter().any(|s| s.contains("still running; wait before reading outputs")));
+    }
+
+    #[test]
+    fn anti_noise_guards_for_clamps_diagnostics_content_modified_and_meta_notice() {
+        // Lower-bound clamp stays silent.
+        let lower = reminders_for_call_with_metadata(
+            "read",
+            &json!({ "path": "a.rs", "start_line": 1, "has_more": false }),
+            Some(&json!({ "clamped": [{ "parameter": "start_line", "requested": 0, "applied": 1 }] })),
+        );
+        assert!(lower.is_empty(), "{lower:?}");
+
+        // Upper-bound limit clamp when result did not actually truncate stays silent.
+        let non_trunc = reminders_for_call_with_metadata(
+            "glob",
+            &json!({ "paths": ["a.rs"], "total": 1, "has_more": false }),
+            Some(&json!({ "clamped": [{ "parameter": "limit", "requested": 9999, "applied": 5000 }] })),
+        );
+        assert!(non_trunc.is_empty(), "{non_trunc:?}");
+
+        // Upper-bound limit clamp when has_more == true surfaces.
+        let trunc = reminders_for_call_with_metadata(
+            "glob",
+            &json!({ "paths": ["a.rs"], "total": 5000, "has_more": true }),
+            Some(&json!({ "clamped": [{ "parameter": "limit", "requested": 9999, "applied": 5000 }] })),
+        );
+        assert_eq!(trunc, vec!["limit 5000 used instead of 9999"]);
+
+        // Warning-only post-write diagnostics stay silent.
+        let warn_only = reminders_for_call_with_metadata(
+            "write",
+            &json!({ "path": "a.rs", "bytes": 10 }),
+            Some(&json!({
+                "diagnostics": [{ "path": "a.rs", "line": 3, "character": 1, "severity": "warning", "message": "unused" }]
+            })),
+        );
+        assert!(warn_only.is_empty(), "{warn_only:?}");
+
+        // content_modified == true surfaces; false stays silent.
+        let stale = reminders_for_call_with_metadata(
+            "go_to_definition",
+            &json!({ "locations": [], "status": "ready", "has_more": false }),
+            Some(&json!({ "content_modified": true })),
+        );
+        assert_eq!(stale, vec!["file changed during query; positions may be stale"]);
+        let fresh = reminders_for_call_with_metadata(
+            "go_to_definition",
+            &json!({ "locations": [], "status": "ready", "has_more": false }),
+            Some(&json!({ "content_modified": false })),
+        );
+        assert!(fresh.is_empty(), "{fresh:?}");
+
+        // Degraded notice passed via metadata surfaces even when has_more is false.
+        let meta_notice = reminders_for_call_with_metadata(
+            "code_search",
+            &json!({ "hits": [], "status": "indexing", "sync_pct": 40 }),
+            Some(&json!({ "notice": "Index is 40% synced; results may be incomplete." })),
+        );
+        assert_eq!(meta_notice, vec!["Index is 40% synced; results may be incomplete."]);
     }
 }

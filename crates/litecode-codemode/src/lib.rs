@@ -9,7 +9,9 @@ pub mod sdk;
 pub mod spill;
 pub mod utf8;
 
-pub use contract::{CodeSurface, CodeToolContract, CodeToolSpec, build_surface};
+pub use contract::{
+    CodeSurface, CodeToolContract, CodeToolSpec, build_surface, build_surface_with_suites,
+};
 pub use media::{MAX_IMAGE_EDGE_PX, MAX_IMAGE_RAW_BYTES, MediaPayload, MediaRegistry, cap_image_payload};
 pub use render::RUN_CODE_VIEW_MAX_BYTES;
 pub use runner::{

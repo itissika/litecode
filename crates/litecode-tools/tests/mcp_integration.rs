@@ -449,8 +449,8 @@ inspect({
   rMiss: { kind: rMiss.kind, reason: rMiss.reason },
   rDir: { kind: rDir.kind, reason: rDir.reason },
   rStart: rOk.start_line,
-  gMiss: gMiss.empty_reason,
-  glMiss: glMiss.empty_reason,
+  gMissLen: gMiss.hits.length,
+  glMissLen: glMiss.paths.length,
   glExact: glExact.paths,
   gSearchPaths: gSearch.hits.map(h => h.path),
   gHasMore: gSearch.has_more,
@@ -502,8 +502,9 @@ inspect({
     assert!(text.contains("\"reason\":\"not_found\""), "{text}");
     assert!(text.contains("\"reason\":\"is_directory\""), "{text}");
     assert!(text.contains("\"rStart\":1"), "{text}");
-    assert!(text.contains("\"gMiss\":\"not_found\""), "{text}");
-    assert!(text.contains("\"glMiss\":\"not_found\""), "{text}");
+    assert!(text.contains("\"gMissLen\":0"), "{text}");
+    assert!(text.contains("\"glMissLen\":0"), "{text}");
+    assert!(text.contains("path does not exist"), "{text}");
     assert!(text.contains("\"gHasMore\":false"), "{text}");
     assert!(text.contains("src/demo.rs,1"), "{text}");
     assert!(text.contains("\"statMtimeZ\":true"), "{text}");

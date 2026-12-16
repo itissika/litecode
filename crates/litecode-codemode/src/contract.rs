@@ -87,6 +87,13 @@ impl CodeSurface {
 }
 
 pub fn build_surface(specs: &[CodeToolSpec]) -> Result<CodeSurface, String> {
+    build_surface_with_suites(specs, &BTreeMap::new())
+}
+
+pub fn build_surface_with_suites(
+    specs: &[CodeToolSpec],
+    suites: &BTreeMap<String, String>,
+) -> Result<CodeSurface, String> {
     let mut fragments = SdkFragments::empty();
     let mut contracts = BTreeMap::new();
     let mut bindings = BTreeMap::new();
@@ -103,6 +110,7 @@ pub fn build_surface(specs: &[CodeToolSpec]) -> Result<CodeSurface, String> {
         let name = spec.name.clone();
         let mut dynamic: DynamicTool = dynamic_contract::build_dynamic_tool_with_hoist(
             &name,
+            suites.get(&name).map(String::as_str),
             spec.description.clone(),
             spec.input_schema.clone(),
             spec.output_schema.clone(),
@@ -260,5 +268,115 @@ mod tests {
         assert!(issue_pos < gh_iface_pos);
         assert!(gh_iface_pos < loc_pos);
         assert!(loc_pos < tools_iface_pos);
+    }
+
+    #[test]
+    fn flat_suites_place_global_types_on_top_and_local_types_next_to_suite() {
+        let diag = json!({
+            "type": "object",
+            "title": "Diagnostic",
+            "properties": {
+                "path": { "type": "string" },
+                "line": { "type": "integer" },
+                "message": { "type": "string" }
+            },
+            "required": ["path", "line", "message"]
+        });
+        let loc = json!({
+            "type": "object",
+            "title": "Location",
+            "properties": {
+                "path": { "type": "string" },
+                "start_line": { "type": "integer" },
+                "start_character": { "type": "integer" }
+            },
+            "required": ["path", "start_line", "start_character"]
+        });
+        let link = json!({
+            "type": "object",
+            "title": "KnowledgeLink",
+            "properties": {
+                "key": { "type": "string" },
+                "path": { "type": "string" },
+                "status": { "type": "string" },
+                "summary": { "type": "string" }
+            },
+            "required": ["key", "path", "status", "summary"]
+        });
+        let specs = vec![
+            CodeToolSpec {
+                name: "write".into(),
+                description: "Write file".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": { "diagnostics": { "type": "array", "items": diag.clone() } }
+                })),
+                sdk_note: None,
+            },
+            CodeToolSpec {
+                name: "diagnostics".into(),
+                description: "Get diagnostics".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": { "diagnostics": { "type": "array", "items": diag } }
+                })),
+                sdk_note: None,
+            },
+            CodeToolSpec {
+                name: "go_to_definition".into(),
+                description: "Go to def".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": { "locations": { "type": "array", "items": loc.clone() } }
+                })),
+                sdk_note: None,
+            },
+            CodeToolSpec {
+                name: "find_references".into(),
+                description: "Find refs".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": { "locations": { "type": "array", "items": loc } }
+                })),
+                sdk_note: None,
+            },
+            CodeToolSpec {
+                name: "knowledge_refs".into(),
+                description: "Inspect refs".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "incoming": { "type": "array", "items": link.clone() },
+                        "outgoing": { "type": "array", "items": link }
+                    }
+                })),
+                sdk_note: None,
+            },
+        ];
+        let suites = BTreeMap::from([
+            ("write".to_string(), "files".to_string()),
+            ("diagnostics".to_string(), "lsp".to_string()),
+            ("go_to_definition".to_string(), "lsp".to_string()),
+            ("find_references".to_string(), "lsp".to_string()),
+            ("knowledge_refs".to_string(), "knowledge".to_string()),
+        ]);
+
+        let surface = build_surface_with_suites(&specs, &suites).unwrap();
+        let diag_pos = surface.sdk.find("type Diagnostic =").expect("Diagnostic hoisted globally");
+        let files_hdr = surface.sdk.find("// === Files ===").expect("Files header");
+        let lsp_hdr = surface.sdk.find("// === LSP ===").expect("LSP header");
+        let loc_pos = surface.sdk.find("type Location =").expect("Location hoisted in LSP");
+        let know_hdr = surface.sdk.find("// === Knowledge ===").expect("Knowledge header");
+        let link_pos = surface.sdk.find("type KnowledgeLink =").expect("KnowledgeLink hoisted in Knowledge");
+
+        assert!(diag_pos < files_hdr, "cross-suite Diagnostic should be at top");
+        assert!(files_hdr < lsp_hdr);
+        assert!(lsp_hdr < loc_pos && loc_pos < know_hdr, "Location should sit inside LSP section");
+        assert!(know_hdr < link_pos, "KnowledgeLink should sit inside Knowledge section");
     }
 }

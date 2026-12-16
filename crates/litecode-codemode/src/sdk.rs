@@ -2,7 +2,29 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{SdkFragments, SdkToolFragment};
 
-const SUITE_ORDER: &[&str] = &["core", "subagent", "bot"];
+const SUITE_ORDER: &[&str] = &[
+    "core",
+    "files",
+    "search",
+    "shell",
+    "lsp",
+    "knowledge",
+    "subagent",
+    "bot",
+];
+
+fn suite_heading(suite: &str) -> String {
+    match suite {
+        "lsp" => "LSP".to_string(),
+        _ => {
+            let mut chars = suite.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Tools".to_string(),
+            }
+        }
+    }
+}
 
 fn sort_fragments<'a>(
     fragments: &'a SdkFragments,
@@ -142,47 +164,73 @@ fn render_tools_interface(
         out.push_str("}\n\n");
     }
 
-    for suite in flat_by_suite.keys() {
-        if ordered_suites.contains(suite) {
-            continue;
-        }
-        if let Some(local) = local_types.get(*suite) {
-            out.push_str(local);
-            out.push_str("\n\n");
-        }
-    }
-
-    out.push_str("interface Tools {\n");
-    for suite in SUITE_ORDER {
-        let Some(group) = flat_by_suite.get(suite) else {
-            continue;
-        };
-        for tool in group {
-            out.push_str(&render_tool(tool, "  "));
-        }
-        out.push('\n');
-    }
-    for suite in flat_by_suite
+    let mut ordered_flat_suites: Vec<&str> = SUITE_ORDER
+        .iter()
+        .copied()
+        .filter(|suite| flat_by_suite.contains_key(suite))
+        .collect();
+    let mut extra_flat_suites: Vec<&str> = flat_by_suite
         .keys()
         .copied()
         .filter(|suite| !SUITE_ORDER.contains(suite))
-    {
-        for tool in flat_by_suite.get(suite).expect("flat suite") {
+        .collect();
+    extra_flat_suites.sort_unstable();
+    ordered_flat_suites.extend(extra_flat_suites);
+
+    let show_suite_headers = ordered_flat_suites.len() > 1
+        || ordered_flat_suites
+            .first()
+            .is_some_and(|s| *s != "core");
+
+    if ordered_flat_suites.is_empty() {
+        if !ordered_suites.is_empty() {
+            out.push_str("interface Tools {\n");
+            for suite in &ordered_suites {
+                out.push_str("  ");
+                out.push_str(&suite_property_key(suite));
+                out.push_str(": ");
+                out.push_str(&suite_interface_name(suite));
+                out.push_str(";\n");
+            }
+            out.push_str("}\n");
+        }
+        return Ok(out);
+    }
+
+    for (idx, suite) in ordered_flat_suites.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if show_suite_headers {
+            out.push_str("// === ");
+            out.push_str(&suite_heading(suite));
+            out.push_str(" ===\n");
+        }
+        if !ordered_suites.contains(suite)
+            && let Some(local) = local_types.get(*suite)
+        {
+            out.push_str(local);
+            out.push('\n');
+            if !show_suite_headers {
+                out.push('\n');
+            }
+        }
+        out.push_str("interface Tools {\n");
+        for tool in flat_by_suite.get(suite).expect("ordered flat suite") {
             out.push_str(&render_tool(tool, "  "));
         }
-        out.push('\n');
+        if idx + 1 == ordered_flat_suites.len() && !ordered_suites.is_empty() {
+            out.push('\n');
+            for nested in &ordered_suites {
+                out.push_str("  ");
+                out.push_str(&suite_property_key(nested));
+                out.push_str(": ");
+                out.push_str(&suite_interface_name(nested));
+                out.push_str(";\n");
+            }
+        }
+        out.push_str("}\n");
     }
-    for suite in &ordered_suites {
-        out.push_str("  ");
-        out.push_str(&suite_property_key(suite));
-        out.push_str(": ");
-        out.push_str(&suite_interface_name(suite));
-        out.push_str(";\n");
-    }
-    if ordered_suites.is_empty() && out.ends_with("\n\n") {
-        out.pop();
-    }
-    out.push_str("}\n");
     Ok(out)
 }
 

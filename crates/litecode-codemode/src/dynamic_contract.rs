@@ -440,12 +440,31 @@ fn singularize_word(word: &str) -> &str {
     }
 }
 
-fn hint_to_type_name(hint: &str) -> String {
-    let mut out = String::new();
+fn split_hint_words(hint: &str) -> Vec<String> {
+    let mut words = Vec::new();
     for raw in hint.split(|c: char| !c.is_ascii_alphanumeric()) {
         if raw.is_empty() {
             continue;
         }
+        let mut current = String::new();
+        let mut prev_lower = false;
+        for ch in raw.chars() {
+            if prev_lower && ch.is_ascii_uppercase() && !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            prev_lower = ch.is_ascii_lowercase();
+            current.push(ch);
+        }
+        if !current.is_empty() {
+            words.push(current);
+        }
+    }
+    words
+}
+
+fn hint_to_type_name(hint: &str) -> String {
+    let mut out = String::new();
+    for raw in split_hint_words(hint) {
         let lower = raw.to_ascii_lowercase();
         let stem = if lower.ends_with("ies") && lower.len() > 3 {
             format!("{}y", &lower[..lower.len() - 3])
@@ -592,6 +611,7 @@ pub fn build_dynamic_tool(
 ) -> Result<DynamicTool, String> {
     build_dynamic_tool_with_hoist(
         name,
+        None,
         description,
         input_schema,
         output_schema,
@@ -602,6 +622,7 @@ pub fn build_dynamic_tool(
 
 pub fn build_dynamic_tool_with_hoist(
     name: &str,
+    suite_override: Option<&str>,
     description: String,
     input_schema: Value,
     output_schema: Option<Value>,
@@ -616,6 +637,8 @@ pub fn build_dynamic_tool_with_hoist(
         .ok_or_else(|| "dynamic code tool name is empty".to_string())?;
     let suite = if path.len() > 1 {
         path[0].clone()
+    } else if let Some(s) = suite_override.map(str::trim).filter(|s| !s.is_empty()) {
+        s.to_string()
     } else {
         "core".into()
     };
