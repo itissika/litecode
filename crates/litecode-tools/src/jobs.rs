@@ -237,7 +237,7 @@ impl OutputSink {
     }
 
     fn snapshot(&self) -> String {
-        let mut text = collapse_carriage_returns(&String::from_utf8_lossy(&self.buf));
+        let mut text = collapse_carriage_returns(&decode_process_output(&self.buf));
         if self.truncated {
             text.push_str("\n...[output truncated]");
         }
@@ -814,7 +814,79 @@ fn read_tail_bytes(path: &Path, max_bytes: usize) -> (String, bool) {
     }
     let mut buf = Vec::new();
     let _ = file.read_to_end(&mut buf);
-    (collapse_carriage_returns(&String::from_utf8_lossy(&buf)), truncated)
+    (collapse_carriage_returns(&decode_process_output(&buf)), truncated)
+}
+
+/// Decode child-process stdout/stderr bytes to UTF-8.
+///
+/// Fast-paths pure UTF-8. On Windows, falls back line-by-line to the system
+/// ANSI code page (`CP_ACP`, e.g. GBK/936 on Chinese Windows) so mixed UTF-8
+/// (git/cargo/node) and native Windows (PowerShell/cmd/MSVC) output both stay
+/// readable without mangling valid UTF-8 lines.
+pub(crate) fn decode_process_output(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    {
+        decode_lines_with_codepage(bytes, windows_sys::Win32::Globalization::CP_ACP)
+    }
+    #[cfg(not(windows))]
+    {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[cfg(windows)]
+fn decode_lines_with_codepage(bytes: &[u8], codepage: u32) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        if let Ok(s) = std::str::from_utf8(line) {
+            out.push_str(s);
+        } else if let Some(decoded) = decode_windows_codepage(codepage, line) {
+            out.push_str(&decoded);
+        } else {
+            out.push_str(&String::from_utf8_lossy(line));
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn decode_windows_codepage(codepage: u32, bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let len_i32 = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: MultiByteToWideChar reads `bytes` within `len_i32` and writes
+    // into the allocated UTF-16 buffer of the exact queried length.
+    unsafe {
+        let wide_len = windows_sys::Win32::Globalization::MultiByteToWideChar(
+            codepage,
+            0,
+            bytes.as_ptr(),
+            len_i32,
+            std::ptr::null_mut(),
+            0,
+        );
+        if wide_len <= 0 {
+            return None;
+        }
+        let mut wide = vec![0u16; wide_len as usize];
+        let written = windows_sys::Win32::Globalization::MultiByteToWideChar(
+            codepage,
+            0,
+            bytes.as_ptr(),
+            len_i32,
+            wide.as_mut_ptr(),
+            wide_len,
+        );
+        if written <= 0 {
+            return None;
+        }
+        wide.truncate(written as usize);
+        Some(String::from_utf16_lossy(&wide))
+    }
 }
 
 /// Collapse terminal carriage-return progress overwrites (`\r...\r...`) per line
@@ -864,5 +936,22 @@ mod carriage_return_tests {
             "Rendering...\nProgress: 100.0%\nDone\n"
         );
         assert_eq!(collapse_carriage_returns("a\rb\rc\r"), "c");
+    }
+
+    #[test]
+    fn decode_process_output_preserves_valid_utf8() {
+        let s = "hello 世界\nline 2\n";
+        assert_eq!(super::decode_process_output(s.as_bytes()), s);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn decode_lines_with_codepage_handles_mixed_utf8_and_gbk() {
+        // Line 1: valid UTF-8 Chinese; Line 2: GBK (CP936) for "中文报错\r\n"
+        let mut raw = Vec::new();
+        raw.extend_from_slice("UTF8 正常输出\n".as_bytes());
+        raw.extend_from_slice(&[0xD6, 0xD0, 0xCE, 0xC4, 0xB1, 0xA8, 0xB4, 0xED, b'\r', b'\n']);
+        let decoded = super::decode_lines_with_codepage(&raw, 936);
+        assert_eq!(decoded, "UTF8 正常输出\n中文报错\r\n");
     }
 }
