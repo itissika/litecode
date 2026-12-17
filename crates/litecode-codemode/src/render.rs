@@ -498,18 +498,36 @@ fn generic_shape_reminders(
     {
         out.push(format!("{n} more issue(s) omitted; narrow path"));
     }
+    let empty_reason = object.get("empty_reason").and_then(Value::as_str);
+    let is_soft_error_reason = matches!(
+        empty_reason,
+        Some("invalid_pattern" | "invalid_glob" | "outside_sandbox" | "invalid_path")
+    );
+    let is_soft_error_status = matches!(
+        object.get("status").and_then(Value::as_str),
+        Some(
+            "error"
+                | "invalid_input"
+                | "outside_sandbox"
+                | "unavailable"
+                | "disabled"
+                | "server_missing"
+                | "unsupported_language"
+        )
+    );
+    let notice_text = object
+        .get("notice")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
     let surface_notice = notice_from_metadata
         || object.get("kind").and_then(Value::as_str) == Some("unavailable")
-        || object.get("has_more").and_then(Value::as_bool) == Some(true);
-    if surface_notice
-        && let Some(notice) = object
-            .get("notice")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-    {
+        || object.get("has_more").and_then(Value::as_bool) == Some(true)
+        || is_soft_error_reason
+        || is_soft_error_status;
+    if surface_notice && let Some(notice) = notice_text {
         out.push(notice.to_string());
     }
-    match object.get("empty_reason").and_then(Value::as_str) {
+    match empty_reason {
         Some("glob_no_files") => {
             out.push("glob matched 0 files (globs are relative to path)".to_string());
         }
@@ -524,6 +542,18 @@ fn generic_shape_reminders(
         }
         Some("not_a_directory") => {
             out.push("path is not a directory".to_string());
+        }
+        Some("invalid_pattern") if notice_text.is_none() => {
+            out.push("invalid pattern".to_string());
+        }
+        Some("invalid_glob") if notice_text.is_none() => {
+            out.push("invalid glob".to_string());
+        }
+        Some("outside_sandbox") if notice_text.is_none() => {
+            out.push("path is outside workspace sandbox".to_string());
+        }
+        Some("invalid_path") if notice_text.is_none() => {
+            out.push("invalid path".to_string());
         }
         _ => {}
     }
@@ -3536,6 +3566,27 @@ mod metadata_reminder_tests {
             &json!({ "status": "running", "job_id": "bg_9", "output_file": "x.log" }),
         );
         assert!(r3.iter().any(|s| s.contains("still running; wait before reading outputs")));
+
+        let r4 = reminders_for_call(
+            "grep",
+            &json!({
+                "hits": [],
+                "has_more": false,
+                "empty_reason": "invalid_pattern",
+                "notice": "invalid regular expression: unclosed group; pass literal: true for plain-text search"
+            }),
+        );
+        assert!(r4.iter().any(|s| s.contains("pass literal: true")));
+
+        let r5 = reminders_for_call(
+            "code_search",
+            &json!({
+                "hits": [],
+                "status": "error",
+                "notice": "backend query failed"
+            }),
+        );
+        assert_eq!(r5, vec!["backend query failed"]);
     }
 
     #[test]

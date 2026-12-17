@@ -191,7 +191,7 @@ pub fn definition() -> ToolDefinition {
                     "properties": {
                         "path": { "type": "string" },
                         "kind": { "const": "unavailable" },
-                        "reason": { "type": "string", "enum": ["not_found", "is_directory", "too_large"] },
+                        "reason": { "type": "string", "enum": ["not_found", "is_directory", "too_large", "outside_sandbox", "permission_denied", "io_error"] },
                         "bytes": { "type": "integer", "minimum": 0 },
                         "notice": { "type": "string" }
                     },
@@ -235,7 +235,14 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
 
     let resolved = match resolve_path_sandboxed(&ctx.workspace_root, &raw_path, ctx.config.sandbox) {
         Ok(p) => p,
-        Err(e) => return ToolCallOutcome::err(e),
+        Err(e) => {
+            return unavailable_outcome(
+                raw_path.replace('\\', "/"),
+                "outside_sandbox",
+                None,
+                e,
+            );
+        }
     };
     let shown_path = display_path(&ctx.workspace_root, &resolved);
     let cancel = ctx.cancel.clone();
@@ -332,7 +339,19 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             );
         }
         Ok(Ok(None)) => return ToolCallOutcome::err("read cancelled"),
-        Ok(Err(e)) => return ToolCallOutcome::err(format!("read {shown_path}: {e}")),
+        Ok(Err(e)) => {
+            let reason = match e.kind() {
+                std::io::ErrorKind::NotFound => "not_found",
+                std::io::ErrorKind::PermissionDenied => "permission_denied",
+                _ => "io_error",
+            };
+            return unavailable_outcome(
+                shown_path.clone(),
+                reason,
+                None,
+                format!("read {shown_path}: {e}"),
+            );
+        }
         Err(e) => return ToolCallOutcome::err(format!("read worker failed: {e}")),
     };
 
@@ -357,7 +376,14 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             Some(shown_path.clone()),
         ) {
             Ok(p) => p,
-            Err(e) => return ToolCallOutcome::err(format!("read image {shown_path}: {e}")),
+            Err(e) => {
+                return unavailable_outcome(
+                    shown_path.clone(),
+                    "io_error",
+                    Some(bytes.len() as u64),
+                    format!("read image {shown_path}: {e}"),
+                );
+            }
         };
         let out_bytes = (capped.data_base64.len() * 3) / 4;
         let out = ReadImageOutput {

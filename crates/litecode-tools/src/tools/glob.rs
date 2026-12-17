@@ -19,6 +19,8 @@ struct GlobOutput {
     has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     empty_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     clamped: Vec<ClampNote>,
 }
@@ -63,8 +65,9 @@ pub fn definition() -> ToolDefinition {
                 "has_more": { "type": "boolean" },
                 "empty_reason": {
                     "type": "string",
-                    "enum": ["no_match", "not_found", "not_a_directory"]
+                    "enum": ["no_match", "not_found", "not_a_directory", "invalid_pattern", "outside_sandbox"]
                 },
+                "notice": { "type": "string" },
                 "clamped": {
                     "type": "array",
                     "items": {
@@ -284,19 +287,27 @@ fn is_literal_path_pattern(pattern: &str) -> bool {
             .any(|b| matches!(b, b'*' | b'?' | b'[' | b']' | b'{' | b'}' | b'!'))
 }
 
+fn soft_empty_glob(
+    empty_reason: &'static str,
+    notice: Option<String>,
+    summary: String,
+    clamped: Vec<ClampNote>,
+) -> ToolCallOutcome {
+    let out = GlobOutput {
+        paths: Vec::new(),
+        total: 0,
+        has_more: false,
+        empty_reason: Some(empty_reason),
+        notice,
+        clamped,
+    };
+    ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())
+}
+
 pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let pattern = match args.get("pattern").and_then(Value::as_str) {
         Some(p) if !p.trim().is_empty() => p.to_string(),
         _ => return ToolCallOutcome::err("parameter 'pattern' must be a non-empty string"),
-    };
-    if pattern_reaches_parent(&pattern) {
-        return ToolCallOutcome::err(format!(
-            "pattern '{pattern}' reaches outside the search directory"
-        ));
-    }
-    let matcher = match PathGlob::compile(&pattern) {
-        Ok(m) => m,
-        Err(e) => return ToolCallOutcome::err(e),
     };
     let no_ignore = match args.get("no_ignore") {
         None | Some(Value::Null) => false,
@@ -309,34 +320,37 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         Ok(None) => DEFAULT_GLOB_LIMIT,
         Err(e) => return ToolCallOutcome::err(e),
     };
+    let raw_path = match args.get("path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        _ => return ToolCallOutcome::err("parameter 'path' must be a string"),
+    };
 
-    let search_root = match args.get("path") {
-        None | Some(Value::Null) => ctx.workspace_root.clone(),
-        Some(Value::String(s)) if s.trim().is_empty() => ctx.workspace_root.clone(),
-        Some(Value::String(s)) => match crate::fs_util::resolve_path_sandboxed(
+    if pattern_reaches_parent(&pattern) {
+        let msg = format!("pattern '{pattern}' reaches outside the search directory");
+        return soft_empty_glob("invalid_pattern", Some(msg.clone()), msg, clamped);
+    }
+    let matcher = match PathGlob::compile(&pattern) {
+        Ok(m) => m,
+        Err(e) => return soft_empty_glob("invalid_pattern", Some(e.clone()), e, clamped),
+    };
+
+    let search_root = match raw_path {
+        None => ctx.workspace_root.clone(),
+        Some(s) => match crate::fs_util::resolve_path_sandboxed(
             &ctx.workspace_root,
             s,
             ctx.config.sandbox,
         ) {
             Ok(p) => p,
-            Err(e) => return ToolCallOutcome::err(e),
+            Err(e) => return soft_empty_glob("outside_sandbox", Some(e.clone()), e, clamped),
         },
-        _ => return ToolCallOutcome::err("parameter 'path' must be a string"),
     };
 
     if !search_root.exists() {
         let shown = display_path(&ctx.workspace_root, &search_root);
-        let out = GlobOutput {
-            paths: Vec::new(),
-            total: 0,
-            has_more: false,
-            empty_reason: Some("not_found"),
-            clamped,
-        };
-        return ToolCallOutcome::ok(
-            format!("Path does not exist: {shown}"),
-            serde_json::to_value(out).unwrap(),
-        );
+        return soft_empty_glob("not_found", None, format!("Path does not exist: {shown}"), clamped);
     }
     if !search_root.is_dir() {
         let shown = display_path(&ctx.workspace_root, &search_root);
@@ -345,6 +359,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             total: 0,
             has_more: false,
             empty_reason: Some("not_a_directory"),
+            notice: None,
             clamped,
         };
         return ToolCallOutcome::ok(
@@ -376,6 +391,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             total,
             has_more: false,
             empty_reason,
+            notice: None,
             clamped,
         };
         return ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap());
@@ -420,6 +436,7 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
         total,
         has_more,
         empty_reason,
+        notice: None,
         clamped,
     };
     ToolCallOutcome::ok(summary, serde_json::to_value(out).unwrap())

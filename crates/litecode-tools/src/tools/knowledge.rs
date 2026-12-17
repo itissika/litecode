@@ -78,7 +78,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
                             "required": ["key", "folder", "path", "status", "incoming_count", "issue_count", "summary"]
                         }
                     },
-                    "empty_reason": { "type": "string" }
+                    "empty_reason": { "type": "string" },
+                    "notice": { "type": "string" }
                 },
                 "required": ["root", "nodes"]
             })),
@@ -101,7 +102,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "checked": { "type": "integer", "minimum": 0 },
                     "issues": { "type": "array", "items": issue_schema.clone() },
                     "omitted_issues": { "type": "integer", "minimum": 1 },
-                    "empty_reason": { "type": "string" }
+                    "empty_reason": { "type": "string" },
+                    "notice": { "type": "string" }
                 },
                 "required": ["root", "checked", "issues"]
             })),
@@ -244,7 +246,17 @@ pub async fn run_create(args: Value, ctx: ToolContext) -> ToolCallOutcome {
 fn do_list(input: &Value, workspace: &Path) -> ToolCallOutcome {
     let path_scope = match parse_path_scope(input) {
         Ok(scope) => scope,
-        Err(err) => return ToolCallOutcome::err(err),
+        Err(err) => {
+            return ToolCallOutcome::ok(
+                err.clone(),
+                json!({
+                    "root": null,
+                    "nodes": [],
+                    "empty_reason": "invalid_path",
+                    "notice": err,
+                }),
+            );
+        }
     };
     let snap = index::inspect_workspace(workspace);
     let Some(root) = snap.corpus.root.clone() else {
@@ -292,7 +304,18 @@ fn do_list(input: &Value, workspace: &Path) -> ToolCallOutcome {
 fn do_check(input: &Value, workspace: &Path) -> ToolCallOutcome {
     let path_scope = match parse_path_scope(input) {
         Ok(scope) => scope,
-        Err(err) => return ToolCallOutcome::err(err),
+        Err(err) => {
+            return ToolCallOutcome::ok(
+                err.clone(),
+                json!({
+                    "root": null,
+                    "checked": 0,
+                    "issues": [],
+                    "empty_reason": "invalid_path",
+                    "notice": err,
+                }),
+            );
+        }
     };
     let snap = index::inspect_workspace(workspace);
     let Some(root) = snap.corpus.root.clone() else {

@@ -285,7 +285,7 @@ pub async fn execute(name: &str, args: Value, ctx: ToolContext) -> ToolCallOutco
         let resolved =
             match resolve_path_sandboxed(&ctx.workspace_root, &raw, ctx.config.sandbox) {
                 Ok(p) => p,
-                Err(e) => return ToolCallOutcome::err(e),
+                Err(e) => return soft_unavailable_outcome(&req, "outside_sandbox", e),
             };
         if !resolved.is_file() {
             let shown = display_path(&ctx.workspace_root, &resolved);
@@ -303,7 +303,11 @@ pub async fn execute(name: &str, args: Value, ctx: ToolContext) -> ToolCallOutco
             let status = classify_unavailable_status(&msg);
             soft_unavailable_outcome(&req, status, msg)
         }
-        Err(err) => ToolCallOutcome::err(err.to_string()),
+        Err(BridgeError::InvalidInput(msg)) => {
+            soft_unavailable_outcome(&req, "invalid_input", msg)
+        }
+        Err(BridgeError::Internal(msg)) => soft_unavailable_outcome(&req, "error", msg),
+        Err(BridgeError::Cancelled(msg)) => ToolCallOutcome::err(msg),
     }
 }
 

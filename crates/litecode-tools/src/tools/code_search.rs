@@ -215,7 +215,27 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             };
             ToolCallOutcome::ok(msg, serde_json::to_value(out).unwrap())
         }
-        Err(err) => ToolCallOutcome::err(err.to_string()),
+        Err(BridgeError::InvalidInput(msg)) => {
+            let out = CodeSearchOutput {
+                hits: Vec::new(),
+                status: Some("invalid_input".to_string()),
+                sync_pct: None,
+                notice: Some(msg.clone()),
+                clamped,
+            };
+            ToolCallOutcome::ok(msg, serde_json::to_value(out).unwrap())
+        }
+        Err(BridgeError::Internal(msg)) => {
+            let out = CodeSearchOutput {
+                hits: Vec::new(),
+                status: Some("error".to_string()),
+                sync_pct: None,
+                notice: Some(msg.clone()),
+                clamped,
+            };
+            ToolCallOutcome::ok(msg, serde_json::to_value(out).unwrap())
+        }
+        Err(BridgeError::Cancelled(msg)) => ToolCallOutcome::err(msg),
     }
 }
 

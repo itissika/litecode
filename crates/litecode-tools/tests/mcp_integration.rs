@@ -136,6 +136,15 @@ async fn direct_mode_enforces_workspace_sandbox_and_hides_code_search_without_mo
                     "arguments": { "path": outside_file.display().to_string() }
                 }
             }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "write",
+                    "arguments": { "path": outside_file.display().to_string(), "content": "nope" }
+                }
+            }),
         ],
     )
     .await;
@@ -149,9 +158,18 @@ async fn direct_mode_enforces_workspace_sandbox_and_hides_code_search_without_mo
         "code_search must be stripped when model is absent"
     );
 
-    assert_eq!(responses[1]["result"]["isError"], true);
-    let err = responses[1]["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(err.contains("sandbox"), "expected sandbox error, got: {err}");
+    // Read-only tool enforces sandbox via soft unavailable payload (never leaks content).
+    assert_eq!(responses[1]["result"]["isError"], false);
+    assert_eq!(responses[1]["result"]["structuredContent"]["kind"], "unavailable");
+    assert_eq!(responses[1]["result"]["structuredContent"]["reason"], "outside_sandbox");
+    let read_notice = responses[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(read_notice.contains("sandbox"), "expected sandbox notice, got: {read_notice}");
+    assert!(!read_notice.contains("top-secret"), "sandbox must not leak content: {read_notice}");
+
+    // Write tool keeps hard isError=true on sandbox violation.
+    assert_eq!(responses[2]["result"]["isError"], true);
+    let write_err = responses[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(write_err.contains("sandbox"), "expected sandbox error, got: {write_err}");
 }
 
 #[tokio::test]
@@ -432,12 +450,25 @@ async fn readonly_soft_failures_stat_excludes_and_knowledge_audit_never_abort_ba
     .unwrap();
 
     let code = r#"
-const [rMiss, rDir, rOk, gMiss, glMiss, glExact, gSearch, gFiles, st, kRefMiss, kAll, kSingle, kMiss] = await Promise.all([
+const [
+  rMiss, rDir, rOutside, rOk,
+  gMiss, gBadRegex, gBadRegexFiles, gBadGlob, gOutside,
+  glMiss, glBadBrace, glParent, glOutside, glExact,
+  gSearch, gFiles, st, kRefMiss, kAll, kSingle, kMiss, kBadList, kBadCheck,
+] = await Promise.all([
   tools.read({ path: "no_such_file.rs" }),
   tools.read({ path: "src" }),
+  tools.read({ path: "../escape.rs" }),
   tools.read({ path: "src/demo.rs", start_line: 1, limit: 5 }),
   tools.grep({ pattern: "FIND_ME", path: "no_such_dir" }),
+  tools.grep({ pattern: "unclosed(group" }),
+  tools.grep({ pattern: "unclosed(group", output_mode: "files" }),
+  tools.grep({ pattern: "FIND_ME", glob: "*.{rs" }),
+  tools.grep({ pattern: "FIND_ME", path: "../escape" }),
   tools.glob({ pattern: "**/*.rs", path: "no_such_dir" }),
+  tools.glob({ pattern: "*.{rs" }),
+  tools.glob({ pattern: "../escape/*.rs" }),
+  tools.glob({ pattern: "**/*.rs", path: "../escape" }),
   tools.glob({ pattern: "src/demo.rs", no_ignore: true }),
   tools.grep({ pattern: "FIND_ME" }),
   tools.grep({ pattern: "FIND_ME", output_mode: "files" }),
@@ -446,13 +477,23 @@ const [rMiss, rDir, rOk, gMiss, glMiss, glExact, gSearch, gFiles, st, kRefMiss, 
   tools.knowledge_check({}),
   tools.knowledge_check({ path: "sample" }),
   tools.knowledge_check({ path: "missing-key" }),
+  tools.knowledge_list({ path: "../escape" }),
+  tools.knowledge_check({ path: "../escape" }),
 ]);
 inspect({
   rMiss: { kind: rMiss.kind, reason: rMiss.reason },
   rDir: { kind: rDir.kind, reason: rDir.reason },
+  rOutside: { kind: rOutside.kind, reason: rOutside.reason },
   rStart: rOk.start_line,
   gMissLen: gMiss.hits.length,
+  gBadRegexLen: gBadRegex.hits.length,
+  gBadRegexFilesLen: gBadRegexFiles.files.length,
+  gBadGlobLen: gBadGlob.hits.length,
+  gOutsideLen: gOutside.hits.length,
   glMissLen: glMiss.paths.length,
+  glBadBrace: [glBadBrace.paths.length, glBadBrace.total],
+  glParentLen: glParent.paths.length,
+  glOutsideLen: glOutside.paths.length,
   glExact: glExact.paths,
   gSearchPaths: gSearch.hits.map(h => h.path),
   gHasMore: gSearch.has_more,
@@ -463,6 +504,8 @@ inspect({
   kAllCodes: kAll.issues.map(i => i.code).sort(),
   kSingleCodes: kSingle.issues.map(i => i.code).sort(),
   kMissChecked: kMiss.checked,
+  kBadListLen: kBadList.nodes.length,
+  kBadCheck: [kBadCheck.checked, kBadCheck.issues.length],
 });
 "#;
 
@@ -518,4 +561,18 @@ inspect({
     assert!(text.contains("orphan_node"), "{text}");
     assert!(text.contains("\"kSingleCodes\":[\"label_symbol_mismatch\"]"), "{text}");
     assert!(text.contains("\"kMissChecked\":0"), "{text}");
+    assert!(text.contains("\"gBadRegexLen\":0"), "{text}");
+    assert!(text.contains("\"gBadRegexFilesLen\":0"), "{text}");
+    assert!(text.contains("\"gBadGlobLen\":0"), "{text}");
+    assert!(text.contains("\"gOutsideLen\":0"), "{text}");
+    assert!(text.contains("\"glBadBrace\":[0,0]"), "{text}");
+    assert!(text.contains("\"glParentLen\":0"), "{text}");
+    assert!(text.contains("\"glOutsideLen\":0"), "{text}");
+    assert!(text.contains("\"kBadListLen\":0"), "{text}");
+    assert!(text.contains("\"kBadCheck\":[0,0]"), "{text}");
+    assert!(text.contains("pass literal: true"), "{text}");
+    assert!(text.contains("invalid glob '*.{rs': unclosed '{'"), "{text}");
+    assert!(text.contains("reaches outside the search directory"), "{text}");
+    assert!(text.contains("invalid path `../escape`"), "{text}");
+    assert!(!text.contains("has no field"), "must not trigger precheck field warnings: {text}");
 }

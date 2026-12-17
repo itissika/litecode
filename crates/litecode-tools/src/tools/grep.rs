@@ -81,6 +81,8 @@ struct GrepFilesOutput {
     has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     empty_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     clamped: Vec<ClampNote>,
 }
@@ -161,7 +163,7 @@ pub fn definition() -> ToolDefinition {
                         "has_more": { "type": "boolean" },
                         "empty_reason": {
                             "type": "string",
-                            "enum": ["no_match", "no_files", "glob_no_files", "not_found"]
+                            "enum": ["no_match", "no_files", "glob_no_files", "not_found", "invalid_pattern", "invalid_glob", "outside_sandbox"]
                         },
                         "notice": { "type": "string" },
                         "clamped": {
@@ -199,8 +201,9 @@ pub fn definition() -> ToolDefinition {
                         "has_more": { "type": "boolean" },
                         "empty_reason": {
                             "type": "string",
-                            "enum": ["no_match", "no_files", "glob_no_files", "not_found"]
+                            "enum": ["no_match", "no_files", "glob_no_files", "not_found", "invalid_pattern", "invalid_glob", "outside_sandbox"]
                         },
+                        "notice": { "type": "string" },
                         "clamped": {
                             "type": "array",
                             "items": {
@@ -245,68 +248,53 @@ struct GrepArgs {
     clamped: Vec<ClampNote>,
 }
 
-fn parse_args(args: &Value) -> Result<GrepArgs, String> {
+enum ParseArgsError {
+    Hard(String),
+    Soft {
+        output_mode: OutputMode,
+        empty_reason: &'static str,
+        notice: String,
+        clamped: Vec<ClampNote>,
+    },
+}
+
+fn parse_args(args: &Value) -> Result<GrepArgs, ParseArgsError> {
     let pattern = match args.get("pattern").and_then(Value::as_str) {
         Some(s) if !s.is_empty() => s.to_string(),
-        _ => return Err("parameter 'pattern' must be a non-empty string".into()),
+        _ => return Err(ParseArgsError::Hard("parameter 'pattern' must be a non-empty string".into())),
     };
     let ignore_case = match args.get("ignore_case") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        _ => return Err("parameter 'ignore_case' must be a boolean".into()),
+        _ => return Err(ParseArgsError::Hard("parameter 'ignore_case' must be a boolean".into())),
     };
     let literal = match args.get("literal") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        _ => return Err("parameter 'literal' must be a boolean".into()),
+        _ => return Err(ParseArgsError::Hard("parameter 'literal' must be a boolean".into())),
     };
     let no_ignore = match args.get("no_ignore") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        _ => return Err("parameter 'no_ignore' must be a boolean".into()),
+        _ => return Err(ParseArgsError::Hard("parameter 'no_ignore' must be a boolean".into())),
     };
     let path = match args.get("path") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.trim().is_empty() => None,
         Some(Value::String(s)) => Some(s.clone()),
-        _ => return Err("parameter 'path' must be a string".into()),
+        _ => return Err(ParseArgsError::Hard("parameter 'path' must be a string".into())),
     };
-
-    let mut include = Vec::new();
-    let mut exclude = Vec::new();
-    let mut has_glob = false;
-    match args.get("glob") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(raw)) if raw.trim().is_empty() => {}
-        Some(Value::String(raw)) => {
-            has_glob = true;
-            for part in split_glob_list(raw)? {
-                if let Some(neg) = part.strip_prefix('!') {
-                    exclude.push(PathGlob::compile(neg)?);
-                } else {
-                    include.push(PathGlob::compile(part)?);
-                }
-            }
-        }
-        _ => return Err("parameter 'glob' must be a string".into()),
-    }
-
-    if !literal {
-        if let Err(e) = regex::RegexBuilder::new(&pattern)
-            .case_insensitive(ignore_case)
-            .build()
-        {
-            return Err(format!(
-                "invalid regular expression: {e}; pass literal: true for plain-text search"
-            ));
-        }
-    }
-
+    let raw_glob = match args.get("glob") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) if raw.trim().is_empty() => None,
+        Some(Value::String(raw)) => Some(raw.as_str()),
+        _ => return Err(ParseArgsError::Hard("parameter 'glob' must be a string".into())),
+    };
     let output_mode = match args.get("output_mode") {
         None | Some(Value::Null) => OutputMode::Content,
         Some(Value::String(s)) if s == "content" => OutputMode::Content,
         Some(Value::String(s)) if s == "files" => OutputMode::Files,
-        _ => return Err("parameter 'output_mode' must be 'content' or 'files'".into()),
+        _ => return Err(ParseArgsError::Hard("parameter 'output_mode' must be 'content' or 'files'".into())),
     };
 
     let mut clamped = Vec::new();
@@ -314,12 +302,62 @@ fn parse_args(args: &Value) -> Result<GrepArgs, String> {
         OutputMode::Content => (DEFAULT_GREP_LIMIT, MAX_GREP_LIMIT),
         OutputMode::Files => (DEFAULT_GREP_FILES_LIMIT, MAX_GREP_FILES_LIMIT),
     };
-    let limit = clamp_i64(args, "limit", 1, max_lim as i64, &mut clamped)?
+    let limit = clamp_i64(args, "limit", 1, max_lim as i64, &mut clamped)
+        .map_err(ParseArgsError::Hard)?
         .map_or(default_lim, |v| v as usize);
-    let before = clamp_i64(args, "before", 0, MAX_CONTEXT_LINES as i64, &mut clamped)?
+    let before = clamp_i64(args, "before", 0, MAX_CONTEXT_LINES as i64, &mut clamped)
+        .map_err(ParseArgsError::Hard)?
         .map_or(0, |v| v as usize);
-    let after = clamp_i64(args, "after", 0, MAX_CONTEXT_LINES as i64, &mut clamped)?
+    let after = clamp_i64(args, "after", 0, MAX_CONTEXT_LINES as i64, &mut clamped)
+        .map_err(ParseArgsError::Hard)?
         .map_or(0, |v| v as usize);
+
+    let mut include = Vec::new();
+    let mut exclude = Vec::new();
+    let mut has_glob = false;
+    if let Some(raw) = raw_glob {
+        has_glob = true;
+        let parts = match split_glob_list(raw) {
+            Ok(p) => p,
+            Err(e) => {
+                return Err(ParseArgsError::Soft {
+                    output_mode,
+                    empty_reason: "invalid_glob",
+                    notice: e,
+                    clamped,
+                });
+            }
+        };
+        for part in parts {
+            let compiled = if let Some(neg) = part.strip_prefix('!') {
+                PathGlob::compile(neg).map(|g| exclude.push(g))
+            } else {
+                PathGlob::compile(part).map(|g| include.push(g))
+            };
+            if let Err(e) = compiled {
+                return Err(ParseArgsError::Soft {
+                    output_mode,
+                    empty_reason: "invalid_glob",
+                    notice: e,
+                    clamped,
+                });
+            }
+        }
+    }
+
+    if !literal {
+        if let Err(e) = regex::RegexBuilder::new(&pattern)
+            .case_insensitive(ignore_case)
+            .build()
+        {
+            return Err(ParseArgsError::Soft {
+                output_mode,
+                empty_reason: "invalid_pattern",
+                notice: format_regex_error(&e.to_string()),
+                clamped,
+            });
+        }
+    }
 
     Ok(GrepArgs {
         pattern,
@@ -341,7 +379,16 @@ fn parse_args(args: &Value) -> Result<GrepArgs, String> {
 pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
     let opts = match parse_args(&args) {
         Ok(o) => o,
-        Err(e) => return ToolCallOutcome::err(e),
+        Err(ParseArgsError::Hard(e)) => return ToolCallOutcome::err(e),
+        Err(ParseArgsError::Soft {
+            output_mode,
+            empty_reason,
+            notice,
+            clamped,
+        }) => {
+            let payload = empty_grep_payload(output_mode, Some(empty_reason), Some(notice.clone()), clamped);
+            return ToolCallOutcome::ok(notice, payload);
+        }
     };
 
     let search_root = match &opts.path {
@@ -351,14 +398,22 @@ pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
             ctx.config.sandbox,
         ) {
             Ok(resolved) => resolved,
-            Err(e) => return ToolCallOutcome::err(e),
+            Err(e) => {
+                let payload = empty_grep_payload(
+                    opts.output_mode,
+                    Some("outside_sandbox"),
+                    Some(e.clone()),
+                    opts.clamped,
+                );
+                return ToolCallOutcome::ok(e, payload);
+            }
         },
         None => ctx.workspace_root.clone(),
     };
 
     if !search_root.exists() {
         let shown = display_path(&ctx.workspace_root, &search_root);
-        let payload = empty_grep_payload(opts.output_mode, Some("not_found"), opts.clamped);
+        let payload = empty_grep_payload(opts.output_mode, Some("not_found"), None, opts.clamped);
         return ToolCallOutcome::ok(format!("Path does not exist: {shown}"), payload);
     }
 
@@ -392,15 +447,27 @@ fn run_grep(
         } else {
             Some("no_files")
         };
-        let payload = empty_grep_payload(opts.output_mode, empty_reason, opts.clamped.clone());
+        let payload = empty_grep_payload(opts.output_mode, empty_reason, None, opts.clamped.clone());
         return Ok(ToolCallOutcome::ok("No files to search.", payload));
     }
 
-    let matcher = RegexMatcherBuilder::new()
+    let matcher = match RegexMatcherBuilder::new()
         .fixed_strings(opts.literal)
         .case_insensitive(opts.ignore_case)
         .build(&opts.pattern)
-        .map_err(|e| format!("invalid pattern: {e}"))?;
+    {
+        Ok(m) => m,
+        Err(e) => {
+            let msg = format_regex_error(&e.to_string());
+            let payload = empty_grep_payload(
+                opts.output_mode,
+                Some("invalid_pattern"),
+                Some(msg.clone()),
+                opts.clamped.clone(),
+            );
+            return Ok(ToolCallOutcome::ok(msg, payload));
+        }
+    };
 
     if opts.output_mode == OutputMode::Files {
         return run_grep_files(&candidates, &matcher, opts, cancel);
@@ -512,9 +579,20 @@ fn run_grep(
     ))
 }
 
+fn format_regex_error(raw: &str) -> String {
+    let detail = raw
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("syntax error");
+    format!("invalid regular expression ({detail}); pass literal: true for plain-text search")
+}
+
 fn empty_grep_payload(
     mode: OutputMode,
     empty_reason: Option<&'static str>,
+    notice: Option<String>,
     clamped: Vec<ClampNote>,
 ) -> Value {
     match mode {
@@ -522,7 +600,7 @@ fn empty_grep_payload(
             hits: Vec::new(),
             has_more: false,
             empty_reason,
-            notice: None,
+            notice,
             clamped,
         })
         .unwrap(),
@@ -530,6 +608,7 @@ fn empty_grep_payload(
             files: Vec::new(),
             has_more: false,
             empty_reason,
+            notice,
             clamped,
         })
         .unwrap(),
@@ -605,6 +684,7 @@ fn run_grep_files(
         files,
         has_more,
         empty_reason,
+        notice: None,
         clamped: opts.clamped.clone(),
     };
     Ok(ToolCallOutcome::ok(
