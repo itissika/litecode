@@ -7,7 +7,6 @@ pub mod grep;
 pub mod knowledge;
 pub mod lsp;
 pub mod read;
-pub mod set_workspace;
 pub mod stat;
 pub mod stop;
 pub mod wait;
@@ -99,23 +98,12 @@ pub struct ToolRegistry {
 
 impl ToolRegistry {
     pub fn from_config(cfg: &EffectiveToolsConfig, code_search_ready: bool) -> Self {
-        Self::from_config_with_options(cfg, code_search_ready, false)
-    }
-
-    pub fn from_config_with_options(
-        cfg: &EffectiveToolsConfig,
-        code_search_ready: bool,
-        include_set_workspace: bool,
-    ) -> Self {
         let mut definitions = vec![
             read::definition(),
             glob::definition(),
             grep::definition(),
             stat::definition(),
         ];
-        if include_set_workspace {
-            definitions.push(set_workspace::definition());
-        }
         if !cfg.read_only {
             definitions.push(write::definition());
             definitions.push(apply_edits::definition());

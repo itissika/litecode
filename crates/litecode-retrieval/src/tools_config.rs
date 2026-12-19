@@ -283,6 +283,14 @@ pub fn resolve_tools_config(
     resolve_from_patches(&global_patch, &ws_patch, overrides)
 }
 
+/// Global `~/.litecode/tools.json` + CLI overrides without any workspace patch.
+pub fn resolve_global_tools_config(overrides: &CliOverrides) -> EffectiveToolsConfig {
+    let global_patch = global_tools_config_path()
+        .map(|p| read_patch(&p))
+        .unwrap_or_default();
+    resolve_from_patches(&global_patch, &ToolsConfigFile::default(), overrides)
+}
+
 pub fn resolve_from_patches(
     global_patch: &ToolsConfigFile,
     ws_patch: &ToolsConfigFile,

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use litecode_tools::config::{CliOverrides, SandboxMode};
-use litecode_tools::mcp::server::{McpServer, ServerConfig, ServerMode};
+use litecode_tools::mcp::server::{McpServer, ServerConfig, ServerMode, WorkspacePolicy};
 
 async fn rpc_exchange(
     mode: ServerMode,
@@ -12,40 +12,7 @@ async fn rpc_exchange(
     overrides: CliOverrides,
     requests: Vec<Value>,
 ) -> Vec<Value> {
-    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
-    let (srv_r, srv_w) = tokio::io::split(server_io);
-    let (cli_r, mut cli_w) = tokio::io::split(client_io);
-
-    let server = McpServer::new(ServerConfig {
-        workspace_root: workspace,
-        workspace_explicit: true,
-        mode,
-        overrides,
-        spill_dir: None,
-    });
-    let srv_handle = tokio::spawn(async move {
-        let _ = server.serve(BufReader::new(srv_r), srv_w).await;
-    });
-
-    let mut out = Vec::new();
-    let mut reader = BufReader::new(cli_r);
-    for req in requests {
-        let mut line = serde_json::to_string(&req).unwrap();
-        line.push('\n');
-        cli_w.write_all(line.as_bytes()).await.unwrap();
-        cli_w.flush().await.unwrap();
-        if req.get("id").is_some() {
-            let mut resp_line = String::new();
-            reader.read_line(&mut resp_line).await.unwrap();
-            let v: Value = serde_json::from_str(resp_line.trim()).unwrap();
-            out.push(v);
-        }
-    }
-    let _ = cli_w.shutdown().await;
-    drop(cli_w);
-    drop(reader);
-    let _ = srv_handle.await;
-    out
+    run_session_with_policy(WorkspacePolicy::Pinned(workspace), mode, overrides, requests).await
 }
 
 #[tokio::test]
@@ -248,9 +215,8 @@ async fn two_mcp_frontends_share_single_engine_daemon_pid() {
     let _ = child_b.wait().await;
 }
 
-async fn run_session_with_explicit(
-    workspace: PathBuf,
-    workspace_explicit: bool,
+async fn run_session_with_policy(
+    workspace: WorkspacePolicy,
     mode: ServerMode,
     overrides: CliOverrides,
     requests: Vec<Value>,
@@ -260,8 +226,7 @@ async fn run_session_with_explicit(
     let (cli_r, mut cli_w) = tokio::io::split(client_io);
 
     let server = McpServer::new(ServerConfig {
-        workspace_root: workspace,
-        workspace_explicit,
+        workspace,
         mode,
         overrides,
         spill_dir: None,
@@ -292,15 +257,17 @@ async fn run_session_with_explicit(
 }
 
 #[tokio::test]
-async fn set_workspace_exposed_only_when_unbound_and_switches_in_run_code() {
-    let initial_dir = tempfile::tempdir().unwrap();
-    let target_dir = tempfile::tempdir().unwrap();
-    std::fs::write(target_dir.path().join("marker.txt"), "activated-ok\n").unwrap();
+async fn pinned_mode_omits_workspace_param_and_rejects_escape() {
+    let ws_a = tempfile::tempdir().unwrap();
+    let ws_b = tempfile::tempdir().unwrap();
+    std::fs::write(ws_a.path().join("a.txt"), "from-a\n").unwrap();
+    std::fs::write(ws_b.path().join("b.txt"), "from-b\n").unwrap();
 
-    // Explicit workspace: set_workspace must NOT appear in SDK.
-    let explicit_res = run_session_with_explicit(
-        initial_dir.path().to_path_buf(),
-        true,
+    let ws_a_str = ws_a.path().to_string_lossy().replace('\\', "/");
+    let ws_b_str = ws_b.path().to_string_lossy().replace('\\', "/");
+
+    let res = run_session_with_policy(
+        WorkspacePolicy::Pinned(ws_a.path().to_path_buf()),
         ServerMode::RunCode,
         CliOverrides {
             sandbox: Some(SandboxMode::Workspace),
@@ -312,34 +279,385 @@ async fn set_workspace_exposed_only_when_unbound_and_switches_in_run_code() {
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0" } }
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": { "roots": { "listChanged": true } },
+                    "clientInfo": { "name": "test", "version": "1.0" }
+                }
             }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "run_code",
+                    "arguments": {
+                        "workspace": ws_b_str,
+                        "code": "inspect(await tools.read({ path: 'b.txt' }));"
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "run_code",
+                    "arguments": {
+                        "workspace": ws_a_str,
+                        "code": "const r = await tools.read({ path: 'a.txt' }); inspect(r.lines[0].text);"
+                    }
+                }
+            }),
         ],
     )
     .await;
-    let explicit_desc = explicit_res[1]["result"]["tools"][0]["description"]
-        .as_str()
-        .unwrap();
-    assert!(!explicit_desc.contains("set_workspace("));
+
+    let tool = &res[1]["result"]["tools"][0];
+    let desc = tool["description"].as_str().unwrap();
+    assert!(!desc.contains("set_workspace("));
     assert!(
-        explicit_desc.contains("type "),
+        desc.contains("type "),
         "shared types should be hoisted in slimmed TS SDK"
     );
     assert!(
-        explicit_desc.len() < 13_500,
+        desc.len() < 13_500,
         "slimmed TS SDK should be compact, got {} bytes",
-        explicit_desc.len()
+        desc.len()
+    );
+    assert!(
+        tool["inputSchema"]["properties"].get("workspace").is_none(),
+        "pinned mode must omit workspace from run_code inputSchema"
     );
 
-    // Unbound workspace with no roots: set_workspace appears and works inside run_code.
-    let target_str = target_dir.path().to_string_lossy().replace('\\', "/");
-    let unbound_res = run_session_with_explicit(
-        initial_dir.path().to_path_buf(),
-        false,
-        ServerMode::RunCode,
-        CliOverrides {
+    assert_eq!(res[2]["result"]["isError"], json!(true));
+    let escape_msg = res[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        escape_msg.contains("pinned"),
+        "expected pinned rejection, got: {escape_msg}"
+    );
+
+    assert_eq!(res[3]["result"]["isError"], json!(false));
+    let ok_msg = res[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(ok_msg.contains("from-a"), "expected from-a, got: {ok_msg}");
+}
+
+#[tokio::test]
+async fn dynamic_mode_requires_workspace_and_isolates_concurrent_calls() {
+    let ws_a = tempfile::tempdir().unwrap();
+    let ws_b = tempfile::tempdir().unwrap();
+    std::fs::write(ws_a.path().join("marker.txt"), "from-ws-a\n").unwrap();
+    std::fs::write(ws_b.path().join("marker.txt"), "from-ws-b\n").unwrap();
+
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let (srv_r, srv_w) = tokio::io::split(server_io);
+    let (cli_r, mut cli_w) = tokio::io::split(client_io);
+
+    let server = McpServer::new(ServerConfig {
+        workspace: WorkspacePolicy::Dynamic,
+        mode: ServerMode::RunCode,
+        overrides: CliOverrides {
+            disable_lsp: true,
+            disable_code_search: true,
+            ..Default::default()
+        },
+        spill_dir: None,
+    });
+    let srv_handle = tokio::spawn(async move {
+        let _ = server.serve(BufReader::new(srv_r), srv_w).await;
+    });
+
+    let mut reader = BufReader::new(cli_r);
+    async fn send(w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, msg: Value) {
+        let mut line = serde_json::to_string(&msg).unwrap();
+        line.push('\n');
+        w.write_all(line.as_bytes()).await.unwrap();
+        w.flush().await.unwrap();
+    }
+    async fn recv(r: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>) -> Value {
+        let mut line = String::new();
+        r.read_line(&mut line).await.unwrap();
+        serde_json::from_str::<Value>(line.trim()).unwrap()
+    }
+
+    send(
+        &mut cli_w,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0" } }
+        }),
+    )
+    .await;
+    let _ = recv(&mut reader).await;
+
+    send(
+        &mut cli_w,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let list_resp = recv(&mut reader).await;
+    let tool = &list_resp["result"]["tools"][0];
+    assert!(!tool["description"].as_str().unwrap().contains("set_workspace("));
+    assert!(tool["inputSchema"]["properties"].get("workspace").is_some());
+    let reqs = tool["inputSchema"]["required"].as_array().unwrap();
+    assert!(reqs.iter().any(|v| v == "workspace"));
+
+    // Omitting workspace must error cleanly instead of probing cwd.
+    send(
+        &mut cli_w,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "run_code",
+                "arguments": { "code": "inspect(await tools.stat({ paths: ['marker.txt'] }));" }
+            }
+        }),
+    )
+    .await;
+    let missing_ws = recv(&mut reader).await;
+    assert_eq!(missing_ws["result"]["isError"], json!(true));
+    assert!(
+        missing_ws["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("workspace")
+    );
+
+    // Fire two concurrent run_code calls targeting different workspaces before reading either response.
+    let ws_a_str = ws_a.path().to_string_lossy().replace('\\', "/");
+    let ws_b_str = ws_b.path().to_string_lossy().replace('\\', "/");
+    send(
+        &mut cli_w,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "run_code",
+                "arguments": {
+                    "workspace": ws_a_str,
+                    "code": "await tools.wait({ timeout_ms: 40 }); const r = await tools.read({ path: 'marker.txt' }); inspect(r.lines[0].text);"
+                }
+            }
+        }),
+    )
+    .await;
+    send(
+        &mut cli_w,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "run_code",
+                "arguments": {
+                    "workspace": ws_b_str,
+                    "code": "const r = await tools.read({ path: 'marker.txt' }); inspect(r.lines[0].text);"
+                }
+            }
+        }),
+    )
+    .await;
+
+    let mut by_id = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let resp = recv(&mut reader).await;
+        by_id.insert(resp["id"].as_i64().unwrap(), resp);
+    }
+    assert!(
+        by_id[&4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("from-ws-a")
+    );
+    assert!(
+        by_id[&5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("from-ws-b")
+    );
+
+    let _ = cli_w.shutdown().await;
+    drop(cli_w);
+    drop(reader);
+    let _ = srv_handle.await;
+}
+
+#[tokio::test]
+async fn dynamic_mode_with_legacy_roots_defaults_and_confines_sandbox() {
+    let ws_a = tempfile::tempdir().unwrap();
+    let ws_b = tempfile::tempdir().unwrap();
+    let sub_a = ws_a.path().join("sub");
+    std::fs::create_dir_all(&sub_a).unwrap();
+    std::fs::write(ws_a.path().join("root.txt"), "root-a\n").unwrap();
+    std::fs::write(sub_a.join("child.txt"), "child-a\n").unwrap();
+    std::fs::write(ws_b.path().join("other.txt"), "other-b\n").unwrap();
+
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let (srv_r, srv_w) = tokio::io::split(server_io);
+    let (cli_r, mut cli_w) = tokio::io::split(client_io);
+
+    let server = McpServer::new(ServerConfig {
+        workspace: WorkspacePolicy::Dynamic,
+        mode: ServerMode::RunCode,
+        overrides: CliOverrides {
             sandbox: Some(SandboxMode::Workspace),
+            disable_lsp: true,
+            disable_code_search: true,
+            ..Default::default()
+        },
+        spill_dir: None,
+    });
+    let srv_handle = tokio::spawn(async move {
+        let _ = server.serve(BufReader::new(srv_r), srv_w).await;
+    });
+
+    let mut reader = BufReader::new(cli_r);
+    let ws_a_uri = url::Url::from_directory_path(ws_a.path()).unwrap().to_string();
+
+    for msg in [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": { "roots": { "listChanged": true } },
+                "clientInfo": { "name": "roots-client", "version": "1.0" }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }),
+    ] {
+        let mut line = serde_json::to_string(&msg).unwrap();
+        line.push('\n');
+        cli_w.write_all(line.as_bytes()).await.unwrap();
+    }
+    cli_w.flush().await.unwrap();
+
+    // Read initialize result + server-initiated roots/list request.
+    let mut got_init = false;
+    let mut answered_roots = false;
+    while !(got_init && answered_roots) {
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let msg: Value = serde_json::from_str(line.trim()).unwrap();
+        if msg.get("id") == Some(&json!(1)) {
+            got_init = true;
+        } else if msg.get("method").and_then(Value::as_str) == Some("roots/list") {
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "result": { "roots": [{ "uri": ws_a_uri, "name": "ws_a" }] }
+            });
+            let mut out = serde_json::to_string(&reply).unwrap();
+            out.push('\n');
+            cli_w.write_all(out.as_bytes()).await.unwrap();
+            cli_w.flush().await.unwrap();
+            answered_roots = true;
+        }
+    }
+
+    let sub_a_str = sub_a.to_string_lossy().replace('\\', "/");
+    let ws_b_str = ws_b.path().to_string_lossy().replace('\\', "/");
+    for req in [
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "run_code",
+                "arguments": { "code": "const r = await tools.read({ path: 'root.txt' }); inspect(r.lines[0].text);" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "run_code",
+                "arguments": {
+                    "workspace": sub_a_str,
+                    "code": "const r = await tools.read({ path: 'child.txt' }); inspect(r.lines[0].text);"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "run_code",
+                "arguments": {
+                    "workspace": ws_b_str,
+                    "code": "inspect(await tools.read({ path: 'other.txt' }));"
+                }
+            }
+        }),
+    ] {
+        let mut line = serde_json::to_string(&req).unwrap();
+        line.push('\n');
+        cli_w.write_all(line.as_bytes()).await.unwrap();
+        cli_w.flush().await.unwrap();
+        let mut resp_line = String::new();
+        reader.read_line(&mut resp_line).await.unwrap();
+        let resp: Value = serde_json::from_str(resp_line.trim()).unwrap();
+        match resp["id"].as_i64().unwrap() {
+            2 => {
+                let tool = &resp["result"]["tools"][0];
+                assert!(tool["inputSchema"]["properties"].get("workspace").is_some());
+                let reqs = tool["inputSchema"]["required"].as_array().unwrap();
+                assert!(!reqs.iter().any(|v| v == "workspace"));
+            }
+            3 => {
+                assert_eq!(resp["result"]["isError"], json!(false));
+                assert!(resp["result"]["content"][0]["text"].as_str().unwrap().contains("root-a"));
+            }
+            4 => {
+                assert_eq!(resp["result"]["isError"], json!(false));
+                assert!(resp["result"]["content"][0]["text"].as_str().unwrap().contains("child-a"));
+            }
+            5 => {
+                assert_eq!(resp["result"]["isError"], json!(true));
+                assert!(
+                    resp["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("escapes declared client roots")
+                );
+            }
+            other => panic!("unexpected id {other}"),
+        }
+    }
+
+    let _ = cli_w.shutdown().await;
+    drop(cli_w);
+    drop(reader);
+    let _ = srv_handle.await;
+}
+
+#[tokio::test]
+async fn dynamic_direct_mode_workspace_param_and_resources() {
+    let ws_a = tempfile::tempdir().unwrap();
+    let ws_b = tempfile::tempdir().unwrap();
+    std::fs::write(ws_a.path().join("a.txt"), "direct-a\n").unwrap();
+    std::fs::write(ws_b.path().join("b.txt"), "direct-b\n").unwrap();
+
+    let ws_a_str = ws_a.path().to_string_lossy().replace('\\', "/");
+    let ws_b_str = ws_b.path().to_string_lossy().replace('\\', "/");
+    let ws_a_enc = ws_a_str.replace(':', "%3A").replace('/', "%2F");
+
+    let res = run_session_with_policy(
+        WorkspacePolicy::Dynamic,
+        ServerMode::Direct,
+        CliOverrides {
+            disable_lsp: true,
             disable_code_search: true,
             ..Default::default()
         },
@@ -355,37 +673,68 @@ async fn set_workspace_exposed_only_when_unbound_and_switches_in_run_code() {
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": {
-                    "name": "run_code",
-                    "arguments": {
-                        "code": format!(
-                            "await tools.set_workspace({{ path: {target_str:?} }}); const r = await tools.read({{ path: 'marker.txt' }}); inspect(r.lines[0].text);"
-                        )
-                    }
-                }
+                "params": { "name": "read", "arguments": { "workspace": ws_a_str, "path": "a.txt" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "read", "arguments": { "workspace": ws_b_str, "path": "b.txt" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "wait", "arguments": { "timeout_ms": 1 } }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/templates/list", "params": {} }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "resources/read",
+                "params": { "uri": "tools://engine/config" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "resources/read",
+                "params": { "uri": "tools://knowledge/index" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "resources/read",
+                "params": { "uri": format!("tools://knowledge/index?workspace={ws_a_enc}") }
             }),
         ],
     )
     .await;
-    let unbound_desc = unbound_res[1]["result"]["tools"][0]["description"]
-        .as_str()
-        .unwrap();
-    assert!(unbound_desc.contains("set_workspace("));
-    let call_text = unbound_res[2]["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap();
-    assert!(
-        call_text.contains("activated-ok"),
-        "expected activated-ok, got: {call_text}"
-    );
+
+    let tools = res[1]["result"]["tools"].as_array().unwrap();
+    let read_tool = tools.iter().find(|t| t["name"] == "read").unwrap();
+    assert!(read_tool["inputSchema"]["required"].as_array().unwrap().iter().any(|v| v == "workspace"));
+    let wait_tool = tools.iter().find(|t| t["name"] == "wait").unwrap();
+    assert!(wait_tool["inputSchema"]["properties"].get("workspace").is_none());
+
+    assert_eq!(res[2]["result"]["isError"], json!(false));
+    assert!(res[2]["result"]["content"][0]["text"].as_str().unwrap().contains("direct-a"));
+    assert_eq!(res[3]["result"]["isError"], json!(false));
+    assert!(res[3]["result"]["content"][0]["text"].as_str().unwrap().contains("direct-b"));
+    assert_eq!(res[4]["result"]["isError"], json!(false));
+
+    let templates = res[5]["result"]["resourceTemplates"].as_array().unwrap();
+    assert!(templates.iter().any(|t| t["uriTemplate"] == "tools://knowledge/index{?workspace}"));
+
+    assert!(res[6].get("result").is_some());
+    assert!(res[7].get("error").is_some(), "unbound tools://knowledge/index must fail instead of watching cwd");
+    assert!(res[8].get("result").is_some(), "parameterized tools://knowledge/index?workspace=... should succeed");
 }
 
 #[tokio::test]
 async fn max_output_bytes_caps_run_code_response() {
     let dir = tempfile::tempdir().unwrap();
-    let res = run_session_with_explicit(
-        dir.path().to_path_buf(),
-        true,
+    let res = run_session_with_policy(
+        WorkspacePolicy::Pinned(dir.path().to_path_buf()),
         ServerMode::RunCode,
         CliOverrides {
             disable_code_search: true,
@@ -509,9 +858,8 @@ inspect({
 });
 "#;
 
-    let res = run_session_with_explicit(
-        dir.path().to_path_buf(),
-        true,
+    let res = run_session_with_policy(
+        WorkspacePolicy::Pinned(dir.path().to_path_buf()),
         ServerMode::RunCode,
         CliOverrides {
             sandbox: Some(SandboxMode::Workspace),

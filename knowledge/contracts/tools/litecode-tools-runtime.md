@@ -14,7 +14,7 @@ domain : tools
 - **三态分离、单源配置**：全局 `~/.litecode/tools.json` + 工作区稀疏补丁 `<ws>/.litecode/tools.json` 是唯一配置真源（不再维护双写镜像）。检索走**全局总闸（AND）** `global.retrieval && (ws.retrieval ?? true)`，全局关闭立即停全区检索并终止推理 worker；LSP 走**工作区覆盖（Override）** `ws.lsp ?? global.lsp`；`lsp.auto_install` 在独立 MCP 默认关闭、由 LiteCode 宿主按连接显式开启。
 - **跨宿主机器级单例共享**：所有连接的 `litecode-tools` 前端（LiteCode 或外部宿主）经 `~/.litecode/tools-engine.json` + 文件锁发现并复用同一个 `engine-daemon`（共享 1 个 High/Low 双车道 `EmbedBroker`，按工作区槽位隔离索引与 `LspHub`），空闲达 TTL 后自动退出释放内存。
 - **模型严格门禁与无绕道投影**：`code_search` 在 Embedding 模型未就绪（可通过 `litecode-tools setup-model` 显式下载）或检索禁用时严格从工具面删除，不做词法降级冒充；LiteCode 进程内 `session_search` 复用同一个共享 `EmbedBroker`；LiteCode 后端直连 `engine-daemon` 投影状态与触发 `reconcile`，不绕道工作区 MCP 连接池，也不反向持有推理进程。
-- **安全根与动态工作区保护**：拒绝在文件系统根目录或用户主目录（`/`、`$HOME`）启动语义索引；未预绑定根目录时允许经 `set_workspace` 显式激活目标项目目录。
+- **安全根与无状态多工作区隔离**：拒绝在文件系统根目录或用户主目录（`/`、`$HOME`）启动语义索引；传 `--workspace` 时固定单工作区并拒绝越权覆盖，未传 `--workspace` 时按次通过无状态 `workspace` 参数（兼容 `roots/list` 回落）与 `EnginePool` 多槽位连接并发隔离多个工作区，不维护进程级可变工作区状态。
 
 **绝对不做：**
 - 将重型引擎运行时（`ort` / `tantivy` / `usearch` / `LspHub`）回塞进 LiteCode 主进程。

@@ -100,6 +100,11 @@ pub fn definition() -> ToolDefinition {
 }
 
 pub async fn execute(args: Value, ctx: ToolContext) -> ToolCallOutcome {
+    if crate::config::is_unsafe_index_root(&ctx.workspace_root) {
+        return ToolCallOutcome::err(
+            "code_search refuses to index home or filesystem root directory; pass a project workspace path",
+        );
+    }
     let Some(obj) = args.as_object() else {
         return ToolCallOutcome::err("arguments must be a JSON object");
     };

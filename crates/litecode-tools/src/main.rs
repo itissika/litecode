@@ -6,7 +6,7 @@ use tracing_subscriber::EnvFilter;
 
 use litecode_tools::config::{CliOverrides, SandboxMode};
 use litecode_tools::fs_util::normalize_lexical;
-use litecode_tools::mcp::server::{McpServer, ServerConfig, ServerMode};
+use litecode_tools::mcp::server::{McpServer, ServerConfig, ServerMode, WorkspacePolicy};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliMode {
@@ -109,11 +109,21 @@ enum LspAction {
     Install { server_id: String },
 }
 
-fn resolve_workspace_arg(cli_ws: Option<PathBuf>) -> anyhow::Result<(PathBuf, bool)> {
+fn resolve_cli_workspace(cli_ws: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     match cli_ws {
-        Some(dir) if dir.is_absolute() => Ok((normalize_lexical(&dir), true)),
-        Some(dir) => Ok((normalize_lexical(&std::env::current_dir()?.join(dir)), true)),
-        None => Ok((std::env::current_dir()?, false)),
+        Some(dir) if dir.is_absolute() => Ok(normalize_lexical(&dir)),
+        Some(dir) => Ok(normalize_lexical(&std::env::current_dir()?.join(dir))),
+        None => Ok(std::env::current_dir()?),
+    }
+}
+
+fn resolve_workspace_policy(cli_ws: Option<PathBuf>) -> anyhow::Result<WorkspacePolicy> {
+    match cli_ws {
+        Some(dir) if dir.is_absolute() => Ok(WorkspacePolicy::Pinned(normalize_lexical(&dir))),
+        Some(dir) => Ok(WorkspacePolicy::Pinned(normalize_lexical(
+            &std::env::current_dir()?.join(dir),
+        ))),
+        None => Ok(WorkspacePolicy::Dynamic),
     }
 }
 
@@ -145,11 +155,11 @@ fn main() -> anyhow::Result<()> {
                 target_dir,
             }) => litecode_tools::setup_model::run_setup_model(base_url, target_dir).await,
             Some(Command::Doctor { json }) => {
-                let (ws, _) = resolve_workspace_arg(cli.workspace)?;
+                let ws = resolve_cli_workspace(cli.workspace)?;
                 litecode_tools::cli_ops::run_doctor(&ws, json).await
             }
             Some(Command::Daemon { action }) => {
-                let (ws, _) = resolve_workspace_arg(cli.workspace)?;
+                let ws = resolve_cli_workspace(cli.workspace)?;
                 match action {
                     DaemonAction::Status => litecode_tools::cli_ops::run_daemon_status(&ws).await,
                     DaemonAction::Stop => litecode_tools::cli_ops::run_daemon_stop(&ws).await,
@@ -163,7 +173,7 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             None => {
-                let (workspace_root, workspace_explicit) = resolve_workspace_arg(cli.workspace)?;
+                let workspace = resolve_workspace_policy(cli.workspace)?;
                 let mode = match cli.mode {
                     CliMode::RunCode => ServerMode::RunCode,
                     CliMode::Direct => ServerMode::Direct,
@@ -182,8 +192,7 @@ fn main() -> anyhow::Result<()> {
                     max_output_bytes: cli.max_output_bytes,
                 };
                 let server = McpServer::new(ServerConfig {
-                    workspace_root,
-                    workspace_explicit,
+                    workspace,
                     mode,
                     overrides,
                     spill_dir: cli.spill_dir,

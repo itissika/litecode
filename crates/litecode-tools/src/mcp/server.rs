@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -8,22 +8,24 @@ use litecode_codemode::{
     CODE_TOOL_NAME, CodeHost, CodeModeRunner, CodeToolSpec, MediaPayload, NestedOutcome,
     build_surface_with_suites,
 };
+use litecode_retrieval::code_search::{CodeEngineFacts, code_corpus_progress, probe_embedding_model};
+use litecode_retrieval::lap::canon_abs_lossy;
+use litecode_retrieval::{
+    EmbedWorkerView, EngineStatusSnapshot, LspEngineDetailView, RetrievalEngineDetailView,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::bridges::Bridges;
-use litecode_retrieval::code_search::{CodeEngineFacts, code_corpus_progress};
-use litecode_retrieval::{
-    EmbedWorkerView, EngineStatusSnapshot, LspEngineDetailView, RetrievalEngineDetailView,
-};
-
+use crate::bridges::{Bridges, LightweightScopeEnricher, LspBridge, ScopeEnricher};
 use crate::config::{
-    CliOverrides, ENGINE_PROTOCOL_VERSION, EffectiveToolsConfig, embedding_model_ready,
-    is_unsafe_index_root, read_global_tools_config, resolve_tools_config,
+    CliOverrides, ENGINE_PROTOCOL_VERSION, EffectiveToolsConfig, SandboxMode,
+    embedding_model_ready, is_unsafe_index_root, read_global_tools_config,
+    resolve_global_tools_config, resolve_tools_config,
 };
-use crate::daemon::SharedEngineClient;
+use crate::daemon::{EnginePool, SharedEngineClient};
+use crate::fs_util::{normalize_lexical, strip_verbatim};
 use crate::jobs::JobRegistry;
 use crate::mcp::protocol::{
     ClientCapabilities, ContentBlock, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
@@ -46,10 +48,24 @@ pub enum ServerMode {
     Direct,
 }
 
+#[derive(Debug, Clone)]
+pub enum WorkspacePolicy {
+    /// Fixed workspace pinned via `--workspace` / `LITECODE_WORKSPACE`.
+    Pinned(PathBuf),
+    /// Stateless multi-workspace mode; workspace resolved per call (or legacy `roots/list`).
+    Dynamic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkspaceParamMode {
+    Omitted,
+    Optional,
+    Required,
+}
+
 #[derive(Clone)]
 pub struct ServerConfig {
-    pub workspace_root: PathBuf,
-    pub workspace_explicit: bool,
+    pub workspace: WorkspacePolicy,
     pub mode: ServerMode,
     pub overrides: CliOverrides,
     pub spill_dir: Option<PathBuf>,
@@ -159,25 +175,30 @@ impl ClientRequester {
         }
     }
 
-    pub async fn fetch_workspace_root(&self) -> Option<PathBuf> {
+    pub async fn fetch_workspace_roots(&self) -> Vec<PathBuf> {
         if !self.client_capabilities().roots {
-            return None;
+            return Vec::new();
         }
         let cancel = CancellationToken::new();
-        let val = self
+        let Ok(val) = self
             .request("roots/list", json!({}), &cancel, Duration::from_secs(3))
             .await
-            .ok()?;
-        let roots = val.get("roots")?.as_array()?;
+        else {
+            return Vec::new();
+        };
+        let Some(roots) = val.get("roots").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
         for root in roots {
             let Some(uri) = root.get("uri").and_then(Value::as_str) else {
                 continue;
             };
             if let Some(path) = file_uri_to_path(uri) {
-                return Some(path);
+                out.push(normalize_lexical(&path));
             }
         }
-        None
+        out
     }
 }
 
@@ -224,10 +245,9 @@ impl ResourceNotifier {
 
 struct DirectToolHost {
     registry: Arc<ToolRegistry>,
-    workspace_root: Arc<RwLock<PathBuf>>,
-    workspace_bound: Arc<AtomicBool>,
+    workspace_root: PathBuf,
     session_id: Option<String>,
-    overrides: CliOverrides,
+    config: EffectiveToolsConfig,
     bridges: Bridges,
     engine: Arc<SharedEngineClient>,
     jobs: Arc<JobRegistry>,
@@ -249,9 +269,8 @@ impl CodeHost for DirectToolHost {
     ) -> litecode_codemode::runner::BoxFuture<'a, NestedOutcome> {
         let name = tool_name.to_string();
         let registry = Arc::clone(&self.registry);
-        let ws_lock = Arc::clone(&self.workspace_root);
-        let ws_bound = Arc::clone(&self.workspace_bound);
-        let overrides = self.overrides.clone();
+        let workspace_root = self.workspace_root.clone();
+        let config = self.config.clone();
         let session_id = self.session_id.clone();
         let bridges = self.bridges.clone();
         let engine = Arc::clone(&self.engine);
@@ -262,25 +281,8 @@ impl CodeHost for DirectToolHost {
                 Ok(v) => v,
                 Err(e) => return NestedOutcome::error("invalid_args", e.to_string(), false),
             };
-            let current_root = ws_lock.read().unwrap_or_else(|e| e.into_inner()).clone();
-            if name == "set_workspace" {
-                return match crate::tools::set_workspace::resolve_workspace_arg(&current_root, &args) {
-                    Ok(new_root) => {
-                        *ws_lock.write().unwrap_or_else(|e| e.into_inner()) = new_root.clone();
-                        engine.set_workspace_root(new_root.clone());
-                        ws_bound.store(true, Ordering::Release);
-                        let ws_str = new_root.display().to_string();
-                        NestedOutcome::ok(
-                            format!("Activated workspace: {ws_str}"),
-                            json!({ "workspace": ws_str }),
-                        )
-                    }
-                    Err(e) => NestedOutcome::error("invalid_args", e, false),
-                };
-            }
-            let config = resolve_tools_config(&current_root, &overrides);
             let ctx = ToolContext {
-                workspace_root: current_root,
+                workspace_root,
                 session_id,
                 config,
                 bridges,
@@ -470,7 +472,7 @@ fn outcome_to_nested(tool_name: &str, outcome: ToolCallOutcome) -> NestedOutcome
 
 fn tool_suite(name: &str) -> &'static str {
     match name {
-        "read" | "write" | "apply_edits" | "stat" | "set_workspace" => "files",
+        "read" | "write" | "apply_edits" | "stat" => "files",
         "glob" | "grep" | "code_search" => "search",
         "exec" | "wait" | "stop" => "shell",
         "diagnostics"
@@ -553,8 +555,8 @@ impl McpServer {
             }
         });
 
-        let workspace_root = Arc::new(RwLock::new(self.config.workspace_root.clone()));
-        let workspace_bound = Arc::new(AtomicBool::new(self.config.workspace_explicit));
+        let workspace_policy = self.config.workspace.clone();
+        let client_roots: Arc<RwLock<Vec<PathBuf>>> = Arc::new(RwLock::new(Vec::new()));
         let client_caps = Arc::new(RwLock::new(ClientCapabilities::default()));
         let in_flight: Arc<Mutex<HashMap<RequestId, CancellationToken>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -565,12 +567,8 @@ impl McpServer {
         let subscriptions: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
         let notifier = ResourceNotifier::new(out_tx.clone(), Arc::clone(&subscriptions));
 
-        let engine = Arc::new(SharedEngineClient::new(
-            self.config.workspace_root.clone(),
-            self.config.overrides.clone(),
-        ));
-        let mut bridges = Bridges::default();
-        bridges.lsp = Arc::clone(&engine) as Arc<dyn crate::bridges::LspBridge>;
+        let engine_pool = Arc::new(EnginePool::new(self.config.overrides.clone()));
+        let scope_enricher: Arc<dyn ScopeEnricher> = Arc::new(LightweightScopeEnricher);
 
         {
             let sub_ref = Arc::clone(&subscriptions);
@@ -632,12 +630,18 @@ impl McpServer {
                         "initialize" => {
                             let caps = ClientCapabilities::from_initialize_params(&params);
                             *client_caps.write().unwrap_or_else(|e| e.into_inner()) = caps;
-                            let instructions = match self.config.mode {
-                                ServerMode::RunCode => {
-                                    "Unified litecode-tools MCP server (run_code mode). Call run_code with async TS/JS using tools.* and inspect(...)."
+                            let instructions = match (&workspace_policy, self.config.mode) {
+                                (WorkspacePolicy::Pinned(_), ServerMode::RunCode) => {
+                                    "Unified litecode-tools MCP server (run_code mode, workspace pinned). Call run_code with async TS/JS using tools.* and inspect(...)."
                                 }
-                                ServerMode::Direct => {
-                                    "Unified litecode-tools MCP server (direct mode)."
+                                (WorkspacePolicy::Dynamic, ServerMode::RunCode) => {
+                                    "Unified litecode-tools MCP server (run_code mode, multi-workspace). Pass the target project directory in 'workspace' along with async TS/JS in 'code' using tools.* and inspect(...)."
+                                }
+                                (WorkspacePolicy::Pinned(_), ServerMode::Direct) => {
+                                    "Unified litecode-tools MCP server (direct mode, workspace pinned)."
+                                }
+                                (WorkspacePolicy::Dynamic, ServerMode::Direct) => {
+                                    "Unified litecode-tools MCP server (direct mode, multi-workspace). Pass the target project directory in 'workspace' on workspace-scoped tool calls."
                                 }
                             };
                             let result = json!({
@@ -658,8 +662,8 @@ impl McpServer {
                             let _ = out_tx.send(jsonrpc_result(req_id, json!({})));
                         }
                         "tools/list" => {
-                            let ws = Arc::clone(&workspace_root);
-                            let ws_bound = Arc::clone(&workspace_bound);
+                            let policy = workspace_policy.clone();
+                            let roots_ref = Arc::clone(&client_roots);
                             let roots_gate = Arc::clone(&pending_roots);
                             let tx = out_tx.clone();
                             let overrides = self.config.overrides.clone();
@@ -667,20 +671,43 @@ impl McpServer {
                             let mode = self.config.mode;
                             tokio::spawn(async move {
                                 roots_gate.wait_if_in_flight(Duration::from_secs(2)).await;
-                                let root = ws.read().unwrap_or_else(|e| e.into_inner()).clone();
-                                let eff = resolve_tools_config(&root, &overrides);
-                                let code_search_ready =
-                                    embedding_model_ready(&eff) && !is_unsafe_index_root(&root);
-                                let include_set_workspace = !ws_bound.load(Ordering::Acquire);
-                                let registry = ToolRegistry::from_config_with_options(
-                                    &eff,
-                                    code_search_ready,
-                                    include_set_workspace,
-                                );
+                                let roots = roots_ref
+                                    .read()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .clone();
+                                let default_root = default_workspace_root(&policy, &roots);
+                                let (eff, code_search_ready) = match default_root.as_deref() {
+                                    Some(root) => {
+                                        let eff = resolve_tools_config(root, &overrides);
+                                        let ready = embedding_model_ready(&eff)
+                                            && !is_unsafe_index_root(root);
+                                        (eff, ready)
+                                    }
+                                    None => {
+                                        let eff = resolve_global_tools_config(&overrides);
+                                        let ready = embedding_model_ready(&eff);
+                                        (eff, ready)
+                                    }
+                                };
+                                let registry = ToolRegistry::from_config(&eff, code_search_ready);
+                                let ws_mode = workspace_param_mode(&policy, &roots);
                                 let defs: Vec<ToolDefinition> = match mode {
-                                    ServerMode::Direct => registry.definitions().to_vec(),
+                                    ServerMode::Direct => registry
+                                        .definitions()
+                                        .iter()
+                                        .cloned()
+                                        .map(|mut def| {
+                                            if tool_requires_workspace(&def.name) {
+                                                inject_workspace_schema(
+                                                    &mut def.input_schema,
+                                                    ws_mode,
+                                                );
+                                            }
+                                            def
+                                        })
+                                        .collect(),
                                     ServerMode::RunCode => {
-                                        let spill_ws = spill_dir.or_else(|| Some(root.clone()));
+                                        let spill_ws = spill_dir.or(default_root);
                                         match build_codemode_runner(
                                             &registry,
                                             spill_ws,
@@ -690,7 +717,7 @@ impl McpServer {
                                                 name: CODE_TOOL_NAME.into(),
                                                 title: "Run Code".into(),
                                                 description: runner.description(),
-                                                input_schema: CodeModeRunner::input_schema(),
+                                                input_schema: run_code_input_schema(ws_mode),
                                                 output_schema: None,
                                                 annotations: ToolAnnotations {
                                                     read_only_hint: eff.read_only,
@@ -745,7 +772,7 @@ impl McpServer {
                                 .send(jsonrpc_result(req_id, json!({ "resources": resources })));
                         }
                         "resources/templates/list" => {
-                            let templates = vec![ResourceTemplateDefinition {
+                            let mut templates = vec![ResourceTemplateDefinition {
                                 uri_template: "tools://jobs/{job_id}".into(),
                                 name: "job-tail".into(),
                                 title: "Background Job Output Tail".into(),
@@ -754,6 +781,34 @@ impl McpServer {
                                         .into(),
                                 mime_type: "application/json".into(),
                             }];
+                            if matches!(workspace_policy, WorkspacePolicy::Dynamic) {
+                                templates.push(ResourceTemplateDefinition {
+                                    uri_template: "tools://engine/status{?workspace}".into(),
+                                    name: "engine-status-workspace".into(),
+                                    title: "Workspace Engine Status".into(),
+                                    description:
+                                        "Live LSP, Retrieval, and Embedding worker status for a specific workspace."
+                                            .into(),
+                                    mime_type: "application/json".into(),
+                                });
+                                templates.push(ResourceTemplateDefinition {
+                                    uri_template: "tools://engine/config{?workspace}".into(),
+                                    name: "engine-config-workspace".into(),
+                                    title: "Workspace Tools Configuration".into(),
+                                    description:
+                                        "Merged tools.json configuration for a specific workspace."
+                                            .into(),
+                                    mime_type: "application/json".into(),
+                                });
+                                templates.push(ResourceTemplateDefinition {
+                                    uri_template: "tools://knowledge/index{?workspace}".into(),
+                                    name: "knowledge-index-workspace".into(),
+                                    title: "Workspace Knowledge Index".into(),
+                                    description:
+                                        "Knowledge graph summary for a specific workspace.".into(),
+                                    mime_type: "application/json".into(),
+                                });
+                            }
                             let _ = out_tx.send(jsonrpc_result(
                                 req_id,
                                 json!({ "resourceTemplates": templates }),
@@ -766,14 +821,21 @@ impl McpServer {
                                 .unwrap_or("")
                                 .to_string();
                             let jobs = Arc::clone(&self.jobs);
-                            let eng = Arc::clone(&engine);
-                            let ws = Arc::clone(&workspace_root);
+                            let pool = Arc::clone(&engine_pool);
+                            let policy = workspace_policy.clone();
+                            let roots_ref = Arc::clone(&client_roots);
+                            let roots_gate = Arc::clone(&pending_roots);
                             let overrides = self.config.overrides.clone();
                             let tx = out_tx.clone();
                             let cancel = CancellationToken::new();
                             tokio::spawn(async move {
-                                let root = ws.read().unwrap_or_else(|e| e.into_inner()).clone();
-                                let response = match uri.as_str() {
+                                roots_gate.wait_if_in_flight(Duration::from_secs(2)).await;
+                                let roots = roots_ref
+                                    .read()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .clone();
+                                let (base_uri, query_ws) = parse_resource_uri(&uri);
+                                let response = match base_uri {
                                     "" => jsonrpc_error(
                                         Some(req_id),
                                         JsonRpcError::new(
@@ -793,7 +855,7 @@ impl McpServer {
                                         match jobs.job_tail(job_id, DEFAULT_TAIL_MAX_BYTES) {
                                             Some(tail) => resource_ok(
                                                 req_id,
-                                                u,
+                                                &uri,
                                                 serde_json::to_string(&tail).unwrap_or_default(),
                                             ),
                                             None => jsonrpc_error(
@@ -806,70 +868,157 @@ impl McpServer {
                                         }
                                     }
                                     URI_ENGINE_CONFIG => {
-                                        let eff = resolve_tools_config(&root, &overrides);
-                                        resource_ok(
-                                            req_id,
-                                            URI_ENGINE_CONFIG,
-                                            serde_json::to_string(&eff).unwrap_or_default(),
-                                        )
+                                        match resolve_optional_resource_workspace(
+                                            &policy,
+                                            &roots,
+                                            query_ws.as_deref(),
+                                            &overrides,
+                                        ) {
+                                            Ok(Some(root)) => {
+                                                let eff = resolve_tools_config(&root, &overrides);
+                                                resource_ok(
+                                                    req_id,
+                                                    &uri,
+                                                    serde_json::to_string(&eff).unwrap_or_default(),
+                                                )
+                                            }
+                                            Ok(None) => {
+                                                let eff = resolve_global_tools_config(&overrides);
+                                                resource_ok(
+                                                    req_id,
+                                                    &uri,
+                                                    serde_json::to_string(&eff).unwrap_or_default(),
+                                                )
+                                            }
+                                            Err(msg) => jsonrpc_error(
+                                                Some(req_id),
+                                                JsonRpcError::new(ERR_INVALID_PARAMS, msg),
+                                            ),
+                                        }
                                     }
                                     URI_ENGINE_STATUS => {
-                                        let eff = resolve_tools_config(&root, &overrides);
-                                        let global = read_global_tools_config();
-                                        let payload = match eng.status(&cancel).await {
-                                            Ok(v) => v,
-                                            Err(_) => {
-                                                let model = litecode_retrieval::probe_embedding_model();
-                                                let model_ready = litecode_retrieval::embedding_model_ready(
-                                                    eff.retrieval.model_dir.as_deref(),
-                                                );
-                                                let progress = code_corpus_progress(
-                                                    &root,
-                                                    CodeEngineFacts {
-                                                        desired: eff.retrieval.enabled && model_ready,
-                                                        state: None,
-                                                        model_ready,
-                                                    },
-                                                );
-                                                let mut retrieval = RetrievalEngineDetailView::cold(
-                                                    eff.retrieval.enabled,
-                                                    global.retrieval.enabled,
-                                                    model_ready,
-                                                );
-                                                retrieval.sync_pct = progress.percent();
-                                                retrieval.total = progress.clone();
-                                                retrieval.code = progress;
-                                                let mut lsp = LspEngineDetailView::cold(eff.lsp.enabled);
-                                                lsp.auto_install = eff.lsp.auto_install;
-                                                let snapshot = EngineStatusSnapshot {
-                                                    protocol_version: ENGINE_PROTOCOL_VERSION,
-                                                    daemon_pid: 0,
-                                                    embedding_model: model,
-                                                    embed_worker: EmbedWorkerView {
-                                                        alive: false,
-                                                        pid: None,
-                                                    },
-                                                    retrieval,
-                                                    lsp,
+                                        match resolve_optional_resource_workspace(
+                                            &policy,
+                                            &roots,
+                                            query_ws.as_deref(),
+                                            &overrides,
+                                        ) {
+                                            Ok(Some(root)) => {
+                                                let eff = resolve_tools_config(&root, &overrides);
+                                                let global = read_global_tools_config();
+                                                let eng = pool.for_workspace(root.clone());
+                                                let payload = match eng.status(&cancel).await {
+                                                    Ok(v) => v,
+                                                    Err(_) => {
+                                                        let model = probe_embedding_model();
+                                                        let model_ready =
+                                                            litecode_retrieval::embedding_model_ready(
+                                                                eff.retrieval.model_dir.as_deref(),
+                                                            );
+                                                        let progress = code_corpus_progress(
+                                                            &root,
+                                                            CodeEngineFacts {
+                                                                desired: eff.retrieval.enabled
+                                                                    && model_ready,
+                                                                state: None,
+                                                                model_ready,
+                                                            },
+                                                        );
+                                                        let mut retrieval =
+                                                            RetrievalEngineDetailView::cold(
+                                                                eff.retrieval.enabled,
+                                                                global.retrieval.enabled,
+                                                                model_ready,
+                                                            );
+                                                        retrieval.sync_pct = progress.percent();
+                                                        retrieval.total = progress.clone();
+                                                        retrieval.code = progress;
+                                                        let mut lsp = LspEngineDetailView::cold(
+                                                            eff.lsp.enabled,
+                                                        );
+                                                        lsp.auto_install = eff.lsp.auto_install;
+                                                        let snapshot = EngineStatusSnapshot {
+                                                            protocol_version:
+                                                                ENGINE_PROTOCOL_VERSION,
+                                                            daemon_pid: 0,
+                                                            embedding_model: model,
+                                                            embed_worker: EmbedWorkerView {
+                                                                alive: false,
+                                                                pid: None,
+                                                            },
+                                                            retrieval,
+                                                            lsp,
+                                                        };
+                                                        serde_json::to_value(snapshot)
+                                                            .unwrap_or(Value::Null)
+                                                    }
                                                 };
-                                                serde_json::to_value(snapshot).unwrap_or(Value::Null)
+                                                resource_ok(
+                                                    req_id,
+                                                    &uri,
+                                                    serde_json::to_string(&payload)
+                                                        .unwrap_or_default(),
+                                                )
                                             }
-                                        };
-                                        resource_ok(
-                                            req_id,
-                                            URI_ENGINE_STATUS,
-                                            serde_json::to_string(&payload).unwrap_or_default(),
-                                        )
+                                            Ok(None) => {
+                                                let global = read_global_tools_config();
+                                                let payload = match SharedEngineClient::global_status_if_running(&cancel).await {
+                                                    Ok(Some(v)) => v,
+                                                    _ => json!({
+                                                        "protocol_version": ENGINE_PROTOCOL_VERSION,
+                                                        "daemon_pid": 0,
+                                                        "workspace": Value::Null,
+                                                        "embedding_model": probe_embedding_model(),
+                                                        "embed_worker": { "alive": false, "pid": Value::Null },
+                                                        "retrieval_global_enabled": global.retrieval.enabled,
+                                                        "lsp_global_enabled": global.lsp.enabled,
+                                                    }),
+                                                };
+                                                resource_ok(
+                                                    req_id,
+                                                    &uri,
+                                                    serde_json::to_string(&payload)
+                                                        .unwrap_or_default(),
+                                                )
+                                            }
+                                            Err(msg) => jsonrpc_error(
+                                                Some(req_id),
+                                                JsonRpcError::new(ERR_INVALID_PARAMS, msg),
+                                            ),
+                                        }
                                     }
                                     URI_KNOWLEDGE_INDEX => {
-                                        let text = tokio::task::spawn_blocking(move || {
-                                            let payload =
-                                                crate::tools::knowledge::index_resource_json(&root);
-                                            serde_json::to_string(&payload).unwrap_or_default()
-                                        })
-                                        .await
-                                        .unwrap_or_else(|_| "{}".into());
-                                        resource_ok(req_id, URI_KNOWLEDGE_INDEX, text)
+                                        match resolve_optional_resource_workspace(
+                                            &policy,
+                                            &roots,
+                                            query_ws.as_deref(),
+                                            &overrides,
+                                        ) {
+                                            Ok(Some(root)) => {
+                                                let text = tokio::task::spawn_blocking(move || {
+                                                    let payload =
+                                                        crate::tools::knowledge::index_resource_json(
+                                                            &root,
+                                                        );
+                                                    serde_json::to_string(&payload)
+                                                        .unwrap_or_default()
+                                                })
+                                                .await
+                                                .unwrap_or_else(|_| "{}".into());
+                                                resource_ok(req_id, &uri, text)
+                                            }
+                                            Ok(None) => jsonrpc_error(
+                                                Some(req_id),
+                                                JsonRpcError::new(
+                                                    ERR_INVALID_PARAMS,
+                                                    "no default workspace bound; use tools://knowledge/index?workspace=<path>",
+                                                ),
+                                            ),
+                                            Err(msg) => jsonrpc_error(
+                                                Some(req_id),
+                                                JsonRpcError::new(ERR_INVALID_PARAMS, msg),
+                                            ),
+                                        }
                                     }
                                     other => jsonrpc_error(
                                         Some(req_id),
@@ -886,7 +1035,7 @@ impl McpServer {
                             match params.get("uri").and_then(Value::as_str) {
                                 Some(uri)
                                     if matches!(
-                                        uri,
+                                        parse_resource_uri(uri).0,
                                         URI_JOBS_LIST
                                             | URI_ENGINE_STATUS
                                             | URI_ENGINE_CONFIG
@@ -947,10 +1096,10 @@ impl McpServer {
                                 .insert(req_id.clone(), cancel.clone());
 
                             let jobs = Arc::clone(&self.jobs);
-                            let bridges = bridges.clone();
-                            let eng = Arc::clone(&engine);
-                            let ws = Arc::clone(&workspace_root);
-                            let ws_bound = Arc::clone(&workspace_bound);
+                            let pool = Arc::clone(&engine_pool);
+                            let enricher = Arc::clone(&scope_enricher);
+                            let policy = workspace_policy.clone();
+                            let roots_ref = Arc::clone(&client_roots);
                             let tx = out_tx.clone();
                             let flight_map = Arc::clone(&in_flight);
                             let roots_gate = Arc::clone(&pending_roots);
@@ -961,104 +1110,45 @@ impl McpServer {
 
                             tokio::spawn(async move {
                                 roots_gate.wait_if_in_flight(Duration::from_secs(2)).await;
+                                let roots = roots_ref
+                                    .read()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .clone();
 
                                 let response = match parse_tool_call(&params) {
                                     Ok((name, args, session_id)) => {
-                                        let root =
-                                            ws.read().unwrap_or_else(|e| e.into_inner()).clone();
-                                        let eff = resolve_tools_config(&root, &overrides);
-                                        let code_search_ready = embedding_model_ready(&eff) && !is_unsafe_index_root(&root);
-                                        let include_set_workspace =
-                                            !ws_bound.load(Ordering::Acquire);
-                                        let registry = Arc::new(
-                                            ToolRegistry::from_config_with_options(
-                                                &eff,
-                                                code_search_ready,
-                                                include_set_workspace,
-                                            ),
-                                        );
-
                                         let call_res = if mode == ServerMode::RunCode
                                             && name == CODE_TOOL_NAME
                                         {
                                             execute_run_code(
                                                 args,
-                                                registry,
-                                                Arc::clone(&ws),
-                                                Arc::clone(&ws_bound),
+                                                &policy,
+                                                &roots,
                                                 session_id,
                                                 overrides,
-                                                eff,
-                                                bridges,
-                                                eng,
+                                                pool,
+                                                enricher,
                                                 jobs,
                                                 notif,
                                                 spill_dir,
                                                 cancel.clone(),
                                             )
                                             .await
-                                        } else if mode == ServerMode::Direct && name == "engine_reconcile" {
-                                            match eng.reconcile(&cancel).await {
-                                                Ok(v) => {
-                                                    notif.notify_uri(URI_ENGINE_STATUS);
-                                                    notif.notify_tools_list_changed();
-                                                    Ok(ToolCallOutcome::ok(v.to_string(), v))
-                                                }
-                                                Err(e) => Ok(ToolCallOutcome::err(e.to_string())),
-                                            }
-                                        } else if mode == ServerMode::Direct && name == "engine_refresh" {
-                                            match eng.refresh_retrieval(&cancel).await {
-                                                Ok(v) => Ok(ToolCallOutcome::ok(v.to_string(), v)),
-                                                Err(e) => Ok(ToolCallOutcome::err(e.to_string())),
-                                            }
-                                        } else if mode == ServerMode::Direct && name == "lsp_install" {
-                                            match args
-                                                .get("server_id")
-                                                .and_then(Value::as_str)
-                                                .map(str::trim)
-                                                .filter(|s| !s.is_empty())
-                                            {
-                                                Some(server_id) => {
-                                                    match eng.install_lsp(server_id, &cancel).await {
-                                                        Ok(v) => Ok(ToolCallOutcome::ok(v.to_string(), v)),
-                                                        Err(e) => Ok(ToolCallOutcome::err(e.to_string())),
-                                                    }
-                                                }
-                                                None => Ok(ToolCallOutcome::err("missing server_id")),
-                                            }
-                                        } else if mode == ServerMode::Direct
-                                            && name == "set_workspace"
-                                            && include_set_workspace
-                                        {
-                                            match crate::tools::set_workspace::resolve_workspace_arg(
-                                                &root, &args,
-                                            ) {
-                                                Ok(new_root) => {
-                                                    *ws.write().unwrap_or_else(|e| e.into_inner()) =
-                                                        new_root.clone();
-                                                    eng.set_workspace_root(new_root.clone());
-                                                    ws_bound.store(true, Ordering::Release);
-                                                    notif.notify_tools_list_changed();
-                                                    let ws_str = new_root.display().to_string();
-                                                    Ok(ToolCallOutcome::ok(
-                                                        format!("Activated workspace: {ws_str}"),
-                                                        json!({ "workspace": ws_str }),
-                                                    ))
-                                                }
-                                                Err(e) => Ok(ToolCallOutcome::err(e)),
-                                            }
                                         } else if mode == ServerMode::Direct {
-                                            let ctx = ToolContext {
-                                                workspace_root: root,
+                                            execute_direct_call(
+                                                &name,
+                                                args,
+                                                &policy,
+                                                &roots,
                                                 session_id,
-                                                config: eff,
-                                                bridges,
-                                                engine: eng,
+                                                overrides,
+                                                pool,
+                                                enricher,
                                                 jobs,
-                                                notifier: notif,
-                                                cancel: cancel.clone(),
-                                            };
-                                            registry.call(&name, args, ctx).await
+                                                notif,
+                                                cancel.clone(),
+                                            )
+                                            .await
                                         } else {
                                             Err(JsonRpcError::new(
                                                 ERR_INVALID_PARAMS,
@@ -1114,21 +1204,22 @@ impl McpServer {
                 } else {
                     match method {
                         "notifications/initialized" | "notifications/roots/list_changed" => {
-                            if requester.client_capabilities().roots {
+                            if matches!(workspace_policy, WorkspacePolicy::Dynamic)
+                                && requester.client_capabilities().roots
+                            {
+                                let is_update = method == "notifications/roots/list_changed";
                                 pending_roots.begin();
                                 let req_handle = requester.clone();
-                                let ws = Arc::clone(&workspace_root);
-                                let ws_bound = Arc::clone(&workspace_bound);
+                                let roots_ref = Arc::clone(&client_roots);
                                 let gate = Arc::clone(&pending_roots);
-                                let eng = Arc::clone(&engine);
+                                let notif = notifier.clone();
                                 tokio::spawn(async move {
-                                    if let Some(root) = req_handle.fetch_workspace_root().await {
-                                        *ws.write().unwrap_or_else(|e| e.into_inner()) =
-                                            root.clone();
-                                        eng.set_workspace_root(root);
-                                        ws_bound.store(true, Ordering::Release);
-                                    }
+                                    let fetched = req_handle.fetch_workspace_roots().await;
+                                    *roots_ref.write().unwrap_or_else(|e| e.into_inner()) = fetched;
                                     gate.finish();
+                                    if is_update {
+                                        notif.notify_tools_list_changed();
+                                    }
                                 });
                             }
                         }
@@ -1182,42 +1273,327 @@ impl McpServer {
     }
 }
 
+fn default_workspace_root(policy: &WorkspacePolicy, client_roots: &[PathBuf]) -> Option<PathBuf> {
+    match policy {
+        WorkspacePolicy::Pinned(root) => Some(root.clone()),
+        WorkspacePolicy::Dynamic => client_roots.first().cloned(),
+    }
+}
+
+fn workspace_param_mode(
+    policy: &WorkspacePolicy,
+    client_roots: &[PathBuf],
+) -> WorkspaceParamMode {
+    match policy {
+        WorkspacePolicy::Pinned(_) => WorkspaceParamMode::Omitted,
+        WorkspacePolicy::Dynamic if !client_roots.is_empty() => WorkspaceParamMode::Optional,
+        WorkspacePolicy::Dynamic => WorkspaceParamMode::Required,
+    }
+}
+
+fn tool_requires_workspace(name: &str) -> bool {
+    !matches!(name, "stop" | "wait")
+}
+
+fn inject_workspace_schema(schema: &mut Value, mode: WorkspaceParamMode) {
+    if mode == WorkspaceParamMode::Omitted {
+        return;
+    }
+    let Some(obj) = schema.as_object_mut() else {
+        return;
+    };
+    let desc = match mode {
+        WorkspaceParamMode::Required => {
+            "Absolute path to the target project workspace directory for this call."
+        }
+        WorkspaceParamMode::Optional => {
+            "Optional path to the target project workspace directory for this call (defaults to client root)."
+        }
+        WorkspaceParamMode::Omitted => unreachable!(),
+    };
+    if let Some(props) = obj.get_mut("properties").and_then(Value::as_object_mut) {
+        props.insert(
+            "workspace".to_string(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": desc
+            }),
+        );
+    }
+    if mode == WorkspaceParamMode::Required {
+        let req = obj
+            .entry("required")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(arr) = req.as_array_mut()
+            && !arr.iter().any(|v| v.as_str() == Some("workspace"))
+        {
+            arr.insert(0, Value::String("workspace".to_string()));
+        }
+    }
+}
+
+fn run_code_input_schema(mode: WorkspaceParamMode) -> Value {
+    let mut schema = CodeModeRunner::input_schema();
+    inject_workspace_schema(&mut schema, mode);
+    schema
+}
+
+fn extract_workspace_arg(args: &Value) -> Result<(Option<String>, Value), String> {
+    let Some(obj) = args.as_object() else {
+        return Err("arguments must be a JSON object".into());
+    };
+    let mut clean = obj.clone();
+    let ws = match clean.remove("workspace") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err("parameter 'workspace' must be a non-empty string".into());
+            }
+            Some(trimmed.to_string())
+        }
+        Some(_) => return Err("parameter 'workspace' must be a string".into()),
+    };
+    Ok((ws, Value::Object(clean)))
+}
+
+fn parse_workspace_path(raw: &str, base: Option<&Path>) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("parameter 'workspace' must be a non-empty string".into());
+    }
+    let abs = if trimmed.starts_with("file://") {
+        let path = file_uri_to_path(trimmed)
+            .ok_or_else(|| format!("invalid file URI for 'workspace': '{trimmed}'"))?;
+        normalize_lexical(&path)
+    } else {
+        let candidate = PathBuf::from(trimmed);
+        if candidate.is_absolute() {
+            normalize_lexical(&candidate)
+        } else if let Some(base_dir) = base {
+            normalize_lexical(&base_dir.join(candidate))
+        } else {
+            return Err(
+                "parameter 'workspace' must be an absolute directory path (server has no default workspace)"
+                    .into(),
+            );
+        }
+    };
+    let meta = std::fs::metadata(&abs)
+        .map_err(|e| format!("workspace path '{}' is not accessible: {e}", abs.display()))?;
+    if !meta.is_dir() {
+        return Err(format!(
+            "workspace path '{}' is not a directory",
+            abs.display()
+        ));
+    }
+    Ok(abs)
+}
+
+fn paths_same_dir(a: &Path, b: &Path) -> bool {
+    let ca = strip_verbatim(canon_abs_lossy(a));
+    let cb = strip_verbatim(canon_abs_lossy(b));
+    #[cfg(windows)]
+    {
+        ca.to_string_lossy()
+            .eq_ignore_ascii_case(&cb.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        ca == cb
+    }
+}
+
+fn path_within_dir(target: &Path, root: &Path) -> bool {
+    let ct = strip_verbatim(canon_abs_lossy(target));
+    let cr = strip_verbatim(canon_abs_lossy(root));
+    #[cfg(windows)]
+    {
+        let t_str = ct.to_string_lossy().to_ascii_lowercase();
+        let r_str = cr.to_string_lossy().to_ascii_lowercase();
+        Path::new(&t_str).starts_with(Path::new(&r_str))
+    }
+    #[cfg(not(windows))]
+    {
+        ct.starts_with(&cr)
+    }
+}
+
+fn resolve_call_workspace(
+    policy: &WorkspacePolicy,
+    client_roots: &[PathBuf],
+    raw_arg: Option<&str>,
+    overrides: &CliOverrides,
+) -> Result<PathBuf, String> {
+    match policy {
+        WorkspacePolicy::Pinned(pinned) => {
+            if let Some(raw) = raw_arg {
+                let candidate = parse_workspace_path(raw, Some(pinned))?;
+                if !paths_same_dir(&candidate, pinned) {
+                    return Err(format!(
+                        "workspace is pinned to '{}' by server startup (--workspace); cannot target '{}'",
+                        pinned.display(),
+                        candidate.display()
+                    ));
+                }
+            }
+            Ok(pinned.clone())
+        }
+        WorkspacePolicy::Dynamic => {
+            let default_root = client_roots.first().map(PathBuf::as_path);
+            let target = match raw_arg {
+                Some(raw) => parse_workspace_path(raw, default_root)?,
+                None => match default_root {
+                    Some(r) => r.to_path_buf(),
+                    None => {
+                        return Err(
+                            "missing required parameter 'workspace': pass an absolute project directory path"
+                                .into(),
+                        );
+                    }
+                },
+            };
+            let eff_sandbox = overrides
+                .sandbox
+                .unwrap_or_else(|| resolve_tools_config(&target, overrides).sandbox);
+            if eff_sandbox == SandboxMode::Workspace
+                && !client_roots.is_empty()
+                && !client_roots.iter().any(|r| path_within_dir(&target, r))
+            {
+                return Err(format!(
+                    "workspace '{}' escapes declared client roots under workspace sandbox",
+                    target.display()
+                ));
+            }
+            Ok(target)
+        }
+    }
+}
+
+fn resolve_optional_resource_workspace(
+    policy: &WorkspacePolicy,
+    client_roots: &[PathBuf],
+    query_ws: Option<&str>,
+    overrides: &CliOverrides,
+) -> Result<Option<PathBuf>, String> {
+    match policy {
+        WorkspacePolicy::Pinned(_) => {
+            resolve_call_workspace(policy, client_roots, query_ws, overrides).map(Some)
+        }
+        WorkspacePolicy::Dynamic => {
+            if query_ws.is_none() && client_roots.is_empty() {
+                Ok(None)
+            } else {
+                resolve_call_workspace(policy, client_roots, query_ws, overrides).map(Some)
+            }
+        }
+    }
+}
+
+fn parse_resource_uri(uri: &str) -> (&str, Option<String>) {
+    let Some((base, query)) = uri.split_once('?') else {
+        return (uri, None);
+    };
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == "workspace"
+            && !v.is_empty()
+        {
+            return (base, Some(percent_decode_utf8(v)));
+        }
+    }
+    (base, None)
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_run_code(
     args: Value,
-    registry: Arc<ToolRegistry>,
-    workspace_root: Arc<RwLock<PathBuf>>,
-    workspace_bound: Arc<AtomicBool>,
+    policy: &WorkspacePolicy,
+    client_roots: &[PathBuf],
     session_id: Option<String>,
     overrides: CliOverrides,
-    config: EffectiveToolsConfig,
-    bridges: Bridges,
-    engine: Arc<SharedEngineClient>,
+    engine_pool: Arc<EnginePool>,
+    scope_enricher: Arc<dyn ScopeEnricher>,
     jobs: Arc<JobRegistry>,
     notifier: ResourceNotifier,
     spill_dir: Option<PathBuf>,
     cancel: CancellationToken,
 ) -> Result<ToolCallOutcome, JsonRpcError> {
-    let code = match litecode_codemode::require_nonempty_string(&args, "code") {
+    let (raw_ws, clean_args) = match extract_workspace_arg(&args) {
+        Ok(v) => v,
+        Err(e) => return Ok(ToolCallOutcome::err(e)),
+    };
+    if let Some(obj) = clean_args.as_object() {
+        for key in obj.keys() {
+            if key != "code" {
+                return Ok(ToolCallOutcome::err(format!("unknown parameter '{key}'")));
+            }
+        }
+    }
+    let code = match litecode_codemode::require_nonempty_string(&clean_args, "code") {
         Ok(c) => c.to_string(),
         Err(e) => return Ok(ToolCallOutcome::err(e)),
     };
-    let current_root = workspace_root
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let spill_ws = spill_dir.or_else(|| Some(current_root));
-    let Some(runner) = build_codemode_runner(&registry, spill_ws, config.max_output_bytes) else {
+    let target_root = match resolve_call_workspace(policy, client_roots, raw_ws.as_deref(), &overrides)
+    {
+        Ok(r) => r,
+        Err(e) => return Ok(ToolCallOutcome::err(e)),
+    };
+
+    let eff = resolve_tools_config(&target_root, &overrides);
+    let code_search_ready = match policy {
+        WorkspacePolicy::Pinned(_) => {
+            embedding_model_ready(&eff) && !is_unsafe_index_root(&target_root)
+        }
+        WorkspacePolicy::Dynamic => embedding_model_ready(&eff),
+    };
+    let registry = Arc::new(ToolRegistry::from_config(&eff, code_search_ready));
+    let spill_ws = spill_dir.or_else(|| Some(target_root.clone()));
+    let Some(runner) = build_codemode_runner(&registry, spill_ws, eff.max_output_bytes) else {
         return Ok(ToolCallOutcome::err(
             "run_code is unavailable because no tools are enabled",
         ));
     };
+
+    let engine = engine_pool.for_workspace(target_root.clone());
+    let bridges = Bridges {
+        lsp: Arc::clone(&engine) as Arc<dyn LspBridge>,
+        scope_enricher,
+    };
     let host: Arc<dyn CodeHost> = Arc::new(DirectToolHost {
         registry,
-        workspace_root,
-        workspace_bound,
+        workspace_root: target_root,
         session_id,
-        overrides,
+        config: eff,
         bridges,
         engine,
         jobs,
@@ -1244,6 +1620,114 @@ async fn execute_run_code(
         structured_content: out.data,
         is_error: out.failure.is_some(),
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_direct_call(
+    name: &str,
+    args: Value,
+    policy: &WorkspacePolicy,
+    client_roots: &[PathBuf],
+    session_id: Option<String>,
+    overrides: CliOverrides,
+    engine_pool: Arc<EnginePool>,
+    scope_enricher: Arc<dyn ScopeEnricher>,
+    jobs: Arc<JobRegistry>,
+    notifier: ResourceNotifier,
+    cancel: CancellationToken,
+) -> Result<ToolCallOutcome, JsonRpcError> {
+    let (raw_ws, clean_args) = match extract_workspace_arg(&args) {
+        Ok(v) => v,
+        Err(e) => return Ok(ToolCallOutcome::err(e)),
+    };
+
+    if !tool_requires_workspace(name) {
+        let fallback_root = default_workspace_root(policy, client_roots).unwrap_or_default();
+        let eff = if fallback_root.as_os_str().is_empty() {
+            resolve_global_tools_config(&overrides)
+        } else {
+            resolve_tools_config(&fallback_root, &overrides)
+        };
+        let registry = ToolRegistry::from_config(&eff, false);
+        let engine = engine_pool.for_workspace(fallback_root.clone());
+        let bridges = Bridges {
+            lsp: Arc::clone(&engine) as Arc<dyn LspBridge>,
+            scope_enricher,
+        };
+        let ctx = ToolContext {
+            workspace_root: fallback_root,
+            session_id,
+            config: eff,
+            bridges,
+            engine,
+            jobs,
+            notifier,
+            cancel,
+        };
+        return registry.call(name, clean_args, ctx).await;
+    }
+
+    let target_root = match resolve_call_workspace(policy, client_roots, raw_ws.as_deref(), &overrides)
+    {
+        Ok(r) => r,
+        Err(e) => return Ok(ToolCallOutcome::err(e)),
+    };
+    let engine = engine_pool.for_workspace(target_root.clone());
+
+    if name == "engine_reconcile" {
+        return match engine.reconcile(&cancel).await {
+            Ok(v) => {
+                notifier.notify_uri(URI_ENGINE_STATUS);
+                notifier.notify_tools_list_changed();
+                Ok(ToolCallOutcome::ok(v.to_string(), v))
+            }
+            Err(e) => Ok(ToolCallOutcome::err(e.to_string())),
+        };
+    }
+    if name == "engine_refresh" {
+        return match engine.refresh_retrieval(&cancel).await {
+            Ok(v) => Ok(ToolCallOutcome::ok(v.to_string(), v)),
+            Err(e) => Ok(ToolCallOutcome::err(e.to_string())),
+        };
+    }
+    if name == "lsp_install" {
+        return match clean_args
+            .get("server_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(server_id) => match engine.install_lsp(server_id, &cancel).await {
+                Ok(v) => Ok(ToolCallOutcome::ok(v.to_string(), v)),
+                Err(e) => Ok(ToolCallOutcome::err(e.to_string())),
+            },
+            None => Ok(ToolCallOutcome::err("missing server_id")),
+        };
+    }
+
+    let eff = resolve_tools_config(&target_root, &overrides);
+    let code_search_ready = match policy {
+        WorkspacePolicy::Pinned(_) => {
+            embedding_model_ready(&eff) && !is_unsafe_index_root(&target_root)
+        }
+        WorkspacePolicy::Dynamic => embedding_model_ready(&eff),
+    };
+    let registry = ToolRegistry::from_config(&eff, code_search_ready);
+    let bridges = Bridges {
+        lsp: Arc::clone(&engine) as Arc<dyn LspBridge>,
+        scope_enricher,
+    };
+    let ctx = ToolContext {
+        workspace_root: target_root,
+        session_id,
+        config: eff,
+        bridges,
+        engine,
+        jobs,
+        notifier,
+        cancel,
+    };
+    registry.call(name, clean_args, ctx).await
 }
 
 fn resource_ok(id: RequestId, uri: &str, text: String) -> Value {

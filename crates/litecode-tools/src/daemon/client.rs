@@ -3,11 +3,12 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use litecode_lsp::{LspQueryRequest as EngineLspReq, LspQueryResponse as EngineLspResp};
+use litecode_retrieval::lap::canon_abs_lossy;
 use litecode_retrieval::{CodeSearchRequest, CodeSearchResponse};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -31,11 +32,11 @@ use crate::daemon::protocol::{
 
 const SPAWN_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_POOLED_CONNS: usize = 16;
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, BridgeError>>>>;
 
 struct LiveConn {
-    workspace_root: Option<PathBuf>,
     out_tx: mpsc::UnboundedSender<String>,
     pending: Arc<PendingMap>,
     connected: Arc<AtomicBool>,
@@ -103,7 +104,6 @@ impl LiveConn {
         });
 
         let client = Arc::new(Self {
-            workspace_root: workspace_root.map(Path::to_path_buf),
             out_tx,
             pending,
             connected,
@@ -219,19 +219,100 @@ fn rpc_err_to_bridge(code: i32, msg: String) -> BridgeError {
     }
 }
 
-/// Lazy client that attaches to (or atomically spawns) the machine-wide shared `litecode-tools engine-daemon`.
-pub struct SharedEngineClient {
-    workspace_root: RwLock<PathBuf>,
+struct PooledConn {
+    conn: Arc<LiveConn>,
+    last_used: Instant,
+}
+
+/// Multi-workspace connection pool to the machine-wide shared `engine-daemon`.
+pub struct EnginePool {
     overrides: CliOverrides,
-    conn: AsyncMutex<Option<Arc<LiveConn>>>,
+    conns: AsyncMutex<HashMap<PathBuf, PooledConn>>,
+}
+
+impl EnginePool {
+    pub fn new(overrides: CliOverrides) -> Self {
+        Self {
+            overrides,
+            conns: AsyncMutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn for_workspace(self: &Arc<Self>, workspace_root: PathBuf) -> Arc<SharedEngineClient> {
+        Arc::new(SharedEngineClient {
+            workspace_root,
+            overrides: self.overrides.clone(),
+            pool: Arc::clone(self),
+        })
+    }
+
+    async fn get_conn(&self, workspace_root: &Path) -> Result<Arc<LiveConn>, BridgeError> {
+        let key = canon_abs_lossy(workspace_root);
+        let mut guard = self.conns.lock().await;
+        if let Some(entry) = guard.get_mut(&key)
+            && entry.conn.is_connected()
+        {
+            entry.last_used = Instant::now();
+            return Ok(Arc::clone(&entry.conn));
+        }
+
+        guard.retain(|_, v| v.conn.is_connected());
+
+        let disc = ensure_daemon_running().await?;
+        let live = LiveConn::connect(
+            &disc.addr,
+            &disc.token,
+            Some(&key),
+            self.overrides.enable_lsp_auto_install,
+        )
+        .await?;
+
+        if guard.len() >= MAX_POOLED_CONNS
+            && let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_key);
+        }
+
+        guard.insert(
+            key,
+            PooledConn {
+                conn: Arc::clone(&live),
+                last_used: Instant::now(),
+            },
+        );
+        Ok(live)
+    }
+
+    async fn get_existing_conn(&self, workspace_root: &Path) -> Option<Arc<LiveConn>> {
+        let key = canon_abs_lossy(workspace_root);
+        let mut guard = self.conns.lock().await;
+        if let Some(entry) = guard.get_mut(&key)
+            && entry.conn.is_connected()
+        {
+            entry.last_used = Instant::now();
+            return Some(Arc::clone(&entry.conn));
+        }
+        None
+    }
+}
+
+/// Workspace-scoped handle backed by `EnginePool`.
+pub struct SharedEngineClient {
+    workspace_root: PathBuf,
+    overrides: CliOverrides,
+    pool: Arc<EnginePool>,
 }
 
 impl SharedEngineClient {
     pub fn new(workspace_root: PathBuf, overrides: CliOverrides) -> Self {
+        let pool = Arc::new(EnginePool::new(overrides.clone()));
         Self {
-            workspace_root: RwLock::new(workspace_root),
+            workspace_root,
             overrides,
-            conn: AsyncMutex::new(None),
+            pool,
         }
     }
 
@@ -239,42 +320,13 @@ impl SharedEngineClient {
         if self.overrides.disable_lsp {
             return false;
         }
-        let root = self
-            .workspace_root
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        resolve_tools_config(&root, &self.overrides).lsp.enabled
-    }
-
-    pub fn set_workspace_root(&self, root: PathBuf) {
-        *self.workspace_root.write().unwrap_or_else(|e| e.into_inner()) = root;
+        resolve_tools_config(&self.workspace_root, &self.overrides)
+            .lsp
+            .enabled
     }
 
     async fn get_conn(&self) -> Result<Arc<LiveConn>, BridgeError> {
-        let root = self
-            .workspace_root
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let mut guard = self.conn.lock().await;
-        if let Some(existing) = guard.as_ref()
-            && existing.is_connected()
-            && existing.workspace_root.as_deref() == Some(root.as_path())
-        {
-            return Ok(Arc::clone(existing));
-        }
-
-        let disc = ensure_daemon_running().await?;
-        let live = LiveConn::connect(
-            &disc.addr,
-            &disc.token,
-            Some(&root),
-            self.overrides.enable_lsp_auto_install,
-        )
-        .await?;
-        *guard = Some(Arc::clone(&live));
-        Ok(live)
+        self.pool.get_conn(&self.workspace_root).await
     }
 
     pub async fn search(
@@ -294,10 +346,7 @@ impl SharedEngineClient {
         if paths.is_empty() {
             return;
         }
-        let guard = self.conn.lock().await;
-        if let Some(conn) = guard.as_ref()
-            && conn.is_connected()
-        {
+        if let Some(conn) = self.pool.get_existing_conn(&self.workspace_root).await {
             conn.send_notification(
                 METHOD_RETRIEVAL_NOTIFY_FS,
                 json!({ "paths": paths, "deleted": deleted }),
@@ -442,10 +491,6 @@ impl LspBridge for SharedEngineClient {
                 .map_err(|e| BridgeError::Internal(format!("decode lsp response: {e}")))?;
             Ok(from_engine_response(resp))
         })
-    }
-
-    fn set_workspace_root(&self, root: PathBuf) {
-        SharedEngineClient::set_workspace_root(self, root);
     }
 }
 

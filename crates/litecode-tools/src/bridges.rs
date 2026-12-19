@@ -135,9 +135,6 @@ pub trait LspBridge: Send + Sync {
         ))))
     }
 
-    /// Update workspace root if MCP `roots/list` overrides the initial `--workspace`.
-    fn set_workspace_root(&self, _root: PathBuf) {}
-
     /// Gracefully stop any embedded language servers on server shutdown.
     fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(std::future::ready(()))
