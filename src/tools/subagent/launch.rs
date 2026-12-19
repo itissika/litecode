@@ -300,6 +300,7 @@ impl SubagentLaunchTool {
             service,
         };
 
+        let agent_name = spec.agent_name.clone();
         let responsibility = spec.responsibility.clone();
         let (child_id, turn_id) =
             match spawn_child_job(&deps, &self.parent_session_id, &self.parent_call_id, spec).await
@@ -312,6 +313,9 @@ impl SubagentLaunchTool {
         with_child_meta(
             ToolCallResult::ok(text).with_data(serde_json::json!({
                 "id": child_id,
+                "agent": agent_name,
+                "turn_id": turn_id,
+                "status": "running",
             })),
             &child_id,
             &turn_id,
@@ -348,6 +352,31 @@ pub(crate) fn format_available_subagents(
 impl Tool for SubagentLaunchTool {
     fn name(&self) -> &str {
         "subagent.launch"
+    }
+
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Spawn a child subagent session asynchronously.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["agent", "responsibility", "prompt"],
+                "properties": {
+                    "agent": { "type": "string" },
+                    "responsibility": { "type": "string" },
+                    "prompt": { "type": "string" }
+                }
+            }),
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["id", "agent"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "turn_id": { "type": "string" },
+                    "status": { "type": "string" }
+                }
+            })),
+        })
     }
 
     fn dynamic_sdk_note(&self) -> Option<String> {
@@ -389,9 +418,6 @@ impl Tool for SubagentLaunchTool {
         None
     }
 
-    fn set_active_session(&self, session_id: String) {
-        let _ = session_id;
-    }
 }
 
 #[cfg(test)]

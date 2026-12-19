@@ -2,9 +2,9 @@
 node : layout-ssot
 status : enabled
 summary : 每个工作区的面板布局只由自己的 Dockview 实例说了算，多工作区经 workbench 门面按可见性分级保活。
-domain : client-ux
 x : 5094
 y : 1386
+domain : client-ux
 ```
 
 **背景：** 多工作区并行时，如果业务 store 另存 tab 清单或直接操纵 Dockview，后台恢复会误伤前台布局，切区隐藏也会导致滚动条重置、PTY 丢失或 Popout 窗口被误卸载。
@@ -25,4 +25,4 @@ y : 1386
 
 **靠什么：**
 - 依据：[openPanel](web/src/dockview/workbench/commands.ts#openPanel)、[movePanelToMain](web/src/dockview/workbench/commands.ts#movePanelToMain)、[startWorkbench](web/src/dockview/workbench/lifecycle.ts#startWorkbench)、[dropRetiredPanels](web/src/dockview/config/layoutMigration.ts#dropRetiredPanels)、[ShellRail](web/src/dockview/shell/ShellRail.tsx#ShellRail)、[WorkspaceStage](web/src/dockview/shell/WorkspaceStage.tsx#WorkspaceStage)、[tierOf](web/src/stores/workbenchTierStore.ts#tierOf)、[placement.test.ts](web/src/dockview/workbench/placement.test.ts)、[guard.test.ts](web/src/dockview/workbench/guard.test.ts)、[architecture.test.ts](web/src/stores/architecture.test.ts)
-- 上层：[client-ux](knowledge/domains/client-ux.md)、[model-config](knowledge/domains/model-config.md)
+- 上层：[client-ux](knowledge/domains/client-ux.md)、[config](knowledge/domains/config.md)

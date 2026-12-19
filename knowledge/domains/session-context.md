@@ -1,33 +1,32 @@
 ```node
 node : session-context
 status : enabled
-summary : 会话业务日志是唯一真源，一工作区单写者落盘且带软删写守卫；发给模型的上下文视图每步实时派生，绝不篡改原始日志。
-domain : session-context
+summary : 会话事实日志是唯一真源且封口不可篡改，写入串行受软删守卫保护；发给模型的上下文每步实时派生，绝不回写原始日志。
 x : 34
 y : 350
 w : 440
 h : 460
+domain : session-context
 ```
 
-**背景：** 如果界面历史、模型上下文和持久化记录各存一套状态，回退、压缩、多端同步和软删很快会互相打架、出现数据分叉。
+**背景：** 如果界面历史、模型上下文和持久化存储各自维护一套状态，回退、压缩、多端同步和删除很快会互相打架、造成数据分叉。
 
-**目标一句话：** 业务日志是唯一真源，模型请求视图每步从日志实时派生，任何压缩、裁剪或提醒都绝不覆写已封口事实。
+**目标一句话：** 业务事实日志是唯一真源，模型请求视图每步从日志实时派生，任何压缩、裁剪或提醒都绝不覆写已封口事实。
 
 **必须做到：**
-- **单调顺序与不可变边界**：日志以 `kind / body / seq / state` 落盘，`seq` 单调分配；在途行允许以同 `seq` 封口，封口后（`settled`）正文不可覆写；回退只删尾，绝不复用旧 `seq`。
-- **单写者与唯一业务入口**：每工作区只配一个 writer actor + 只读连接池，底层仅暴露 `append / seal / truncate` 三原语；UI、subagent 与后台自动回合统一走 `SessionService`。
-- **主子等价与垃圾桶守卫**：主子会话共享同一底层模型，但子会话删除权只归人类；移入垃圾桶（`trashed_at`）递归覆盖子树，全链路写 RPC 与后台 `auto_turn` 一律拦截，仅保留只读、恢复与清空。
-- **上下文实时派生、不回写日志**：每步调用模型前经 `ContextPipeline.build_view` 从日志派生的工作集实时组装请求副本；历史摘要只走 `compact_input`，媒体超预算只由 `drop_stale_media` 裁剪请求副本，系统提醒先落日志再经 `render_item` 渲染。
-- **提交边界清晰**：准备视图与提交增量各走单入口，失败即停；已提交后的下游失败就是提交后失败，绝不伪装回滚。
+- **顺序单调与已封口不可变**：会话事实按严格单调顺序记录，未完成记录允许原地封口，一旦封口正文永久不可篡改；回退只截断尾部，绝不复用旧序号。
+- **单写者与统一业务入口**：每个工作区的会话持久化严格串行写入、读写分离，所有端与后台任务共用唯一业务入口；提交边界清晰，已落盘后的下游失败绝不伪装回滚。
+- **主子同构与软删守卫**：主会话与子会话共享同一底层模型，但删除权只归人类；移入垃圾桶的会话及其子树全链路拦截写入与后台推进，仅保留只读、恢复与彻底清空。
+- **上下文实时派生、不污染真源**：每次调用模型前都从事实日志实时组装请求视图；历史压缩与媒体预算裁剪只作用于当次请求或派生摘要，任何上下文投递都先入日志再渲染。
 
 **绝对不做：**
-- 绕过 writer actor 直写数据库，或覆写已封口日志正文。
-- 持久化第二份“模型专用历史”，或为了省 token / 适配模型去篡改已落盘的媒体与历史行。
-- 放任任何写 RPC 或后台自动回合绕过 `trashed_at` 守卫写入已进垃圾桶的会话，或给父 Agent 开放删除子会话权限。
-- 往上下文窗口里做不入日志、不值 token 成本的隐式注入。
+- 绕过统一写入口直写存储，或修改、覆写已经封口的事实正文。
+- 持久化第二份“模型专用历史”，或为了省 token 与适配模型去篡改已落盘的历史和媒体。
+- 放任任何写入或后台自动回合穿透垃圾桶守卫，或允许父代理删除子会话。
+- 往模型上下文里塞入不入日志、无明确收益的隐式注入。
 
 **靠什么：**
-- 依据：[service.rs](src/session/service.rs)、[SessionService.trash_session](src/session/service/lifecycle.rs#SessionService.trash_session)、[ContextPipeline.build_view](src/context_pipeline/mod.rs#ContextPipeline.build_view)、[compact_input](src/context_pipeline/compact.rs#compact_input)、[drop_stale_media](src/context_pipeline/media_budget.rs#drop_stale_media)、[render_item](src/reminder/mod.rs#render_item)
-- 上层：[agent](knowledge/domains/agent.md)
-- 下层：[session-model](knowledge/contracts/session-context/session-model.md)、[session-service](knowledge/contracts/session-context/session-service.md)、[session-write-path](knowledge/contracts/session-context/session-write-path.md)、[item-authority](knowledge/contracts/session-context/item-authority.md)、[stream-projection](knowledge/contracts/session-context/stream-projection.md)、[turn-reservation](knowledge/contracts/session-context/turn-reservation.md)、[reminder-log](knowledge/contracts/session-context/reminder-log.md)、[context-view](knowledge/contracts/session-context/context-view.md)、[context-budget](knowledge/contracts/session-context/context-budget.md)、[context-compact](knowledge/contracts/session-context/context-compact.md)
-- 相关：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)、[subagent-lifecycle](knowledge/contracts/agent/subagent-lifecycle.md)
+- 依据：[service.rs](src/session/service.rs)、[SessionService.trash_session](src/session/service/lifecycle.rs#SessionService.trash_session)、[ContextPipeline.build_view](src/context_pipeline/mod.rs#ContextPipeline.build_view)、[compact_input](src/context_pipeline/compact.rs#compact_input)、[drop_stale_media](src/context_pipeline/media_budget.rs#drop_stale_media)、[render_context_item](src/session/context_box.rs#render_context_item)
+- 上层：[product-brief](knowledge/product-brief.md)
+- 下层：[session-model](knowledge/contracts/session-context/session-model.md)、[session-service](knowledge/contracts/session-context/session-service.md)、[stream-projection](knowledge/contracts/session-context/stream-projection.md)、[context-view](knowledge/contracts/session-context/context-view.md)、[context-delivery](knowledge/contracts/session-context/context-delivery.md)、[context-budget](knowledge/contracts/session-context/context-budget.md)、[context-compact](knowledge/contracts/session-context/context-compact.md)
+- 相关：[agent](knowledge/domains/agent.md)、[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)、[subagent-lifecycle](knowledge/contracts/agent/subagent-lifecycle.md)

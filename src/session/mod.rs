@@ -6,6 +6,7 @@
 //! **Schema policy:** delete-and-rebuild only. Half-old `sessions.db` shapes fail closed;
 //! delete `.litecode/sessions.db` to recreate. Empty leftover `messages` may be DROP'd.
 
+pub mod context_box;
 pub mod data;
 pub mod delete;
 pub mod estimate;
@@ -13,7 +14,6 @@ pub mod event;
 pub mod live;
 pub mod manager;
 pub mod media;
-pub mod media_tokens;
 pub mod memory;
 pub mod model;
 pub mod owner;
@@ -27,6 +27,11 @@ pub mod view;
 pub mod working;
 pub mod workspace_lock;
 
+pub use context_box::{
+    ContextBox, ContextCommitEntry, ContextDelivery, ContextDisplay, ContextEventBody,
+    ContextSpineView, ContextStateBody, ContextStateEntry, ContextStateUpdate,
+    SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN, Visibility, WakePolicy,
+};
 pub use crate::types::StopOrigin;
 pub use data::{
     CommitReceipt, FaultKind, MutationId, ReadValue, SessionData, SessionDataReader,
@@ -40,10 +45,6 @@ pub use estimate::{
 pub use event::{EventDraft, EventLog, EventType, Seq, SessionEvent};
 pub use live::{LifecycleEvent, LiveTurn, TurnProgress};
 pub use manager::{CancelOutcome, FollowUpOutcome, SessionManager, SessionRecord};
-pub use media_tokens::{
-    AUDIO_FALLBACK_TOKENS, FILE_FALLBACK_TOKENS, IMAGE_BASE_TOKENS, IMAGE_FALLBACK_TOKENS,
-    IMAGE_TILE_TOKENS, VIDEO_FALLBACK_TOKENS, input_content_media_tokens,
-};
 pub use memory::{MemoryEntry, SessionMemory};
 pub use model::{
     CompactedBody, LogState, SESSION_LOG_SCHEMA_VERSION, SessionKind, SessionLogRow, SessionMeta,
@@ -55,8 +56,6 @@ pub use surface::{
     Surface, SurfaceOp, derive_messages, derive_transcript_items, fold_surface,
     project_working_payloads,
 };
-pub use task_state::{
-    PlanRef, TaskReminders, TodoItem, TodoStatus, prune_stale_active_plan, render_todos,
-};
+pub use task_state::{TodoItem, TodoStatus};
 pub use working::{CompactedView, CompactionCheckpoint, WorkingPayload, WorkingRow, project_items};
 pub use workspace_lock::{WorkspaceLock, WorkspaceWriteLease};

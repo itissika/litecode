@@ -33,6 +33,9 @@ const APP: AppView = {
   trust_preview: null,
   permissions: [],
   single_instance: false,
+  data_dir: null,
+  workspace_root: "/tmp/ws",
+  mcp: null,
   install: null,
   runtime_error: null,
 } as unknown as AppView;

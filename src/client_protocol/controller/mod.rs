@@ -1,5 +1,5 @@
 mod session_lifecycle;
-pub(crate) use session_lifecycle::{build_session_list, build_session_list_cold};
+pub use session_lifecycle::{build_session_list, build_session_list_cold};
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -483,17 +483,6 @@ impl Projection {
         } else {
             snap.provider_billed_tokens = None;
         }
-        let task_state = self
-            .service
-            .entry_task_state(&self.session_id)
-            .unwrap_or_default();
-        snap.todos = task_state.todos;
-        snap.active_plan_path = task_state.active_plan.map(|plan| plan.relative_path);
-        snap.memory = self
-            .service
-            .entry_memory(&self.session_id)
-            .map(|memory| memory.entries)
-            .unwrap_or_default();
         // Memory-only queue, but still part of the snapshot: a rebuilt panel
         // (subscribed while idle after a cancel) must see it.
         snap.pending_messages = self.service.pending_messages_snapshot(&self.session_id);
@@ -740,7 +729,7 @@ impl Projection {
                 .map(|item| output::encode_client_item(item, &data_root))
                 .transpose()?;
             let child_session_id = self.child_session_id_for_encoded(encoded.as_ref());
-            let hidden = crate::reminder::hidden_kind(event.event_type.as_str());
+            let hidden = project::is_hidden_event(&event);
             let mut body = event.data;
             let sources = crate::types::take_message_sources(&mut body);
             out.push(crate::client_protocol::protocol::WireBufferEvent {
@@ -983,6 +972,7 @@ impl SessionController {
         runtime: RuntimeHandle,
         service: Arc<SessionService>,
     ) -> anyhow::Result<Self> {
+        runtime.subagent_hub.attach_service(Arc::clone(&service));
         let project = runtime
             .workspace
             .workspace_root
@@ -1024,6 +1014,16 @@ impl SessionController {
 
         // Ensure the SessionRecord exists in SessionManager (resume from SQLite if needed).
         self.service.ensure_entry(session_id).await?;
+
+        let _ = self.runtime.apply_non_engine();
+        let default_primary = self.runtime.desired_primary_agent().to_string();
+        let sync_agent = self
+            .service
+            .resolve_primary_agent(session_id, &default_primary, &self.runtime.resolved)
+            .unwrap_or(default_primary);
+        self.service
+            .ensure_session_model(&self.runtime.resolved, session_id, &sync_agent)
+            .await;
 
         // Ensure the session runtime exists (attach).
         let cached = self.service.attach(session_id);
@@ -1107,8 +1107,22 @@ impl SessionController {
 
         let project_str = self.project.clone();
         let mut snapshot = proj.snapshot(&project_str, &binding);
-        // (Re)subscribe is the client's sync point for transient bash state.
-        snapshot.bash = Some(self.runtime.ide.terminal.jobs.wire_snapshot(session_id));
+        // (Re)subscribe is the client's sync point for MCP-backed mind & coding job state.
+        let mind_snap = crate::serve::mcp_projection::read_mind_session_snapshot(
+            &self.runtime.mcp_pool,
+            session_id,
+        )
+        .await;
+        snapshot.todos = mind_snap.todos;
+        snapshot.active_plan_path = mind_snap.active_plan_path;
+        snapshot.memory = mind_snap.memory;
+        snapshot.bash = Some(
+            crate::serve::mcp_projection::read_coding_jobs_snapshot(
+                &self.runtime.mcp_pool,
+                session_id,
+            )
+            .await,
+        );
         snapshot.pending_messages = self.service.pending_messages_snapshot(session_id);
         // Re-assert after the bash overlay (snapshot() already filled it).
         let pending = self.service.pending_permissions_snapshot(session_id);

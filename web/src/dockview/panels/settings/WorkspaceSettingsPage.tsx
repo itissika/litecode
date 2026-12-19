@@ -7,10 +7,11 @@ import {
 
 import { useSettingsStore } from "../../../stores/settingsStore";
 import { useWorkspaceStore } from "../../../stores/workspaceStore";
+import { ErrorBoundary } from "../../../components/ErrorBoundary";
 import { SettingsSkeleton } from "../../../components/ui/Skeleton";
-import { CustomToolsSection } from "./CustomToolsSection";
 import { FilesSection } from "./FilesSection";
-import { McpServersSection } from "./McpServersSection";
+import { RoleModelsCard } from "./RoleModelsCard";
+import { ExtensionsSection } from "./ExtensionsSection";
 import { EnginesSection } from "./engines/EnginesSection";
 import { useSettingsSaveBlocked } from "./shared";
 import { pathBasename } from "./scope";
@@ -129,18 +130,22 @@ export function WorkspaceSettingsPage({
       <div className="settings-workspace-body">
         {row.mounted ? (
           <div className="space-y-5">
-            <EnginesSection workspaceId={workspaceId} embedded />
-            <FilesSection workspaceId={workspaceId} embedded />
-            <McpServersSection
-              scope="workspace"
-              workspaceId={workspaceId}
-              embedded
-            />
-            <CustomToolsSection
-              scope="workspace"
-              workspaceId={workspaceId}
-              embedded
-            />
+            <ErrorBoundary label="Engines" resetKey={workspaceId} compact>
+              <EnginesSection workspaceId={workspaceId} embedded />
+            </ErrorBoundary>
+            <ErrorBoundary label="Files" resetKey={workspaceId} compact>
+              <FilesSection workspaceId={workspaceId} embedded />
+            </ErrorBoundary>
+            <ErrorBoundary label="Models" resetKey={workspaceId} compact>
+              <RoleModelsCard scope="workspace" workspaceId={workspaceId} />
+            </ErrorBoundary>
+            <ErrorBoundary label="Plugins" resetKey={workspaceId} compact>
+              <ExtensionsSection
+                scope="workspace"
+                workspaceId={workspaceId}
+                embedded
+              />
+            </ErrorBoundary>
           </div>
         ) : (
           <SettingsSkeleton />

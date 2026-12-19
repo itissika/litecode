@@ -205,9 +205,8 @@ function ToolBindingCard({
   // System-tuned card: the spec owns the binding and the preset. The
   // card still reports what is bound, but nothing here can change it.
   const locked = Boolean(entry.locked);
-  const serverId = entry.id.slice("mcp_".length);
-  // Two workspaces may each define `mcp_filesystem`; the card only ever reads
-  // the server of its own layer, never the first id match.
+  const serverId = entry.id.replace(/^mcp_/, "");
+  // Two workspaces may define the same server id; match within the owning layer.
   const mcpTools =
     entry.kind === "mcp"
       ? (mcpServers.find(

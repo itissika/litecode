@@ -250,8 +250,7 @@ fn production_ui_and_subagent_entrypoints_use_the_service() {
         "tools/subagent/launch.rs",
         "tools/subagent/send.rs",
         "tools/subagent/stop.rs",
-        "runtime/subagent_auto_turn.rs",
-        "runtime/bash_auto_turn.rs",
+        "runtime/context_wake.rs",
         "runtime/pending_auto_turn.rs",
     ] {
         let source = fs::read_to_string(src_root().join(path)).unwrap();
@@ -273,4 +272,232 @@ fn tool_core_does_not_own_subagent_completion_delivery() {
     assert_absent(&executor, "session::jobs", "tool/executor.rs");
     assert_absent(&executor, "agent_subagents", "tool/executor.rs");
     assert_absent(&trait_, "agent_subagents", "tool/trait_.rs");
+}
+
+#[test]
+fn legacy_centralized_reminder_engine_is_physically_deleted() {
+    let src = src_root();
+    assert!(
+        !src.join("reminder").exists(),
+        "src/reminder/ must be physically deleted"
+    );
+    for removed in [
+        "runtime/bash_auto_turn.rs",
+        "runtime/subagent_auto_turn.rs",
+        "runtime/idle_auto_turn.rs",
+    ] {
+        assert!(
+            !src.join(removed).exists(),
+            "{removed} must be physically deleted"
+        );
+    }
+
+    let mut all_rs = Vec::new();
+    rust_files(&src, &mut all_rs);
+    for file in all_rs {
+        let content = fs::read_to_string(&file).unwrap_or_default();
+        let rel = file
+            .strip_prefix(&src)
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        assert_absent(&content, "crate::reminder", &rel);
+    }
+}
+
+#[test]
+fn session_and_agent_cores_are_business_agnostic() {
+    let src = src_root();
+    let forbidden = [
+        "ReminderKind",
+        "background_job_ids",
+        "FileTracker",
+        "file_tracker",
+        "knowledge_status",
+        "bash_exit",
+        "subagent_settled",
+        "bash_exit_covers_running",
+        "fold_restore",
+        "compacted_head",
+        "append_reminder",
+        "append_user_message_with_knowledge_status",
+        "spine_reminder_view",
+    ];
+    for dir in ["session", "agent"] {
+        let mut files = Vec::new();
+        rust_files(&src.join(dir), &mut files);
+        for file in files {
+            let source = fs::read_to_string(&file).unwrap_or_default();
+            let prod = production_part(&source);
+            let rel = file
+                .strip_prefix(&src)
+                .unwrap_or(&file)
+                .display()
+                .to_string();
+            for needle in forbidden {
+                assert_absent(&prod, needle, &rel);
+            }
+        }
+    }
+}
+
+
+#[test]
+fn workspace_crates_have_zero_reverse_dependency_on_root_litecode() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = manifest_dir.join("crates");
+    let entries = fs::read_dir(&crates_dir).expect("read crates/");
+    let mut checked = 0usize;
+    for entry in entries.flatten() {
+        let cargo_toml = entry.path().join("Cargo.toml");
+        if !cargo_toml.is_file() {
+            continue;
+        }
+        checked += 1;
+        let text = fs::read_to_string(&cargo_toml).expect("read crate Cargo.toml");
+        let rel = cargo_toml
+            .strip_prefix(manifest_dir)
+            .unwrap_or(&cargo_toml)
+            .display()
+            .to_string();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            assert!(
+                !trimmed.starts_with("litecode =")
+                    && !trimmed.starts_with("litecode.")
+                    && !trimmed.contains("path = \"../..\"")
+                    && !trimmed.contains("path = '../..'"),
+                "{rel} must not reverse-depend on root `litecode`: `{trimmed}`"
+            );
+        }
+    }
+    assert!(checked >= 5, "expected at least 5 workspace crates, found {checked}");
+}
+
+#[test]
+fn no_duplicate_knowledge_or_session_search_engines() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        root.join("crates/litecode-knowledge/Cargo.toml").is_file(),
+        "shared crates/litecode-knowledge must exist"
+    );
+    for forbidden_dir in [
+        "src/knowledge",
+        "crates/litecode-tools/src/knowledge",
+        "src/engines/session_search",
+    ] {
+        assert!(
+            !root.join(forbidden_dir).exists(),
+            "duplicate engine directory `{forbidden_dir}` must not exist"
+        );
+    }
+}
+
+#[test]
+fn kernel_never_reads_mind_private_storage_or_writes_legacy_task_state() {
+    let src = src_root();
+    let proj_path = src.join("serve/mcp_projection.rs");
+    let proj = production_part(&fs::read_to_string(&proj_path).expect("read mcp_projection.rs"));
+    for needle in [
+        "load_mind_session_snapshot_sync",
+        "MindFileState",
+        "sanitize_mind_session_key",
+        ".join(\"mind\")",
+    ] {
+        assert_absent(&proj, needle, "src/serve/mcp_projection.rs");
+    }
+
+    let session = production_part(&read_combined(&["session"]));
+    for needle in ["SaveTaskState", "prune_stale_active_plan", "save_task_state"] {
+        assert_absent(&session, needle, "src/session/");
+    }
+}
+
+
+#[test]
+fn global_db_only_owns_secrets_and_runtime_state() {
+    let src = src_root();
+    assert!(
+        !src.join("config/global_db/seed.rs").exists(),
+        "global_db/seed.rs must not exist; declarative config lives in isomorphic layer files"
+    );
+
+    let schema = fs::read_to_string(src.join("config/global_db/schema.sql"))
+        .expect("read global_db/schema.sql");
+    for forbidden_table in [
+        "CREATE TABLE IF NOT EXISTS agents",
+        "CREATE TABLE IF NOT EXISTS agent_tools",
+        "CREATE TABLE IF NOT EXISTS mcp_servers",
+        "CREATE TABLE IF NOT EXISTS disabled_models",
+        "CREATE TABLE IF NOT EXISTS log_settings",
+        "CREATE TABLE IF NOT EXISTS auth",
+    ] {
+        assert!(
+            !schema.contains(forbidden_table),
+            "global_db/schema.sql must not define declarative config table: {forbidden_table}"
+        );
+    }
+
+    let db_mod = production_part(
+        &fs::read_to_string(src.join("config/global_db/mod.rs"))
+            .expect("read global_db/mod.rs"),
+    );
+    for forbidden_sql in [
+        "FROM agents",
+        "INTO agents",
+        "FROM agent_tools",
+        "INTO agent_tools",
+        "FROM mcp_servers",
+        "INTO mcp_servers",
+        "FROM disabled_models",
+        "INTO disabled_models",
+        "FROM log_settings",
+        "INTO log_settings",
+        "FROM auth",
+        "INTO auth",
+    ] {
+        assert_absent(&db_mod, forbidden_sql, "src/config/global_db/mod.rs");
+    }
+
+    let layer_mod = production_part(
+        &fs::read_to_string(src.join("config/layer/mod.rs")).expect("read layer/mod.rs"),
+    );
+    for forbidden in ["AGENTS_FILE_NAME", "agents.json", "AgentsFile"] {
+        assert_absent(&layer_mod, forbidden, "src/config/layer/mod.rs");
+        assert_absent(&db_mod, forbidden, "src/config/global_db/mod.rs");
+    }
+}
+
+#[test]
+fn engine_http_boundaries_forbid_untyped_json_value() {
+    let src = src_root();
+    let engines_api = production_part(
+        &fs::read_to_string(src.join("serve/engines_api.rs")).expect("read engines_api.rs"),
+    );
+    assert_absent(&engines_api, "Option<Value>", "src/serve/engines_api.rs");
+    assert_absent(&engines_api, "mounted_workspaces().into_iter().next", "src/serve/engines_api.rs");
+    let ws_routes = production_part(
+        &fs::read_to_string(src.join("workspace/routes.rs")).expect("read workspace/routes.rs"),
+    );
+    assert_absent(&ws_routes, "struct EnginesDetailData", "src/workspace/routes.rs");
+    let mcp_server = production_part(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/litecode-tools/src/mcp/server.rs"),
+        )
+        .expect("read crates/litecode-tools/src/mcp/server.rs"),
+    );
+    assert_absent(
+        &mcp_server,
+        "\"daemon_alive\"",
+        "crates/litecode-tools/src/mcp/server.rs",
+    );
+    let ws_cfg = production_part(
+        &fs::read_to_string(src.join("config/workspace.rs")).expect("read config/workspace.rs"),
+    );
+    for forbidden in ["WorkspaceEnginesFile", "engines.json", "sync_workspace_tools_json"] {
+        assert_absent(&ws_cfg, forbidden, "src/config/workspace.rs");
+    }
 }

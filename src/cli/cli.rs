@@ -70,10 +70,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    #[command(hide = true, name = "code-search-worker")]
-    CodeSearchWorker,
-    #[command(hide = true, name = "embed-worker")]
-    EmbedWorker,
     #[command(name = "list-sessions")]
     ListSessions,
     #[command(name = "resume")]
@@ -106,26 +102,6 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<std::path::PathBuf>,
     },
-    /// Bridge a running app's own MCP endpoint to stdio.
-    ///
-    /// The app picks a new port on every start, so a client definition that
-    /// names `127.0.0.1:<port>` goes stale. This command resolves the live
-    /// port per request, which keeps one client definition valid across
-    /// restarts. Nothing runs it unless a client definition asks for it.
-    #[command(name = "app-mcp")]
-    AppMcp {
-        /// App id from the Apps catalog, e.g. `nocodb`.
-        app_id: String,
-        /// Path appended to the app base URL, e.g. `/mcp/<endpoint>`.
-        #[arg(long)]
-        path: String,
-        /// Extra HTTP header as 'name: value'. Repeatable.
-        #[arg(long = "header")]
-        headers: Vec<String>,
-        /// Per-request timeout in seconds.
-        #[arg(long, default_value_t = 60)]
-        timeout: u64,
-    },
     /// Configuration management
     Config {
         #[command(subcommand)]
@@ -137,6 +113,12 @@ enum Commands {
 enum ConfigCommands {
     /// Set a global settings key (writes to litecode.db)
     Set { key: String, value: String },
+    /// Validate global & workspace declarative config layers (settings, mcp, apps, rules, skills, plugins)
+    Validate {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Evaluation profiles: the scored surface in one file
     Profile {
         #[command(subcommand)]
@@ -159,13 +141,6 @@ enum ProfileCommands {
         /// Write the applied profile as JSON (web resolved) to this path.
         #[arg(long)]
         write_applied: Option<String>,
-        /// Read the websearch key from this file and store it in the settings.
-        ///
-        /// A file, never a value: a key that never reaches an argument cannot
-        /// reach a log. Nothing about it is printed or written to the applied
-        /// document.
-        #[arg(long)]
-        websearch_key_file: Option<String>,
     },
     /// Remove the active eval surface override from the database
     ///
@@ -815,9 +790,6 @@ impl CliConversation {
             turn_guard.clone(),
             data,
         ));
-        runtime
-            .workspace_engines
-            .set_session_reader(sessions.reader());
         let service = std::sync::Arc::new(crate::session::SessionService::new(sessions));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -951,25 +923,6 @@ fn resolve_session_id(cli: &Cli) -> Option<String> {
 pub fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
-    if matches!(cli.command, Some(Commands::CodeSearchWorker)) {
-        return crate::cli::code_search_worker::run();
-    }
-
-    if matches!(cli.command, Some(Commands::EmbedWorker)) {
-        return crate::cli::embed_worker::run();
-    }
-
-    if let Some(Commands::AppMcp {
-        app_id,
-        path,
-        headers,
-        timeout,
-    }) = &cli.command
-    {
-        let workspace = cli.workspace.as_deref().map(Path::new);
-        return crate::apps::mcp_bridge::run(app_id, path, headers, *timeout, workspace);
-    }
-
     if let Some(Commands::Config { command }) = &cli.command {
         match command {
             ConfigCommands::Set { key, value } => {
@@ -989,6 +942,94 @@ pub fn run() -> anyhow::Result<()> {
                         std::process::exit(1);
                     }
                     Err(e) => return Err(e.into()),
+                }
+            }
+            ConfigCommands::Validate { json } => {
+                let db_path = crate::config::global_db::default_db_path();
+                let global_dir = crate::config::global_db::global_dir_for(&db_path);
+                let ws_root = ConfigManager::resolve_workspace_root(workspace_override(&cli))?;
+                let ws_dir = ws_root.join(".litecode");
+
+                let global_res = crate::config::layer::load_layer(
+                    &global_dir,
+                    crate::config::layer::LayerSource::Global,
+                );
+                let ws_res = crate::config::layer::load_layer(
+                    &ws_dir,
+                    crate::config::layer::LayerSource::Workspace,
+                );
+                let merged =
+                    crate::config::layer::merge_layers(&global_res.config, &ws_res.config);
+
+                let mut errors: Vec<serde_json::Value> = Vec::new();
+                for err in global_res.errors.iter().chain(ws_res.errors.iter()) {
+                    errors.push(serde_json::json!({
+                        "source": err.source.as_str(),
+                        "path": err.path,
+                        "message": err.message,
+                    }));
+                }
+                for err in global_res.app_errors.iter().chain(ws_res.app_errors.iter()) {
+                    errors.push(serde_json::json!({
+                        "source": err.source,
+                        "path": err.file,
+                        "app_id": err.app_id,
+                        "message": err.message,
+                    }));
+                }
+                if let Ok(global_settings) = ConfigManager::load_global_from(&db_path) {
+                    if let Err(e) = ConfigManager::validate(&global_settings) {
+                        errors.push(serde_json::json!({
+                            "source": "global",
+                            "path": global_dir.display().to_string(),
+                            "message": e.to_string(),
+                        }));
+                    }
+                }
+
+                let ok = errors.is_empty();
+                let report = serde_json::json!({
+                    "ok": ok,
+                    "global_dir": global_dir.display().to_string(),
+                    "workspace_dir": ws_dir.display().to_string(),
+                    "counts": {
+                        "mcp_servers": merged.mcp_servers.len(),
+                        "apps": merged.apps.len(),
+                        "rules": merged.rules.len(),
+                        "skills": merged.skills.len(),
+                        "models": merged.settings.models.len(),
+                    },
+                    "errors": errors,
+                });
+
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else if ok {
+                    println!(
+                        "OK: global ({}) + workspace ({}) valid — {} mcp, {} apps, {} rules, {} skills",
+                        global_dir.display(),
+                        ws_dir.display(),
+                        merged.mcp_servers.len(),
+                        merged.apps.len(),
+                        merged.rules.len(),
+                        merged.skills.len(),
+                    );
+                } else {
+                    eprintln!(
+                        "INVALID: {} config error(s) found:",
+                        report["errors"].as_array().map_or(0, Vec::len)
+                    );
+                    for err in report["errors"].as_array().into_iter().flatten() {
+                        eprintln!(
+                            "  [{}] {}: {}",
+                            err["source"].as_str().unwrap_or("?"),
+                            err["path"].as_str().unwrap_or("?"),
+                            err["message"].as_str().unwrap_or("?"),
+                        );
+                    }
+                }
+                if !ok {
+                    std::process::exit(1);
                 }
             }
             ConfigCommands::Profile { command } => {
@@ -1021,7 +1062,6 @@ pub fn run() -> anyhow::Result<()> {
                     path,
                     web,
                     write_applied,
-                    websearch_key_file,
                 } = command
                 else {
                     unreachable!("the Clear arm returned above")
@@ -1044,42 +1084,10 @@ pub fn run() -> anyhow::Result<()> {
                             std::process::exit(1);
                         }
                     };
-                // Read and validate the key before anything is written, so a bad
-                // file leaves the database exactly as it was.
-                let websearch_key = match &websearch_key_file {
-                    None => None,
-                    Some(path) => {
-                        let raw = match std::fs::read_to_string(path) {
-                            Ok(raw) => raw,
-                            Err(error) => {
-                                eprintln!("error: --websearch-key-file {path}: {error}");
-                                std::process::exit(1);
-                            }
-                        };
-                        let key = raw.trim();
-                        if key.is_empty() {
-                            eprintln!("error: --websearch-key-file {path} is empty");
-                            std::process::exit(1);
-                        }
-                        Some(key.to_string())
-                    }
-                };
                 let database = crate::config::global_db::default_db_path();
                 let writer = SettingsWriter::with_path(&database, cli_turn_guard());
                 match crate::config::eval_profile::apply(&writer, &resolved, &profile, web) {
                     Ok(applied) => {
-                        // The key goes into the same database as the provider key:
-                        // one secret store, and the turn reads it from settings
-                        // instead of from its environment.
-                        if let Some(key) = &websearch_key
-                            && let Err(error) =
-                                writer.write_websearch(crate::config::schema::WebSearchSettings {
-                                    api_key: Some(key.clone()),
-                                })
-                        {
-                            eprintln!("error: {error}");
-                            std::process::exit(1);
-                        }
                         // Written before the summary so a failed write is not
                         // silent about missing evidence.
                         if let Some(target) = &write_applied
@@ -1251,21 +1259,12 @@ pub fn run() -> anyhow::Result<()> {
     let _ = api_key;
     let project = workspace.workspace_root.to_string_lossy().to_string();
     let settings_revision = Arc::new(AtomicU64::new(0));
-    let engine_manager = Arc::new(crate::optional::EngineManager::new());
-    let workspace_engines = Arc::new(crate::engines::WorkspaceEngines::new());
-    engine_manager.reconcile(&resolved);
-    workspace_engines.reconcile(&resolved);
-    let ide = crate::ide_base::IdeBaseHandle::open(
-        workspace.workspace_root.clone(),
-        Arc::clone(&workspace_engines),
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ide = crate::ide_base::IdeBaseHandle::open(workspace.workspace_root.clone())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let runtime = RuntimeHandle::new(
         resolved,
         cli.agent.clone(),
         workspace,
-        engine_manager,
-        workspace_engines,
         ide,
         settings_revision,
         crate::config::global_db::default_db_path(),
@@ -1359,36 +1358,6 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("huge"), "{message}");
-    }
-
-    #[test]
-    fn app_mcp_takes_the_shape_a_client_definition_writes() {
-        let cli = Cli::try_parse_from([
-            "litecode",
-            "app-mcp",
-            "nocodb",
-            "--path",
-            "/mcp/abc",
-            "--header",
-            "xc-mcp-token: secret",
-            "--timeout",
-            "30",
-        ])
-        .expect("parse");
-        match cli.command {
-            Some(Commands::AppMcp {
-                app_id,
-                path,
-                headers,
-                timeout,
-            }) => {
-                assert_eq!(app_id, "nocodb");
-                assert_eq!(path, "/mcp/abc");
-                assert_eq!(headers, vec!["xc-mcp-token: secret".to_string()]);
-                assert_eq!(timeout, 30);
-            }
-            _ => panic!("expected app-mcp"),
-        }
     }
 
     use crate::permission::AskKind;

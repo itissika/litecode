@@ -34,7 +34,9 @@ impl SessionService {
         if target_is_bot {
             return Err(crate::types::LitecodeError::BotOwnedSession(agent_id));
         }
-        self.sessions.set_agent_id(session_id, agent_id).await
+        self.sessions.set_agent_id(session_id, agent_id).await?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     /// Bot lifecycle write: bind the session's agent_id mirror to its bot id.
@@ -42,7 +44,9 @@ impl SessionService {
     /// Sync: only `BotService::new` startup reconciliation calls it, and that
     /// constructor runs outside any Tokio runtime.
     pub(crate) fn bind_bot_agent_id(&self, session_id: &str, bot_id: String) -> Result<()> {
-        self.sessions.set_agent_id_sync(session_id, bot_id)
+        self.sessions.set_agent_id_sync(session_id, bot_id)?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     pub(crate) fn session_model_id(&self, session_id: &str) -> Option<String> {
@@ -54,7 +58,11 @@ impl SessionService {
         session_id: &str,
         model_id: Option<String>,
     ) -> Result<()> {
-        self.sessions.set_session_model_id(session_id, model_id).await
+        self.sessions
+            .set_session_model_id(session_id, model_id)
+            .await?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     pub(crate) async fn set_thinking_tier(
@@ -141,7 +149,9 @@ impl SessionService {
         session_id: &str,
         title: Option<&str>,
     ) -> Result<()> {
-        self.sessions.data().set_session_title(session_id, title).await
+        self.sessions.data().set_session_title(session_id, title).await?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     pub(crate) async fn set_session_folder(
@@ -152,7 +162,9 @@ impl SessionService {
         self.sessions
             .data()
             .set_session_folder(session_id, folder_id)
-            .await
+            .await?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     pub(crate) async fn create_session_folder(&self, name: &str, bot: bool) -> Result<String> {
@@ -161,19 +173,27 @@ impl SessionService {
         } else {
             ""
         };
-        self.sessions.data().create_session_folder(name, prefix).await
+        let id = self.sessions.data().create_session_folder(name, prefix).await?;
+        self.notify_roster_changed();
+        Ok(id)
     }
 
     pub(crate) async fn rename_session_folder(&self, id: &str, name: &str) -> Result<()> {
-        self.sessions.data().rename_session_folder(id, name).await
+        self.sessions.data().rename_session_folder(id, name).await?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     pub(crate) async fn delete_session_folder(&self, id: &str) -> Result<()> {
-        self.sessions.data().delete_session_folder(id).await
+        self.sessions.data().delete_session_folder(id).await?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     pub(crate) async fn reorder_session_folders(&self, ids: &[String]) -> Result<()> {
-        self.sessions.data().reorder_session_folders(ids).await
+        self.sessions.data().reorder_session_folders(ids).await?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     // ── Session actions ───────────────────────────────────────────────────
@@ -207,7 +227,9 @@ impl SessionService {
         if let Some(owner) = self.bot_owner_for_session(session_id) {
             return Err(crate::types::LitecodeError::BotOwnedSession(owner.bot_id));
         }
-        self.sessions.remove_session(session_id).await
+        let removed = self.sessions.remove_session(session_id).await?;
+        self.notify_roster_changed();
+        Ok(removed)
     }
 
     /// Public session delete: bot-owned sessions are refused here, not only in
@@ -224,7 +246,11 @@ impl SessionService {
                 bot_name: owner.name,
             });
         }
-        crate::session::delete::delete_session_tree(&self.sessions, cleanup, session_id).await
+        let deleted =
+            crate::session::delete::delete_session_tree(&self.sessions, cleanup, session_id)
+                .await?;
+        self.notify_roster_changed();
+        Ok(deleted)
     }
 
     /// Bot lifecycle delete. Only `BotService::delete` may use this.
@@ -233,8 +259,14 @@ impl SessionService {
         cleanup: &C,
         session_id: &str,
     ) -> std::result::Result<DeletedSessions, DeleteSessionError> {
-        crate::session::delete::delete_session_tree_for_bot(&self.sessions, cleanup, session_id)
-            .await
+        let deleted = crate::session::delete::delete_session_tree_for_bot(
+            &self.sessions,
+            cleanup,
+            session_id,
+        )
+        .await?;
+        self.notify_roster_changed();
+        Ok(deleted)
     }
 
     pub async fn is_trashed_async(&self, session_id: &str) -> bool {
@@ -290,6 +322,7 @@ impl SessionService {
             .data()
             .set_session_trashed_tree(session_id, Some(now))
             .await?;
+        self.notify_roster_changed();
         Ok((now, affected))
     }
 
@@ -304,7 +337,9 @@ impl SessionService {
         self.sessions
             .data()
             .set_session_trashed_tree(session_id, None)
-            .await
+            .await?;
+        self.notify_roster_changed();
+        Ok(())
     }
 
     /// Permanently delete every trashed root session tree in this workspace.
@@ -318,6 +353,9 @@ impl SessionService {
             match self.delete_session_tree(cleanup, &root_id).await {
                 Ok(deleted) => removed.extend(deleted.removed),
                 Err(err) => {
+                    if !removed.is_empty() {
+                        self.notify_roster_changed();
+                    }
                     return Err(crate::types::LitecodeError::SessionStorage(err.to_string()));
                 }
             }

@@ -79,11 +79,11 @@ fi
 TARGET_ROOT="${CARGO_TARGET_DIR:-$ROOT/target}"
 if [[ -n "$TARGET_TRIPLE" ]]; then
   # shellcheck disable=SC2086
-  (cd "$ROOT" && cargo build $CARGO_PROFILE_FLAG --target "$TARGET_TRIPLE")
+  (cd "$ROOT" && cargo build -p litecode -p litecode-tools $CARGO_PROFILE_FLAG --target "$TARGET_TRIPLE")
   BIN_DIR="$TARGET_ROOT/$TARGET_TRIPLE/$PROFILE_DIR"
 else
   # shellcheck disable=SC2086
-  (cd "$ROOT" && cargo build $CARGO_PROFILE_FLAG)
+  (cd "$ROOT" && cargo build -p litecode -p litecode-tools $CARGO_PROFILE_FLAG)
   BIN_DIR="$TARGET_ROOT/$PROFILE_DIR"
 fi
 
@@ -99,6 +99,17 @@ if [[ ! -f "$BIN_DIR/$BIN_NAME" ]]; then
 fi
 
 cp -f "$BIN_DIR/$BIN_NAME" "$OUT/"
+TOOLS_BIN="litecode-tools"
+if [[ -f "$BIN_DIR/litecode-tools" ]]; then
+  TOOLS_BIN="litecode-tools"
+elif [[ -f "$BIN_DIR/litecode-tools.exe" ]]; then
+  TOOLS_BIN="litecode-tools.exe"
+fi
+if [[ ! -f "$BIN_DIR/$TOOLS_BIN" ]]; then
+  echo "missing $BIN_DIR/$TOOLS_BIN" >&2
+  exit 1
+fi
+cp -f "$BIN_DIR/$TOOLS_BIN" "$OUT/"
 # ORT / native libs next to the binary. Shared Windows/WSL target/ dirs can
 # contain both .dll and .so; only copy the host family.
 shopt -s nullglob

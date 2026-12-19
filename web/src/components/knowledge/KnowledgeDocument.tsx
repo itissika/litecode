@@ -6,8 +6,9 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
-import { ArrowLeft, ArrowRight, Eye, FileText, PencilSimple } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowRight, FileText } from "@phosphor-icons/react";
 
 import {
   mentionNodesSignature,
@@ -39,8 +40,9 @@ const NO_ISSUES: KnowledgeIssue[] = [];
  * Default knowledge surface: read one node as a document. The body goes
  * through the same markdown renderer and citation chips as the rest of the
  * app, so a node chip changes this document instead of opening another panel.
- * The summary is always editable; the body uses the canvas card's edit toggle.
- * Saves run on blur, on Cmd/Ctrl+S, on leaving edit mode, and on unmount.
+ * Clicking the rendered body opens it for editing; blur saves and returns to
+ * the read view. The summary is always editable. Saves run on blur, on
+ * Cmd/Ctrl+S, on leaving edit mode, and on unmount.
  * Back/forward (Alt+←/→) walk the panel's node history.
  */
 export function KnowledgeDocument() {
@@ -247,12 +249,14 @@ export function KnowledgeDocument() {
     setSaveMark("dirty");
   }
 
-  async function toggleEdit() {
-    if (!editing) {
-      setEditing(true);
-      return;
-    }
+  async function finishBodyEdit() {
     if (await commitDrafts()) setEditing(false);
+  }
+
+  function enterBodyEdit(event: ReactMouseEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, select, summary, [role='button']")) return;
+    setEditing(true);
   }
 
   async function toggleStatus() {
@@ -369,22 +373,16 @@ export function KnowledgeDocument() {
           />
         </div>
 
-        <div className="knowledge-document-body">
+        <div
+          className={
+            editing
+              ? "knowledge-document-body is-editing"
+              : "knowledge-document-body"
+          }
+          onClick={editing ? undefined : enterBodyEdit}
+        >
           <div className="knowledge-document-body-bar">
             <span className="knowledge-source-label">{i18n.t("common.body")}</span>
-            <button
-              type="button"
-              className="knowledge-flow-body-edit nodrag nowheel"
-              aria-pressed={editing}
-              aria-label={editing ? i18n.t("knowledge.previewBody") : i18n.t("knowledge.editBody")}
-              onClick={() => void toggleEdit()}
-            >
-              {editing ? (
-                <Eye size={12} aria-hidden />
-              ) : (
-                <PencilSimple size={12} aria-hidden />
-              )}
-            </button>
           </div>
           {editing ? (
             <div className="knowledge-document-editor">
@@ -394,8 +392,9 @@ export function KnowledgeDocument() {
                 value={draft}
                 candidates={refCandidates}
                 rows={18}
+                autoFocus
                 onChange={changeBody}
-                onBlur={() => void commitDrafts()}
+                onBlur={() => void finishBodyEdit()}
               />
             </div>
           ) : (

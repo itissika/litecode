@@ -6,17 +6,13 @@ import { AdvancedSection } from "./AdvancedSection";
 
 describe("AdvancedSection persist UX", () => {
   const saveLog = vi.fn(async () => undefined);
-  const saveWebSearch = vi.fn(async () => undefined);
 
   beforeEach(() => {
     saveLog.mockClear();
-    saveWebSearch.mockClear();
     useSettingsStore.setState({
       log: { level: "info" },
-      websearch: { api_key: "" },
       persistByDoc: {},
       saveLog,
-      saveWebSearch,
     });
   });
 
@@ -30,19 +26,14 @@ describe("AdvancedSection persist UX", () => {
     render(<AdvancedSection />);
     await vi.advanceTimersByTimeAsync(400);
     expect(saveLog).not.toHaveBeenCalled();
-    expect(saveWebSearch).not.toHaveBeenCalled();
   });
 
-  it("saves websearch independently of log", async () => {
+  it("saves log level changes", async () => {
     vi.useFakeTimers();
     render(<AdvancedSection />);
-    fireEvent.change(screen.getByPlaceholderText("optional"), {
-      target: { value: "exa-test-key" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "info" }));
+    fireEvent.click(screen.getByRole("button", { name: "debug" }));
     await vi.advanceTimersByTimeAsync(400);
-    expect(saveWebSearch).toHaveBeenCalledWith({
-      api_key: "exa-test-key",
-    });
-    expect(saveLog).not.toHaveBeenCalled();
+    expect(saveLog).toHaveBeenCalledWith("debug");
   });
 });

@@ -89,4 +89,11 @@ pub enum LifecycleEvent {
         kind: TurnStepKind,
         progress: TurnProgress,
     },
+    /// A session's stored model was updated or cleared to stay in sync with runnable models.
+    SessionModelChanged {
+        session_id: String,
+        model_id: Option<String>,
+        api_model_id: String,
+        label: String,
+    },
 }

@@ -2,12 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import type { LlmSettings } from "../api/settings";
 import {
-  customToolRows,
   documentIsFresh,
   emptyWorkspaceBucket,
   GLOBAL_SECTIONS,
   isGlobalSection,
-  isWorkspaceCustomToolsPath,
   isWorkspaceExcludesPath,
   isWorkspaceMcpPath,
   mergeMcpItems,
@@ -15,7 +13,6 @@ import {
   sectionNeedsSkeleton,
   settingsDocsForEvent,
   splitMcpListing,
-  suitesOf,
   WORKSPACE_DOCUMENTS,
   workspaceBucketReady,
   workspaceDocsForEvent,
@@ -24,6 +21,7 @@ import {
 
 const llmDoc: LlmSettings = {
   catalog_path: "C:\\x\\provider-catalog.toml",
+  custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
   revision: 1,
   providers: [],
   active_models: [],
@@ -35,14 +33,10 @@ function emptyProbe(
   return {
     summary: null,
     llm: null,
-    availableTools: null,
-    globalCustomTools: null,
-    globalCustomSuites: null,
+    layer: null,
     globalMcpDefs: [],
     globalMcpRuntime: {},
-    agents: {},
     log: null,
-    websearch: null,
     docClock: {},
     selectedWorkspaceId: null,
     byWorkspace: {},
@@ -53,7 +47,8 @@ function emptyProbe(
 describe("SECTION_DOCUMENTS", () => {
   it("has exactly one LLM document and never asks for adapters/providers/models", () => {
     expect(SECTION_DOCUMENTS.connection).toEqual(["summary", "llm"]);
-    expect(SECTION_DOCUMENTS.agents).toContain("llm");
+    expect(SECTION_DOCUMENTS.models).toContain("llm");
+    expect(SECTION_DOCUMENTS.plugins).toEqual(["layer", "mcp"]);
     // Global Engines is the daemon substrate, not a settings document.
     expect(SECTION_DOCUMENTS.engines).toEqual([]);
     const allDocs = Object.values(SECTION_DOCUMENTS).flat();
@@ -65,12 +60,7 @@ describe("SECTION_DOCUMENTS", () => {
   });
 
   it("keeps the workspace page as one consolidated document set", () => {
-    expect(WORKSPACE_DOCUMENTS).toEqual([
-      "engines",
-      "excludes",
-      "mcp",
-      "customTools",
-    ]);
+    expect(WORKSPACE_DOCUMENTS).toEqual(["engines", "excludes", "mcp", "layer"]);
   });
 
   it("separates the global block from the workspace page", () => {
@@ -91,15 +81,8 @@ describe("settingsDocsForEvent", () => {
     expect(settingsDocsForEvent(["models", "llm"])).toEqual(["llm"]);
   });
 
-  it("pulls the tool catalog when a scoped definition changes", () => {
-    expect(settingsDocsForEvent(["mcp.global"])).toEqual([
-      "mcp",
-      "availableTools",
-    ]);
-    expect(settingsDocsForEvent(["custom_tools.workspace"])).toEqual([
-      "customTools",
-      "availableTools",
-    ]);
+  it("refreshes mcp and layer when a global mcp definition changes", () => {
+    expect(settingsDocsForEvent(["mcp.global"])).toEqual(["mcp", "layer"]);
   });
 });
 
@@ -108,9 +91,6 @@ describe("workspaceDocsForEvent", () => {
     expect(workspaceDocsForEvent(["excludes"])).toEqual(["excludes"]);
     expect(workspaceDocsForEvent(["engines"])).toEqual(["engines"]);
     expect(workspaceDocsForEvent(["mcp.workspace"])).toEqual(["mcp"]);
-    expect(workspaceDocsForEvent(["custom_tools.global"])).toEqual([
-      "customTools",
-    ]);
   });
 });
 
@@ -122,28 +102,15 @@ describe("sectionNeedsSkeleton", () => {
     ).toBe(false);
   });
 
-  it("skeletons Agents until llm + mcp are loaded", () => {
-    expect(sectionNeedsSkeleton("agents", emptyProbe({ agents: {} }))).toBe(
-      true,
-    );
-    expect(
-      sectionNeedsSkeleton(
-        "agents",
-        emptyProbe({
-          agents: {},
-          docClock: { agents: 1, mcp: 1 },
-          llm: llmDoc,
-          availableTools: [],
-        }),
-      ),
-    ).toBe(false);
+  it("never skeletons Plugins (layer and mcp data load inside section)", () => {
+    expect(sectionNeedsSkeleton("plugins", emptyProbe())).toBe(false);
   });
 
   it("never skeletons the global Engines page", () => {
     expect(sectionNeedsSkeleton("engines", emptyProbe())).toBe(false);
   });
 
-  it("skeletons the workspace page until all four documents are in", () => {
+  it("skeletons the workspace page until engines and excludes are in", () => {
     expect(sectionNeedsSkeleton("workspace", emptyProbe())).toBe(true);
     expect(
       sectionNeedsSkeleton(
@@ -160,9 +127,12 @@ describe("sectionNeedsSkeleton", () => {
             "ws-a": {
               ...emptyWorkspaceBucket(),
               engines: {
-                version: 1,
-                lsp: { desired: false, servers: [] },
-                retrieval: { desired: false },
+                retrieval_override: null,
+                lsp_override: null,
+                retrieval_enabled: true,
+                lsp_enabled: true,
+                global_retrieval_enabled: true,
+                global_lsp_enabled: true,
               },
               excludes: {
                 files_exclude: [],
@@ -179,12 +149,6 @@ describe("sectionNeedsSkeleton", () => {
                   git_ignore: true,
                   explorer_git_ignore: false,
                 },
-              },
-              customTools: {
-                tools: [],
-                suites: {},
-                diagnostics: [],
-                code_rejections: [],
               },
             },
           },
@@ -224,14 +188,10 @@ describe("isWorkspaceExcludesPath", () => {
 });
 
 describe("workspace tool def paths", () => {
-  it("matches mcp.json and custom_tools.json under .litecode", () => {
+  it("matches mcp.json under .litecode", () => {
     expect(isWorkspaceMcpPath(".litecode/mcp.json")).toBe(true);
     expect(isWorkspaceMcpPath("repo/.litecode/mcp.json")).toBe(true);
-    expect(isWorkspaceCustomToolsPath(".litecode/custom_tools.json")).toBe(
-      true,
-    );
     expect(isWorkspaceMcpPath(".litecode/excludes.json")).toBe(false);
-    expect(isWorkspaceCustomToolsPath(".litecode/mcp.json")).toBe(false);
   });
 });
 
@@ -258,37 +218,5 @@ describe("splitMcpListing / mergeMcpItems", () => {
   it("treats a missing runtime map as empty", () => {
     const merged = mergeMcpItems([{ id: "fs", command: "npx" }], null);
     expect(merged).toEqual([{ id: "fs", command: "npx" }]);
-  });
-});
-
-describe("custom tool projections", () => {
-  const doc = {
-    tools: [
-      {
-        name: "zeta",
-        description: "",
-        command: "z",
-        schema: { type: "object", properties: {} },
-      },
-      {
-        name: "alpha",
-        description: "",
-        command: "a",
-        schema: { type: "object", properties: {} },
-      },
-    ],
-    suites: { deck: { label: "Deck", rules: [] } },
-    diagnostics: [],
-    code_rejections: [],
-  };
-
-  it("exposes suites and sorts tool rows by name", () => {
-    expect(suitesOf(doc)).toEqual({ deck: { label: "Deck", rules: [] } });
-    expect(suitesOf(null)).toBeNull();
-    expect(customToolRows(doc).map((tool) => tool.name)).toEqual([
-      "alpha",
-      "zeta",
-    ]);
-    expect(customToolRows(null)).toEqual([]);
   });
 });

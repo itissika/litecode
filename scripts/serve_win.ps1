@@ -145,6 +145,15 @@ if (-not $NoAuth) {
 $procs = @()
 try {
   if (-not $WebOnly) {
+    $toolsBuildArgs = @("build", "-p", "litecode-tools")
+    if ($Release) { $toolsBuildArgs += "--release" }
+    if ($Cuda) { $toolsBuildArgs += @("--target-dir", $CudaTargetDir) }
+    Write-Host "==> building built-in litecode-tools via cargo $($toolsBuildArgs -join ' ')"
+    & cargo @toolsBuildArgs
+    if ($LASTEXITCODE -ne 0) {
+      throw "cargo build -p litecode-tools failed with exit code $LASTEXITCODE"
+    }
+
     $cargoArgs = @("run")
     if ($Release) { $cargoArgs += "--release" }
     if ($Cuda) {

@@ -1,22 +1,9 @@
-//! The single derivation of the model-visible working set from the append-only log.
-//!
-//! Full load and incremental extend are the same fold: [`WorkingView::from_events`]
-//! is the empty-view case of [`WorkingView::apply`]. A caller that keeps the view
-//! across steps only has to feed the rows it has not folded yet; a caller starting
-//! cold replays everything. There is one set of rules for order, payload identity,
-//! and `replacement_media` — not one per caller.
-//!
-//! A cold load may start at a checkpoint instead of seq 0
-//! ([`WorkingView::from_events_anchored`]). That is still the same rule set: the
-//! anchor only removes rows the compaction already replaced, so the folded result
-//! is row-for-row identical to the full fold. A view refuses to build when it
-//! cannot prove that, and the caller falls back to the full log.
+//! Single derivation of the model-visible working set from the append-only log.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::session::SurfaceOp;
 use crate::session::event::{EventType, Seq, SessionEvent, spine_working_payload};
-use crate::session::media::item_has_media;
 use crate::session::model::LogState;
 use crate::session::surface::{
     FoldAnchor, Surface, SurfacePlan, apply_plan, plan_surface_anchored, project_working_payloads,
@@ -29,20 +16,10 @@ use crate::types::{LitecodeError, Result};
 pub struct WorkingView {
     surface: Surface,
     payloads: HashMap<Seq, WorkingPayload>,
-    /// Rows whose payload carried media. Kept after they leave the surface: a
-    /// shadowed source still decides whether its replacement rewrote media.
-    media: HashSet<Seq>,
-    replacement_media: HashSet<Seq>,
     in_progress: HashSet<Seq>,
-    /// Rows whose body did not parse, kept out of `payloads` but remembered so a
-    /// row that is later shadowed stays silent while a live one still fails.
     unparsed: HashMap<Seq, String>,
     max_seq: Option<Seq>,
-    /// Truncate epoch this fold was built against. A revert deletes rows and
-    /// appends nothing, so seq continuity cannot see it; the epoch can.
     epoch: u64,
-    /// Where this fold started instead of seq 0; `None` means the whole log.
-    /// Rows below `anchor.start` were replaced by the checkpoint.
     anchor: Option<FoldAnchor>,
 }
 
@@ -126,19 +103,8 @@ impl WorkingView {
                 }
                 _ => Vec::new(),
             };
-            let rewrote_media = matches!(event.surface_op, Some(SurfaceOp::Replace { .. }))
-                && event
-                    .source_seqs
-                    .as_ref()
-                    .is_some_and(|sources| sources.iter().any(|seq| self.media.contains(seq)));
-            if rewrote_media {
-                self.replacement_media.insert(event.seq);
-            } else {
-                self.replacement_media.remove(&event.seq);
-            }
             for seq in shadowed {
                 self.payloads.remove(&seq);
-                self.replacement_media.remove(&seq);
             }
             apply_plan(&mut self.surface, plan);
         }
@@ -153,9 +119,6 @@ impl WorkingView {
         if self.surface.nodes.contains(&event.seq) {
             match spine_working_payload(event) {
                 Ok(payload) => {
-                    if payload.as_item().is_some_and(item_has_media) {
-                        self.media.insert(event.seq);
-                    }
                     self.unparsed.remove(&event.seq);
                     self.payloads.insert(event.seq, payload);
                 }
@@ -186,18 +149,10 @@ impl WorkingView {
             .map(|(seq, payload)| WorkingRow {
                 log_seq: Some(seq),
                 payload,
-                replacement_media: self.replacement_media.contains(&seq),
             })
             .collect())
     }
 
-    /// Refresh one row that is still in flight. A seal rewrites content and
-    /// state on the same seq without appending a row, so an incremental caller
-    /// that re-reads such a seq must fold it here rather than through [`Self::apply`]
-    /// (`apply` would append the seq a second time).
-    ///
-    /// Returns `false` when the event cannot be folded in place; the caller must
-    /// then rebuild from the full log.
     pub fn refresh(&mut self, event: &SessionEvent) -> Result<bool> {
         if !self.surface.nodes.contains(&event.seq) {
             return Ok(false);
@@ -206,9 +161,6 @@ impl WorkingView {
             return Ok(false);
         }
         let payload = spine_working_payload(event)?;
-        if payload.as_item().is_some_and(item_has_media) {
-            self.media.insert(event.seq);
-        }
         self.payloads.insert(event.seq, payload);
         if event.state == LogState::InProgress {
             self.in_progress.insert(event.seq);
@@ -402,8 +354,7 @@ mod anchored_fold_tests {
         assert_anchor_matches_full(&log, 3, 6);
     }
 
-    /// A mechanical prune below the current anchor is a no-op for an anchored
-    /// fold: the checkpoint that set the anchor already shadowed it.
+    /// A replace below the current anchor is a no-op for an anchored fold.
     #[test]
     fn replace_below_the_anchor_is_a_no_op() {
         let mut log = item_log(&["a", "b", "c"]);

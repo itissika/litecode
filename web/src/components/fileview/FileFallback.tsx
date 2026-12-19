@@ -1,10 +1,10 @@
 import { useState } from "react";
 
-import { openWithDefaultApp } from "../../api/workspace";
+import { revealInFileManager } from "../../api/workspace";
+import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { useConnectionStore } from "../../stores/connectionStore";
 
-/** Shown when the file panel cannot preview a path. Windows servers get a
- *  button that opens the file with the OS default application. */
+/** Shown when the file panel cannot preview a path. */
 export function FileFallback({
   path,
   message,
@@ -13,6 +13,7 @@ export function FileFallback({
   message: string;
 }) {
   const hostOs = useConnectionStore((s) => s.hostOs);
+  const dockWsId = useDockWorkspaceId();
   const [pending, setPending] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
 
@@ -27,7 +28,7 @@ export function FileFallback({
           onClick={() => {
             setPending(true);
             setOpenError(null);
-            void openWithDefaultApp(path)
+            void revealInFileManager(path, dockWsId || undefined)
               .catch((error: unknown) => {
                 setOpenError(
                   error instanceof Error ? error.message : String(error),
@@ -36,7 +37,7 @@ export function FileFallback({
               .finally(() => setPending(false));
           }}
         >
-          Open with default app
+          Reveal in file manager
         </button>
       ) : null}
       {openError ? (

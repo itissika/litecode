@@ -53,6 +53,7 @@ function modelProvider(
   return {
     id: "opencode",
     name: "OpenCode Zen",
+    source: "seed",
     visible: true,
     configured: true,
     masked_api_key: "sk-***zen",
@@ -99,6 +100,7 @@ const unconfigured = modelProvider({
 function llmDoc(patch: Partial<LlmSettings> = {}): LlmSettings {
   return {
     catalog_path: "C:\\Users\\x\\provider-catalog.toml",
+    custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
     revision: 3,
     providers: [zenProvider, goProvider, unconfigured],
     active_models: [solModel],

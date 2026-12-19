@@ -11,16 +11,27 @@ use tokio::task::JoinHandle;
 use crate::config::global_db::{self, RegisteredWorkspace};
 use crate::config::workspace::load_workspace_state;
 use crate::config::{ConfigManager, SettingsWriter, TurnGuardRegistry};
-use crate::engines::WorkspaceEngines;
-use crate::optional::EngineManager;
+use crate::serve::roster::{DaemonRoster, DaemonRosterSnapshot, WorkspaceRoster};
 use crate::serve::state::ServeState;
 
-/// Process-level workspace lifecycle, one broadcast for every mounted instance.
+/// Process-level workspace & roster events, one broadcast for every mounted instance.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DaemonWorkspaceEvent {
-    Mounted { workspace_id: String, root: String },
-    Unmounted { workspace_id: String },
+    WorkspacesChanged {
+        workspaces: Vec<WorkspaceListEntry>,
+    },
+    WorkspaceRoster {
+        roster: WorkspaceRoster,
+    },
+    Unmounted {
+        workspace_id: String,
+        removed: bool,
+    },
     SessionLifecycle {
+        workspace_id: String,
+        payload: serde_json::Value,
+    },
+    BotChanged {
         workspace_id: String,
         payload: serde_json::Value,
     },
@@ -39,83 +50,6 @@ pub struct WorkspaceListEntry {
     pub active_turns: bool,
     /// The daemon's permanent default workspace: never unmountable, never removed.
     pub is_default: bool,
-}
-
-/// Hot-index LRU: `workspace_id -> last touch`, cap from env (default 2).
-struct IndexResidency {
-    cap: std::sync::atomic::AtomicUsize,
-    hot: Mutex<HashMap<String, Instant>>,
-}
-
-impl IndexResidency {
-    fn new() -> Self {
-        Self {
-            cap: std::sync::atomic::AtomicUsize::new(index_lru_max()),
-            hot: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Test hook: residency cap without touching process-global env.
-    fn set_cap(&self, cap: usize) {
-        self.cap.store(cap.max(1), Ordering::Release);
-    }
-
-    fn cap(&self) -> usize {
-        self.cap.load(Ordering::Acquire)
-    }
-
-    fn hot_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
-        self.hot.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn touch(&self, workspace_id: &str) {
-        self.hot_map()
-            .insert(workspace_id.to_string(), Instant::now());
-    }
-
-    fn forget(&self, workspace_id: &str) {
-        self.hot_map().remove(workspace_id);
-    }
-
-    /// Promote `keep`; return ids over the cap, oldest first, never `keep`.
-    fn overflow(&self, keep: &str) -> Vec<String> {
-        self.touch(keep);
-        let mut hot = self.hot_map();
-        let cap = self.cap();
-        if hot.len() <= cap {
-            return Vec::new();
-        }
-        let mut ordered: Vec<(String, Instant)> =
-            hot.iter().map(|(id, at)| (id.clone(), *at)).collect();
-        ordered.sort_by_key(|(_, at)| *at);
-        let excess = ordered.len() - cap;
-        let mut victims = Vec::new();
-        for (id, _) in ordered {
-            if victims.len() >= excess {
-                break;
-            }
-            if id == keep {
-                continue;
-            }
-            hot.remove(&id);
-            victims.push(id);
-        }
-        victims
-    }
-
-    fn ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.hot_map().keys().cloned().collect();
-        ids.sort();
-        ids
-    }
-}
-
-fn index_lru_max() -> usize {
-    std::env::var("LITECODE_INDEX_LRU_MAX")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .unwrap_or(2)
-        .max(1)
 }
 
 /// One mounted workspace: the instance plus the tasks that exist only while it
@@ -181,12 +115,8 @@ impl MountedWorkspace {
 }
 
 /// Process-level base for a multi-workspace serve process.
-///
-/// Holds only what is genuinely shared (engines, settings, guards) plus the
-/// instance table. Everything workspace-local lives on [`ServeState`].
 #[derive(Clone)]
 pub struct DaemonState {
-    pub engine_manager: Arc<EngineManager>,
     pub settings_writer: Arc<SettingsWriter>,
     pub turn_guards: Arc<TurnGuardRegistry>,
     pub auth_token: Option<String>,
@@ -196,16 +126,14 @@ pub struct DaemonState {
     /// Agent the next mounted workspace starts from.
     pub default_agent: String,
     instances: Arc<RwLock<HashMap<String, Arc<MountedWorkspace>>>>,
-    index_residency: Arc<IndexResidency>,
+    roster: Arc<DaemonRoster>,
     lifecycle_tx: broadcast::Sender<DaemonWorkspaceEvent>,
-    /// Process-wide RSS stream: one sampler for daemon + shared worker + mounts.
     stats_tx: Arc<watch::Sender<Option<crate::telemetry::MemorySample>>>,
     stats_sampler_started: Arc<AtomicBool>,
 }
 
 impl DaemonState {
     pub fn new(
-        engine_manager: Arc<EngineManager>,
         settings_writer: Arc<SettingsWriter>,
         turn_guards: Arc<TurnGuardRegistry>,
         auth_token: Option<String>,
@@ -216,7 +144,6 @@ impl DaemonState {
         let (lifecycle_tx, _) = broadcast::channel(256);
         let (stats_tx, _) = watch::channel(None);
         Self {
-            engine_manager,
             settings_writer,
             turn_guards,
             auth_token,
@@ -225,7 +152,7 @@ impl DaemonState {
             daemon_mode,
             default_agent: "default".to_string(),
             instances: Arc::new(RwLock::new(HashMap::new())),
-            index_residency: Arc::new(IndexResidency::new()),
+            roster: Arc::new(DaemonRoster::new()),
             lifecycle_tx,
             stats_tx: Arc::new(stats_tx),
             stats_sampler_started: Arc::new(AtomicBool::new(false)),
@@ -237,7 +164,6 @@ impl DaemonState {
         let (lifecycle_tx, _) = broadcast::channel(256);
         let (stats_tx, _) = watch::channel(None);
         let daemon = Self {
-            engine_manager: Arc::clone(&state.engine_manager),
             settings_writer: Arc::clone(&state.settings_writer),
             turn_guards,
             auth_token: state.auth_token.clone(),
@@ -246,34 +172,13 @@ impl DaemonState {
             daemon_mode: false,
             default_agent: "default".to_string(),
             instances: Arc::new(RwLock::new(HashMap::new())),
-            index_residency: Arc::new(IndexResidency::new()),
+            roster: Arc::new(DaemonRoster::new()),
             lifecycle_tx,
             stats_tx: Arc::new(stats_tx),
             stats_sampler_started: Arc::new(AtomicBool::new(false)),
         };
-        // Same residency wiring as a daemon mount: one hook, one broker.
-        daemon.wire_workspace_engines(&state.workspace_engines, &state.workspace_id);
         daemon.attach(state);
         daemon
-    }
-
-    /// Shared embed broker endpoint + index-LRU touch hook for one workspace.
-    fn wire_workspace_engines(
-        &self,
-        workspace_engines: &Arc<WorkspaceEngines>,
-        workspace_id: &str,
-    ) {
-        // Shared embed broker before reconcile: the worker inherits it at spawn.
-        if let Some(broker) = self.engine_manager.embed_broker() {
-            let (addr, token) = broker.endpoint();
-            workspace_engines.set_embed_endpoint(addr, token);
-        }
-        // LRU touch hook: any index activity promotes this workspace.
-        let daemon = self.clone();
-        let hot_id = workspace_id.to_string();
-        workspace_engines
-            .code_search()
-            .set_activity_hook(Arc::new(move || daemon.touch_workspace_index(&hot_id)));
     }
 
     pub fn get_mounted(&self, workspace_id: &str) -> Option<Arc<MountedWorkspace>> {
@@ -325,12 +230,34 @@ impl DaemonState {
             .collect()
     }
 
-    /// True process-wide aggregate RSS: this daemon, the shared embed worker and
-    /// every mounted workspace's code-search worker + language servers, taken
-    /// with one OS process-table snapshot.
+    /// Sync loaded sessions across every mounted workspace after a global LLM change.
+    pub async fn sync_loaded_session_models(&self, docs: &[crate::config::DocId]) {
+        if !docs.contains(&crate::config::DocId::Llm) {
+            return;
+        }
+        for mounted in self.mounted_workspaces() {
+            let (resolved, default_primary) = {
+                let runtime = mounted
+                    .state
+                    .runtime
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
+                (
+                    runtime.resolved.clone(),
+                    runtime.desired_primary_agent().to_string(),
+                )
+            };
+            mounted
+                .state
+                .service
+                .sync_loaded_session_models(&resolved, &default_primary)
+                .await;
+        }
+    }
+
+    /// Synchronous fallback RSS sample (daemon process only).
     pub fn memory_sample(&self) -> crate::telemetry::MemorySample {
-        let instances = self.instances.read().unwrap_or_else(|e| e.into_inner());
-        sample_daemon_memory(&self.engine_manager, &instances)
+        crate::telemetry::sample_memory(&[], &[], &[], &[])
     }
 
     /// Subscribe to the daemon-wide memory telemetry stream.
@@ -340,8 +267,9 @@ impl DaemonState {
         rx
     }
 
-    /// One sampler per process: 2s ticks on the blocking pool, only while a WS
-    /// subscriber is connected. It dies with the daemon, never with a mount.
+    /// One sampler per process: 5s ticks on the blocking pool, only while a WS
+    /// subscriber is connected. Aggregates core + embed + lsp + tools/MCP PIDs
+    /// across the shared engine daemon and all mounted workspaces.
     pub fn ensure_stats_sampler(&self) {
         if self
             .stats_sampler_started
@@ -355,12 +283,9 @@ impl DaemonState {
             return;
         };
         let weak_tx = Arc::downgrade(&self.stats_tx);
-        // Weak on purpose: holding the instance table strongly would keep every
-        // mount alive for as long as the loop runs.
         let weak_instances = Arc::downgrade(&self.instances);
-        let engine_manager = Arc::clone(&self.engine_manager);
         handle.spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(2));
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 interval.tick().await;
@@ -370,14 +295,64 @@ impl DaemonState {
                 if tx.receiver_count() == 0 {
                     continue;
                 }
-                let Some(instances) = weak_instances.upgrade() else {
-                    break;
-                };
-                let engines = Arc::clone(&engine_manager);
                 let started = Instant::now();
+
+                // 1. Read-only status probe to shared engine-daemon (never spawns).
+                let (embed_pids, lsp_pids, tools_self_pids) =
+                    match crate::serve::engine_rpc::query_daemon_status().await {
+                        Some(status) => {
+                            let embed = if status.embed_worker.alive {
+                                status.embed_worker.pid.into_iter().collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let tools_self = if status.daemon_pid != 0 {
+                                vec![status.daemon_pid]
+                            } else {
+                                Vec::new()
+                            };
+                            (embed, status.lsp_pids, tools_self)
+                        }
+                        None => (Vec::new(), Vec::new(), Vec::new()),
+                    };
+
+                // 2. Active stdio MCP child PIDs across every mounted workspace.
+                let pools: Vec<Arc<crate::mcp::McpConnectionPool>> = weak_instances
+                    .upgrade()
+                    .map(|instances| {
+                        let mounted: Vec<Arc<MountedWorkspace>> = instances
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .values()
+                            .cloned()
+                            .collect();
+                        mounted
+                            .into_iter()
+                            .map(|mw| {
+                                Arc::clone(
+                                    &mw.state
+                                        .runtime
+                                        .read()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .mcp_pool,
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let mut tools_tree_pids = Vec::new();
+                for pool in pools {
+                    tools_tree_pids.extend(pool.active_pids().await);
+                }
+
                 let Ok(sample) = tokio::task::spawn_blocking(move || {
-                    let instances = instances.read().unwrap_or_else(|e| e.into_inner());
-                    sample_daemon_memory(&engines, &instances)
+                    crate::telemetry::sample_memory(
+                        &embed_pids,
+                        &lsp_pids,
+                        &tools_self_pids,
+                        &tools_tree_pids,
+                    )
                 })
                 .await
                 else {
@@ -399,65 +374,40 @@ impl DaemonState {
         self.lifecycle_tx.subscribe()
     }
 
+    pub async fn hydrate_roster(&self) -> anyhow::Result<()> {
+        self.roster.hydrate_all(self).await
+    }
+
+    pub async fn roster_snapshot(&self) -> anyhow::Result<DaemonRosterSnapshot> {
+        self.roster.snapshot(self).await
+    }
+
+    pub async fn refresh_workspace_roster(
+        &self,
+        workspace_id: &str,
+    ) -> anyhow::Result<Option<WorkspaceRoster>> {
+        let roster = self.roster.refresh_mounted(self, workspace_id).await?;
+        if let Some(ref roster) = roster {
+            let _ = self.lifecycle_tx.send(DaemonWorkspaceEvent::WorkspaceRoster {
+                roster: roster.clone(),
+            });
+        }
+        Ok(roster)
+    }
+
+    pub fn notify_workspaces_changed(&self) {
+        if let Ok(workspaces) = self.list_workspaces() {
+            let _ = self
+                .lifecycle_tx
+                .send(DaemonWorkspaceEvent::WorkspacesChanged { workspaces });
+        }
+    }
+
     pub fn mounted_count(&self) -> usize {
         self.instances
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .len()
-    }
-
-    /// Any index activity promotes a workspace and cools whatever fell out.
-    pub fn touch_workspace_index(&self, workspace_id: &str) {
-        let victims = self.index_residency.overflow(workspace_id);
-        if victims.is_empty() {
-            return;
-        }
-        let daemon = self.clone();
-        let run = move || daemon.cool_workspaces(victims);
-        match tokio::runtime::Handle::try_current() {
-            // Never block the query: cooling runs on a blocking task.
-            Ok(handle) => {
-                handle.spawn_blocking(run);
-            }
-            Err(_) => {
-                std::thread::spawn(run);
-            }
-        }
-    }
-
-    /// Deterministic form: cool every hot workspace except `keep`, return ids.
-    pub fn cool_lru_workspaces(&self, keep_workspace_id: &str) -> Vec<String> {
-        let victims = self.index_residency.overflow(keep_workspace_id);
-        self.cool_workspaces(victims.clone());
-        victims
-    }
-
-    /// Currently hot workspace ids (sorted, for deterministic tests).
-    pub fn hot_index_workspaces(&self) -> Vec<String> {
-        self.index_residency.ids()
-    }
-
-    /// Test hook: shrink the hot-index cap without touching global env.
-    pub fn set_index_lru_max_for_test(&self, cap: usize) {
-        self.index_residency.set_cap(cap);
-    }
-
-    /// L2 IndexCold only: workers stay `Warm`, disk artifacts untouched.
-    fn cool_workspaces(&self, victims: Vec<String>) {
-        for workspace_id in victims {
-            let Some(mounted) = self.get_mounted(&workspace_id) else {
-                self.index_residency.forget(&workspace_id);
-                continue;
-            };
-            match mounted.state.workspace_engines.cool_index() {
-                Ok(true) => tracing::info!(workspace_id = %workspace_id, "index cooled (lru)"),
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(workspace_id = %workspace_id, error = %error, "index cool failed")
-                }
-            }
-            self.index_residency.forget(&workspace_id);
-        }
     }
 
     pub fn find_by_root(&self, root: &Path) -> Option<Arc<MountedWorkspace>> {
@@ -470,8 +420,18 @@ impl DaemonState {
 
     fn attach(&self, state: ServeState) -> Arc<MountedWorkspace> {
         let mounted = Arc::new(MountedWorkspace::new(state));
+        let mut forwarders = Vec::with_capacity(3);
         if let Some(forwarder) = self.spawn_lifecycle_forwarder(&mounted) {
-            mounted.push_tasks(vec![forwarder]);
+            forwarders.push(forwarder);
+        }
+        if let Some(forwarder) = self.spawn_roster_forwarder(&mounted) {
+            forwarders.push(forwarder);
+        }
+        if let Some(forwarder) = self.spawn_bot_forwarder(&mounted) {
+            forwarders.push(forwarder);
+        }
+        if !forwarders.is_empty() {
+            mounted.push_tasks(forwarders);
         }
         let workspace_id = mounted.workspace_id().to_string();
         self.instances
@@ -496,6 +456,7 @@ impl DaemonState {
                 return None;
             }
         };
+        let daemon = self.clone();
         let tx = self.lifecycle_tx.clone();
         let service = Arc::clone(&mounted.state.service);
         let workspace_id = mounted.workspace_id().to_string();
@@ -504,15 +465,76 @@ impl DaemonState {
             loop {
                 match rx.recv().await {
                     Ok(event) => {
+                        let needs_refresh =
+                            daemon.roster.apply_lifecycle(&workspace_id, &service, &event);
                         let payload =
                             crate::client_protocol::status_track::project_lifecycle(&service, &event);
-                        // No subscriber is not an error: the mount outlives them.
                         let _ = tx.send(DaemonWorkspaceEvent::SessionLifecycle {
                             workspace_id: workspace_id.clone(),
                             payload,
                         });
+                        if needs_refresh
+                            && let Err(error) = daemon.refresh_workspace_roster(&workspace_id).await
+                        {
+                            tracing::warn!(
+                                workspace_id = %workspace_id,
+                                %error,
+                                "daemon roster refresh after lifecycle failed"
+                            );
+                        }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = daemon.refresh_workspace_roster(&workspace_id).await;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }))
+    }
+
+    /// Forward structural session/folder mutations into DaemonRoster and broadcast once.
+    fn spawn_roster_forwarder(&self, mounted: &Arc<MountedWorkspace>) -> Option<JoinHandle<()>> {
+        let handle = tokio::runtime::Handle::try_current().ok()?;
+        let daemon = self.clone();
+        let workspace_id = mounted.workspace_id().to_string();
+        let mut rx = mounted.state.service.subscribe_roster_changes();
+        Some(handle.spawn(async move {
+            while rx.changed().await.is_ok() {
+                if let Err(error) = daemon.refresh_workspace_roster(&workspace_id).await {
+                    tracing::warn!(
+                        workspace_id = %workspace_id,
+                        %error,
+                        "daemon roster refresh failed"
+                    );
+                }
+            }
+        }))
+    }
+
+    /// Forward bot CRUD across all mounted workspaces on the daemon bus (no WorkspaceLane needed).
+    fn spawn_bot_forwarder(&self, mounted: &Arc<MountedWorkspace>) -> Option<JoinHandle<()>> {
+        let handle = tokio::runtime::Handle::try_current().ok()?;
+        let daemon = self.clone();
+        let tx = self.lifecycle_tx.clone();
+        let workspace_id = mounted.workspace_id().to_string();
+        let mut rx = mounted.state.bots.subscribe();
+        Some(handle.spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        let needs_refresh = daemon.roster.apply_bot_event(&workspace_id, &event);
+                        let payload = crate::client_protocol::project::bot_changed(&event);
+                        let _ = tx.send(DaemonWorkspaceEvent::BotChanged {
+                            workspace_id: workspace_id.clone(),
+                            payload,
+                        });
+                        if needs_refresh {
+                            let _ = daemon.refresh_workspace_roster(&workspace_id).await;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = daemon.refresh_workspace_roster(&workspace_id).await;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -542,17 +564,11 @@ impl DaemonState {
         }
 
         let resolved = ConfigManager::resolve(global, workspace_state.clone(), catalog);
-        let workspace_engines = Arc::new(WorkspaceEngines::new());
-        self.wire_workspace_engines(&workspace_engines, &workspace_id);
-        workspace_engines.reconcile(&resolved);
-        workspace_engines.path_index().attach(&root);
         let turn_guard = self.turn_guards.for_workspace(&root);
         let state = ServeState::with_project(
             resolved,
             self.default_agent.clone(),
             workspace_state,
-            Arc::clone(&self.engine_manager),
-            workspace_engines,
             session_id,
             self.auth_token.clone(),
             root.clone(),
@@ -575,10 +591,7 @@ impl DaemonState {
             // Bookkeeping only: a mount that works must not fail over it.
             tracing::warn!(workspace_id = %workspace_id, error = %error, "workspace registry upsert failed");
         }
-        let _ = self.lifecycle_tx.send(DaemonWorkspaceEvent::Mounted {
-            workspace_id,
-            root: root.to_string_lossy().to_string(),
-        });
+        self.notify_workspaces_changed();
         Ok(mounted)
     }
 
@@ -619,6 +632,14 @@ impl DaemonState {
                 if rows.iter().any(|r| r.workspace_id == workspace_id) {
                     let removed =
                         global_db::remove_registered_workspace(&self.db_path, workspace_id)?;
+                    if removed {
+                        self.roster.remove_workspace(workspace_id);
+                        let _ = self.lifecycle_tx.send(DaemonWorkspaceEvent::Unmounted {
+                            workspace_id: workspace_id.to_string(),
+                            removed: true,
+                        });
+                        self.notify_workspaces_changed();
+                    }
                     return Ok(removed);
                 }
             }
@@ -643,7 +664,6 @@ impl DaemonState {
         if removed.is_none() {
             return Ok(false);
         }
-        self.index_residency.forget(workspace_id);
         mounted.abort_tasks();
         mounted.state.shutdown().await;
         if !self.turn_guards.remove_workspace(&mounted.state.workspace_root) {
@@ -651,10 +671,23 @@ impl DaemonState {
         }
         if remove_from_registry {
             global_db::remove_registered_workspace(&self.db_path, workspace_id)?;
+            self.roster.remove_workspace(workspace_id);
         }
+        let cold_roster = if remove_from_registry {
+            None
+        } else {
+            self.roster.mark_cold(workspace_id)
+        };
         let _ = self.lifecycle_tx.send(DaemonWorkspaceEvent::Unmounted {
             workspace_id: workspace_id.to_string(),
+            removed: remove_from_registry,
         });
+        self.notify_workspaces_changed();
+        if let Some(roster) = cold_roster {
+            let _ = self
+                .lifecycle_tx
+                .send(DaemonWorkspaceEvent::WorkspaceRoster { roster });
+        }
         Ok(true)
     }
 
@@ -672,7 +705,6 @@ impl DaemonState {
                 tracing::warn!(workspace_id = %id, error = %error, "workspace unmount failed");
             }
         }
-        self.engine_manager.stop_all();
     }
 
     /// Registry ∪ live instances, default workspace first.
@@ -722,28 +754,6 @@ impl DaemonState {
     }
 }
 
-/// One process-table snapshot for the whole daemon tree: the shared embed
-/// worker plus every mount's code-search worker and language servers.
-/// Read-only: sampling never creates the broker, and duplicate pids (pid reuse,
-/// one worker reported twice) are summed once.
-fn sample_daemon_memory(
-    engine_manager: &EngineManager,
-    instances: &HashMap<String, Arc<MountedWorkspace>>,
-) -> crate::telemetry::MemorySample {
-    let mut embed_pids: Vec<u32> = engine_manager.embed_worker_pid().into_iter().collect();
-    let mut lsp_pids: Vec<u32> = Vec::new();
-    for mounted in instances.values() {
-        let engines = &mounted.state.workspace_engines;
-        embed_pids.extend(engines.code_search().worker_pid());
-        lsp_pids.extend(engines.lsp_hub().language_server_pids());
-    }
-    embed_pids.sort_unstable();
-    embed_pids.dedup();
-    lsp_pids.sort_unstable();
-    lsp_pids.dedup();
-    crate::telemetry::sample_memory(&embed_pids, &lsp_pids)
-}
-
 /// Canonical root without the Windows verbatim prefix, so mounted roots compare
 /// equal to the strings the registry stores.
 fn normalize_root(root: &Path) -> PathBuf {
@@ -771,12 +781,9 @@ mod tests {
 
     fn daemon_for(db: &Path) -> (DaemonState, Arc<TurnGuardRegistry>) {
         ConfigManager::load_global_from(db).expect("seed");
-        let engine_manager = Arc::new(EngineManager::new());
         let turn_guards = Arc::new(TurnGuardRegistry::new());
-        let mut writer = SettingsWriter::with_registry(db, Arc::clone(&turn_guards));
-        writer.set_engine_manager(Arc::clone(&engine_manager));
+        let writer = SettingsWriter::with_registry(db, Arc::clone(&turn_guards));
         let daemon = DaemonState::new(
-            engine_manager,
             Arc::new(writer),
             Arc::clone(&turn_guards),
             None,
@@ -808,7 +815,7 @@ mod tests {
         let mounted_b = daemon.mount_workspace(root_b.clone(), None).unwrap();
         assert!(matches!(
             events.try_recv().expect("mount event"),
-            DaemonWorkspaceEvent::Mounted { .. }
+            DaemonWorkspaceEvent::WorkspacesChanged { .. }
         ));
 
         let id_a = mounted_a.state.workspace_id.clone();
@@ -855,7 +862,10 @@ mod tests {
         assert!(root_a.join(".litecode").is_dir());
         let mut saw_unmounted = false;
         while let Ok(event) = events.try_recv() {
-            if matches!(&event, DaemonWorkspaceEvent::Unmounted { workspace_id } if workspace_id == &id_a) {
+            if matches!(
+                &event,
+                DaemonWorkspaceEvent::Unmounted { workspace_id, removed: true } if workspace_id == &id_a
+            ) {
                 saw_unmounted = true;
             }
         }

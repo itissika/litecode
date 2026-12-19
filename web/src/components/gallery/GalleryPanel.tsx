@@ -22,7 +22,7 @@ import {
 
 import {
   fetchMedia,
-  openWithDefaultApp,
+
   revealInFileManager,
   type MediaEntry,
   type MediaKind,
@@ -381,7 +381,7 @@ export function GalleryPanel(_props: IDockviewPanelProps) {
       void useEditorStore.getState().openFile(entry.path);
       return;
     }
-    void openWithDefaultApp(entry.path).catch((reason: unknown) => {
+    void revealInFileManager(entry.path).catch((reason: unknown) => {
       useToastStore.getState().showToast(
         i18n.t("gallery.openFailed", {
           message: reason instanceof Error ? reason.message : String(reason),

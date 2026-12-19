@@ -74,6 +74,7 @@ dev/*
 dev/plans/*
 !dev/plans/js-first-tool-contract-ux-refactor.md
 .cursor
+.agents/
 
 # Stray debug / scratch artifacts (never commit)
 .tmp_*

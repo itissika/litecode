@@ -1,4 +1,4 @@
-# Assemble a cwd-independent product tree for smoke / Electron extraResources.
+﻿# Assemble a cwd-independent product tree for smoke / Electron extraResources.
 # Paired with scripts/assemble_product.sh: change one, keep the other in sync (WP-164 R6).
 # Does not build Electron.
 param(
@@ -22,7 +22,7 @@ $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 if (-not $OutDir) { $OutDir = Join-Path $Root "dist\product" }
 
 $ProfileDir = if ($Profile -eq "debug") { "debug" } else { "release" }
-$CargoArgs = @("build")
+$CargoArgs = @("build", "-p", "litecode", "-p", "litecode-tools")
 if ($Profile -ne "debug") { $CargoArgs += "--release" }
 if ($TargetTriple) { $CargoArgs += @("--target", $TargetTriple) }
 if ($Features) { $CargoArgs += @("--features", $Features) }
@@ -126,6 +126,10 @@ if (-not (Test-Path $Exe)) { $Exe = Join-Path $BinDir "litecode" }
 if (-not (Test-Path $Exe)) { throw "missing litecode binary under $BinDir" }
 
 Copy-Item -Force $Exe $OutDir
+$ToolsExe = Join-Path $BinDir "litecode-tools.exe"
+if (-not (Test-Path $ToolsExe)) { $ToolsExe = Join-Path $BinDir "litecode-tools" }
+if (-not (Test-Path $ToolsExe)) { throw "missing litecode-tools binary under $BinDir" }
+Copy-Item -Force $ToolsExe $OutDir
 $dlls = Get-ChildItem $BinDir -Filter *.dll -ErrorAction SilentlyContinue
 if (-not $KeepCudaDylibs) {
   $dlls = $dlls | Where-Object { $_.Name -notmatch '(?i)(providers_cuda|cudnn|cublas|cudart|nvrtc|cufft)' }

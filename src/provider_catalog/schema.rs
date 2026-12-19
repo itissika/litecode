@@ -4,8 +4,8 @@
 //! in [super::resolve], built once per process from a validated raw catalog.
 //!
 //! Unknown fields, unknown enum values, duplicate ids and dangling references
-//! are hard errors on the strict parse. The running app uses the embedded seed
-//! and does not load a catalog file.
+//! are hard errors on the strict parse. The same contract covers the embedded
+//! seed and the user's custom provider file.
 
 use std::collections::BTreeMap;
 

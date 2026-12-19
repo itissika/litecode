@@ -1,15 +1,29 @@
 import type {
+  LspEngineDetail,
   RetrievalCorpusError,
   RetrievalCorpusStatus,
   RetrievalEngineDetail,
 } from "../../../../api/workspace";
 import i18n from "../../../../i18n";
 
-/**
- * WP-136: the retrieval progress bar is derived ONLY from the backend's merged
- * `retrieval.{total,code,session}` (WP-132). No estimates, no fixed widths,
- * no legacy index progress / percentage / chunk-count fields.
- */
+export type EngineUsable = "stopped" | "unavailable" | "warming" | "ready";
+
+export function retrievalUsable(r: RetrievalEngineDetail): EngineUsable {
+  if (!r.enabled || !r.global_enabled) return "stopped";
+  if (r.state === "warming") return "warming";
+  if (r.state === "failed" || !r.model_ready) return "unavailable";
+  if (r.available && (r.state === "warm" || r.worker_alive)) return "ready";
+  if (r.state === "cold" || r.state === "idle") {
+    return r.available ? "ready" : "unavailable";
+  }
+  return r.available ? "ready" : "stopped";
+}
+
+export function lspUsable(l: LspEngineDetail): EngineUsable {
+  if (!l.enabled) return "stopped";
+  return "ready";
+}
+
 type BarTone = "ok" | "pending" | "busy" | "failed" | "empty";
 
 interface RetrievalBar {
@@ -32,15 +46,10 @@ function isScanning(c: RetrievalCorpusStatus): boolean {
 }
 
 export function retrievalBar(
-  r: Pick<RetrievalEngineDetail, "total" | "code" | "session">,
+  r: Pick<RetrievalEngineDetail, "total" | "code">,
 ): RetrievalBar {
   const t = r.total;
-  // Red wins: either side failed (total.state merges failed first).
-  if (
-    t.state === "failed" ||
-    r.code.state === "failed" ||
-    r.session.state === "failed"
-  ) {
+  if (t.state === "failed" || r.code.state === "failed") {
     return { tone: "failed", pulse: false, pct: corpusPct(t) ?? 100, indeterminate: false };
   }
   if (t.state === "needs_rebuild") {
@@ -84,16 +93,15 @@ function corpusLine(name: string, c: RetrievalCorpusStatus): string {
   return `${head} · ${c.chunks_done}/${c.chunks_total} chunks`;
 }
 
-/** Hover: Total / Code / Session lines (+ failure line when red). */
+/** Hover: Total / Code lines (+ failure line when red). */
 export function retrievalTip(
-  r: Pick<RetrievalEngineDetail, "total" | "code" | "session">,
+  r: Pick<RetrievalEngineDetail, "total" | "code">,
 ): string {
   const lines = [
     `Total ${pctLabel(r.total)}`,
     corpusLine("Code", r.code),
-    corpusLine("Session", r.session),
   ];
-  const err = r.total.error ?? r.code.error ?? r.session.error;
+  const err = r.total.error ?? r.code.error;
   if (err && retrievalBar(r).tone === "failed") {
     lines.push(
       `Failed: ${err.engine} · ${reasonText(err.reason)}${err.message ? ` — ${err.message}` : ""}`,

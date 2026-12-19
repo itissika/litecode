@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use litecode::config::{TurnGuard, WorkspacePaths, WorkspaceState, init_workspace};
-use litecode::engines::WorkspaceEngines;
 use litecode::serve::ServeState;
 use litecode::serve::router;
 use litecode::workspace::restart_watcher;
@@ -44,8 +43,7 @@ fn test_state(
         paths: WorkspacePaths::for_workspace(&project, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
+        layer: Default::default(),
     };
     let agent = test_agent(vec![], "default", 50);
     let resolved = test_resolved("default", &agent.tools);
@@ -55,8 +53,6 @@ fn test_state(
         resolved,
         "default".into(),
         workspace,
-        serve.engine_manager.clone(),
-        Arc::new(WorkspaceEngines::new()),
         None,
         None,
         project,

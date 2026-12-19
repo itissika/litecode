@@ -13,7 +13,6 @@ import type { IDockviewPanelProps } from "dockview-react";
 import i18n from "../../i18n";
 import {
   fetchMedia,
-  openWithDefaultApp,
   readBytes,
   revealInFileManager,
   type MediaEntry,
@@ -31,7 +30,6 @@ vi.mock("../../api/workspace", async (importOriginal) => {
     fetchMedia: vi.fn(),
     fetchMediaThumb: vi.fn(() => new Promise<Blob>(() => {})),
     readBytes: vi.fn(),
-    openWithDefaultApp: vi.fn(),
     revealInFileManager: vi.fn(),
   };
 });
@@ -85,8 +83,6 @@ beforeEach(async () => {
   vi.mocked(deleteEntries).mockResolvedValue(true);
   vi.mocked(renameEntry).mockReset();
   vi.mocked(renameEntry).mockResolvedValue("art/cover.png");
-  vi.mocked(openWithDefaultApp).mockReset();
-  vi.mocked(openWithDefaultApp).mockResolvedValue(undefined);
   vi.mocked(readBytes).mockReset();
   // jsdom ships no object-URL factory and no media playback.
   (URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn(
@@ -183,7 +179,7 @@ describe("GalleryPanel", () => {
     fireEvent.doubleClick(tile);
 
     expect(openFile).toHaveBeenCalledWith("art/one.png");
-    expect(openWithDefaultApp).not.toHaveBeenCalled();
+    expect(revealInFileManager).not.toHaveBeenCalled();
   });
 
   it("opens the focused media with Enter or Space", async () => {
@@ -220,7 +216,7 @@ describe("GalleryPanel", () => {
 
     fireEvent.doubleClick(tile);
 
-    expect(openWithDefaultApp).toHaveBeenCalledWith("clips/reel.mkv");
+    expect(revealInFileManager).toHaveBeenCalledWith("clips/reel.mkv");
     expect(openFile).not.toHaveBeenCalled();
   });
 

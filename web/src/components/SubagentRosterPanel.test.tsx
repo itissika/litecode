@@ -308,25 +308,13 @@ describe("SubagentRosterPanel — row navigation", () => {
   });
 });
 
-describe("SubagentRosterPanel — session list refresh (P7)", () => {
-  it("re-pulls session/list when the panel opens", () => {
-    const listSessions = vi
-      .spyOn(useSessionStore.getState(), "listSessions")
-      .mockImplementation(() => {});
+describe("SubagentRosterPanel — pure memory read (no pull on open)", () => {
+  it("never triggers RPC pulls when opening", () => {
+    const sendRpc = vi.fn(async () => ({}));
+    useConnectionStore.setState({ state: "connected", sendRpc } as never);
 
     renderPanel();
 
-    expect(listSessions).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not race the socket handshake while disconnected", () => {
-    useConnectionStore.setState({ state: "disconnected" });
-    const listSessions = vi
-      .spyOn(useSessionStore.getState(), "listSessions")
-      .mockImplementation(() => {});
-
-    renderPanel();
-
-    expect(listSessions).not.toHaveBeenCalled();
+    expect(sendRpc).not.toHaveBeenCalled();
   });
 });

@@ -1,8 +1,8 @@
 ## Agent 速查
 
-1. 项目规则 → 仓库根 `CLAUDE.md` / `AGENTS.md`（后者不会自动建）。
-2. 排除 / MCP / 自定义工具 → 「可改的配置」或设置页。MCP 与自定义工具写好定义后，等人在 Agents 里打开。
-3. 待办 → `todo.write` 工具（在会话里，不在本目录）。
-4. 旧会话 → `session_search`，路径是 `.litecode/sessions/<id>.md`。
-5. 工作区状态 / 配置校验 → `workspace.help`、`workspace.refresh`、`workspace.status`：调 `workspace.help()` 看指引，`workspace.refresh()` 一次校验 `excludes.json`、`mcp.json`、`custom_tools.json` 与 `apps.json`，`workspace.status()` 看实时状态。MCP 与自定义工具在下一个 turn 开始时生效；列成 off for you 时，只有这次真的需要才去找人，否则不要提。校验失败时按错误去修。新工作区先读 `workspace.help({ topic: "setup" })` 走一遍（看、配排除、荐 App、给下一步）。
+1. 项目规则与硬边界 → 仓库根 `CLAUDE.md` / `AGENTS.md`，以及 `.litecode/rules/*.md`（工作区 > 全局）。
+2. 技能与插件 → `.litecode/skills/<id>/SKILL.md`、`.litecode/plugins/<id>/plugin.json`（与全局目录同构，工作区 > 全局）。
+3. 声明式配置 → `.litecode/{settings,mcp,apps,excludes}.json`（改盘自动热加载，全维度工作区 > 全局 > 内置；改完直接用 `tools.plugins_list()` / `tools.plugins_get({ id })` 核对与检查 `issues`）。
+4. 内置核心工具统一平铺在 `tools.*` 下：代码读写/搜索/命令/LSP/知识/语义检索（`tools.read`、`tools.apply_edits`、`tools.exec`、`tools.code_search`、`tools.knowledge_*` 等），以及待办/计划/记忆/历史检索/插件发现（`tools.todo_write`、`tools.plan_create`/`tools.plan_finish`、`tools.memory_*`、`tools.session_search`、`tools.plugins_list`/`tools.plugins_get`）。
+5. 外部自定义 MCP 服务器在 `run_code` 内按 `tools.<server_id>.<tool>(args)` 调用。
 6. 不要删整个 `.litecode/`，也不要动「只读」表里的路径。

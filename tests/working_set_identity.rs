@@ -245,6 +245,8 @@ async fn pipeline_begin_turn_pending_tail_has_no_log_seq() {
             ),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         },
         sessions.data_root_path(),
     );

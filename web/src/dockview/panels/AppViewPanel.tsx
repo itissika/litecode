@@ -132,8 +132,8 @@ function AppSurface({
   }, [api.id]);
 
   useEffect(() => {
-    if (!app) void loadApps();
-  }, [app, loadApps]);
+    if (!app) void loadApps(wsScope);
+  }, [app, loadApps, wsScope]);
 
   useEffect(() => {
     const unsub = window.litecode?.onAppViewState?.((state) => {
@@ -222,6 +222,7 @@ function AppSurface({
           url: app.url!,
           backgroundColor: editorBackground(),
           permissions: app.permissions,
+          downloadDir: app.workspace_root || undefined,
         });
         if (cancelled) {
           bridge.appViewDestroy?.(nativeId);

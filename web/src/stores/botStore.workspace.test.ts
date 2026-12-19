@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BotInfo } from "../api/types";
-import { getBotBucket, resetBotStoreForTests, useBotStore } from "./botStore";
+import { getBotBucket, useBotStore } from "./botStore";
 import { useConnectionStore } from "./connectionStore";
 import { useWorkspaceStore } from "./workspaceStore";
 
@@ -20,7 +20,6 @@ function bot(id: string, patch: Partial<BotInfo> = {}): BotInfo {
 }
 
 beforeEach(() => {
-  resetBotStoreForTests();
   useBotStore.setState({ byWorkspace: {} });
   useWorkspaceStore.setState({ activeWorkspaceId: null });
   useConnectionStore.setState({ state: "connected" } as never);
@@ -28,28 +27,16 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  resetBotStoreForTests();
   useWorkspaceStore.setState({ activeWorkspaceId: null });
 });
 
 describe("botStore workspace bucketing", () => {
-  it("keeps each workspace's directory in its own bucket", async () => {
-    useConnectionStore.setState({
-      sendRpc: vi.fn(async () => ({ bots: [bot("a")] })),
-    } as never);
+  it("hydrates each workspace's directory into its own bucket from daemon roster", () => {
     useWorkspaceStore.setState({ activeWorkspaceId: "ws-a" });
-    useBotStore.getState().listBots();
-    await vi.waitFor(() =>
-      expect(useBotStore.getState().byWorkspace["ws-a"].bots).toHaveLength(1),
-    );
-
-    useConnectionStore.setState({
-      sendRpc: vi.fn(async () => ({ bots: [bot("x"), bot("y")] })),
-    } as never);
-    useBotStore.getState().listBots("ws-b");
-    await vi.waitFor(() =>
-      expect(useBotStore.getState().byWorkspace["ws-b"].bots).toHaveLength(2),
-    );
+    useBotStore.getState().applyDaemonRoster([
+      { workspace_id: "ws-a", mounted: true, sessions: [], folders: [], bots: [bot("a")] },
+      { workspace_id: "ws-b", mounted: false, sessions: [], folders: [], bots: [bot("x"), bot("y")] },
+    ]);
 
     expect(
       useBotStore.getState().byWorkspace["ws-a"].bots.map((b) => b.id),

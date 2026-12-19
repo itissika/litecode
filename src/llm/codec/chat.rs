@@ -49,6 +49,13 @@ impl ChatCompletionsCodec {
     }
 
     fn encode_body(&self, params: &ModelRequest, stream: bool) -> Result<Value> {
+        if params.purpose == crate::llm::RequestPurpose::Compaction
+            && crate::context_pipeline::media_budget::any_item_has_media(&params.input)
+        {
+            return Err(LitecodeError::Llm(
+                "hard gate: compaction request must never carry media".into(),
+            ));
+        }
         let model = &self.model;
         let mut messages: Vec<Value> = Vec::new();
         if !params.instructions.trim().is_empty() {
@@ -87,8 +94,8 @@ impl ChatCompletionsCodec {
                 Item::FunctionCallOutput(output) => {
                     turn.flush(&mut messages, reasoning_key, replay_reasoning);
                     let content = match &output.output {
-                        FunctionCallOutput::Text(text) => text.clone(),
-                        FunctionCallOutput::Content(_) => crate::types::item_text_preview(item),
+                        FunctionCallOutput::Text(text) => Value::String(text.clone()),
+                        FunctionCallOutput::Content(parts) => encode_chat_content_parts(parts),
                     };
                     messages.push(serde_json::json!({
                         "role": "tool",
@@ -96,11 +103,11 @@ impl ChatCompletionsCodec {
                         "content": content,
                     }));
                 }
-                Item::Message(MessageItem::Input(_)) => {
+                Item::Message(MessageItem::Input(msg)) => {
                     turn.flush(&mut messages, reasoning_key, replay_reasoning);
                     messages.push(serde_json::json!({
                         "role": "user",
-                        "content": crate::types::item_text_preview(item),
+                        "content": encode_chat_content_parts(&msg.content),
                     }));
                 }
                 Item::Message(MessageItem::Output(_)) => {
@@ -290,13 +297,7 @@ impl ChatCompletionsCodec {
                     "{prefix}: HTTP {status}: {text}"
                 )));
             }
-            let resp = match check_event_stream_content_type(resp).await {
-                Ok(resp) => resp,
-                Err(error) => match on_broken_stream(&mut budget, cancel, false).await? {
-                    EmptyStreamAction::Retry => continue 'open,
-                    EmptyStreamAction::GiveUp => return Err(error),
-                },
-            };
+            let resp = check_event_stream_content_type(resp).await?;
 
             let mut terminal_items: Option<Vec<Item>> = None;
             let mut reader = SseLineReader::new();
@@ -521,6 +522,98 @@ impl AssistantTurn {
         self.content = None;
         messages.push(Value::Object(object));
     }
+}
+
+
+fn encode_chat_content_parts(parts: &[crate::authority::responses::InputContent]) -> Value {
+    use crate::authority::responses::InputContent;
+    use crate::context_pipeline::media::classify_input_file;
+    use crate::types::MediaKind;
+
+    let has_media = parts
+        .iter()
+        .any(|p| matches!(p, InputContent::InputImage(_) | InputContent::InputFile(_)));
+    if !has_media {
+        let joined = parts
+            .iter()
+            .filter_map(|p| match p {
+                InputContent::InputText(t) if !t.text.is_empty() => Some(t.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("
+");
+        return Value::String(joined);
+    }
+
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        match part {
+            InputContent::InputText(t) => {
+                if !t.text.is_empty() {
+                    out.push(serde_json::json!({ "type": "text", "text": t.text }));
+                }
+            }
+            InputContent::InputImage(img) => {
+                if let Some(url) = img.image_url.as_deref().filter(|u| !u.is_empty()) {
+                    out.push(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": { "url": url },
+                    }));
+                }
+            }
+            InputContent::InputFile(file) => {
+                let url = file.file_data.as_deref().or(file.file_url.as_deref()).unwrap_or("");
+                if url.is_empty() {
+                    continue;
+                }
+                match classify_input_file(file) {
+                    Some(MediaKind::Image) => {
+                        out.push(serde_json::json!({
+                            "type": "image_url",
+                            "image_url": { "url": url },
+                        }));
+                    }
+                    Some(MediaKind::Audio) => {
+                        if let Some((fmt, data)) = split_audio_data_url(url) {
+                            out.push(serde_json::json!({
+                                "type": "input_audio",
+                                "input_audio": { "data": data, "format": fmt },
+                            }));
+                        } else {
+                            out.push(serde_json::json!({
+                                "type": "file",
+                                "file": { "file_data": url, "filename": file.filename },
+                            }));
+                        }
+                    }
+                    _ => {
+                        out.push(serde_json::json!({
+                            "type": "file",
+                            "file": { "file_data": url, "filename": file.filename },
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+fn split_audio_data_url(url: &str) -> Option<(&'static str, &str)> {
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(";base64,")?;
+    let mime = meta.split(';').next()?.trim().to_ascii_lowercase();
+    let fmt = match mime.as_str() {
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/ogg" => "ogg",
+        "audio/flac" => "flac",
+        "audio/mp4" | "audio/m4a" => "m4a",
+        "audio/webm" => "webm",
+        _ => return None,
+    };
+    Some((fmt, data.trim()))
 }
 
 #[cfg(test)]

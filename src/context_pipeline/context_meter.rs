@@ -299,9 +299,14 @@ pub fn measure_request_context(
     model: &ResolvedModel,
     data_root: &Path,
 ) -> ContextMeter {
-    let bill = super::resolve_occupancy_bill(sessions, session_id, baseline);
+    let raw_bill = super::resolve_occupancy_bill(sessions, session_id, baseline);
     let (_turn_view, projection) =
         crate::context_pipeline::project_working_rows(rows, model, data_root);
+    let bill = if projection.dropped_media_in_bill(raw_bill) {
+        None
+    } else {
+        raw_bill
+    };
     let mode = session_context_mode(sessions, session_id);
     let context_window = crate::platform_knobs::effective_context_window(model, mode);
     ContextMeter::measure(
@@ -387,9 +392,14 @@ pub fn measure_working_rows_with_breakdown(
     data_root: &Path,
     rows: &[crate::session::working::WorkingRow],
 ) -> Result<(ContextMeter, ItemTokenBreakdown)> {
-    let bill = persisted_occupancy_bill(sessions, session_id)?;
+    let raw_bill = persisted_occupancy_bill(sessions, session_id)?;
     let (_turn_view, projection) =
         crate::context_pipeline::project_working_rows(rows, model, data_root);
+    let bill = if projection.dropped_media_in_bill(raw_bill) {
+        None
+    } else {
+        raw_bill
+    };
     let mode = session_context_mode(sessions, session_id);
     let context_window = crate::platform_knobs::effective_context_window(model, mode);
     let meter = ContextMeter::measure(

@@ -17,4 +17,5 @@ pub use resolve::{
 pub use service::{
     BOT_FOLDER_PREFIX, BotBody, BotError, BotEvent, BotPosition, BotRecord, BotService,
     BotTurnRunner, BotUpdate, MAX_BOTS_PER_WORKSPACE, is_bot_folder_id, read_bot_owners_readonly,
+    read_bots_readonly,
 };

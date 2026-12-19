@@ -47,33 +47,33 @@ describe("workspace engine API", () => {
             retrieval: {
               desired: true,
               usable: "ready",
-              model: { ready: true },
-              index: {
-                exists: true,
-                indexed_files: 1,
-              },
+              enabled: true,
+              global_enabled: true,
+              model_ready: true,
+              available: true,
+              state: "warm",
+              worker_alive: true,
               total: { state: "ready", phase: null, chunks_done: 2, chunks_total: 2, chunks_pending: 0, files_pending: 0, error: null },
               code: { state: "ready", phase: null, chunks_done: 2, chunks_total: 2, chunks_pending: 0, files_pending: 0, error: null },
-              session: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-              policy: {},
               embed_device: "cuda-ort",
             },
             lsp: {
-              desired: false,
-              usable: "stopped",
-              configured_servers: [],
-              probes: [],
+              enabled: false,
+              auto_install: false,
+              active: false,
+              pids: [],
+              installs: {},
             },
           },
         }),
       }),
     );
     const detail = await getEnginesDetail();
-    expect(detail.retrieval.usable).toBe("ready");
-    expect(detail.retrieval.index.exists).toBe(true);
+    expect(detail.retrieval.available).toBe(true);
+    expect(detail.retrieval.state).toBe("warm");
     expect(detail.retrieval.total.chunks_done).toBe(2);
     expect(detail.retrieval.embed_device).toBe("cuda-ort");
-    expect(detail.lsp.usable).toBe("stopped");
+    expect(detail.lsp.enabled).toBe(false);
   });
 
   it("fetches git status from the workspace git endpoint", async () => {

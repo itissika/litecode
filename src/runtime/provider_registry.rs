@@ -14,7 +14,9 @@ use crate::provider_catalog::ResolvedModel;
 use crate::types::{LitecodeError, Result};
 
 pub struct ProviderRegistry {
-    cache: HashMap<String, Arc<dyn LlmProvider>>,
+    /// Keyed by reference; the model is kept because a custom provider can be
+    /// deleted and re-added under the same reference with other facts.
+    cache: HashMap<String, (Arc<ResolvedModel>, Arc<dyn LlmProvider>)>,
 }
 
 impl ProviderRegistry {
@@ -25,12 +27,16 @@ impl ProviderRegistry {
     }
 
     pub fn get(&mut self, model: &Arc<ResolvedModel>) -> Result<Arc<dyn LlmProvider>> {
-        if let Some(existing) = self.cache.get(&model.reference) {
-            return Ok(Arc::clone(existing));
+        if let Some((cached, codec)) = self.cache.get(&model.reference) {
+            if Arc::ptr_eq(cached, model) || **cached == **model {
+                return Ok(Arc::clone(codec));
+            }
         }
-        let codec = Arc::from(provider_from_model(Arc::clone(model))?);
-        self.cache
-            .insert(model.reference.clone(), Arc::clone(&codec));
+        let codec: Arc<dyn LlmProvider> = Arc::from(provider_from_model(Arc::clone(model))?);
+        self.cache.insert(
+            model.reference.clone(),
+            (Arc::clone(model), Arc::clone(&codec)),
+        );
         Ok(codec)
     }
 }
@@ -54,4 +60,32 @@ pub fn provider_api_key(
                 "provider '{provider_id}' has no API key yet: add one in Settings → Providers"
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider_catalog::ProviderCatalog;
+
+    fn model(endpoint: &str) -> Arc<ResolvedModel> {
+        let text = format!(
+            "version = 1\n[[providers]]\nid = \"custom-a\"\nname = \"A\"\nendpoint = \"{endpoint}\"\n\n[[models]]\nid = \"m\"\nprovider_id = \"custom-a\"\n"
+        );
+        let catalog = ProviderCatalog::parse(&text, std::path::Path::new("t.toml")).unwrap();
+        Arc::clone(catalog.model("custom-a/m").unwrap())
+    }
+
+    fn same(a: &Arc<dyn LlmProvider>, b: &Arc<dyn LlmProvider>) -> bool {
+        std::ptr::eq(Arc::as_ptr(a) as *const (), Arc::as_ptr(b) as *const ())
+    }
+
+    #[test]
+    fn a_reference_with_new_facts_gets_a_new_codec() {
+        let mut registry = ProviderRegistry::new();
+        let first = registry.get(&model("https://a.example/v1")).unwrap();
+        let equal = registry.get(&model("https://a.example/v1")).unwrap();
+        assert!(same(&first, &equal), "equal facts reuse the codec");
+        let moved = registry.get(&model("https://b.example/v1")).unwrap();
+        assert!(!same(&first, &moved), "changed facts rebuild the codec");
+    }
 }

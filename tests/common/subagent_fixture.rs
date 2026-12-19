@@ -10,9 +10,7 @@ use litecode::config::ResolvedConfig;
 use litecode::config::TurnGuard;
 use litecode::config::resolved::resolve;
 use litecode::config::schema::{AgentProfile, AgentRole};
-use litecode::engines::WorkspaceEngines;
 use litecode::llm::LlmProvider;
-use litecode::optional::EngineManager;
 use litecode::runtime::RuntimeHandle;
 use litecode::session::SessionService;
 use litecode::session::manager::SessionManager;
@@ -99,18 +97,16 @@ impl SubagentHarness {
         let workspace_service =
             litecode::workspace::WorkspaceService::new(workspace.workspace_root.clone())
                 .expect("workspace service");
-        let engines = WorkspaceEngines::new();
+        let path_index = Arc::new(litecode::workspace::PathIndex::new());
         let ide = litecode::ide_base::IdeBaseHandle::new(
             workspace_service,
-            Arc::new(engines.clone()),
+            path_index,
             Arc::new(litecode::terminal::TerminalHub::new()),
         );
         let runtime = RuntimeHandle::new(
             resolved.clone(),
             PARENT_AGENT.into(),
             workspace.clone(),
-            Arc::new(EngineManager::new()),
-            Arc::new(engines),
             ide,
             Arc::new(AtomicU64::new(0)),
             workspace.paths.sessions_db.with_file_name("global.db"),

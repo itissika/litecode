@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DaemonEngines } from "../../../../api/workspace";
@@ -10,12 +10,20 @@ vi.mock("../../../../api/workspace", async (importOriginal) => {
   return {
     ...actual,
     getDaemonEngines: vi.fn(),
+    setGlobalRetrievalEnabled: vi.fn(),
+    setGlobalLspDefaultEnabled: vi.fn(),
   };
 });
 
-import { getDaemonEngines } from "../../../../api/workspace";
+import {
+  getDaemonEngines,
+  setGlobalLspDefaultEnabled,
+  setGlobalRetrievalEnabled,
+} from "../../../../api/workspace";
 
 const mockedDaemonEngines = vi.mocked(getDaemonEngines);
+const mockedSetRetrieval = vi.mocked(setGlobalRetrievalEnabled);
+const mockedSetLspDefault = vi.mocked(setGlobalLspDefaultEnabled);
 
 function daemon(patch: Partial<DaemonEngines> = {}): DaemonEngines {
   return {
@@ -28,7 +36,9 @@ function daemon(patch: Partial<DaemonEngines> = {}): DaemonEngines {
       ready: true,
     },
     embed_worker: { alive: true, pid: 4242 },
+    daemon_running: true,
     retrieval_enabled: true,
+    lsp_default_enabled: true,
     retrieval_accepted: true,
     ...patch,
   };
@@ -37,6 +47,8 @@ function daemon(patch: Partial<DaemonEngines> = {}): DaemonEngines {
 describe("GlobalEnginesSection", () => {
   beforeEach(() => {
     mockedDaemonEngines.mockReset().mockResolvedValue(daemon());
+    mockedSetRetrieval.mockReset().mockResolvedValue(daemon({ retrieval_enabled: false, embed_worker: { alive: false, pid: null }, retrieval_accepted: false }));
+    mockedSetLspDefault.mockReset().mockResolvedValue(daemon({ lsp_default_enabled: false }));
     delete window.litecode;
   });
 
@@ -51,43 +63,47 @@ describe("GlobalEnginesSection", () => {
     expect(await screen.findByText("Embedding model")).toBeTruthy();
     expect(mockedDaemonEngines).toHaveBeenCalledTimes(1);
     expect(screen.getByText("ready")).toBeTruthy();
+    expect(screen.getByText("C:\\cache\\embed")).toBeTruthy();
   });
 
   it("shows the shared embed-worker process and its pid", async () => {
     render(<GlobalEnginesSection />);
     expect(await screen.findByText("Embed worker")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "One shared worker serves the embedding model for every workspace.",
-      ),
-    ).toBeTruthy();
     expect(screen.getByText("running")).toBeTruthy();
     expect(screen.getByText("PID 4242")).toBeTruthy();
   });
 
-  it("reports an idle worker when the model is missing", async () => {
+  it("reports an idle worker and CLI hint when the model is missing outside desktop", async () => {
     mockedDaemonEngines.mockResolvedValue(
       daemon({
         embedding_model: {
-          model_dir: "",
-          model_path: "",
-          tokenizer_path: "",
+          model_dir: "C:\\cache\\embed",
+          model_path: "C:\\cache\\embed\\model.onnx",
+          tokenizer_path: "C:\\cache\\embed\\tokenizer.json",
           model_found: false,
           tokenizer_found: false,
           ready: false,
         },
         embed_worker: { alive: false, pid: null },
+        retrieval_accepted: false,
       }),
     );
     render(<GlobalEnginesSection />);
     expect(await screen.findByText("Embedding model")).toBeTruthy();
     expect(screen.getByText("not installed")).toBeTruthy();
     expect(screen.getByText("idle")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Semantic retrieval needs a one-time download from the Litecode GitHub release (sha256-verified).",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText(/litecode-tools setup-model/)).toBeTruthy();
+  });
+
+  it("toggles both global retrieval master gate and default LSP preference", async () => {
+    render(<GlobalEnginesSection />);
+    const retToggle = await screen.findByTestId("global-retrieval-toggle");
+    fireEvent.click(retToggle);
+    await waitFor(() => expect(mockedSetRetrieval).toHaveBeenCalledWith(false));
+
+    const lspToggle = screen.getByTestId("global-lsp-default-toggle");
+    fireEvent.click(lspToggle);
+    await waitFor(() => expect(mockedSetLspDefault).toHaveBeenCalledWith(false));
   });
 
   it("refetches on the shared engines-changed event", async () => {

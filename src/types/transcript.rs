@@ -4,8 +4,8 @@
 //! All atoms are [`async_openai::types::responses`] types (via [`crate::authority`]).
 
 use crate::authority::responses::{
-    AssistantRole, InputContent, InputImageContent, InputMessage, InputRole, InputTextContent,
-    OutputMessageContent, OutputStatus, OutputTextContent,
+    AssistantRole, InputContent, InputFileContent, InputImageContent, InputMessage, InputRole,
+    InputTextContent, OutputMessageContent, OutputStatus, OutputTextContent,
 };
 
 /// Who originated a user message. This is durable metadata beside the
@@ -92,23 +92,41 @@ pub fn user_text(text: impl Into<String>) -> Item {
     user_message(text, &[])
 }
 
-/// User `Item` with text and `input_image` parts.
-///
-/// `images` are `litecode-media:` refs (or any image URL the caller already
-/// resolved). An empty text part is omitted so an image-only message stays an
-/// image. Both empty still yields one empty text part.
-pub fn user_message(text: impl Into<String>, images: &[String]) -> Item {
+/// User `Item` with text and `litecode-media:` attachments (image/pdf/video/audio).
+pub fn user_message(text: impl Into<String>, media_refs: &[String]) -> Item {
     let text = text.into();
     let mut content = Vec::new();
     if !text.is_empty() {
         content.push(InputContent::InputText(InputTextContent { text }));
     }
-    for image_url in images {
-        content.push(InputContent::InputImage(InputImageContent {
-            detail: Default::default(),
-            file_id: None,
-            image_url: Some(image_url.clone()),
-        }));
+    for media_ref in media_refs {
+        let parsed = crate::context_pipeline::media::parse_media_ref(media_ref);
+        match parsed.as_ref().map(|p| p.kind) {
+            None | Some(crate::types::MediaKind::Image) => {
+                content.push(InputContent::InputImage(InputImageContent {
+                    detail: Default::default(),
+                    file_id: None,
+                    image_url: Some(media_ref.clone()),
+                }));
+            }
+            Some(
+                crate::types::MediaKind::Pdf
+                | crate::types::MediaKind::Video
+                | crate::types::MediaKind::Audio,
+            ) => {
+                let filename = parsed
+                    .as_ref()
+                    .and_then(|p| p.filename.clone())
+                    .or_else(|| parsed.as_ref().map(|p| p.name.clone()));
+                content.push(InputContent::InputFile(InputFileContent {
+                    file_data: None,
+                    file_id: None,
+                    file_url: Some(media_ref.clone()),
+                    filename,
+                    detail: None,
+                }));
+            }
+        }
     }
     if content.is_empty() {
         content.push(InputContent::InputText(InputTextContent {

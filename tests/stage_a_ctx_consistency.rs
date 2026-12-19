@@ -19,7 +19,6 @@ use litecode::runtime::observer::CompactionTrigger;
 use litecode::session::event::spine_working_payload;
 use litecode::session::manager::SessionManager;
 use litecode::session::surface::project_working_pairs;
-use litecode::session::task_state::TaskReminders;
 use litecode::session::{WorkingRow, fold_surface};
 use litecode::types::{Item, LitecodeError, item_text_preview, user_text};
 
@@ -47,8 +46,7 @@ fn light_workspace(dir: &std::path::Path) -> WorkspaceState {
         paths: litecode::config::WorkspacePaths::for_workspace(dir, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
+        layer: Default::default(),
     }
 }
 
@@ -63,6 +61,8 @@ fn test_context(cwd: &std::path::Path) -> Context {
         workspace_paths: paths,
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     }
 }
 
@@ -585,14 +585,17 @@ async fn compact_rebuild_does_not_repeat_kept_call_ids() {
 
     // The real loop appends restored reminders after compact, before the request.
     sessions
-        .append_reminder(
+        .commit_context_batch(
             &sid,
-            &litecode::reminder::Reminder::Env(litecode::reminder::EnvBody {
-                cwd: "/proj".into(),
-                os: "test".into(),
-                date: "2026-09-27".into(),
-                text: "Environment: cwd /proj; os test; date 2026-09-27.".into(),
-            }),
+            vec![litecode::session::ContextCommitEntry::State(
+                litecode::session::ContextStateUpdate {
+                    key: "env".into(),
+                    version: "v1".into(),
+                    text: "Environment: cwd /proj; os test; date 2026-09-27.".into(),
+                    visible: false,
+                    display: None,
+                },
+            )],
         )
         .await
         .unwrap();
@@ -688,14 +691,17 @@ async fn compact_keeps_pending_tail_after_post_compact_reminder() {
     assert!(compacted, "fixture must compact");
 
     sessions
-        .append_reminder(
+        .commit_context_batch(
             &sid,
-            &litecode::reminder::Reminder::Env(litecode::reminder::EnvBody {
-                cwd: "/proj".into(),
-                os: "test".into(),
-                date: "2026-09-27".into(),
-                text: "Environment: cwd /proj; os test; date 2026-09-27.".into(),
-            }),
+            vec![litecode::session::ContextCommitEntry::State(
+                litecode::session::ContextStateUpdate {
+                    key: "env".into(),
+                    version: "v1".into(),
+                    text: "Environment: cwd /proj; os test; date 2026-09-27.".into(),
+                    visible: false,
+                    display: None,
+                },
+            )],
         )
         .await
         .unwrap();
@@ -740,17 +746,6 @@ async fn compact_reminder_rides_on_checkpoint_not_extra_user_detail() {
     let (db_path, sid, sessions) = setup_workspace_and_session(dir.path(), "default").await;
     let seed = long_stage_seed();
     sessions.insert_detail_rows(&sid, &seed).await.unwrap();
-    sessions
-        .with_entry_task_state_mut(&sid, |state| {
-            state.todos.push(litecode::session::task_state::TodoItem {
-                id: "t1".into(),
-                content: "keep shipping".into(),
-                status: litecode::session::task_state::TodoStatus::InProgress,
-                priority: None,
-            });
-            Ok(())
-        })
-        .unwrap();
 
     let ctx = test_context(dir.path());
     let pipeline = ContextPipeline::new(10_000, ctx.clone(), dir.path().to_path_buf())
@@ -810,30 +805,29 @@ async fn compact_reminder_rides_on_checkpoint_not_extra_user_detail() {
         "restored tasks must not be embedded in the checkpoint, got {summary:?}"
     );
 
-    let view = sessions.spine_reminder_view(&sid).await.unwrap();
-    assert!(view.compacted_head.is_some());
-    let facts = litecode::reminder::Facts {
-        tasks: litecode::reminder::TaskFacts {
-            todos: vec![litecode::reminder::TodoSnap {
-                id: "t1".into(),
-                content: "keep shipping".into(),
-                status: "in_progress".into(),
-                priority: None,
-            }],
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let ctx = litecode::reminder::SeamCtx {
-        cwd: dir.path().to_path_buf(),
-    };
-    let reminders = litecode::reminder::sync(&ctx, &view, &facts);
-    let tasks = reminders
-        .iter()
-        .find(|reminder| reminder.kind() == litecode::reminder::ReminderKind::Tasks)
-        .expect("restore tasks after compaction");
-    let restored = sessions.append_reminder(&sid, tasks).await.unwrap();
-    assert!(restored > view.compacted_head.unwrap());
+    let checkpoint_seq = turn
+        .first()
+        .and_then(|row| row.log_seq)
+        .expect("checkpoint seq");
+    let view = sessions.context_spine_view(&sid).await.unwrap();
+    assert!(view.state_version("tasks").is_none());
+    let seqs = sessions
+        .commit_context_batch(
+            &sid,
+            vec![litecode::session::ContextCommitEntry::State(
+                litecode::session::ContextStateUpdate {
+                    key: "tasks".into(),
+                    version: "v1".into(),
+                    text: "Active tasks:\n- [in_progress] keep shipping".into(),
+                    visible: false,
+                    display: None,
+                },
+            )],
+        )
+        .await
+        .unwrap();
+    assert_eq!(seqs.len(), 1);
+    assert!(seqs[0] > checkpoint_seq);
 
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     let embedded: i64 = conn
@@ -845,15 +839,15 @@ async fn compact_reminder_rides_on_checkpoint_not_extra_user_detail() {
         )
         .unwrap();
     assert_eq!(embedded, 0, "compacted summary must not embed a reminder");
-    let restore_rows: i64 = conn
+    let state_rows: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM transcript_items
-             WHERE session_id = ?1 AND kind = 'reminder/tasks'",
+             WHERE session_id = ?1 AND kind = 'ctx/state'",
             [&sid],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(restore_rows, 1);
+    assert_eq!(state_rows, 1);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -977,9 +971,7 @@ async fn revert_contract_three_states() {
 // ── 2.3 / 2.4: full runtime turn with a recording observer ──────────────────
 
 use litecode::client_protocol::observer::InternalEvent;
-use litecode::engines::WorkspaceEngines;
 use litecode::ide_base::IdeBaseHandle;
-use litecode::optional::EngineManager;
 use litecode::runtime::AgentRuntime;
 use litecode::runtime::RuntimeHandle;
 use litecode::runtime::observer::RuntimeObserver;
@@ -1093,14 +1085,11 @@ async fn build_runtime_with_observer(
         .map(|p| p.model_ref.as_str())
         .unwrap_or(TEST_PRIMARY_MODEL_REF);
     let binding = test_turn_binding(&resolved, provider, "test-key", model_id);
-    let workspace_engines = WorkspaceEngines::new();
-    let ide = IdeBaseHandle::open(cwd, Arc::new(workspace_engines.clone())).expect("ide base");
+    let ide = IdeBaseHandle::open(cwd).expect("ide base");
     let handle = RuntimeHandle::new(
         resolved,
         "default".into(),
         ws,
-        Arc::new(EngineManager::new()),
-        Arc::new(workspace_engines),
         ide,
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
         db_path,

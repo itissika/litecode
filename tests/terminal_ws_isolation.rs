@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use litecode::config::{ConfigManager, TurnGuard, WorkspacePaths, WorkspaceState, init_workspace};
-use litecode::engines::WorkspaceEngines;
 use litecode::serve::{ServeState, router};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -31,8 +30,7 @@ fn build_state(project: std::path::PathBuf, global_db_path: std::path::PathBuf) 
         paths: WorkspacePaths::for_workspace(&project, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
+        layer: Default::default(),
     };
     let settings = ConfigManager::load_global_from(&global_db_path).expect("load global");
     let resolved = ConfigManager::resolve(
@@ -41,14 +39,11 @@ fn build_state(project: std::path::PathBuf, global_db_path: std::path::PathBuf) 
         litecode::provider_catalog::shared_for_db(&global_db_path).expect("catalog"),
     );
     let turn_guard = Arc::new(TurnGuard::new());
-    let (settings_writer, engine_manager) =
-        test_serve_settings_with_db(turn_guard.clone(), &global_db_path);
+    let settings_writer = test_serve_settings_with_db(turn_guard.clone(), &global_db_path);
     ServeState::with_project(
         resolved,
         "default".into(),
         workspace,
-        engine_manager,
-        Arc::new(WorkspaceEngines::new()),
         None,
         Some(TOKEN.into()),
         project,
@@ -94,6 +89,15 @@ fn is_terminal_event(value: &Value, method: &str, terminal_id: &str) -> bool {
             .is_some_and(|id| id == terminal_id)
 }
 
+// Windows ConPTY holds shell output until the cursor query is answered, as xterm.js does.
+fn is_cursor_query(value: &Value, terminal_id: &str) -> bool {
+    is_terminal_event(value, "terminal/data", terminal_id)
+        && value
+            .pointer("/params/data")
+            .and_then(Value::as_str)
+            .is_some_and(|body| body.contains("\u{1b}[6n"))
+}
+
 async fn wait_for_terminal_event(
     ws: &mut TestSocket,
     queued: &[Value],
@@ -106,6 +110,9 @@ async fn wait_for_terminal_event(
     {
         return event.clone();
     }
+    if queued.iter().any(|value| is_cursor_query(value, terminal_id)) {
+        answer_cursor_query(ws, terminal_id).await;
+    }
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let message = ws.next().await.expect("socket open").expect("ws message");
@@ -115,6 +122,9 @@ async fn wait_for_terminal_event(
             let value: Value = serde_json::from_str(&text).expect("JSON frame");
             if is_terminal_event(&value, method, terminal_id) {
                 return value;
+            }
+            if is_cursor_query(&value, terminal_id) {
+                answer_cursor_query(ws, terminal_id).await;
             }
         }
     })
@@ -138,6 +148,9 @@ async fn wait_for_terminal_data(
     if let Some(event) = queued.iter().find(|value| matches(value)) {
         return event.clone();
     }
+    if queued.iter().any(|value| is_cursor_query(value, terminal_id)) {
+        answer_cursor_query(ws, terminal_id).await;
+    }
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let message = ws.next().await.expect("socket open").expect("ws message");
@@ -148,10 +161,28 @@ async fn wait_for_terminal_data(
             if matches(&value) {
                 return value;
             }
+            if is_cursor_query(&value, terminal_id) {
+                answer_cursor_query(ws, terminal_id).await;
+            }
         }
     })
     .await
     .expect("terminal data timeout")
+}
+
+async fn answer_cursor_query(ws: &mut TestSocket, terminal_id: &str) {
+    ws.send(Message::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9000,
+            "method": "terminal/write",
+            "params": { "id": terminal_id, "data": "\u{1b}[1;1R" },
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("answer cursor query");
 }
 
 async fn assert_no_terminal_event(ws: &mut TestSocket, terminal_ids: &[&str]) {
@@ -275,20 +306,6 @@ async fn websocket_terminals_are_owner_isolated_and_disconnect_cleaned() {
     );
     assert_no_terminal_event(&mut b, &[terminal_a]).await;
 
-    let job_id = "bg_aabbccdd";
-    hub.jobs
-        .insert_live_pipe_job(
-            job_id,
-            "test",
-            "call_ws",
-            "echo LITECODE_AGENT_BG",
-            project.path(),
-        )
-        .expect("pipe job");
-    assert_no_terminal_event(&mut a, &[job_id]).await;
-    assert_no_terminal_event(&mut b, &[job_id]).await;
-    hub.kill(job_id).expect("seal pipe job");
-
     let (close_response, queued_close) =
         rpc(&mut a, 6, "terminal/close", json!({ "id": terminal_a })).await;
     assert_eq!(
@@ -299,7 +316,7 @@ async fn websocket_terminals_are_owner_isolated_and_disconnect_cleaned() {
     assert_no_terminal_event(&mut a, &[terminal_a]).await;
     assert_no_terminal_event(&mut b, &[terminal_a]).await;
 
-    let (created, _) = rpc(
+    let (created, created_notes) = rpc(
         &mut a,
         7,
         "terminal/create",
@@ -318,9 +335,10 @@ async fn websocket_terminals_are_owner_isolated_and_disconnect_cleaned() {
         json!({ "id": natural, "data": "exit\r" }),
     )
     .await;
+    let queued_natural: Vec<Value> = created_notes.into_iter().chain(queued_natural).collect();
     let _ = wait_for_terminal_event(&mut a, &queued_natural, "terminal/exit", &natural).await;
     assert!(
-        hub.session_info(&natural).is_err(),
+        !hub.has_session(&natural),
         "natural exit must remove the session"
     );
 
@@ -338,7 +356,7 @@ async fn websocket_terminals_are_owner_isolated_and_disconnect_cleaned() {
         .to_string();
     a.close(None).await.expect("disconnect A");
     tokio::time::timeout(Duration::from_secs(10), async {
-        while hub.session_info(&orphan).is_ok() {
+        while hub.has_session(&orphan) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })

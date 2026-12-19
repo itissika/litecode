@@ -3,6 +3,8 @@ import i18n from "../i18n";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   PlanExecuteMark,
+  TranscriptMarkForRow,
+  contextMarkDetail,
   jobExitDetail,
   readableCompactSummary,
   subagentExitDetail,
@@ -144,5 +146,72 @@ describe("subagentExitDetail", () => {
         },
       ]),
     ).toEqual({ detail: "3 settled", childId: "a" });
+  });
+});
+
+describe("contextMarkDetail & TranscriptMarkForRow", () => {
+  it("prefers display.summary and exposes target_session_id when clickable", () => {
+    expect(
+      contextMarkDetail({
+        source: "subagent",
+        event_id: "subagent:settled:c1:t1",
+        text: "full body text",
+        visible: true,
+        display: {
+          summary: "subagent settled · reviewer · completed",
+          target_session_id: "c1",
+        },
+      }),
+    ).toEqual({
+      detail: "subagent settled · reviewer · completed",
+      targetSessionId: "c1",
+    });
+  });
+
+  it("renders non-clickable status mark when target_session_id is absent (e.g. deleted child)", () => {
+    render(
+      <TranscriptMarkForRow
+        row={{
+          seq: 5,
+          kind: "ctx/event",
+          state: "final",
+          body: {
+            source: "subagent",
+            event_id: "subagent:deleted:c2",
+            text: "subagent deleted",
+            visible: true,
+            display: { summary: "subagent deleted · reviewer" },
+          },
+        }}
+      />,
+    );
+    const el = screen.getByTestId("context-mark");
+    expect(el.tagName).toBe("DIV");
+    expect(el.textContent).toBe("subagent deleted · reviewer");
+  });
+
+  it("renders clickable button mark when target_session_id is present", () => {
+    render(
+      <TranscriptMarkForRow
+        row={{
+          seq: 6,
+          kind: "ctx/event",
+          state: "final",
+          body: {
+            source: "subagent",
+            event_id: "subagent:stopped:c3:t1",
+            text: "subagent stopped",
+            visible: true,
+            display: {
+              summary: "subagent stopped · reviewer (user)",
+              target_session_id: "c3",
+            },
+          },
+        }}
+      />,
+    );
+    const el = screen.getByTestId("context-mark");
+    expect(el.tagName).toBe("BUTTON");
+    expect(el.textContent).toBe("subagent stopped · reviewer (user)");
   });
 });

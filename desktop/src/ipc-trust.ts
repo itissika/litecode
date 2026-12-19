@@ -1,7 +1,5 @@
 import {
-  LIST_LOCAL_WORKSPACES_CHANNEL,
   LIST_REMOTE_HISTORY_CHANNEL,
-  PICK_WORKSPACE_FOLDER_CHANNEL,
   RECONNECT_REMOTE_CHANNEL,
 } from "./bridge-contract";
 import { isAllowedExternalUrl } from "./url-policy";
@@ -102,15 +100,9 @@ export function assertIpcSurface(
  * `workbench`-only capability.
  */
 const CHANNEL_SURFACES: Record<string, AllowedSurface> = {
-  // Adding a workspace starts at the hub, editing at the workbench.
-  [PICK_WORKSPACE_FOLDER_CHANNEL]: "both",
-  // The rail lists/connects remotes from either surface.
-  [LIST_REMOTE_HISTORY_CHANNEL]: "both",
-  [RECONNECT_REMOTE_CHANNEL]: "both",
-  // Local roster stays readable while the window follows a remote origin.
-  [LIST_LOCAL_WORKSPACES_CHANNEL]: "both",
-  // Opening a folder mounts into the live daemon from either surface.
-  [OPEN_WORKSPACE_CHANNEL]: "both",
+  // Saved remote host history & reconnect live exclusively on the remote connect surface ("hub").
+  [LIST_REMOTE_HISTORY_CHANNEL]: "hub",
+  [RECONNECT_REMOTE_CHANNEL]: "hub",
 };
 
 /** Surfaces a channel may be called from; unknown = `workbench` only. */

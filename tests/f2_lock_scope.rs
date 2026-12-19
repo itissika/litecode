@@ -22,8 +22,7 @@ fn concurrent_commit_partial_does_not_lose_updates() {
     common::seed_test_catalog(&db_path, common::TEST_CATALOG_ENDPOINT, 128_000);
     seed_global_db(&db_path, &default_test_global());
     let turn_guard = Arc::new(TurnGuard::new());
-    let (writer, _engines) = test_serve_settings_with_db(turn_guard, &db_path);
-    let writer = Arc::new(writer);
+    let writer = test_serve_settings_with_db(turn_guard, &db_path);
 
     // 8 threads each commit a DISTINCT settings document entry. Without the
     // commit_partial process mutex (REV-6) the read-modify-write races would

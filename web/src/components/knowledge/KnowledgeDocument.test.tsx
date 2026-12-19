@@ -135,20 +135,32 @@ describe("KnowledgeDocument", () => {
     });
   });
 
-  it("shows structure information and switches between reading and editing", async () => {
+  it("reads the body and edits it on click until blur saves and restores the rendered view", async () => {
     render(<KeyedDocument />);
     expect(screen.getByText("Related nodes")).toBeTruthy();
     expect(screen.getByText("References", { exact: true })).toBeTruthy();
     expect(screen.getByText("Referenced by", { exact: true })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit body" }));
+    const body = document.querySelector(".knowledge-document-body") as HTMLElement;
+    fireEvent.click(within(body).getByText(/单调递增/));
     expect(document.querySelector(".ProseMirror")).not.toBeNull();
     expect(document.querySelector(".agent-markdown")).toBeNull();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(document.querySelector(".ProseMirror"));
+    });
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview body" }));
+    const editor = document.querySelector<HTMLElement & {
+      litecodeEditor?: { commands: { insertContent: (value: string) => void } };
+    }>(".ProseMirror");
+    editor?.litecodeEditor?.commands.insertContent(" 追加");
+    fireEvent.blur(editor as HTMLElement);
     await waitFor(() => {
       expect(document.querySelector(".agent-markdown")).not.toBeNull();
     });
     expect(document.querySelector(".ProseMirror")).toBeNull();
+    expect(saveNode).toHaveBeenCalledWith(
+      "session",
+      expect.objectContaining({ value: expect.stringContaining("追加") }),
+    );
   });
 });

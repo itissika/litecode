@@ -3,12 +3,16 @@ import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { Robot } from "@phosphor-icons/react";
 
 import type { ContextMode, ThinkingTier } from "../api/types";
-import { uploadMedia } from "../api/media";
 import {
-  MAX_COMPOSER_IMAGES,
-  clipboardImageFiles,
-  normalizeImage,
-} from "../lib/imageNormalize";
+  type MediaKind,
+  currentMediaPolicy,
+  fetchMediaPolicy,
+  parseMediaRef,
+  uploadMedia,
+  validateFileAgainstPolicy,
+  clipboardMediaFiles,
+} from "../api/media";
+
 
 import {
   DRAFT_TOO_LONG,
@@ -21,7 +25,6 @@ import {
   mentionNodesSignature,
   parseMentionCandidates,
 } from "../lib/knowledge/flowProjection";
-import { getBotBucket, useBotStore } from "../stores/botStore";
 import { useBotForSession, useSessionBotIdentity } from "../lib/botIdentity";
 import { useConnectionStore } from "../stores/connectionStore";
 import {
@@ -64,14 +67,36 @@ const CTRL_BTN = `${CTRL_BASE} hover:bg-(--_dk-ix-bg-hover)`;
 interface ComposerImage {
   id: string;
   phase: "uploading" | "ready";
+  kind: MediaKind;
   ref?: string;
   previewUrl: string;
+  filename?: string;
 }
 
 function revokeImages(images: ComposerImage[]) {
   for (const image of images) {
     if (image.previewUrl) URL.revokeObjectURL(image.previewUrl);
   }
+}
+
+function modalityDisplayLabel(kind: MediaKind): string {
+  switch (kind) {
+    case "image":
+      return "images";
+    case "pdf":
+      return "PDF";
+    case "video":
+      return "video";
+    case "audio":
+      return "audio";
+  }
+}
+
+function unsupportedModalityMessage(kinds: readonly MediaKind[]): string {
+  const unique = Array.from(new Set(kinds));
+  if (unique.length === 0) return "Switch to a model that supports this attachment";
+  const labels = unique.map(modalityDisplayLabel).join(" / ");
+  return `Switch to a model that supports ${labels}`;
 }
 
 /** Empty-composer hint. Blocked states win; a live turn (including auto
@@ -86,7 +111,7 @@ export function composerPlaceholder(input: {
   if (!input.hasModel) return "Add a model in Settings";
   if (input.manualCompacting) return "Compacting context…";
   if (input.queuing) return "Queue a follow-up…";
-  return "@ file / knowledge · # symbol";
+  return "@ file / knowledge · # symbol · / skill";
 }
 
 export function AgentPicker({
@@ -105,33 +130,11 @@ export function AgentPicker({
   disabled: boolean;
   onChange: (id: string) => void;
 }) {
-  const botsLoading = useBotStore((s) => getBotBucket(s).loading);
-  const listBots = useBotStore((s) => s.listBots);
   const connected = useConnectionStore((s) => s.state === "connected");
   const directoryBot = useBotForSession(sessionId);
   const currentBot = useSessionBotIdentity(sessionId);
   const currentId = pendingId ?? activeId;
-  const knownPrimary = agents.some((agent) => agent.id === currentId);
-  const requestedBots = useRef(false);
   const [editingBot, setEditingBot] = useState(false);
-
-  useEffect(() => {
-    // A bot session's identity is fixed; the picker only needs the directory
-    // to resolve its display name. A normal session already has its primary in
-    // the list, so it never issues a bot-directory read.
-    if (
-      knownPrimary ||
-      agents.length === 0 ||
-      !connected ||
-      directoryBot ||
-      botsLoading ||
-      requestedBots.current
-    ) {
-      return;
-    }
-    requestedBots.current = true;
-    listBots();
-  }, [knownPrimary, agents.length, connected, directoryBot, botsLoading, listBots]);
 
   if (currentBot) {
     // Editing a bot identity is safe during a turn; only a missing bot record
@@ -141,10 +144,7 @@ export function AgentPicker({
         <button
           type="button"
           disabled={!connected}
-          onClick={() => {
-            if (!directoryBot) listBots();
-            setEditingBot(true);
-          }}
+          onClick={() => setEditingBot(true)}
           className={`${CTRL_BTN} min-w-[32px] max-w-[150px] shrink justify-start gap-1`}
           title={i18n.t("bot.edit")}
           aria-haspopup="dialog"
@@ -333,7 +333,19 @@ export function AgentChatInput({
   const enqueueAction = useTurnStore((s) => s.enqueuePending);
   const [draft, setDraft] = useState("");
   const [images, setImages] = useState<ComposerImage[]>([]);
+  const imagesRef = useRef<ComposerImage[]>(images);
+  imagesRef.current = images;
   const imageEpoch = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      revokeImages(imagesRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    void fetchMediaPolicy();
+  }, []);
 
   // A single message larger than this is an accidental paste, not a useful
   // turn: the backend may otherwise try to compact an empty session and fail.
@@ -369,6 +381,7 @@ export function AgentChatInput({
           ...recalled.map((ref, index) => ({
             id: `recall-${ref}-${current.length + index}`,
             phase: "ready" as const,
+            kind: parseMediaRef(ref)?.kind ?? "image",
             ref,
             previewUrl: "",
           })),
@@ -418,15 +431,19 @@ export function AgentChatInput({
     (s) => s.byId.get(sessionId)?.modelId ?? null,
   );
   const availableModels = useSessionStore((s) => s.availableModels);
-  const supportsImage =
-    availableModels
-      .find((model) => model.id === sessionModelId)
-      ?.modalities?.includes("image") === true;
+  const activeModelModalities =
+    availableModels.find((model) => model.id === sessionModelId)?.modalities ?? [];
+  const supportsModality = (kind: MediaKind) =>
+    activeModelModalities.includes(kind);
   const readyRefs = images.flatMap((image) =>
     image.phase === "ready" && image.ref ? [image.ref] : [],
   );
   const imagesBusy = images.some((image) => image.phase === "uploading");
-  const imagesMasked = images.length > 0 && !supportsImage;
+  const unsupportedKinds = images
+    .filter((image) => !supportsModality(image.kind))
+    .map((image) => image.kind);
+  const imagesMasked = unsupportedKinds.length > 0;
+  const unsupportedNotice = unsupportedModalityMessage(unsupportedKinds);
   const imagesBlockSend = imagesBusy || imagesMasked;
   const hasBody = draft.trim().length > 0 || readyRefs.length > 0;
   const tooLong = messageTooLong(draft);
@@ -518,11 +535,8 @@ export function AgentChatInput({
   };
 
   const isRunning = runState === "running" || runState === "cancelling";
-  // A session with no stored model is not a dead end: the server repairs it
-  // (the agent's model, else the first runnable one) before the turn reads it,
-  // so sending is allowed as soon as ANY model is selectable. With no model at
-  // all the turn really cannot run — stay blocked.
-  const hasModel = Boolean(sessionModelId) || availableModels.length > 0;
+  // Visible equals runnable: sending requires at least one enabled model.
+  const hasModel = availableModels.length > 0;
   const connBlocked = connection !== "connected" || isRunning || replaying;
   // Stop is the one control that must survive a live turn: `connBlocked`
   // folds in `isRunning`, which is exactly the state a stop exists to
@@ -579,9 +593,7 @@ export function AgentChatInput({
     if (!hasBody) return;
     if (imagesBusy) return;
     if (imagesMasked) {
-      useToastStore
-        .getState()
-        .showToast("Switch to a model that supports images", "error");
+      useToastStore.getState().showToast(unsupportedNotice, "error");
       return;
     }
     const sentIds = new Set(images.map((image) => image.id));
@@ -616,44 +628,77 @@ export function AgentChatInput({
       useToastStore.getState().showToast(DRAFT_TOO_LONG, "error", 5000, "composer-size");
       return true;
     }
-    const files = clipboardImageFiles(event.clipboardData);
+    const policy = currentMediaPolicy();
+    const files = clipboardMediaFiles(event.clipboardData, policy);
     if (files.length === 0) return false;
     event.preventDefault();
-    const room = MAX_COMPOSER_IMAGES - images.length;
-    if (room <= 0) {
+    const maxParts = policy.max_parts_per_request;
+    let remaining = maxParts - imagesRef.current.length;
+    if (remaining <= 0) {
       useToastStore
         .getState()
-        .showToast(`Up to ${MAX_COMPOSER_IMAGES} images`, "error");
+        .showToast(`Up to ${maxParts} attachments`, "error");
       return true;
     }
-    const accepted = files.slice(0, room);
-    if (accepted.length < files.length) {
+    const validFiles: Array<{ file: File; kind: MediaKind }> = [];
+    let overflowed = false;
+    for (const file of files) {
+      const check = validateFileAgainstPolicy(file, policy);
+      if (!check.ok) {
+        useToastStore.getState().showToast(check.error, "error");
+        continue;
+      }
+      // Can't send => block before uploading (single budget & capability gate).
+      if (!supportsModality(check.kind)) {
+        useToastStore
+          .getState()
+          .showToast(unsupportedModalityMessage([check.kind]), "error");
+        continue;
+      }
+      if (remaining <= 0) {
+        overflowed = true;
+        continue;
+      }
+      remaining -= 1;
+      validFiles.push({ file, kind: check.kind });
+    }
+    if (overflowed) {
       useToastStore
         .getState()
-        .showToast(`Up to ${MAX_COMPOSER_IMAGES} images`, "error");
+        .showToast(`Up to ${maxParts} attachments`, "error");
     }
     const epoch = imageEpoch.current;
-    for (const file of accepted) {
-      const id = `img-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    for (const { file, kind } of validFiles) {
+      const id = `media-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       void (async () => {
         let previewUrl = "";
         try {
-          const normalized = await normalizeImage(file);
-          if (imageEpoch.current !== epoch) return;
-          previewUrl = URL.createObjectURL(normalized);
+          if (kind === "image") {
+            previewUrl = URL.createObjectURL(file);
+          }
           setImages((current) => [
             ...current,
-            { id, phase: "uploading", previewUrl },
+            { id, phase: "uploading", kind, previewUrl, filename: file.name },
           ]);
-          const uploaded = await uploadMedia(normalized);
+          const uploaded = await uploadMedia(file, file.name || undefined);
           if (imageEpoch.current !== epoch) {
-            URL.revokeObjectURL(previewUrl);
+            if (previewUrl) URL.revokeObjectURL(previewUrl);
             return;
+          }
+          if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = "";
           }
           setImages((current) =>
             current.map((image) =>
               image.id === id
-                ? { ...image, phase: "ready", ref: uploaded.ref }
+                ? {
+                    ...image,
+                    phase: "ready",
+                    kind: uploaded.kind,
+                    ref: uploaded.ref,
+                    previewUrl: "",
+                  }
                 : image,
             ),
           );
@@ -664,7 +709,7 @@ export function AgentChatInput({
           useToastStore
             .getState()
             .showToast(
-              error instanceof Error ? error.message : "Could not add the image",
+              error instanceof Error ? error.message : "Could not add the attachment",
               "error",
             );
         }
@@ -798,18 +843,19 @@ export function AgentChatInput({
           data-testid="composer-images"
           className="flex flex-wrap gap-1.5 px-3 pt-2"
         >
-          {images.map((image) =>
-            image.phase === "ready" && image.ref ? (
+          {images.map((image) => {
+            const unsupported = !supportsModality(image.kind);
+            return image.phase === "ready" && image.ref ? (
               <ImageThumb
                 key={image.id}
                 mediaRef={image.ref}
-                masked={!supportsImage}
+                masked={unsupported}
                 onRemove={() => removeImage(image.id)}
               />
             ) : (
               <span
                 key={image.id}
-                className="relative inline-flex max-h-[120px] max-w-[160px] overflow-hidden rounded-md border border-(--_dk-line) bg-(--_dk-editor)"
+                className="relative inline-flex max-h-[120px] max-w-[180px] items-center gap-1.5 overflow-hidden rounded-md border border-(--_dk-line) bg-(--_dk-editor) px-2 py-1 text-xs"
               >
                 {image.previewUrl ? (
                   <img
@@ -817,8 +863,12 @@ export function AgentChatInput({
                     alt=""
                     className="max-h-[120px] max-w-[160px] object-contain"
                   />
-                ) : null}
-                {!supportsImage ? (
+                ) : (
+                  <span className="truncate text-(--_dk-text-muted)">
+                    {image.filename || image.kind.toUpperCase()}
+                  </span>
+                )}
+                {unsupported ? (
                   <span className="absolute inset-0 flex items-center justify-center bg-black/55 text-xs text-white">
                     Unsupported
                   </span>
@@ -832,8 +882,8 @@ export function AgentChatInput({
                   ×
                 </button>
               </span>
-            ),
-          )}
+            );
+          })}
         </div>
       ) : null}
       <div
@@ -860,6 +910,7 @@ export function AgentChatInput({
             onSubmit={submitFromKeys}
             onPaste={onPasteImage}
             onMentionDrop
+            enableSkills
             onFocus={() => {
               noteComposerFocus(sessionId);
               if (knowledgeAsked.current) return;
@@ -936,9 +987,9 @@ export function AgentChatInput({
               sendAction !== "cancel" && tooLong
                 ? MESSAGE_TOO_LONG
                 : sendAction !== "cancel" && imagesMasked
-                  ? "Switch to a model that supports images"
+                  ? unsupportedNotice
                   : sendAction !== "cancel" && imagesBusy
-                  ? "Waiting for the image to upload"
+                  ? "Waiting for attachments to upload"
                   : sendAction === "send"
                     ? "Send"
                     : sendAction === "queue"

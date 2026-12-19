@@ -1,11 +1,7 @@
 import { create } from "zustand";
 
-import type { EngineStatus } from "../api/settings";
-import {
-  getEnginesDetail,
-  type EnginesDetail,
-  type LspInstanceStatusView,
-} from "../api/workspace";
+import type { EngineStatus, EngineWarmupState } from "../api/settings";
+import { getEnginesDetail, type EnginesDetail } from "../api/workspace";
 import { useToastStore } from "./toastStore";
 import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
 
@@ -81,31 +77,49 @@ function scheduleCatalogPoll(error?: unknown): void {
   }, delay);
 }
 
+function toWarmupState(raw: string | null | undefined): EngineWarmupState | null {
+  switch (raw) {
+    case "idle":
+    case "warming":
+    case "warm":
+    case "failed":
+    case "stopped":
+      return raw;
+    default:
+      return null;
+  }
+}
+
 function enginesFromDetail(
   detail: EnginesDetail,
 ): Record<string, EngineStatus> {
+  const lspState: EngineWarmupState = !detail.lsp.enabled
+    ? "stopped"
+    : detail.lsp.active
+      ? "warm"
+      : "idle";
   return {
     lsp: {
-      desired: detail.lsp.desired,
-      state: detail.lsp.state,
-      error: detail.lsp.error,
+      desired: detail.lsp.enabled,
+      state: lspState,
+      error: null,
     },
     code_search: {
-      desired: detail.retrieval.desired,
-      state: detail.retrieval.state,
-      error: detail.retrieval.error,
+      desired: detail.retrieval.enabled,
+      state: toWarmupState(detail.retrieval.state),
+      error: detail.retrieval.error ?? null,
     },
   };
 }
 
 export interface EngineBucket {
   engineStatuses: Record<string, EngineStatus>;
-  lspServers: LspInstanceStatusView[];
+  lspPids: number[];
 }
 
 export const EMPTY_ENGINE_BUCKET: EngineBucket = Object.freeze({
   engineStatuses: {},
-  lspServers: [],
+  lspPids: [],
 }) as EngineBucket;
 
 interface EngineStore {
@@ -156,7 +170,7 @@ export const useEngineStore = create<EngineStore>((set, get) => {
       const key = bucketId(wsId);
       const bucket: EngineBucket = {
         engineStatuses: enginesFromDetail(detail),
-        lspServers: detail.lsp.servers ?? [],
+        lspPids: detail.lsp.pids ?? [],
       };
       writeScope(key, bucket);
       trackWarmup(bucket);

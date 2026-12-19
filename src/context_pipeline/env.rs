@@ -1,11 +1,12 @@
 //! Runtime context for LLM / tool / hook assembly.
 //!
-//! Holds workspace paths and instruction-file content used when building the
-//! system prompt. This is not session durable state — it lives with the context
-//! pipeline.
+//! Holds workspace paths, instruction-file snapshots, and merged declarative
+//! rules/skills used when building the system prompt.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::config::layer::{RuleDoc, SkillEntry};
 use crate::config::{ResolvedConfig, WorkspacePaths};
 
 #[derive(Debug, Clone)]
@@ -14,6 +15,8 @@ pub struct Context {
     pub workspace_paths: WorkspacePaths,
     pub agents_md: Option<String>,
     pub claude_md: Option<String>,
+    pub rules: BTreeMap<String, RuleDoc>,
+    pub skills: BTreeMap<String, SkillEntry>,
 }
 
 pub fn build_context(
@@ -21,13 +24,13 @@ pub fn build_context(
     cwd: &Path,
     workspace_paths: &WorkspacePaths,
 ) -> Context {
-    // Both files are the process snapshot on `ResolvedConfig`. This function
-    // does not touch the disk: a mid-process edit must not move the prompt prefix.
     Context {
         cwd: cwd.to_path_buf(),
         workspace_paths: workspace_paths.clone(),
         agents_md: non_empty(resolved.agents_md()),
         claude_md: non_empty(resolved.contract()),
+        rules: resolved.rules().clone(),
+        skills: resolved.skills().clone(),
     }
 }
 

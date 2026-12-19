@@ -7,78 +7,14 @@ use crate::types::{LitecodeError, Result};
 use serde::{Deserialize, Serialize};
 
 use super::resolved::{WorkspacePaths, WorkspaceState};
-use super::schema::{
-    CustomSuiteDefinition, CustomToolDefinition, McpServerDefinition, ToolReadiness,
-};
+use super::schema::{McpServerDefinition, ToolReadiness};
 
 const CLAUDE_MD_SHELL: &str =
     "# Litecode workspace contract\n\n<!-- Add project instructions here -->\n";
 
-const WORKSPACE_ENGINES_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceEnginesFile {
-    pub version: u32,
-    #[serde(default)]
-    pub lsp: WorkspaceLspState,
-    #[serde(default)]
-    pub retrieval: WorkspaceRetrievalState,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct WorkspaceLspState {
-    #[serde(default)]
-    pub desired: bool,
-    #[serde(default)]
-    pub servers: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct WorkspaceRetrievalState {
-    #[serde(default)]
-    pub desired: bool,
-}
-
-impl Default for WorkspaceEnginesFile {
-    fn default() -> Self {
-        Self {
-            version: WORKSPACE_ENGINES_VERSION,
-            lsp: WorkspaceLspState::default(),
-            retrieval: WorkspaceRetrievalState::default(),
-        }
-    }
-}
-
-pub fn workspace_engines_path(workspace_root: &Path) -> PathBuf {
-    workspace_root.join(".litecode").join("engines.json")
-}
-
-pub fn read_workspace_engines(workspace_root: &Path) -> Result<WorkspaceEnginesFile> {
-    let path = workspace_engines_path(workspace_root);
-    if !path.exists() {
-        return Ok(WorkspaceEnginesFile::default());
-    }
-    let content =
-        std::fs::read_to_string(&path).map_err(|e| LitecodeError::Config(e.to_string()))?;
-    serde_json::from_str(&content)
-        .map_err(|e| LitecodeError::Config(format!("parse {}: {e}", path.display())))
-}
-
-pub fn write_workspace_engines(workspace_root: &Path, file: &WorkspaceEnginesFile) -> Result<()> {
-    let path = workspace_engines_path(workspace_root);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| LitecodeError::Config(e.to_string()))?;
-    }
-    let mut file = file.clone();
-    file.version = WORKSPACE_ENGINES_VERSION;
-    let body =
-        serde_json::to_string_pretty(&file).map_err(|e| LitecodeError::Config(e.to_string()))?;
-    std::fs::write(&path, body).map_err(|e| LitecodeError::Config(e.to_string()))?;
-    Ok(())
-}
 
 const WORKSPACE_DEFS_VERSION: u32 = 1;
-const WORKSPACE_CUSTOM_TOOLS_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceMcpFile {
@@ -96,34 +32,10 @@ impl Default for WorkspaceMcpFile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkspaceCustomToolsFile {
-    pub version: u32,
-    #[serde(default)]
-    pub tools: std::collections::HashMap<String, CustomToolDefinition>,
-    #[serde(default)]
-    pub suites: std::collections::HashMap<String, CustomSuiteDefinition>,
-}
-
-impl Default for WorkspaceCustomToolsFile {
-    fn default() -> Self {
-        Self {
-            version: WORKSPACE_CUSTOM_TOOLS_VERSION,
-            tools: std::collections::HashMap::new(),
-            suites: std::collections::HashMap::new(),
-        }
-    }
-}
-
 pub const WORKSPACE_MCP_REL: &str = ".litecode/mcp.json";
-pub const WORKSPACE_CUSTOM_TOOLS_REL: &str = ".litecode/custom_tools.json";
 
 pub fn workspace_mcp_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join(".litecode").join("mcp.json")
-}
-
-pub fn workspace_custom_tools_path(workspace_root: &Path) -> PathBuf {
-    workspace_root.join(".litecode").join("custom_tools.json")
 }
 
 fn workspace_rel_key(rel: &str) -> &str {
@@ -134,13 +46,17 @@ pub fn is_workspace_mcp_rel(rel: &str) -> bool {
     workspace_rel_key(rel) == WORKSPACE_MCP_REL
 }
 
-pub fn is_workspace_custom_tools_rel(rel: &str) -> bool {
-    workspace_rel_key(rel) == WORKSPACE_CUSTOM_TOOLS_REL
-}
-
-/// Workspace MCP / custom-tool JSON (not `excludes.json`).
+/// Any declarative config path under `.litecode/` that should hot-reload the workspace layer.
 pub fn is_workspace_tool_defs_rel(rel: &str) -> bool {
-    is_workspace_mcp_rel(rel) || is_workspace_custom_tools_rel(rel)
+    let key = workspace_rel_key(rel);
+    matches!(
+        key,
+        ".litecode/mcp.json"
+            | ".litecode/settings.json"
+            | ".litecode/apps.json"
+    ) || key.starts_with(".litecode/rules/")
+        || key.starts_with(".litecode/skills/")
+        || key.starts_with(".litecode/plugins/")
 }
 
 fn read_json_file<T: Default + serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -174,28 +90,6 @@ pub fn write_workspace_mcp(workspace_root: &Path, file: &WorkspaceMcpFile) -> Re
     write_json_file(&workspace_mcp_path(workspace_root), &file)
 }
 
-pub fn read_workspace_custom_tools(workspace_root: &Path) -> Result<WorkspaceCustomToolsFile> {
-    let file: WorkspaceCustomToolsFile =
-        read_json_file(&workspace_custom_tools_path(workspace_root))?;
-    if file.version != WORKSPACE_CUSTOM_TOOLS_VERSION {
-        return Err(LitecodeError::Config(format!(
-            "custom_tools.json: unsupported version {}; this build requires version {}. \
-             Rewrite the file using the code-only custom_tools + suites format (see workspace help custom_tools).",
-            file.version, WORKSPACE_CUSTOM_TOOLS_VERSION
-        )));
-    }
-    Ok(file)
-}
-
-pub fn write_workspace_custom_tools(
-    workspace_root: &Path,
-    file: &WorkspaceCustomToolsFile,
-) -> Result<()> {
-    let mut file = file.clone();
-    file.version = WORKSPACE_CUSTOM_TOOLS_VERSION;
-    write_json_file(&workspace_custom_tools_path(workspace_root), &file)
-}
-
 pub(crate) fn upsert_workspace_mcp(
     workspace_root: &Path,
     id: &str,
@@ -215,259 +109,28 @@ pub fn delete_workspace_mcp(workspace_root: &Path, id: &str) -> Result<bool> {
     Ok(removed)
 }
 
-pub(crate) fn upsert_workspace_custom_tool(
+pub fn load_workspace_mcp_defs(
     workspace_root: &Path,
-    def: CustomToolDefinition,
-) -> Result<()> {
-    let mut file = read_workspace_custom_tools(workspace_root)?;
-    file.tools.insert(def.name.clone(), def);
-    write_workspace_custom_tools(workspace_root, &file)
+) -> Result<std::collections::HashMap<String, McpServerDefinition>> {
+    Ok(read_workspace_mcp(workspace_root)?.servers)
 }
 
-pub fn delete_workspace_custom_tool(workspace_root: &Path, id: &str) -> Result<bool> {
-    let mut file = read_workspace_custom_tools(workspace_root)?;
-    let removed = file.tools.remove(id).is_some();
-    if removed {
-        write_workspace_custom_tools(workspace_root, &file)?;
-    }
-    Ok(removed)
-}
-
-pub(crate) fn upsert_workspace_custom_suite(
-    workspace_root: &Path,
-    id: &str,
-    def: CustomSuiteDefinition,
-) -> Result<()> {
-    let mut file = read_workspace_custom_tools(workspace_root)?;
-    file.suites.insert(id.to_string(), def);
-    write_workspace_custom_tools(workspace_root, &file)
-}
-
-pub fn delete_workspace_custom_suite(workspace_root: &Path, id: &str) -> Result<bool> {
-    let mut file = read_workspace_custom_tools(workspace_root)?;
-    let removed = file.suites.remove(id).is_some();
-    if removed {
-        write_workspace_custom_tools(workspace_root, &file)?;
-    }
-    Ok(removed)
-}
-
-pub fn load_workspace_defs(
-    workspace_root: &Path,
-) -> Result<(
-    std::collections::HashMap<String, McpServerDefinition>,
-    std::collections::HashMap<String, CustomToolDefinition>,
-    std::collections::HashMap<String, CustomSuiteDefinition>,
-)> {
-    let file = read_workspace_custom_tools(workspace_root)?;
-    let suites = accepted_workspace_custom_suites(file.suites);
-    Ok((
-        read_workspace_mcp(workspace_root)?.servers,
-        accepted_workspace_custom_tools(file.tools, &suites),
-        suites,
-    ))
-}
-
-/// Suite ids that would shadow a builtin card's own member aliases.
-///
-/// A custom suite publishes members as `<suite>.<member>`, so a suite named
-/// after a builtin card (`memory`, `subagent_tools`, …) or a builtin namespace
-/// would produce aliases a builtin already owns. The same table guards the
-/// global config and the workspace file: a cloned repo must not be able to
-/// re-point a builtin member's permission attribution.
-pub(crate) fn builtin_suite_id_conflict(id: &str) -> Option<&'static str> {
-    use super::global_db::tools;
-    if tools::is_core_tool(id) || tools::is_optional_builtin(id) {
-        return Some("custom suite id conflicts with a builtin tool or capability id");
-    }
-    if crate::tools::lsp::LSP_CODE_TOOL_NAMES.contains(&id)
-        || crate::tool::code_contract::is_builtin_code_binding(id)
-        || matches!(
-            id,
-            "file" | "search" | "process" | "web" | "workspace" | "subagent" | "bot"
-        )
-    {
-        return Some("custom suite id conflicts with a builtin tool or namespace");
-    }
-    None
-}
-
-/// Drop workspace suites the settings page would reject, without rewriting the
-/// file. A dropped suite also drops its members: they would otherwise load as
-/// "references missing suite" entries.
-fn accepted_workspace_custom_suites(
-    suites: std::collections::HashMap<String, CustomSuiteDefinition>,
-) -> std::collections::HashMap<String, CustomSuiteDefinition> {
-    let mut out = std::collections::HashMap::new();
-    for (id, mut def) in suites {
-        if let Err(error) = crate::config::settings_writer::validate_tool_id(&id) {
-            tracing::warn!(suite = %id, error = %error, "skipping workspace custom suite");
-            continue;
-        }
-        if let Some(reason) = builtin_suite_id_conflict(&id) {
-            tracing::warn!(suite = %id, %reason, "skipping workspace custom suite");
-            continue;
-        }
-        if let Some(error) = crate::permission::policy::custom_rule_ids_error(&def.rules) {
-            tracing::warn!(suite = %id, %error, "skipping workspace custom suite");
-            continue;
-        }
-        if def.label.trim().is_empty() {
-            def.label = id.clone();
-        }
-        out.insert(id, def);
-    }
-    out
-}
-
-/// Drop entries the settings page would reject, without rewriting the file.
-///
-/// `timeout: 0` is kept: that value fails the command immediately, and only the
-/// settings write path normalizes it to 120.
-fn accepted_workspace_custom_tools(
-    tools: std::collections::HashMap<String, CustomToolDefinition>,
-    suites: &std::collections::HashMap<String, CustomSuiteDefinition>,
-) -> std::collections::HashMap<String, CustomToolDefinition> {
-    let mut out = std::collections::HashMap::new();
-    for (key, def) in tools {
-        if let Some(reason) = reject_loaded_custom_tool(&key, &def, suites) {
-            tracing::warn!(
-                tool = %key,
-                %reason,
-                "skipping workspace custom tool"
-            );
-            continue;
-        }
-        out.insert(key, def);
-    }
-    out
-}
-
-fn reject_loaded_custom_tool(
-    key: &str,
-    def: &CustomToolDefinition,
-    suites: &std::collections::HashMap<String, CustomSuiteDefinition>,
-) -> Option<String> {
-    use super::global_db::tools::{
-        is_custom_tool_identity, is_reserved_builtin, non_transport_name_rejection,
-        reserved_command_name_rejection,
-    };
-    if let Some(reason) = non_transport_name_rejection(key)
-        .or_else(|| non_transport_name_rejection(&def.name))
-        .or_else(|| reserved_command_name_rejection(key))
-        .or_else(|| reserved_command_name_rejection(&def.name))
-    {
-        return Some(reason.to_string());
-    }
-    if is_reserved_builtin(key) || is_reserved_builtin(&def.name) {
-        return Some(format!(
-            "custom tool id '{key}' conflicts with a builtin tool"
-        ));
-    }
-    if !is_custom_tool_identity(key, &def.name) {
-        return Some(format!(
-            "custom tool body name '{}' must match path id '{key}'",
-            def.name
-        ));
-    }
-    if def.command.trim().is_empty() {
-        return Some("custom tool command must not be empty".into());
-    }
-    let mut checked = def.clone();
-    crate::config::settings_writer::validate_custom_definition_with_suites(
-        key,
-        &mut checked,
-        suites,
-    )
-    .err()
-    .map(|error| error.to_string())
-}
-
-pub fn workspace_engine_desired(workspace_root: &Path, id: &str) -> bool {
-    read_workspace_engines(workspace_root)
-        .map(|file| match id {
-            "lsp" => file.lsp.desired && !file.lsp.servers.is_empty(),
-            "code_search" => file.retrieval.desired,
-            _ => false,
-        })
-        .unwrap_or(false)
-}
-
-pub fn set_workspace_engine_desired(workspace_root: &Path, id: &str, desired: bool) -> Result<()> {
-    let mut file = read_workspace_engines(workspace_root)?;
-    match id {
-        "lsp" => {
-            if desired && file.lsp.servers.is_empty() {
-                return Err(LitecodeError::Config(
-                    "lsp engine requires at least one language server".into(),
-                ));
-            }
-            file.lsp.desired = desired;
-        }
-        "code_search" => file.retrieval.desired = desired,
-        _ => {
-            return Err(LitecodeError::Config(format!(
-                "unknown workspace engine '{id}'"
-            )));
-        }
-    }
-    write_workspace_engines(workspace_root, &file)
-}
-
-/// Workspace-scoped readiness derived from `.litecode/engines.json`.
+/// Workspace-scoped readiness derived directly from `tools.json`.
 pub fn workspace_readiness_from_engines(
     workspace_root: &Path,
 ) -> std::collections::HashMap<String, ToolReadiness> {
-    let file = read_workspace_engines(workspace_root).unwrap_or_default();
+    let cfg = litecode_retrieval::tools_config::resolve_tools_config(
+        workspace_root,
+        &litecode_retrieval::tools_config::CliOverrides::default(),
+    );
     let mut out = std::collections::HashMap::new();
-    if file.retrieval.desired {
+    if cfg.retrieval.enabled {
         out.insert("code_search".into(), ToolReadiness::Ready);
     }
-    if file.lsp.desired && !file.lsp.servers.is_empty() {
+    if cfg.lsp.enabled {
         out.insert("lsp".into(), ToolReadiness::Ready);
     }
     out
-}
-
-/// Configured LSP server ids from engines.json.
-pub fn lsp_servers_from_engines(workspace_root: &Path) -> Vec<String> {
-    read_workspace_engines(workspace_root)
-        .map(|file| file.lsp.servers)
-        .unwrap_or_default()
-}
-
-/// Persist retrieval engine desired-on and ensure index shell exists.
-pub fn enable_code_search_engine(workspace_root: &Path) -> Result<()> {
-    crate::engines::code_search::init_workspace_index(workspace_root)?;
-    set_workspace_engine_desired(workspace_root, "code_search", true)
-}
-
-/// Persist LSP engine init: desired on + configured server ids.
-pub fn write_lsp_init(workspace_root: &Path, servers: Vec<String>) -> Result<()> {
-    if servers.is_empty() {
-        return Err(LitecodeError::Config(
-            "lsp init requires at least one language server".into(),
-        ));
-    }
-    let mut engines = read_workspace_engines(workspace_root)?;
-    engines.lsp = WorkspaceLspState {
-        desired: true,
-        servers,
-    };
-    write_workspace_engines(workspace_root, &engines)
-}
-
-/// Clear the enabled LSP server list and force desired off.
-///
-/// Distinct from stop: stop keeps `servers` so Start can reuse them; clearing
-/// is what the UI needs when the last language-server card is turned Off.
-pub fn clear_lsp_servers(workspace_root: &Path) -> Result<()> {
-    let mut engines = read_workspace_engines(workspace_root)?;
-    engines.lsp = WorkspaceLspState {
-        desired: false,
-        servers: vec![],
-    };
-    write_workspace_engines(workspace_root, &engines)
 }
 
 /// Merge workspace-scoped tool readiness from disk into a workspace state clone.
@@ -475,11 +138,15 @@ pub fn workspace_with_disk_readiness(workspace: &WorkspaceState) -> WorkspaceSta
     let mut workspace = workspace.clone();
     workspace.workspace_tool_readiness =
         workspace_readiness_from_engines(&workspace.workspace_root);
-    if let Ok((mcp, custom, suites)) = load_workspace_defs(&workspace.workspace_root) {
-        workspace.workspace_mcp_servers = mcp;
-        workspace.workspace_custom_tools = custom;
-        workspace.workspace_custom_suites = suites;
+    let layer_result = crate::config::layer::load_layer(
+        &workspace.workspace_root.join(".litecode"),
+        crate::config::layer::LayerSource::Workspace,
+    );
+    for err in &layer_result.errors {
+        tracing::warn!(path = %err.path, error = %err.message, "ignoring invalid workspace config file");
     }
+    workspace.workspace_mcp_servers = layer_result.config.mcp_servers.clone();
+    workspace.layer = layer_result.config;
     workspace
 }
 
@@ -601,8 +268,14 @@ pub fn load_workspace_state(override_path: Option<&Path>) -> Result<WorkspaceSta
     let workspace_id = super::workspace_identity::ensure_workspace_identity(&workspace_root)?;
     let paths = WorkspacePaths::for_workspace(&workspace_root, &workspace_id);
     let workspace_tool_readiness = workspace_readiness_from_engines(&workspace_root);
-    let (workspace_mcp_servers, workspace_custom_tools, workspace_custom_suites) =
-        load_workspace_defs(&workspace_root).unwrap_or_default();
+    let layer_result = crate::config::layer::load_layer(
+        &workspace_root.join(".litecode"),
+        crate::config::layer::LayerSource::Workspace,
+    );
+    for err in &layer_result.errors {
+        tracing::warn!(path = %err.path, error = %err.message, "ignoring invalid workspace config file");
+    }
+    let workspace_mcp_servers = layer_result.config.mcp_servers.clone();
     Ok(WorkspaceState {
         workspace_root: workspace_root.clone(),
         workspace_id,
@@ -611,8 +284,7 @@ pub fn load_workspace_state(override_path: Option<&Path>) -> Result<WorkspaceSta
         paths,
         workspace_tool_readiness,
         workspace_mcp_servers,
-        workspace_custom_tools,
-        workspace_custom_suites,
+        layer: layer_result.config,
     })
 }
 
@@ -651,65 +323,6 @@ mod tests {
                 .sessions_db
                 .ends_with(std::path::Path::new(".litecode").join("sessions.db"))
         );
-    }
-
-    #[test]
-    fn custom_tools_version_1_is_rejected_with_rewrite_instructions() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = workspace_custom_tools_path(dir.path());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, r#"{"version":1,"tools":{}}"#).unwrap();
-        let error = read_workspace_custom_tools(dir.path())
-            .expect_err("version 1 must not load")
-            .to_string();
-        assert!(error.contains("version 2"), "{error}");
-        assert!(error.contains("Rewrite"), "{error}");
-    }
-
-    #[test]
-    fn custom_tools_legacy_surface_and_output_schema_are_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = workspace_custom_tools_path(dir.path());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        for body in [
-            r#"{"version":2,"tools":{"probe":{"name":"probe","surface":"code","command":"echo","schema":{"type":"object","properties":{},"required":[]}}}}"#,
-            r#"{"version":2,"tools":{"probe":{"name":"probe","output_schema":{"type":"object"},"command":"echo","schema":{"type":"object","properties":{},"required":[]}}}}"#,
-        ] {
-            std::fs::write(&path, body).unwrap();
-            assert!(
-                read_workspace_custom_tools(dir.path()).is_err(),
-                "removed fields must not load: {body}"
-            );
-        }
-    }
-
-    #[test]
-    fn custom_tools_version_2_reads_suites_and_members() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = workspace_custom_tools_path(dir.path());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            r#"{
-              "version": 2,
-              "suites": {
-                "deck": { "label": "Deck", "rules": [] }
-              },
-              "tools": {
-                "stats": {
-                  "name": "stats",
-                  "suite": "deck",
-                  "command": "echo",
-                  "schema": { "type": "object", "properties": {}, "required": [] }
-                }
-              }
-            }"#,
-        )
-        .unwrap();
-        let file = read_workspace_custom_tools(dir.path()).unwrap();
-        assert_eq!(file.suites["deck"].label, "Deck");
-        assert_eq!(file.tools["stats"].suite.as_deref(), Some("deck"));
-        assert!(file.tools["stats"].is_suite_member());
     }
 
 }

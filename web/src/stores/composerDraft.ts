@@ -15,6 +15,7 @@ type ComposerAppendHandler = (
 
 const handlers = new Set<ComposerAppendHandler>();
 const mountedComposers = new Set<string>();
+const pendingDrafts = new Map<string, string>();
 let lastFocusedComposer: string | null = null;
 
 /** The chat box that should receive an editor selection. */
@@ -32,10 +33,25 @@ export function noteComposerFocus(sessionId: string): void {
 
 export function registerComposer(sessionId: string): () => void {
   mountedComposers.add(sessionId);
+  const queued = pendingDrafts.get(sessionId);
+  if (queued) {
+    pendingDrafts.delete(sessionId);
+    queueMicrotask(() => appendComposerText(sessionId, queued));
+  }
   return () => {
     mountedComposers.delete(sessionId);
     if (lastFocusedComposer === sessionId) lastFocusedComposer = null;
   };
+}
+
+/** Prefill a session's composer, queueing if the panel is still mounting. */
+export function queueComposerDraft(sessionId: string, text: string): void {
+  if (!text.trim()) return;
+  if (mountedComposers.has(sessionId)) {
+    appendComposerText(sessionId, text);
+  } else {
+    pendingDrafts.set(sessionId, text);
+  }
 }
 
 /** Append text (and any recalled images) to the composer of `sessionId`. */

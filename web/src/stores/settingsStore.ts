@@ -1,64 +1,52 @@
 import { create } from "zustand";
 
 import {
-  deleteGlobalCustomSuite,
-  deleteGlobalCustomTool,
+  deleteCustomProvider,
   deleteGlobalMcpServer,
   deleteProviderKey,
-  deleteWorkspaceCustomSuite,
-  deleteWorkspaceCustomTool,
   deleteWorkspaceMcpServer,
-  getAgent,
-  getAvailableTools,
-  getGlobalCustomTools,
+  fetchLayer,
   getGlobalMcpServers,
   getLlmSettings,
   getLogSettings,
   getSettingsSummary,
-  getWebSearch,
-  getWorkspaceCustomTools,
   getWorkspaceEngines,
   getWorkspaceExcludes,
   getWorkspaceMcpServers,
-  loadSettingsAgentIds,
-  putAgent,
-  putGlobalCustomSuite,
-  putGlobalCustomTool,
   putGlobalMcpServer,
+  putLayerModels,
   putLogSettings,
+  postCustomProvider,
+  putCustomProvider,
   putModelEnabled,
   putProviderKey,
-  putWebSearch,
-  putWorkspaceCustomSuite,
-  putWorkspaceCustomTool,
   putWorkspaceEngines,
   putWorkspaceExcludes,
   putWorkspaceMcpServer,
   restartGlobalMcpServer,
   restartWorkspaceMcpServer,
+  setLayerPluginEnabled,
   startGlobalMcpServer,
   startWorkspaceMcpServer,
   stopGlobalMcpServer,
   stopWorkspaceMcpServer,
   SettingsApiError,
-  type AgentProfile,
-  type AvailableTool,
-  type CustomSuiteDefinition,
-  type CustomToolsDoc,
-  type CustomToolDefinition,
+  type CustomProviderInput,
+  type CustomProviderUpdate,
+  type LayerResponse,
   type LlmSettings,
   type LogSettings,
   type McpProbeResult,
   type McpServerDefinition,
   type SettingsSummary,
-  type WebSearchView,
   type WorkspaceEnginesDoc,
+  type WorkspaceEnginesPatch,
   type WorkspaceExcludesLists,
 } from "../api/settings";
 import type { SettingsChanged } from "../api/types";
 import type { WorkspaceChangeKind } from "../api/workspace";
 import { useWorkspaceStore } from "./workspaceStore";
-import { anyTurnRunning } from "./turnStore";
+import { isTurnBusy } from "./turnActivity";
 import { useToastStore } from "./toastStore";
 import { noteTransportReady } from "../lib/centreChat";
 import { whenCentreSettled } from "../lib/centreSettle";
@@ -79,7 +67,6 @@ import {
   sectionNeedsSkeleton,
   settingsDocsForEvent,
   splitMcpListing,
-  suitesOf,
   WORKSPACE_DOCUMENTS,
   workspaceDocsForEvent,
   type GlobalSettingsSection,
@@ -120,16 +107,9 @@ interface SettingsStoreState {
   summary: SettingsSummary | null;
   /** Catalog + credentials + active models, from `GET /api/settings/llm`. */
   llm: LlmSettings | null;
-  websearch: WebSearchView | null;
-  availableTools: AvailableTool[] | null;
-  /** Install-wide custom-tool document. */
-  globalCustomTools: CustomToolsDoc | null;
-  globalCustomSuites: Record<string, CustomSuiteDefinition> | null;
+  layer: LayerResponse | null;
   globalMcpDefs: McpDefItem[];
   globalMcpRuntime: McpRuntimeMap;
-  agentIds: string[];
-  selectedAgentId: string;
-  agents: Record<string, AgentProfile>;
   log: LogSettings | null;
   loadError: string | null;
   persistByDoc: Partial<Record<PersistDocKey, PersistStatus>>;
@@ -160,28 +140,22 @@ interface SettingsStore extends SettingsStoreState {
     section: SettingsSection,
     force?: boolean,
   ) => Promise<void>;
-  /** Load one workspace bucket (`engines`, `excludes`, `mcp`, `customTools`). */
+  /** Load one workspace bucket (`engines`, `excludes`, `mcp`, `layer`). */
   ensureWorkspaceLoaded: (workspaceId: string, force?: boolean) => Promise<void>;
-  refreshAgents: () => Promise<void>;
-  setSelectedAgentId: (id: string) => void;
+  loadLayer: (workspaceId?: string) => Promise<LayerResponse>;
+  saveLayerModels: (models: Record<string, string>, workspaceId?: string) => Promise<void>;
+  toggleLayerPlugin: (id: string, enabled: boolean, workspaceId?: string) => Promise<void>;
   saveProviderKey: (providerId: string, apiKey: string) => Promise<void>;
   removeProviderKey: (providerId: string) => Promise<void>;
+  addCustomProvider: (input: CustomProviderInput) => Promise<void>;
+  updateCustomProvider: (
+    providerId: string,
+    input: CustomProviderUpdate,
+  ) => Promise<void>;
+  removeCustomProvider: (providerId: string) => Promise<void>;
   /** Switch one catalog model on or off for every picker. */
   setModelEnabled: (modelRef: string, enabled: boolean) => Promise<void>;
-  saveWebSearch: (body: { api_key?: string }) => Promise<void>;
   /** Omit `workspaceId` for the install-wide document; pass one for `.litecode`. */
-  saveCustomTool: (
-    id: string,
-    def: CustomToolDefinition,
-    workspaceId?: string,
-  ) => Promise<void>;
-  removeCustomTool: (id: string, workspaceId?: string) => Promise<void>;
-  saveCustomSuite: (
-    id: string,
-    def: CustomSuiteDefinition,
-    workspaceId?: string,
-  ) => Promise<void>;
-  removeCustomSuite: (id: string, workspaceId?: string) => Promise<void>;
   saveMcpServer: (
     id: string,
     def: McpServerDefinition,
@@ -197,14 +171,13 @@ interface SettingsStore extends SettingsStoreState {
     workspaceId?: string,
   ) => Promise<McpProbeResult>;
   stopMcpServer: (id: string, workspaceId?: string) => Promise<McpProbeResult>;
-  saveAgent: (id: string, profile: AgentProfile) => Promise<void>;
   saveLog: (level: string | null) => Promise<void>;
   saveExcludes: (
     body: WorkspaceExcludesLists,
     workspaceId: string,
   ) => Promise<void>;
   saveEngines: (
-    file: WorkspaceEnginesDoc,
+    patch: WorkspaceEnginesPatch,
     workspaceId: string,
   ) => Promise<void>;
 }
@@ -241,29 +214,22 @@ function handleSaveError(err: unknown): void {
     .showToast(message, "error", 5000, SETTINGS_PERSIST_ERROR_CHANNEL);
 }
 
-async function withTurnGuard<T>(fn: () => Promise<T>): Promise<T> {
-  if (anyTurnRunning()) {
-    const err = new SettingsApiError(409, "turn_in_progress");
-    handleSaveError(err);
-    throw err;
-  }
+/** Global writes are never blocked by workspace turns (config-commit contract). */
+async function withTurnGuard<T>(
+  fn: () => Promise<T>,
+  opts?: { silentError?: boolean },
+): Promise<T> {
   try {
     return await fn();
   } catch (err) {
-    handleSaveError(err);
+    if (!opts?.silentError) handleSaveError(err);
     throw err;
   }
 }
 
 /** A workspace commit is blocked by its own turns, not by an unrelated one. */
 export function workspaceTurnRunning(workspaceId: string): boolean {
-  const roster = useWorkspaceStore.getState().workspaces;
-  const row = roster.find((entry) => entry.workspace_id === workspaceId);
-  if (row && row.active_turns > 0) return true;
-  return (
-    useWorkspaceStore.getState().activeWorkspaceId === workspaceId &&
-    anyTurnRunning()
-  );
+  return isTurnBusy(workspaceId);
 }
 
 async function withWorkspaceTurnGuard<T>(
@@ -354,39 +320,16 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     run("llm", async () => {
       patch.llm = await getLlmSettings();
     });
-    run("availableTools", async () => {
-      patch.availableTools = await getAvailableTools();
-    });
-    run("customTools", async () => {
-      const doc = await getGlobalCustomTools();
-      patch.globalCustomTools = doc;
-      patch.globalCustomSuites = suitesOf(doc);
-    });
     run("mcp", async () => {
       const listing = splitMcpListing(await getGlobalMcpServers());
       patch.globalMcpDefs = listing.mcpDefs;
       patch.globalMcpRuntime = listing.mcpRuntime;
     });
+    run("layer", async () => {
+      patch.layer = await fetchLayer();
+    });
     run("log", async () => {
       patch.log = await getLogSettings();
-    });
-    run("websearch", async () => {
-      patch.websearch = await getWebSearch();
-    });
-    run("agents", async () => {
-      const agentIds = await loadSettingsAgentIds();
-      const agents: Record<string, AgentProfile> = {};
-      await Promise.all(
-        agentIds.map(async (id) => {
-          agents[id] = await getAgent(id);
-        }),
-      );
-      patch.agentIds = agentIds;
-      patch.agents = agents;
-      const selected = get().selectedAgentId;
-      patch.selectedAgentId = agentIds.includes(selected)
-        ? selected
-        : (agentIds[0] ?? "default");
     });
 
     await Promise.all(tasks);
@@ -423,15 +366,13 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     run("excludes", async () => {
       patch.excludes = await getWorkspaceExcludes(workspaceId);
     });
-    run("customTools", async () => {
-      const doc = await getWorkspaceCustomTools(workspaceId);
-      patch.customTools = doc;
-      patch.customSuites = suitesOf(doc);
-    });
     run("mcp", async () => {
       const listing = splitMcpListing(await getWorkspaceMcpServers(workspaceId));
       patch.mcpDefs = listing.mcpDefs;
       patch.mcpRuntime = listing.mcpRuntime;
+    });
+    run("layer", async () => {
+      patch.layer = await fetchLayer(workspaceId);
     });
 
     await Promise.all(tasks);
@@ -447,27 +388,23 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     workspaceId: string,
     revision: number,
   ): Promise<void> {
-    const [availableTools, engines, customTools, mcpList, excludes] =
-      await Promise.all([
-        getAvailableTools(),
-        getWorkspaceEngines(workspaceId),
-        getWorkspaceCustomTools(workspaceId),
-        getWorkspaceMcpServers(workspaceId),
-        getWorkspaceExcludes(workspaceId),
-      ]);
+    const [engines, mcpList, excludes, layer] = await Promise.all([
+      getWorkspaceEngines(workspaceId),
+      getWorkspaceMcpServers(workspaceId),
+      getWorkspaceExcludes(workspaceId),
+      fetchLayer(workspaceId).catch(() => bucketOf(get(), workspaceId).layer),
+    ]);
     const listing = splitMcpListing(mcpList);
     const bucket = bucketOf(get(), workspaceId);
     set((state) => ({
       revision,
-      availableTools,
       byWorkspace: {
         ...state.byWorkspace,
         [workspaceId]: {
           ...bucket,
           engines,
           excludes,
-          customTools,
-          customSuites: suitesOf(customTools),
+          layer,
           mcpDefs: listing.mcpDefs,
           mcpRuntime: listing.mcpRuntime,
           error: null,
@@ -481,36 +418,18 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     }));
   }
 
-  async function refreshGlobalCustomTools(revision: number): Promise<void> {
-    const [doc, availableTools] = await Promise.all([
-      getGlobalCustomTools(),
-      getAvailableTools(),
-    ]);
-    set({
-      revision,
-      availableTools,
-      globalCustomTools: doc,
-      globalCustomSuites: suitesOf(doc),
-      docClock: stampClock(
-        get().docClock,
-        ["customTools", "availableTools"],
-        revision,
-      ),
-    });
-  }
-
   async function refreshGlobalMcp(revision: number): Promise<void> {
-    const [servers, availableTools] = await Promise.all([
+    const [servers, layer] = await Promise.all([
       getGlobalMcpServers(),
-      getAvailableTools(),
+      fetchLayer().catch(() => get().layer),
     ]);
     const listing = splitMcpListing(servers);
     set({
       revision,
-      availableTools,
+      layer,
       globalMcpDefs: listing.mcpDefs,
       globalMcpRuntime: listing.mcpRuntime,
-      docClock: stampClock(get().docClock, ["mcp", "availableTools"], revision),
+      docClock: stampClock(get().docClock, ["mcp", "layer"], revision),
     });
   }
 
@@ -523,15 +442,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     revision: 0,
     summary: null,
     llm: null,
-    websearch: null,
-    availableTools: null,
-    globalCustomTools: null,
-    globalCustomSuites: null,
+    layer: null,
     globalMcpDefs: [],
     globalMcpRuntime: {},
-    agentIds: ["default"],
-    selectedAgentId: "default",
-    agents: {},
     log: null,
     loadError: null,
     persistByDoc: {},
@@ -595,6 +508,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         set({ mountingWorkspaceId: null });
       }
 
+      if (!get().llm) {
+        void loadGlobalDocuments(["llm"], { forceRevisioned: false }).catch(() => {});
+      }
       await get().ensureWorkspaceLoaded(workspaceId, true);
     },
 
@@ -699,42 +615,30 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       // Settings drafts hydrate only from gate commits (`settings/changed`).
       // The capability catalog is different: `.litecode` can change outside
       // the writer, so invalidate/refetch it without touching any draft.
-      const catalogChanged = paths.some((path) => {
-        const normalized = path.replaceAll("\\", "/");
-        return (
-          normalized.endsWith(".litecode/custom_tools.json") ||
-          normalized.endsWith(".litecode/mcp.json")
-        );
-      });
+      const catalogChanged = paths.some((path) =>
+        path.replaceAll("\\", "/").endsWith(".litecode/mcp.json"),
+      );
       const excludesChanged = paths.some((path) =>
         path.replaceAll("\\", "/").endsWith(".litecode/excludes.json"),
       );
       if (!catalogChanged && !excludesChanged) return;
 
       set((state) => {
-        const docClock = { ...state.docClock };
-        if (catalogChanged) delete docClock.availableTools;
         const byWorkspace = { ...state.byWorkspace };
         if (workspaceId) {
           const bucket = bucketOf(state, workspaceId);
           const nextClock = { ...bucket.docClock };
           if (catalogChanged) {
-            delete nextClock.customTools;
             delete nextClock.mcp;
+            delete nextClock.layer;
           }
           if (excludesChanged) delete nextClock.excludes;
           byWorkspace[workspaceId] = { ...bucket, docClock: nextClock };
         }
-        return { docClock, byWorkspace };
+        return { byWorkspace };
       });
 
-      if (catalogChanged && get().open && get().section === "agents") {
-        void loadGlobalDocuments(["availableTools"], {
-          forceRevisioned: true,
-        }).catch(() => {
-          // The stale clock stays invalid; the next page load retries.
-        });
-      }
+
     },
 
     noteWorkspaceReady: async () => {
@@ -812,11 +716,44 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       }
     },
 
-    refreshAgents: async () => {
-      await loadGlobalDocuments(["agents"], { forceRevisioned: true });
+    loadLayer: async (workspaceId) => {
+      const next = await fetchLayer(workspaceId);
+      if (workspaceId) {
+        const bucket = bucketOf(get(), workspaceId);
+        setBucket(workspaceId, {
+          layer: next,
+          docClock: stampClock(bucket.docClock, ["layer"], get().revision),
+        });
+      } else {
+        set({
+          layer: next,
+          docClock: stampClock(get().docClock, ["layer"], get().revision),
+        });
+      }
+      return next;
     },
 
-    setSelectedAgentId: (id) => set({ selectedAgentId: id }),
+    saveLayerModels: (models, workspaceId) =>
+      (workspaceId
+        ? withWorkspaceTurnGuard(workspaceId, async () => {
+            await putLayerModels(models, workspaceId);
+            await get().loadLayer(workspaceId);
+          })
+        : withTurnGuard(async () => {
+            await putLayerModels(models);
+            await get().loadLayer();
+          })),
+
+    toggleLayerPlugin: (id, enabled, workspaceId) =>
+      (workspaceId
+        ? withWorkspaceTurnGuard(workspaceId, async () => {
+            await setLayerPluginEnabled(id, enabled, workspaceId);
+            await get().loadLayer(workspaceId);
+          })
+        : withTurnGuard(async () => {
+            await setLayerPluginEnabled(id, enabled);
+            await get().loadLayer();
+          })),
 
     saveProviderKey: (providerId, apiKey) =>
       withTurnGuard(async () => {
@@ -850,6 +787,45 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         });
       }),
 
+    addCustomProvider: (input) =>
+      withTurnGuard(
+        async () => {
+          const { revision } = await postCustomProvider(input);
+          const llm = await getLlmSettings();
+          set({
+            revision,
+            llm,
+            docClock: stampClock(get().docClock, ["llm"], revision),
+          });
+        },
+        { silentError: true },
+      ),
+
+    updateCustomProvider: (providerId, input) =>
+      withTurnGuard(
+        async () => {
+          const { revision } = await putCustomProvider(providerId, input);
+          const llm = await getLlmSettings();
+          set({
+            revision,
+            llm,
+            docClock: stampClock(get().docClock, ["llm"], revision),
+          });
+        },
+        { silentError: true },
+      ),
+
+    removeCustomProvider: (providerId) =>
+      withTurnGuard(async () => {
+        const { revision } = await deleteCustomProvider(providerId);
+        const llm = await getLlmSettings();
+        set({
+          revision,
+          llm,
+          docClock: stampClock(get().docClock, ["llm"], revision),
+        });
+      }),
+
     setModelEnabled: (modelRef, enabled) =>
       withTurnGuard(async () => {
         const { revision } = await putModelEnabled(modelRef, enabled);
@@ -860,73 +836,6 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
           docClock: stampClock(get().docClock, ["llm"], revision),
         });
       }),
-
-    saveWebSearch: (body) =>
-      withTurnGuard(async () => {
-        const { revision } = await putWebSearch(body);
-        const websearch = await getWebSearch();
-        set({
-          revision,
-          websearch,
-          docClock: stampClock(get().docClock, ["websearch"], revision),
-        });
-      }),
-
-    saveCustomTool: (id, def, workspaceId) =>
-      (workspaceId
-        ? withWorkspaceTurnGuard(workspaceId, async () => {
-            const { revision } = await putWorkspaceCustomTool(
-              workspaceId,
-              id,
-              def,
-            );
-            await refreshAfterWorkspaceWrite(workspaceId, revision);
-          })
-        : withTurnGuard(async () => {
-            const { revision } = await putGlobalCustomTool(id, def);
-            await refreshGlobalCustomTools(revision);
-          })),
-
-    removeCustomTool: (id, workspaceId) =>
-      (workspaceId
-        ? withWorkspaceTurnGuard(workspaceId, async () => {
-            const { revision } = await deleteWorkspaceCustomTool(workspaceId, id);
-            await refreshAfterWorkspaceWrite(workspaceId, revision);
-            await get().refreshAgents();
-          })
-        : withTurnGuard(async () => {
-            const { revision } = await deleteGlobalCustomTool(id);
-            await refreshGlobalCustomTools(revision);
-            await get().refreshAgents();
-          })),
-
-    saveCustomSuite: (id, def, workspaceId) =>
-      (workspaceId
-        ? withWorkspaceTurnGuard(workspaceId, async () => {
-            const { revision } = await putWorkspaceCustomSuite(
-              workspaceId,
-              id,
-              def,
-            );
-            await refreshAfterWorkspaceWrite(workspaceId, revision);
-          })
-        : withTurnGuard(async () => {
-            const { revision } = await putGlobalCustomSuite(id, def);
-            await refreshGlobalCustomTools(revision);
-          })),
-
-    removeCustomSuite: (id, workspaceId) =>
-      (workspaceId
-        ? withWorkspaceTurnGuard(workspaceId, async () => {
-            const { revision } = await deleteWorkspaceCustomSuite(workspaceId, id);
-            await refreshAfterWorkspaceWrite(workspaceId, revision);
-            await get().refreshAgents();
-          })
-        : withTurnGuard(async () => {
-            const { revision } = await deleteGlobalCustomSuite(id);
-            await refreshGlobalCustomTools(revision);
-            await get().refreshAgents();
-          })),
 
     saveMcpServer: (id, def, workspaceId) =>
       (workspaceId
@@ -948,12 +857,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         ? withWorkspaceTurnGuard(workspaceId, async () => {
             const { revision } = await deleteWorkspaceMcpServer(workspaceId, id);
             await refreshAfterWorkspaceWrite(workspaceId, revision);
-            await get().refreshAgents();
           })
         : withTurnGuard(async () => {
             const { revision } = await deleteGlobalMcpServer(id);
             await refreshGlobalMcp(revision);
-            await get().refreshAgents();
           })),
 
     startMcpServer: async (id, workspaceId) => {
@@ -1007,20 +914,6 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       return result;
     },
 
-    saveAgent: (id, profile) =>
-      withTurnGuard(async () => {
-        const { revision } = await putAgent(id, profile);
-        // Read back only the saved agent so server normalization (role scope,
-        // suite collapse) lands without turning a successful write into a
-        // failed full refresh.
-        const normalized = await getAgent(id).catch(() => profile);
-        set((s) => ({
-          revision,
-          agents: { ...s.agents, [id]: normalized },
-          docClock: stampClock(s.docClock, ["agents"], revision),
-        }));
-      }),
-
     saveLog: (level) =>
       withTurnGuard(async () => {
         const { revision } = await putLogSettings(level);
@@ -1041,23 +934,45 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         });
       }),
 
-    saveEngines: (file, workspaceId) =>
+    saveEngines: (patch, workspaceId) =>
       withWorkspaceTurnGuard(workspaceId, async () => {
-        const saved = await putWorkspaceEngines(workspaceId, file);
-        // Status cards refresh from the settings-changed event; never make a
-        // successful engine write fail because a follow-up GET did.
+        const saved = await putWorkspaceEngines(workspaceId, patch);
+        let refreshed: WorkspaceEnginesDoc | null = null;
+        try {
+          refreshed = await getWorkspaceEngines(workspaceId);
+        } catch {
+          // Keep optimistic merge if follow-up GET fails transiently.
+        }
         const bucket = bucketOf(get(), workspaceId);
+        const prev = bucket.engines ?? {
+          retrieval_override: null,
+          lsp_override: null,
+          retrieval_enabled: true,
+          lsp_enabled: true,
+          global_retrieval_enabled: true,
+          global_lsp_enabled: true,
+        };
+        const nextRetrievalOverride =
+          patch.retrieval_override !== undefined
+            ? patch.retrieval_override
+            : prev.retrieval_override;
+        const nextLspOverride =
+          patch.lsp_override !== undefined ? patch.lsp_override : prev.lsp_override;
+        const nextEngines: WorkspaceEnginesDoc = refreshed ?? {
+          ...prev,
+          retrieval_override: nextRetrievalOverride,
+          lsp_override: nextLspOverride,
+          retrieval_enabled:
+            prev.global_retrieval_enabled && (nextRetrievalOverride ?? true),
+          lsp_enabled: nextLspOverride ?? prev.global_lsp_enabled,
+        };
         set((state) => ({
           revision: saved.revision,
           byWorkspace: {
             ...state.byWorkspace,
             [workspaceId]: {
               ...bucket,
-              engines: {
-                version: file.version,
-                lsp: file.lsp,
-                retrieval: file.retrieval,
-              },
+              engines: nextEngines,
               docClock: stampClock(bucket.docClock, ["engines"], saved.revision),
             },
           },

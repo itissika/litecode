@@ -1,3 +1,4 @@
+import { fetchWorkspaceSkills, type LayerSkillItem } from "../../api/settings";
 import {
   fetchMentionPaths,
   fetchSymbols,
@@ -26,6 +27,13 @@ export interface SymbolCandidate {
   summary: string;
   start: number;
   end: number;
+}
+
+export interface SkillCandidate {
+  id: string;
+  name: string;
+  description: string;
+  source: string;
 }
 
 /** `@` query after the trigger. `#` locks the highlighted file and filters its symbols. */
@@ -144,4 +152,44 @@ export function dedupeFileCandidates(
 
 export function fileDisplayName(path: string): string {
   return fileLabel(path);
+}
+
+/** Match workspace/global/builtin skills by id/name prefix, then substring on id/name/description. */
+export function filterSkills(
+  skills: readonly SkillCandidate[],
+  query: string,
+  limit = 10,
+): SkillCandidate[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return skills.slice(0, limit);
+  const prefix: SkillCandidate[] = [];
+  const contains: SkillCandidate[] = [];
+  for (const item of skills) {
+    const idLower = item.id.toLowerCase();
+    const nameLower = item.name.toLowerCase();
+    if (idLower.startsWith(q) || nameLower.startsWith(q)) {
+      prefix.push(item);
+    } else if (
+      idLower.includes(q) ||
+      nameLower.includes(q) ||
+      item.description.toLowerCase().includes(q)
+    ) {
+      contains.push(item);
+    }
+  }
+  return [...prefix, ...contains].slice(0, limit);
+}
+
+export async function skillCandidates(): Promise<SkillCandidate[]> {
+  try {
+    const items: LayerSkillItem[] = await fetchWorkspaceSkills();
+    return items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      description: item.description,
+      source: item.source,
+    }));
+  } catch {
+    return [];
+  }
 }

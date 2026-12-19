@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WorkspaceListEntry } from "../../../api/workspaces";
 import { useSettingsStore } from "../../../stores/settingsStore";
+import { useSessionStore } from "../../../stores/sessionStore";
 import { EMPTY_SLICE, useTurnStore } from "../../../stores/turnStore";
 import { useWorkspaceStore } from "../../../stores/workspaceStore";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage";
@@ -19,14 +20,14 @@ vi.mock("./FilesSection", () => ({
     <div data-testid="files">files:{workspaceId}</div>
   ),
 }));
-vi.mock("./McpServersSection", () => ({
-  McpServersSection: ({ workspaceId }: { workspaceId: string }) => (
-    <div data-testid="mcp">mcp:{workspaceId}</div>
+vi.mock("./RoleModelsCard", () => ({
+  RoleModelsCard: ({ workspaceId }: { workspaceId?: string }) => (
+    <div data-testid="models">models:{workspaceId}</div>
   ),
 }));
-vi.mock("./CustomToolsSection", () => ({
-  CustomToolsSection: ({ workspaceId }: { workspaceId: string }) => (
-    <div data-testid="custom-tools">custom:{workspaceId}</div>
+vi.mock("./ExtensionsSection", () => ({
+  ExtensionsSection: ({ workspaceId }: { workspaceId?: string }) => (
+    <div data-testid="plugins">plugins:{workspaceId}</div>
   ),
 }));
 
@@ -43,7 +44,7 @@ function wsRow(
     sort_index: 0,
     mounted: true,
     is_default: false,
-    active_turns: 0,
+    active_turns: false,
     ...patch,
   };
 }
@@ -56,8 +57,7 @@ function seed(patch: Record<string, unknown> = {}) {
       "ws-a": {
         engines: null,
         excludes: null,
-        customTools: null,
-        customSuites: null,
+        layer: null,
         mcpDefs: [],
         mcpRuntime: {},
         docClock: {},
@@ -71,6 +71,7 @@ function seed(patch: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   useTurnStore.setState({ byId: new Map() });
+  useSessionStore.setState({ byWorkspace: {} });
   useWorkspaceStore.setState({
     workspaces: [wsRow("ws-a", { display_name: "Alpha" })],
     activeWorkspaceId: "ws-a",
@@ -87,13 +88,12 @@ describe("WorkspaceSettingsPage", () => {
     render(<WorkspaceSettingsPage workspaceId="ws-a" />);
     expect(screen.getByTestId("engines").textContent).toBe("engines:ws-a");
     expect(screen.getByTestId("files").textContent).toBe("files:ws-a");
-    expect(screen.getByTestId("mcp").textContent).toBe("mcp:ws-a");
-    expect(screen.getByTestId("custom-tools").textContent).toBe("custom:ws-a");
-    // Order matches the page contract: engines → files → mcp → custom tools.
+    expect(screen.getByTestId("models").textContent).toBe("models:ws-a");
+    expect(screen.getByTestId("plugins").textContent).toBe("plugins:ws-a");
     const ids = Array.from(
       document.querySelectorAll("[data-testid]"),
     ).map((el) => el.getAttribute("data-testid"));
-    expect(ids).toEqual(["engines", "files", "mcp", "custom-tools"]);
+    expect(ids).toEqual(["engines", "files", "models", "plugins"]);
   });
 
   it("labels the page from the roster row and shows its root path", () => {
@@ -129,8 +129,16 @@ describe("WorkspaceSettingsPage", () => {
 
   it("warns that writes are locked while a turn runs in this workspace", () => {
     useWorkspaceStore.setState({
-      workspaces: [wsRow("ws-a", { display_name: "Alpha", active_turns: 1 })],
+      workspaces: [wsRow("ws-a", { display_name: "Alpha" })],
     } as never);
+    useSessionStore.setState({
+      byWorkspace: {
+        "ws-a": {
+          sessions: [{ id: "sess-a", running: true, status: "running" } as never],
+          folders: [],
+        },
+      },
+    });
     render(<WorkspaceSettingsPage workspaceId="ws-a" />);
     expect(screen.getByRole("note")).toBeTruthy();
     expect(
@@ -138,6 +146,22 @@ describe("WorkspaceSettingsPage", () => {
         /A turn is running in this workspace — its settings are locked/,
       ),
     ).toBeTruthy();
+  });
+
+  it("ignores stale active_turns snapshot once all sessions in the workspace are idle", () => {
+    useWorkspaceStore.setState({
+      workspaces: [wsRow("ws-a", { display_name: "Alpha", active_turns: true })],
+    } as never);
+    useSessionStore.setState({
+      byWorkspace: {
+        "ws-a": {
+          sessions: [{ id: "sess-a", running: false, status: "idle" } as never],
+          folders: [],
+        },
+      },
+    });
+    render(<WorkspaceSettingsPage workspaceId="ws-a" />);
+    expect(screen.queryByRole("note")).toBeNull();
   });
 
   // P1-1: a failed cold mount used to leave a silent permanent skeleton.
@@ -150,8 +174,6 @@ describe("WorkspaceSettingsPage", () => {
         "ws-a": {
           engines: null,
           excludes: null,
-          customTools: null,
-          customSuites: null,
           mcpDefs: [],
           mcpRuntime: {},
           docClock: {},
@@ -177,8 +199,6 @@ describe("WorkspaceSettingsPage", () => {
         "ws-a": {
           engines: null,
           excludes: null,
-          customTools: null,
-          customSuites: null,
           mcpDefs: [],
           mcpRuntime: {},
           docClock: {},
@@ -198,10 +218,18 @@ describe("WorkspaceSettingsPage", () => {
     useWorkspaceStore.setState({
       workspaces: [
         wsRow("ws-a", { display_name: "Alpha" }),
-        wsRow("ws-b", { display_name: "Beta", active_turns: 1 }),
+        wsRow("ws-b", { display_name: "Beta" }),
       ],
       activeWorkspaceId: "ws-b",
     } as never);
+    useSessionStore.setState({
+      byWorkspace: {
+        "ws-b": {
+          sessions: [{ id: "sess-b", running: true, status: "running" } as never],
+          folders: [],
+        },
+      },
+    });
     useTurnStore.setState({
       byId: new Map([["sess-b", { ...EMPTY_SLICE, runState: "running" }]]),
     });

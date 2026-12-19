@@ -1,14 +1,21 @@
 [package]
 name = "litecode"
-version = "0.2.8"
+version = "0.2.9"
 edition = "2024"
 description = "极致轻量的终端 AI 编程助手"
 license = "MIT"
 build = "build.rs"
 
 [workspace]
-members = ["."]
-resolver = "2"
+resolver = "3"
+members = [
+  ".",
+  "crates/litecode-codemode",
+  "crates/litecode-knowledge",
+  "crates/litecode-lsp",
+  "crates/litecode-retrieval",
+  "crates/litecode-tools",
+]
 
 [profile.release]
 opt-level = "z"
@@ -19,16 +26,18 @@ panic = "abort"
 
 [features]
 default = []
-# 远程 MCP Server 支持 (~+200KB, 引入 HTTP auth/transport)
-remote-mcp = []
 # 后台异步 Subagent (~+50KB, 独立 tokio task 调度)
 background-task = []
 # Personal CUDA drop-in worker. Not for installers — build with
 # scripts/build_cuda_accelerator.ps1 and place next to the CUDA EP dylib.
-ort-cuda = ["ort/cuda"]
+ort-cuda = ["litecode-retrieval/ort-cuda"]
 
 
 [dependencies]
+litecode-codemode = { path = "crates/litecode-codemode" }
+litecode-knowledge = { path = "crates/litecode-knowledge" }
+litecode-lsp = { path = "crates/litecode-lsp" }
+litecode-retrieval = { path = "crates/litecode-retrieval", default-features = false, features = ["lexical"] }
 # TerminalHub PTY backend (WezTerm) — core foundation, always on (ConPTY on Windows).
 portable-pty = "0.9"
 tokio = { version = "1", features = [
@@ -56,13 +65,8 @@ reqwest = { version = "0.12", default-features = false, features = [
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+ts-rs = "12"
 encoding_rs = "0.8"
-# Code-mode JavaScript. QuickJS-NG via rquickjs, without rust-alloc (so the
-# memory limit stays active) and without a module loader. quickjs-libc is not
-# compiled, so the `std` and `os` modules are absent.
-rquickjs = { version = "=0.14.0", default-features = false, features = ["std", "futures"] }
-# Agent transcript / stream authority: OpenAI Responses types only (no HTTP client).
-# Do not invent parallel Message/ContentBlock shapes — import from async_openai::types::responses.
 async-openai = { version = "=0.41.1", default-features = false, features = ["response-types"] }
 clap = { version = "4", features = ["derive", "env"] }
 toml = "0.8"
@@ -93,43 +97,8 @@ flate2 = "1"
 tar = "0.4"
 zip = "2"
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
-tokenizers = { version = "0.21", default-features = false, features = [
-  "onig",
-] }
-ndarray = "0.17"
-ort = { version = "2.0.0-rc.12", default-features = false, features = [
-  "std",
-  "download-binaries",
-  "tls-rustls",
-  "copy-dylibs",
-  "ndarray",
-] }
-# ANN (HNSW Cos/BF16). numkong (usearch default) does not compile under MSVC
-# (ISA probe vs /arch:SSE2, then CRT name clashes in serial C). Keep usearch;
-# MSVC uses built-in metrics; GCC/Clang keep numkong SIMD.
-tantivy = "0.22"
 tiktoken-rs = "0.12.0"
-# Optional hit enrichment (grep breadcrumbs); unsupported langs fall back quietly.
-# Coverage ≈ TIOBE Jul 2026 top code langs that yield AST scopes + C# (user):
-# Python/C/C++/Java/C#/JS(+TS)/Rust + Go (kept). Skip VB/SQL/R.
-tree-sitter = "0.25"
-tree-sitter-rust = "0.23"
-tree-sitter-typescript = "0.23"
-tree-sitter-javascript = "0.23"
-tree-sitter-python = "0.23"
-tree-sitter-go = "0.23"
-tree-sitter-c = "0.24"
-tree-sitter-cpp = "0.23"
-tree-sitter-java = "0.23"
-tree-sitter-c-sharp = "0.23"
-jieba-rs = "0.11.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
-
-[target.'cfg(target_env = "msvc")'.dependencies]
-usearch = { version = "2", default-features = false }
-
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-usearch = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -158,8 +127,3 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net"] }
 tokio-tungstenite = "0.26"
 futures-util = "0.3"
-
-[[test]]
-name = "phase2_shared_embed_rss"
-path = "tests/phase2_shared_embed_rss.rs"
-harness = false

@@ -11,7 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EngineView } from "./EngineView";
 import type { EnginesDetail } from "../../../../api/workspace";
-import type { WorkspaceEnginesDoc } from "../../../../api/settings";
+import type {
+  WorkspaceEnginesDoc,
+  WorkspaceEnginesPatch,
+} from "../../../../api/settings";
 import * as workspace from "../../../../api/workspace";
 import { useSettingsStore } from "../../../../stores/settingsStore";
 
@@ -20,67 +23,79 @@ const WS = "ws-a";
 const installServer = vi.spyOn(workspace, "installServer");
 const getInstallStatus = vi.spyOn(workspace, "getInstallStatus");
 const probeLspServers = vi.spyOn(workspace, "probeLspServers");
-const saveEngines = vi.fn(async (_file: WorkspaceEnginesDoc) => undefined);
+const saveEngines = vi.fn(
+  async (_patch: WorkspaceEnginesPatch, _wsId: string) => undefined,
+);
 
 function detailFixture(patch?: Partial<EnginesDetail["lsp"]>): EnginesDetail {
+  const ready = {
+    state: "ready" as const,
+    phase: null,
+    chunks_done: 0,
+    chunks_total: 0,
+    chunks_pending: 0,
+    files_pending: 0,
+    error: null,
+  };
   return {
     retrieval: {
-      desired: false,
-      state: "stopped",
-      usable: "stopped",
-      error: null,
+      enabled: false,
+      global_enabled: true,
       model_ready: false,
-      total: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      code: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      session: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      index: {
-        exists: false,
-        needs_rebuild: false,
-        vectors_ready: false,
-        indexed_files: 0,
-      },
-      policy: {
-        product_internal_dirs: [],
-        exclude_globs: [],
-        max_file_bytes: 0,
-        binary_files: false,
-      },
+      available: false,
+      state: "stopped",
+      error: null,
+      worker_alive: false,
+      total: ready,
+      code: ready,
     },
     lsp: {
-      desired: false,
-      usable: "stopped",
-      configured_servers: [],
-      error: null,
-      probes: [
-        {
-          id: "typescript",
-          command: "tsc",
-          sources: ["npx"],
-          status: "missing",
-        },
-      ],
+      enabled: false,
+      auto_install: false,
+      active: false,
+      pids: [],
+      installs: {},
       ...patch,
     },
   };
 }
 
-const availableProbe = {
-  id: "typescript",
-  command: "tsc",
-  sources: ["npx"],
-  status: "available" as const,
-};
+function makeProbe(status: "available" | "missing") {
+  return {
+    id: "typescript",
+    command: "tsc",
+    sources: ["npx"],
+    status,
+    install_hint: null,
+    size_hint: null,
+    installed_version: null,
+    error: null,
+    managed_path: null,
+    official_url: null,
+  };
+}
+
+const availableProbe = makeProbe("available");
+
+function enginesDoc(
+  patch: Partial<WorkspaceEnginesDoc> = {},
+): WorkspaceEnginesDoc {
+  return {
+    retrieval_override: false,
+    lsp_override: false,
+    retrieval_enabled: false,
+    lsp_enabled: false,
+    global_retrieval_enabled: true,
+    global_lsp_enabled: true,
+    ...patch,
+  };
+}
 
 function bucket(patch: Record<string, unknown> = {}) {
   return {
-    engines: {
-      version: 1,
-      lsp: { desired: false, servers: [] as string[] },
-      retrieval: { desired: false },
-    },
+    engines: enginesDoc(),
     excludes: null,
-    customTools: null,
-    customSuites: null,
+    layer: null,
     mcpDefs: [],
     mcpRuntime: {},
     docClock: {},
@@ -91,9 +106,27 @@ function bucket(patch: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  saveEngines.mockReset().mockImplementation(async (file) => {
+  saveEngines.mockReset().mockImplementation(async (patch) => {
+    const prev =
+      useSettingsStore.getState().byWorkspace[WS]?.engines ?? enginesDoc();
+    const nextRet =
+      patch.retrieval_override !== undefined
+        ? patch.retrieval_override
+        : prev.retrieval_override;
+    const nextLsp =
+      patch.lsp_override !== undefined ? patch.lsp_override : prev.lsp_override;
     useSettingsStore.setState({
-      byWorkspace: { [WS]: bucket({ engines: file }) },
+      byWorkspace: {
+        [WS]: bucket({
+          engines: {
+            ...prev,
+            retrieval_override: nextRet,
+            lsp_override: nextLsp,
+            retrieval_enabled: prev.global_retrieval_enabled && (nextRet ?? true),
+            lsp_enabled: nextLsp ?? prev.global_lsp_enabled,
+          },
+        }),
+      },
     });
   });
   useSettingsStore.setState({
@@ -109,12 +142,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("EngineView LSP install poll", () => {
-  it("renders retrieval policy tip without crashing on current API shape", () => {
+describe("EngineView retrieval & LSP install", () => {
+  it("renders retrieval section without crashing on current API shape", () => {
     probeLspServers.mockResolvedValue([]);
     render(<EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />);
     expect(screen.getByText("Semantic retrieval")).toBeTruthy();
-    expect(screen.getByLabelText("No skip paths")).toBeTruthy();
     expect(screen.queryByText("cuda")).toBeNull();
   });
 
@@ -153,14 +185,7 @@ describe("EngineView LSP install poll", () => {
       status: "installing",
       progress: { downloaded_bytes: 2, total_bytes: 10 },
     });
-    probeLspServers.mockResolvedValue([
-      {
-        id: "typescript",
-        command: "tsc",
-        sources: ["npx"],
-        status: "missing",
-      },
-    ]);
+    probeLspServers.mockResolvedValue([makeProbe("missing")]);
 
     const { unmount } = render(
       <EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />,
@@ -179,152 +204,59 @@ describe("EngineView LSP install poll", () => {
     expect(getInstallStatus.mock.calls.length).toBe(callsBeforeUnmount);
   });
 
-  it("probes language servers for its own workspace only", async () => {
+  it("probes language servers for its own workspace only without per-language toggle switches", async () => {
     probeLspServers.mockResolvedValue([availableProbe]);
     render(<EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />);
     await waitFor(() => {
       expect(probeLspServers).toHaveBeenCalledWith(WS);
     });
+    expect(screen.queryByRole("button", { name: /typescript server/i })).toBeNull();
     expect(installServer).not.toHaveBeenCalled();
   });
-});
 
-describe("EngineView LSP persist vs stale detail", () => {
-  it("does not clear servers when persist finishes before engines/detail refreshes", async () => {
-    probeLspServers.mockResolvedValue([availableProbe]);
-    const detail = detailFixture({
-      probes: [availableProbe],
-      configured_servers: [],
-    });
-    render(<EngineView workspaceId={WS} detail={detail} onChanged={() => {}} />);
-
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: /typescript server, disabled/i,
-      }),
-    );
-
-    await waitFor(() => {
-      expect(saveEngines).toHaveBeenCalledWith(
-        expect.objectContaining({
-          lsp: expect.objectContaining({ servers: ["typescript"] }),
-        }),
-        WS,
-      );
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(saveEngines).toHaveBeenCalledTimes(1);
-    expect(
-      screen.getByRole("button", { name: /typescript server, enabled/i }),
-    ).toBeTruthy();
-  });
-
-  it("does not ping-pong writes across overlapping detail snapshots", async () => {
-    probeLspServers.mockResolvedValue([availableProbe]);
-    const empty = detailFixture({
-      probes: [availableProbe],
-      configured_servers: [],
-      usable: "stopped",
-    });
-    const enabled = detailFixture({
-      probes: [availableProbe],
-      configured_servers: ["typescript"],
-      desired: true,
-      usable: "warming",
-    });
-
-    const { rerender } = render(
-      <EngineView workspaceId={WS} detail={empty} onChanged={() => {}} />,
-    );
-
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: /typescript server, disabled/i,
-      }),
-    );
-    await waitFor(() => {
-      expect(saveEngines).toHaveBeenCalledTimes(1);
-    });
-
-    rerender(<EngineView workspaceId={WS} detail={enabled} onChanged={() => {}} />);
-    rerender(<EngineView workspaceId={WS} detail={empty} onChanged={() => {}} />);
-    rerender(<EngineView workspaceId={WS} detail={enabled} onChanged={() => {}} />);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(saveEngines).toHaveBeenCalledTimes(1);
-    expect(
-      screen.getByRole("button", { name: /typescript server, enabled/i }),
-    ).toBeTruthy();
-  });
-
-  it("shows stop while warming if desired is on, and play/stop writes engines not usable", async () => {
-    probeLspServers.mockResolvedValue([availableProbe]);
+  it("toggles workspace LSP via a single switch independently of global default", async () => {
     useSettingsStore.setState({
       byWorkspace: {
         [WS]: bucket({
-          engines: {
-            version: 1,
-            lsp: { desired: true, servers: ["typescript"] },
-            retrieval: { desired: false },
-          },
+          engines: enginesDoc({
+            global_lsp_enabled: false,
+            lsp_override: null,
+            lsp_enabled: false,
+          }),
         }),
       },
     });
-    render(
-      <EngineView
-        workspaceId={WS}
-        detail={detailFixture({
-          probes: [availableProbe],
-          configured_servers: ["typescript"],
-          desired: true,
-          usable: "warming",
-        })}
-        onChanged={() => {}}
-      />,
-    );
-    const lsp = screen.getByText("Language servers").closest("section");
-    expect(lsp).toBeTruthy();
-    const stop = within(lsp as HTMLElement).getByRole("button", {
-      name: "Stop engine",
-    });
-    expect(stop).toBeTruthy();
-    expect((stop as HTMLButtonElement).disabled).toBe(false);
+    render(<EngineView workspaceId={WS} detail={detailFixture()} onChanged={() => {}} />);
+    const control = screen.getByTestId("workspace-lsp-toggle") as HTMLButtonElement;
+    expect(control.disabled).toBe(false);
+    expect(control.getAttribute("aria-checked")).toBe("false");
 
-    fireEvent.click(stop);
+    fireEvent.click(control);
     await waitFor(() => {
-      expect(saveEngines).toHaveBeenCalledWith(
-        expect.objectContaining({
-          lsp: { desired: false, servers: ["typescript"] },
-        }),
-        WS,
-      );
+      expect(saveEngines).toHaveBeenCalledWith({ lsp_override: true }, WS);
     });
-    fireEvent.click(
-      within(lsp as HTMLElement).getByRole("button", { name: "Start engine" }),
-    );
     await waitFor(() => {
-      expect(saveEngines).toHaveBeenCalledTimes(2);
-      expect(saveEngines).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          lsp: { desired: true, servers: ["typescript"] },
-        }),
-        WS,
-      );
+      expect(control.getAttribute("aria-checked")).toBe("true");
+    });
+
+    fireEvent.click(control);
+    await waitFor(() => {
+      expect(saveEngines).toHaveBeenLastCalledWith({ lsp_override: null }, WS);
     });
   });
 });
 
-describe("EngineView embed model (moved to the global page)", () => {
+describe("EngineView embed model & master gate", () => {
   const MISSING = "embed model not installed: download it in Settings → Engines";
 
   function missingModel(): EnginesDetail {
     const detail = detailFixture();
     detail.retrieval = {
       ...detail.retrieval,
-      desired: true,
+      enabled: true,
+      global_enabled: true,
+      available: false,
       state: "failed",
-      usable: "unavailable",
       error: MISSING,
       model_ready: false,
     };
@@ -332,16 +264,13 @@ describe("EngineView embed model (moved to the global page)", () => {
   }
 
   it("never offers the download here: it points at Global › Engines", () => {
-    // The workspace page owns index + LSP only; retrieval still has to be
-    // wanted for the missing-model hint to render.
     useSettingsStore.setState({
       byWorkspace: {
         [WS]: bucket({
-          engines: {
-            version: 1,
-            lsp: { desired: false, servers: [] },
-            retrieval: { desired: true },
-          },
+          engines: enginesDoc({
+            retrieval_override: null,
+            retrieval_enabled: true,
+          }),
         }),
       },
     });
@@ -359,7 +288,7 @@ describe("EngineView embed model (moved to the global page)", () => {
     expect(view.getByText("needs model")).toBeTruthy();
   });
 
-  it("disables workspace retrieval toggle when global engine does not accept desire, and toggles when accepted", async () => {
+  it("disables workspace retrieval toggle when global master gate or model is not ready, and writes sparse patch when accepted", async () => {
     const { rerender } = render(
       <EngineView
         workspaceId={WS}
@@ -369,7 +298,6 @@ describe("EngineView embed model (moved to the global page)", () => {
             ...detailFixture().retrieval,
             model_ready: false,
             global_enabled: true,
-            global_accepted: false,
           },
         }}
         onChanged={() => {}}
@@ -386,8 +314,24 @@ describe("EngineView embed model (moved to the global page)", () => {
           retrieval: {
             ...detailFixture().retrieval,
             model_ready: true,
+            global_enabled: false,
+          },
+        }}
+        onChanged={() => {}}
+      />,
+    );
+    expect(toggle.disabled).toBe(true);
+    expect(screen.getByText(/disabled globally/i)).toBeTruthy();
+
+    rerender(
+      <EngineView
+        workspaceId={WS}
+        detail={{
+          ...detailFixture(),
+          retrieval: {
+            ...detailFixture().retrieval,
+            model_ready: true,
             global_enabled: true,
-            global_accepted: true,
           },
         }}
         onChanged={() => {}}
@@ -396,6 +340,6 @@ describe("EngineView embed model (moved to the global page)", () => {
     expect(toggle.disabled).toBe(false);
     fireEvent.click(toggle);
     await waitFor(() => expect(saveEngines).toHaveBeenCalledTimes(1));
-    expect(saveEngines.mock.calls[0][0].retrieval.desired).toBe(true);
+    expect(saveEngines).toHaveBeenCalledWith({ retrieval_override: null }, WS);
   });
 });

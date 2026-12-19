@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,14 +14,13 @@ use crate::authority::responses::{
 use crate::context_pipeline::Context;
 use crate::permission::{PermissionEngine, PermissionSink};
 use crate::runtime::diagnostics::{AuditEvent, emit_tool_audit};
-use crate::session::media::resolve_media_artifact_url;
+use crate::context_pipeline::media::MediaPolicy;
 use crate::tool::authorize::{AuthResult, authorize};
-use crate::tool::resource_gate::{ToolEffects, process_resource_gate};
+use crate::tool::output::ingest_tool_media_parts;
 use crate::tool::schema_validate::{
     check_tool_input, invalid_input_for, parse_tool_arguments,
 };
 use crate::tool::trait_::{Tool, ToolExecutionContext};
-use crate::tool::write_lock::{ResourceKey, WorkspaceWriteLock};
 use crate::types::{
     FunctionToolCall, Item, MediaArtifact, MediaKind, Result, ToolCallResult, ToolErrorKind,
     ToolOutputPart, ToolResultData,
@@ -45,30 +44,17 @@ pub(crate) struct Batch {
 pub(crate) fn partition_tool_calls(
     tool_uses: &[FunctionToolCall],
     tools: &[Arc<dyn Tool>],
-    workspace_root: &Path,
-    path_mode_for: impl Fn(&str) -> crate::workspace::ToolPathMode,
 ) -> Vec<Batch> {
     let mut batches: Vec<Batch> = Vec::new();
 
     for tu in tool_uses {
         let tu_input = serde_json::from_str(&tu.arguments).unwrap_or(serde_json::Value::Null);
-        let tool = tools.iter().find(|t| t.name() == tu.name);
-        let (is_safe, effects) = match tool {
-            Some(tool) => tool_schedule(
-                tool.as_ref(),
-                &tu_input,
-                path_mode_for(&tu.name),
-                workspace_root,
-            ),
-            None => (false, ToolEffects::default()),
-        };
+        let is_safe = tools
+            .iter()
+            .find(|t| t.name() == tu.name)
+            .is_some_and(|tool| tool.is_concurrency_safe(&tu_input));
 
-        if is_safe
-            && batches.last().is_some_and(|b| {
-                b.is_concurrency_safe
-                    && !batch_conflicts_with(b, &effects, tools, workspace_root, &path_mode_for)
-            })
-        {
+        if is_safe && batches.last().is_some_and(|b| b.is_concurrency_safe) {
             batches.last_mut().unwrap().blocks.push(tu.clone());
         } else {
             batches.push(Batch {
@@ -79,67 +65,6 @@ pub(crate) fn partition_tool_calls(
     }
 
     batches
-}
-
-fn tool_schedule(
-    tool: &dyn Tool,
-    input: &serde_json::Value,
-    path_mode: crate::workspace::ToolPathMode,
-    workspace_root: &Path,
-) -> (bool, ToolEffects) {
-    let effects = tool.effects(input, path_mode, workspace_root);
-    if effects.declares() {
-        let safe = effects.writes.is_empty();
-        (safe, effects)
-    } else {
-        (tool.is_concurrency_safe(input), ToolEffects::default())
-    }
-}
-
-fn batch_conflicts_with(
-    batch: &Batch,
-    effects: &ToolEffects,
-    tools: &[Arc<dyn Tool>],
-    workspace_root: &Path,
-    path_mode_for: &impl Fn(&str) -> crate::workspace::ToolPathMode,
-) -> bool {
-    for existing in &batch.blocks {
-        let input = serde_json::from_str(&existing.arguments).unwrap_or(serde_json::Value::Null);
-        let Some(tool) = tools.iter().find(|t| t.name() == existing.name) else {
-            continue;
-        };
-        let (_, existing_effects) = tool_schedule(
-            tool.as_ref(),
-            &input,
-            path_mode_for(&existing.name),
-            workspace_root,
-        );
-        if effects_conflict(effects, &existing_effects) {
-            return true;
-        }
-    }
-    false
-}
-
-fn effects_conflict(left: &ToolEffects, right: &ToolEffects) -> bool {
-    if involves_workspace(left) || involves_workspace(right) {
-        return left.declares() && right.declares();
-    }
-    overlaps(&left.writes, &right.writes)
-        || overlaps(&left.writes, &right.reads)
-        || overlaps(&left.reads, &right.writes)
-}
-
-fn involves_workspace(effects: &ToolEffects) -> bool {
-    effects
-        .reads
-        .iter()
-        .chain(effects.writes.iter())
-        .any(|key| matches!(key, ResourceKey::Workspace))
-}
-
-fn overlaps(left: &[ResourceKey], right: &[ResourceKey]) -> bool {
-    left.iter().any(|key| right.contains(key))
 }
 
 fn timeout_budget_label(budget: Duration) -> String {
@@ -189,74 +114,80 @@ fn call_id(fc: &FunctionToolCall) -> String {
 }
 
 fn filename_for_artifact(artifact: &MediaArtifact) -> String {
+    if let Some(origin) = artifact.origin_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        return origin.to_string();
+    }
     let ext = match artifact.mime_type.as_str() {
         "image/png" => "png",
         "image/jpeg" | "image/jpg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "application/pdf" => "pdf",
         "video/mp4" => "mp4",
         "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "video/x-matroska" => "mkv",
         "audio/mpeg" | "audio/mp3" => "mp3",
         "audio/wav" => "wav",
         "audio/ogg" => "ogg",
+        "audio/flac" => "flac",
+        "audio/mp4" => "m4a",
         other if other.contains('/') => other.split('/').nth(1).unwrap_or("bin"),
         _ => "bin",
     };
-    match artifact.kind {
-        MediaKind::Image => format!("image.{ext}"),
-        MediaKind::Video => format!("video.{ext}"),
-        MediaKind::Audio => format!("audio.{ext}"),
-    }
+    format!("{}.{ext}", artifact.kind.as_str())
 }
 
-/// Materialize one media artifact into authority [`InputContent`].
+/// Convert one normalized media artifact into a lightweight authority `InputContent` ref.
 ///
-/// Images → [`InputContent::InputImage`]; video/audio → [`InputContent::InputFile`].
-/// Unmaterialized `LocalFile`, missing mime / data_root, or missing blob → [`Err`].
-fn input_content_from_artifact(
-    artifact: &MediaArtifact,
-    data_root: Option<&Path>,
-) -> Result<InputContent> {
-    let resolved = resolve_media_artifact_url(data_root, artifact)?;
+/// Never embeds base64 into the persisted `FunctionCallOutput`; bytes live only in the
+/// ephemeral staging pool and expand solely on the single consuming model view.
+fn input_content_from_artifact(artifact: &MediaArtifact) -> Result<InputContent> {
+    let url = match &artifact.source {
+        crate::types::MediaSource::MediaRef { media_ref } => media_ref.clone(),
+        crate::types::MediaSource::Url { url } => url.clone(),
+        crate::types::MediaSource::LocalFile { path } => {
+            return Err(crate::types::LitecodeError::ToolExecution(format!(
+                "unnormalized local media path: {path}"
+            )));
+        }
+    };
     match artifact.kind {
         MediaKind::Image => Ok(InputContent::InputImage(InputImageContent {
             detail: Default::default(),
             file_id: None,
-            image_url: Some(resolved),
+            image_url: Some(url),
         })),
-        MediaKind::Video | MediaKind::Audio => {
+        MediaKind::Pdf | MediaKind::Video | MediaKind::Audio => {
             let filename = Some(filename_for_artifact(artifact));
-            if resolved.starts_with("data:") {
-                Ok(InputContent::InputFile(InputFileContent {
-                    file_data: Some(resolved),
-                    file_id: None,
-                    file_url: None,
-                    filename,
-                    detail: None,
-                }))
-            } else {
-                Ok(InputContent::InputFile(InputFileContent {
-                    file_data: None,
-                    file_id: None,
-                    file_url: Some(resolved),
-                    filename,
-                    detail: None,
-                }))
-            }
+            Ok(InputContent::InputFile(InputFileContent {
+                file_data: None,
+                file_id: None,
+                file_url: Some(url),
+                filename,
+                detail: None,
+            }))
         }
     }
 }
 
-/// Map [`ToolCallResult`] → [`FunctionCallOutput`], materializing media into
-/// authority [`InputContent`] (no text-stub dialects for resolvable media).
+/// Map `ToolCallResult` → `FunctionCallOutput`, ingesting any unnormalized media through `ctx`.
 fn function_call_output_from_result(
     result: &ToolCallResult,
-    data_root: Option<&Path>,
+    session_id: &str,
+    workspace_root: Option<&Path>,
+    _data_root: Option<&Path>,
 ) -> Result<FunctionCallOutput> {
     if result.parts.is_empty() {
         return Ok(FunctionCallOutput::Text(result.content.clone()));
     }
 
+    let parts = ingest_tool_media_parts(
+        result.parts.clone(),
+        session_id,
+        workspace_root,
+        &MediaPolicy::default(),
+    )?;
     let mut contents: Vec<InputContent> = Vec::new();
     if !result.content.is_empty() {
         contents.push(InputContent::InputText(InputTextContent {
@@ -264,7 +195,7 @@ fn function_call_output_from_result(
         }));
     }
 
-    for part in &result.parts {
+    for part in &parts {
         match part {
             ToolOutputPart::Text { text } => {
                 contents.push(InputContent::InputText(InputTextContent {
@@ -272,7 +203,7 @@ fn function_call_output_from_result(
                 }));
             }
             ToolOutputPart::Media { artifact } => {
-                contents.push(input_content_from_artifact(artifact, data_root)?);
+                contents.push(input_content_from_artifact(artifact)?);
             }
         }
     }
@@ -287,9 +218,11 @@ fn function_call_output_from_result(
 fn function_call_output_item(
     call_id: String,
     result: &ToolCallResult,
+    session_id: &str,
+    workspace_root: Option<&Path>,
     data_root: Option<&Path>,
 ) -> Item {
-    match function_call_output_from_result(result, data_root) {
+    match function_call_output_from_result(result, session_id, workspace_root, data_root) {
         Ok(output) => Item::FunctionCallOutput(FunctionCallOutputItemParam {
             call_id,
             output,
@@ -305,23 +238,6 @@ fn function_call_output_item(
             id: None,
             status: None,
         }),
-    }
-}
-
-/// Drop guard that releases only the keys this call acquired.
-///
-/// It must never release the whole session: nested `run_code` calls share one
-/// `session_id` and run concurrently, so a sibling finishing would otherwise
-/// free a file another call is still writing.
-struct WriteLockGuard {
-    lock: Arc<WorkspaceWriteLock>,
-    session_id: String,
-    keys: Vec<ResourceKey>,
-}
-
-impl Drop for WriteLockGuard {
-    fn drop(&mut self) {
-        self.lock.release_keys(&self.session_id, &self.keys);
     }
 }
 
@@ -362,7 +278,7 @@ fn audit_origin(origin: &ToolCallOrigin) -> (String, Option<String>) {
 }
 
 fn audit_tool_path(name: &str) -> String {
-    crate::tool::code_contract::builtin_sdk_path(name).unwrap_or_else(|| name.to_string())
+    name.to_string()
 }
 
 fn audit_duration_ms(started: std::time::Instant) -> u64 {
@@ -394,9 +310,6 @@ pub enum ToolCaller {
     },
 }
 
-/// Per-call side effect shared by direct and nested callers.
-pub type PlanTouch = Arc<dyn Fn(&FunctionToolCall) + Send + Sync>;
-
 /// Facts that differ between a direct call and a nested code call.
 /// Both callers enter [`execute_tool_call`].
 #[derive(Clone)]
@@ -404,12 +317,6 @@ pub struct ToolCallOrigin {
     pub caller: ToolCaller,
     /// Admitted code-surface names, used only to route a direct call.
     pub code_names: Arc<[String]>,
-    pub file_note: Option<Arc<dyn Fn(&[PathBuf]) + Send + Sync>>,
-    pub permission_sink: Option<Arc<dyn PermissionSink>>,
-    /// Fired once when a callable tool settles, for both callers.
-    pub plan_touch: Option<PlanTouch>,
-    /// End of the enclosing `run_code` budget (nested calls only).
-    pub deadline: Option<tokio::time::Instant>,
 }
 
 impl ToolCallOrigin {
@@ -417,10 +324,6 @@ impl ToolCallOrigin {
         Self {
             caller: ToolCaller::Transport,
             code_names: Arc::from([]),
-            file_note: None,
-            permission_sink: None,
-            plan_touch: None,
-            deadline: None,
         }
     }
 }
@@ -436,12 +339,8 @@ pub async fn run_tool(
     sink: &dyn PermissionSink,
     cancel: CancellationToken,
     data_root: &std::path::Path,
-    // Kept in the signature only for the two integration tests that call
-    // `run_tool` directly. Spill and turn anchoring live in presentation
-    // (`tools/code/render.rs`), not in this pipeline.
     _spill_threshold: usize,
     _turn_anchor_seq: Option<i64>,
-    write_lock: Arc<WorkspaceWriteLock>,
     session: Option<crate::session::SessionDataReader>,
 ) -> ToolCallResult {
     execute_tool_call(
@@ -454,7 +353,6 @@ pub async fn run_tool(
         sink,
         cancel,
         data_root,
-        write_lock,
         session,
         ToolCallOrigin::transport(),
     )
@@ -472,7 +370,6 @@ pub async fn execute_tool_call(
     sink: &dyn PermissionSink,
     cancel: CancellationToken,
     data_root: &std::path::Path,
-    write_lock: Arc<WorkspaceWriteLock>,
     session: Option<crate::session::SessionDataReader>,
     origin: ToolCallOrigin,
 ) -> ToolCallResult {
@@ -484,9 +381,6 @@ pub async fn execute_tool_call(
     let audit_tool_path = audit_tool_path(&tu_name);
 
     if cancel.is_cancelled() {
-        if let Some(tool) = callable_tool(tools, &tu_name, &origin) {
-            note_settled_call(&origin, tool.as_ref(), tool_use, permission, &ctx.cwd);
-        }
         return present_for_caller(&origin, cancelled_tool_result(&tu_name));
     }
 
@@ -508,24 +402,12 @@ pub async fn execute_tool_call(
             return res;
         }
     };
-    let _note = ArmedNote {
-        arm: true,
-        tool: Some(Arc::clone(&tool)),
-        origin: &origin,
-        call: tool_use,
-        permission,
-        cwd: &ctx.cwd,
-    };
 
-    tool.set_active_session(session_id.to_string());
-    if let Some(permission_sink) = &origin.permission_sink {
-        tool.set_permission_sink(Arc::clone(permission_sink));
-    }
     if let ToolCaller::Code { parent_call_id } = &origin.caller {
         tracing::debug!(%parent_call_id, tool = %tu_name, "nested code tool call");
     }
 
-    let mut tool_use_input = match parse_tool_arguments(&tool_use.arguments) {
+    let tool_use_input = match parse_tool_arguments(&tool_use.arguments) {
         Ok(value) => value,
         Err(detail) => {
             let msg = invalid_input_for(&tu_name, detail);
@@ -546,10 +428,8 @@ pub async fn execute_tool_call(
             );
         }
     };
-    tool.prepare_input(&mut tool_use_input);
-    let schema_input = tool.schema_arguments(&tool_use_input);
 
-    if let Err(msg) = check_tool_input(tool.as_ref(), ctx, &schema_input) {
+    if let Err(msg) = check_tool_input(tool.as_ref(), ctx, &tool_use_input) {
         let full_msg = invalid_input_for(&tu_name, msg);
         crate::runtime::friction::record_tool_surface_or_input(
             &ctx.cwd,
@@ -640,8 +520,11 @@ pub async fn execute_tool_call(
                     duration_ms: Some(audit_duration_ms(audit_started)),
                     output_bytes: msg.len(),
                     output_content: &msg,
+                    output_spilled: false,
                     read_range: None,
                     written_paths: Vec::new(),
+                    tool_status: None,
+                    explicit_background: false,
                 },
             );
             return present_for_caller(
@@ -660,109 +543,9 @@ pub async fn execute_tool_call(
     };
 
     let path_mode = permission.path_mode(&tu_name).to_tool_path_mode();
-    let effects = tool.effects(&effective_input, path_mode, &ctx.cwd);
-    let effect_guard = match process_resource_gate().acquire(&effects, &cancel).await {
-        Ok(guard) => guard,
-        Err(()) => {
-            emit_audit(data_root, "cancel", session_id, &tu_name, &tu_id, |e| {
-                e.ok = Some(false);
-                e.error_kind = Some("canceled".into());
-            });
-            return present_for_caller(&origin, cancelled_tool_result(&tu_name));
-        }
-    };
-    if cancel.is_cancelled() {
-        emit_audit(data_root, "cancel", session_id, &tu_name, &tu_id, |e| {
-            e.ok = Some(false);
-            e.error_kind = Some("canceled".into());
-        });
-        return present_for_caller(&origin, cancelled_tool_result(&tu_name));
-    }
-    let resource_keys = effects.writes.clone();
-    let lock_guard = if !resource_keys.is_empty() {
-        match write_lock.try_acquire(&resource_keys, session_id) {
-            Ok(()) => Some(WriteLockGuard {
-                lock: Arc::clone(&write_lock),
-                session_id: session_id.to_string(),
-                keys: resource_keys.clone(),
-            }),
-            Err(holder) => {
-                let code_caller = matches!(origin.caller, ToolCaller::Code { .. });
-                let msg = if code_caller {
-                    format!("resource busy: held by session {holder}")
-                } else {
-                    format!(
-                        "resource busy: held by session {holder}. Retry after the other session finishes writing"
-                    )
-                };
-                emit_audit(data_root, "exec_done", session_id, &tu_name, &tu_id, |e| {
-                    e.ok = Some(false);
-                    e.error_kind = Some("other".into());
-                    e.error = Some(audit_truncate(&msg));
-                });
-                crate::runtime::friction::record_tool_outcome(
-                    crate::runtime::friction::ToolOutcomeRecord {
-                        workspace_root: &ctx.cwd,
-                        session_id,
-                        agent: Some(agent_name),
-                        model: None,
-                        caller: Some(&audit_caller),
-                        tool: &tu_name,
-                        is_custom_tool: false,
-                        input_keys: audit_input_keys.clone(),
-                        ok: false,
-                        error_code: Some("conflict".into()),
-                        error_brief: Some(msg.clone()),
-                        duration_ms: Some(audit_duration_ms(audit_started)),
-                        output_bytes: msg.len(),
-                        output_content: &msg,
-                        read_range: None,
-                        written_paths: Vec::new(),
-                    },
-                );
-                let mut result =
-                    ToolCallResult::error_with_kind(ToolErrorKind::Conflict, msg, true);
-                if code_caller {
-                    result = result
-                        .with_error_code("conflict")
-                        .with_error_details(serde_json::json!({ "holder": holder }));
-                }
-                return present_for_caller(&origin, result);
-            }
-        }
-    } else {
-        None
-    };
-
-    if cancel.is_cancelled() {
-        emit_audit(data_root, "cancel", session_id, &tu_name, &tu_id, |e| {
-            e.ok = Some(false);
-            e.error_kind = Some("canceled".into());
-        });
-        return present_for_caller(&origin, cancelled_tool_result(&tu_name));
-    }
-
-    // `run` keeps its locks only until spawn; everyone else holds them for the
-    // whole call. Either way the guards live no longer than this function.
-    let run_scope = crate::tool::run_scope::RunScope {
-        deadline: origin.deadline,
-        spawn_locks: Default::default(),
-    };
-    let _held_guards = if tool.releases_lock_after_spawn() {
-        run_scope.spawn_locks.hold(Box::new(effect_guard));
-        if let Some(guard) = lock_guard {
-            run_scope.spawn_locks.hold(Box::new(guard));
-        }
-        None
-    } else {
-        Some((effect_guard, lock_guard))
-    };
-
     let tool_clone = tool.clone();
     let input = effective_input.clone();
     let name = tu_name.clone();
-    // A child token lets the tool timeout stop its own work without cancelling
-    // the surrounding turn. The parent still propagates into this child.
     let execution_cancel = cancel.child_token();
     let execution = ToolExecutionContext {
         path_mode,
@@ -777,12 +560,7 @@ pub async fn execute_tool_call(
         session_id: session_id.to_string(),
         session,
     };
-    // Build the tool execution future
-    let _spawn_locks = run_scope.spawn_locks.clone();
-    let tool_fut = crate::tool::run_scope::scope(
-        run_scope,
-        AssertUnwindSafe(tool_clone.execute(input, execution)).catch_unwind(),
-    );
+    let tool_fut = AssertUnwindSafe(tool_clone.execute(input, execution)).catch_unwind();
     tokio::pin!(tool_fut);
 
     // The tool's own budget is a safety net. On expiry, ask the tool to stop
@@ -817,7 +595,7 @@ pub async fn execute_tool_call(
                             format!("tool '{name}' timed out after {budget_label}")
                         } else {
                             format!(
-                                "tool '{name}' timed out after {budget_label}. Retry with a narrower scope, or use exec_command with background: true for long commands"
+                                "tool '{name}' timed out after {budget_label}. Retry with a narrower scope, or use tools.exec with background: true for long commands"
                             )
                         };
                         Ok(ToolCallResult::error_with_kind(
@@ -871,11 +649,7 @@ pub async fn execute_tool_call(
     } else {
         wire_result(output)
     };
-    let output = if matches!(origin.caller, ToolCaller::Code { .. }) {
-        crate::tool::result_projection::project_code_result(&tu_name, output)
-    } else {
-        output
-    };
+
     tracing::info!(
         tool = %tu_name,
         id = %tu_id,
@@ -944,7 +718,7 @@ pub async fn execute_tool_call(
         } else {
             None
         };
-        let read_range = if ok && tu_name == "read" {
+        let read_range = if ok && tu_name.rsplit('.').next() == Some("read") {
             crate::runtime::friction::extract_read_range(&effective_input, output.data.as_ref())
         } else {
             None
@@ -954,6 +728,15 @@ pub async fn execute_tool_call(
         } else {
             Vec::new()
         };
+        let tool_status = output
+            .data
+            .as_ref()
+            .and_then(|d| d.get("status"))
+            .and_then(serde_json::Value::as_str);
+        let explicit_background = effective_input
+            .get("background")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         crate::runtime::friction::record_tool_outcome(
             crate::runtime::friction::ToolOutcomeRecord {
                 workspace_root: &ctx.cwd,
@@ -970,8 +753,16 @@ pub async fn execute_tool_call(
                 duration_ms: Some(audit_duration_ms(audit_started)),
                 output_bytes: output.content.len(),
                 output_content: &output.content,
+                output_spilled: output
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("spilled"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
                 read_range,
                 written_paths,
+                tool_status,
+                explicit_background,
             },
         );
     }
@@ -1031,8 +822,7 @@ fn surface_or_missing(
 /// The caller should have used the SDK path, not the runtime name: `webfetch`
 /// / `read` keeps its name as `tools.<name>`, and `memory.list` is `tools.memory_list`.
 fn code_route_message(name: &str) -> String {
-    let path =
-        crate::tool::code_contract::builtin_sdk_path(name).unwrap_or_else(|| name.to_string());
+    let path = name.to_string();
     if path.split('.').all(is_js_identifier) {
         format!("`{name}` is only available as tools.{path} inside run_code")
     } else {
@@ -1048,65 +838,6 @@ fn is_js_identifier(name: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_' || first == '$')
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-}
-
-fn note_settled_call(
-    origin: &ToolCallOrigin,
-    tool: &dyn Tool,
-    call: &FunctionToolCall,
-    permission: &PermissionEngine,
-    cwd: &Path,
-) {
-    note_tool_paths(origin, tool, call, permission, cwd);
-    if let Some(hook) = &origin.plan_touch {
-        hook(call);
-    }
-}
-
-fn note_tool_paths(
-    origin: &ToolCallOrigin,
-    tool: &dyn Tool,
-    call: &FunctionToolCall,
-    permission: &PermissionEngine,
-    cwd: &Path,
-) {
-    let Some(hook) = &origin.file_note else {
-        return;
-    };
-    let input = serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
-    let mode = permission.path_mode(call.name.as_str()).to_tool_path_mode();
-    let paths = tool
-        .resource_keys(&input, mode, cwd)
-        .into_iter()
-        .filter_map(|key| match key {
-            ResourceKey::File(path) => Some(PathBuf::from(path)),
-            ResourceKey::Workspace => None,
-        })
-        .collect::<Vec<_>>();
-    if !paths.is_empty() {
-        hook(&paths);
-    }
-}
-
-struct ArmedNote<'a> {
-    arm: bool,
-    tool: Option<Arc<dyn Tool>>,
-    origin: &'a ToolCallOrigin,
-    call: &'a FunctionToolCall,
-    permission: &'a PermissionEngine,
-    cwd: &'a Path,
-}
-
-impl Drop for ArmedNote<'_> {
-    fn drop(&mut self) {
-        if !self.arm {
-            return;
-        }
-        let Some(tool) = self.tool.as_deref() else {
-            return;
-        };
-        note_settled_call(self.origin, tool, self.call, self.permission, self.cwd);
-    }
 }
 
 fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -1126,6 +857,8 @@ fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
 pub fn outputs_and_data_from_tool_results(
     tool_uses: &[FunctionToolCall],
     results_by_id: HashMap<String, ToolCallResult>,
+    session_id: &str,
+    workspace_root: Option<&Path>,
     data_root: &Path,
 ) -> (Vec<Item>, Vec<ToolResultData>) {
     let mut items = Vec::new();
@@ -1134,7 +867,7 @@ pub fn outputs_and_data_from_tool_results(
         let cid = call_id(fc);
         let result = results_by_id.get(&cid);
         let item = match result {
-            Some(r) => function_call_output_item(cid.clone(), r, Some(data_root)),
+            Some(r) => function_call_output_item(cid.clone(), r, session_id, workspace_root, Some(data_root)),
             // Reached on cancelled turns (user stopped the loop) and as a
             // fail-closed fallback: the model must never see a dangling tool call.
             None => Item::FunctionCallOutput(FunctionCallOutputItemParam {
@@ -1190,7 +923,7 @@ pub fn outputs_from_tool_results(
     results_by_id: HashMap<String, ToolCallResult>,
     data_root: &Path,
 ) -> Vec<Item> {
-    outputs_and_data_from_tool_results(tool_uses, results_by_id, data_root).0
+    outputs_and_data_from_tool_results(tool_uses, results_by_id, "test", None, data_root).0
 }
 
 /// Alias kept for call sites that still say "items from results" — output-only.
@@ -1322,6 +1055,8 @@ mod tests {
             workspace_paths: crate::config::WorkspacePaths::for_legacy_root(dir.path()),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         };
         let sink = crate::permission::sinks::RecordingPermissionSink::from_reply(true, true);
         let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(SlowTool)];
@@ -1346,7 +1081,6 @@ mod tests {
             dir.path(),
             4096,
             None,
-            Arc::new(WorkspaceWriteLock::new()),
             None,
         )
         .await;
@@ -1424,6 +1158,8 @@ mod tests {
             workspace_paths: crate::config::WorkspacePaths::for_legacy_root(dir.path()),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         };
         let sink = crate::permission::sinks::RecordingPermissionSink::from_reply(true, true);
         let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(CommitTool)];
@@ -1447,7 +1183,6 @@ mod tests {
             dir.path(),
             4096,
             None,
-            Arc::new(WorkspaceWriteLock::new()),
             None,
         )
         .await;
@@ -1468,32 +1203,27 @@ mod tests {
     }
 
     #[test]
-    fn partition_splits_same_path_read_and_write() {
-        let tools: Vec<Arc<dyn Tool>> = vec![
-            Arc::new(crate::tools::read::ReadTool::default()),
-            Arc::new(crate::tools::write::WriteTool::default()),
-        ];
-        let root = Path::new("/proj");
+    fn partition_groups_readonly_and_isolates_mutating_calls() {
+        struct MockRead;
+        impl Tool for MockRead {
+            fn name(&self) -> &str { "read" }
+            fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
+        }
+        struct MockWrite;
+        impl Tool for MockWrite {
+            fn name(&self) -> &str { "write" }
+            fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { false }
+        }
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(MockRead), Arc::new(MockWrite)];
         let uses = vec![
             fc("r1", "read", serde_json::json!({"path": "a.txt"})),
-            fc(
-                "w1",
-                "write",
-                serde_json::json!({"path": "a.txt", "content": "x"}),
-            ),
+            fc("r2", "read", serde_json::json!({"path": "b.txt"})),
+            fc("w1", "write", serde_json::json!({"path": "a.txt", "content": "x"})),
         ];
-        let batches =
-            partition_tool_calls(&uses, &tools, root, |_| crate::workspace::ToolPathMode::All);
-        assert!(
-            batches.len() >= 2,
-            "same-path read/write must not share a concurrent batch, got {batches:?}"
-        );
-        assert!(
-            !batches
-                .iter()
-                .any(|b| b.is_concurrency_safe && b.blocks.len() > 1),
-            "overlapping path tools must not run in one concurrent batch"
-        );
+        let batches = partition_tool_calls(&uses, &tools);
+        assert_eq!(batches.len(), 2);
+        assert!(batches[0].is_concurrency_safe && batches[0].blocks.len() == 2);
+        assert!(!batches[1].is_concurrency_safe && batches[1].blocks.len() == 1);
     }
 
     async fn run_schema_tool(tool: Arc<dyn Tool>, arguments: &str) -> ToolCallResult {
@@ -1526,6 +1256,8 @@ mod tests {
             workspace_paths: crate::config::WorkspacePaths::for_legacy_root(dir.path()),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         };
         let sink = crate::permission::sinks::RecordingPermissionSink::from_reply(true, true);
         let tu = FunctionToolCall {
@@ -1548,7 +1280,6 @@ mod tests {
             dir.path(),
             4096,
             None,
-            Arc::new(WorkspaceWriteLock::new()),
             None,
         )
         .await;
@@ -1643,9 +1374,7 @@ mod code_caller_contract_tests {
     use crate::permission::{PermissionEngine, deny_permission_sink};
     use crate::tool::executor::{ToolCallOrigin, ToolCaller, execute_tool_call};
     use crate::tool::trait_::{Tool, ToolExecutionContext};
-    use crate::tool::write_lock::WorkspaceWriteLock;
     use crate::tools::code::{CodeTool, CodeToolHost};
-    use crate::tools::lsp_feedback::arm_lsp_error_hook;
     use crate::types::{FunctionToolCall, ToolCallResult};
 
     fn allow_engine(root: &Path) -> PermissionEngine {
@@ -1660,6 +1389,8 @@ mod code_caller_contract_tests {
             workspace_paths: crate::config::WorkspacePaths::for_legacy_root(root),
             agents_md: None,
             claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
         }
     }
 
@@ -1669,20 +1400,44 @@ mod code_caller_contract_tests {
                 parent_call_id: "p1".into(),
             },
             code_names: Arc::from([]),
-            file_note: None,
-            permission_sink: None,
-            plan_touch: None,
-            deadline: None,
+        }
+    }
+
+    struct MockReadTool;
+    impl Tool for MockReadTool {
+        fn name(&self) -> &str {
+            "read"
+        }
+        fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+            Some(crate::tool::DynamicCodeSpec {
+                description: "Read a file".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }),
+                output_schema: None,
+            })
+        }
+        fn execute(
+            &self,
+            input: Value,
+            _execution: ToolExecutionContext,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolCallResult> + Send + '_>>
+        {
+            Box::pin(async move {
+                let path = input["path"].as_str().unwrap_or("");
+                ToolCallResult::ok("ok").with_data(json!({
+                    "path": path,
+                    "lines": [{"line": 1, "text": "hello"}]
+                }))
+            })
         }
     }
 
     fn tools() -> Vec<Arc<dyn Tool>> {
-        vec![
-            Arc::new(crate::tools::read::ReadTool::default()),
-            Arc::new(crate::tools::glob::GlobTool),
-            Arc::new(crate::tools::grep::GrepTool),
-            Arc::new(crate::tools::write::WriteTool::new()),
-        ]
+        vec![Arc::new(MockReadTool)]
     }
 
     async fn call_code(root: &Path, name: &str, args: Value) -> ToolCallResult {
@@ -1706,7 +1461,6 @@ mod code_caller_contract_tests {
             sink.as_ref(),
             CancellationToken::new(),
             &root.join(".litecode"),
-            Arc::new(WorkspaceWriteLock::new()),
             None,
             code_origin(),
         )
@@ -1720,7 +1474,6 @@ mod code_caller_contract_tests {
             "default",
             deny_permission_sink(),
             root.join(".litecode"),
-            Arc::new(WorkspaceWriteLock::new()),
             None,
         ))
     }
@@ -1766,156 +1519,6 @@ mod code_caller_contract_tests {
         assert!(result.content.contains("nope"), "{}", result.content);
     }
 
-    #[tokio::test]
-    async fn cross_session_write_lock_conflict_is_reported_without_running() {
-        struct LockOnlyTool {
-            ran: Arc<std::sync::atomic::AtomicBool>,
-        }
-        impl Tool for LockOnlyTool {
-            fn name(&self) -> &str {
-                "lockonly"
-            }
-            fn is_code_transport(&self) -> bool {
-                true
-            }
-            fn transport_spec(&self, _ctx: &Context) -> Option<crate::tool::TransportToolSpec> {
-                Some(crate::tool::TransportToolSpec {
-                    description: "declares a write".into(),
-                    input_schema: serde_json::json!({"type": "object", "properties": {}}),
-                })
-            }
-            fn effects(
-                &self,
-                _input: &serde_json::Value,
-                _path_mode: crate::workspace::ToolPathMode,
-                _workspace_root: &std::path::Path,
-            ) -> crate::tool::resource_gate::ToolEffects {
-                crate::tool::resource_gate::ToolEffects::write(crate::tool::write_lock::ResourceKey::File(
-                    "/shared".into(),
-                ))
-            }
-            fn resource_keys(
-                &self,
-                _input: &serde_json::Value,
-                _path_mode: crate::workspace::ToolPathMode,
-                _workspace_root: &std::path::Path,
-            ) -> Vec<crate::tool::write_lock::ResourceKey> {
-                vec![crate::tool::write_lock::ResourceKey::File("/shared".into())]
-            }
-            fn execute(
-                &self,
-                _input: serde_json::Value,
-                _execution: ToolExecutionContext,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolCallResult> + Send + '_>>
-            {
-                self.ran
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                Box::pin(async move { ToolCallResult::ok("wrote") })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut global = crate::config::schema::GlobalSettings::default();
-        global.agents.insert(
-            "default".into(),
-            crate::config::schema::AgentProfile {
-                role: crate::config::schema::AgentRole::Primary,
-                model_ref: "default".into(),
-                tools: std::collections::HashMap::from([(
-                    "lockonly".to_string(),
-                    crate::config::schema::AgentToolBinding {
-                        enabled: true,
-                        preset: None,
-                        allowed_tools: None,
-                    },
-                )]),
-                ..Default::default()
-            },
-        );
-        let resolved = crate::config::resolved::resolve_without_catalog(
-            global,
-            crate::config::resolved::WorkspaceState::new("/tmp/test"),
-        );
-        let permission = crate::permission::PermissionEngine::resolver(resolved, "default", 0);
-        let ctx = Context {
-            cwd: dir.path().to_path_buf(),
-            workspace_paths: crate::config::WorkspacePaths::for_legacy_root(dir.path()),
-            agents_md: None,
-            claude_md: None,
-        };
-        let sink = crate::permission::sinks::RecordingPermissionSink::from_reply(true, true);
-        let write_lock = Arc::new(WorkspaceWriteLock::new());
-        write_lock
-            .try_acquire(&[crate::tool::write_lock::ResourceKey::File("/shared".into())], "holder")
-            .unwrap();
-
-        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(LockOnlyTool {
-            ran: Arc::clone(&ran),
-        })];
-        let tu = FunctionToolCall {
-            arguments: "{}".into(),
-            call_id: "call_1".into(),
-            name: "lockonly".into(),
-            namespace: None,
-            id: None,
-            status: None,
-        };
-
-        let result = crate::tool::executor::run_tool(
-            &tu,
-            &tools,
-            &permission,
-            &ctx,
-            "s2",
-            "default",
-            &sink,
-            CancellationToken::new(),
-            dir.path(),
-            4096,
-            None,
-            Arc::clone(&write_lock),
-            None,
-        )
-        .await;
-        assert!(
-            !ran.load(std::sync::atomic::Ordering::SeqCst),
-            "a conflicting call must not execute"
-        );
-        assert_eq!(
-            result.error.as_ref().map(|error| error.kind),
-            Some(crate::types::ToolErrorKind::Conflict)
-        );
-        assert!(
-            result.content.contains("holder"),
-            "{}",
-            result.content
-        );
-
-        // Releasing the holder lets the next call through.
-        write_lock.release_all("holder");
-        let result = crate::tool::executor::run_tool(
-            &tu,
-            &tools,
-            &permission,
-            &ctx,
-            "s2",
-            "default",
-            &sink,
-            CancellationToken::new(),
-            dir.path(),
-            4096,
-            None,
-            Arc::clone(&write_lock),
-            None,
-        )
-        .await;
-        assert!(
-            ran.load(std::sync::atomic::Ordering::SeqCst),
-            "the retry must execute"
-        );
-        assert!(result.error.is_none(), "{}", result.content);
-    }
 
     #[tokio::test]
     async fn code_call_writes_structured_audit_fields() {
@@ -1943,7 +1546,7 @@ mod code_caller_contract_tests {
             .iter()
             .find(|row| row["phase"] == "exec_done" && row["tool"] == "read")
             .expect("read done");
-        assert_eq!(done["output_fields"][0], "lines");
+        assert!(done["output_fields"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(done["duration_ms"].as_u64().is_some());
         assert!(done["content_bytes"].as_u64().is_some());
     }

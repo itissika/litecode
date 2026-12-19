@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use litecode::config::{ConfigManager, TurnGuard, WorkspacePaths, WorkspaceState, init_workspace};
-use litecode::engines::WorkspaceEngines;
 use litecode::serve::ServeState;
 use litecode::serve::router;
 use serde_json::{Value, json};
@@ -45,22 +44,18 @@ fn test_state(
             paths: WorkspacePaths::for_workspace(&project, "test"),
             workspace_tool_readiness: Default::default(),
             workspace_mcp_servers: Default::default(),
-            workspace_custom_tools: Default::default(),
-            workspace_custom_suites: Default::default(),
+        layer: Default::default(),
         };
         litecode::config::workspace::workspace_with_disk_readiness(&ws)
     };
     let settings = ConfigManager::load_global_from(db).expect("seeded global");
     let resolved = ConfigManager::resolve(settings, workspace.clone(), common::catalog_for_db(db));
     let turn_guard = Arc::new(TurnGuard::new());
-    let (settings_writer, engine_manager) =
-        common::test_serve_settings_with_db(turn_guard.clone(), db);
+    let settings_writer = common::test_serve_settings_with_db(turn_guard.clone(), db);
     let state = ServeState::with_project(
         resolved,
         "default".into(),
         workspace,
-        engine_manager,
-        Arc::new(WorkspaceEngines::new()),
         None,
         Some(TOKEN.into()),
         project,

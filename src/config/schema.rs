@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::config::binding_scope::BindingScope;
 use serde_json::Value;
@@ -102,7 +103,7 @@ pub enum AvailableKind {
 }
 
 /// Where a bind-card definition comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOrigin {
     Builtin,
@@ -189,143 +190,28 @@ pub struct ToolSchema {
     pub required: Vec<String>,
 }
 
-/// A first-class custom-tool suite. Members reference it by name and inherit
-/// its permission rules; the suite owns exactly one binding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CustomSuiteDefinition {
-    #[serde(default)]
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<crate::permission::PolicyRule>,
-}
 
-/// One custom tool invoked through `run_code` (`tools.<name>` or `tools.<suite>.<name>`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CustomToolDefinition {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub schema: ToolSchema,
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default = "default_timeout")]
-    pub timeout: u64,
-    /// Non-empty on a standalone tool: Agents can switch ALL/SAFE. Suite members
-    /// must leave this empty; the suite owns the rules.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<crate::permission::PolicyRule>,
-    /// Suite reference. When present, rules are inherited from `suites.<name>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suite: Option<String>,
-}
-
-fn default_timeout() -> u64 {
-    120
-}
-
-impl CustomToolDefinition {
-    pub fn is_suite_member(&self) -> bool {
-        self.suite
-            .as_deref()
-            .is_some_and(|suite| !suite.trim().is_empty())
-    }
-
-    pub fn to_json_schema(&self) -> Value {
-        serde_json::json!({
-            "type": self.schema.schema_type,
-            "properties": self.schema.properties,
-            "required": self.schema.required,
-        })
-    }
-}
-
-/// One actionable validation problem. The settings API and refresh/validate
-/// paths share this shape so the same bad definition does not produce four
-/// different messages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CustomToolDiagnostic {
-    pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suite: Option<String>,
-    pub field: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actual: Option<String>,
-    pub expected: String,
-    pub fix: String,
-    pub message: String,
-}
-
-#[cfg(test)]
-mod custom_tool_definition_tests {
-    use super::*;
-
-    #[test]
-    fn standalone_and_suite_members_parse_without_surface_or_output_schema() {
-        let standalone: CustomToolDefinition = serde_json::from_value(serde_json::json!({
-            "name": "probe",
-            "command": "echo",
-            "schema": { "type": "object", "properties": {}, "required": [] }
-        }))
-        .expect("standalone tool");
-        assert_eq!(standalone.name, "probe");
-        assert!(!standalone.is_suite_member());
-
-        let member: CustomToolDefinition = serde_json::from_value(serde_json::json!({
-            "name": "deck_a",
-            "suite": "deck",
-            "command": "echo",
-            "schema": { "type": "object", "properties": {}, "required": [] }
-        }))
-        .expect("suite member");
-        assert_eq!(member.suite.as_deref(), Some("deck"));
-        assert!(member.is_suite_member());
-
-        for removed in [
-            serde_json::json!({
-                "name": "old",
-                "surface": "code",
-                "command": "echo",
-                "schema": { "type": "object", "properties": {}, "required": [] }
-            }),
-            serde_json::json!({
-                "name": "old",
-                "output_schema": { "type": "object" },
-                "command": "echo",
-                "schema": { "type": "object", "properties": {}, "required": [] }
-            }),
-        ] {
-            assert!(
-                serde_json::from_value::<CustomToolDefinition>(removed).is_err(),
-                "removed fields must be rejected"
-            );
-        }
-    }
-}
-
-/// MCP transport type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[derive(Default)]
 pub enum McpTransport {
-    #[serde(rename = "stdio")]
     #[default]
     Stdio,
-    #[serde(rename = "remote")]
     Remote {
         url: String,
         #[serde(default)]
         headers: HashMap<String, String>,
     },
+    App {
+        app_id: String,
+        path: String,
+        #[serde(default)]
+        headers: HashMap<String, String>,
+    },
+    InProcess {
+        server_id: String,
+    },
 }
 
-/// Default MCP tool-call timeout when the definition omits `timeout`.
 pub const DEFAULT_MCP_TOOL_TIMEOUT_SECS: u64 = 60;
 
 fn default_mcp_tool_timeout() -> u64 {
@@ -336,9 +222,19 @@ fn is_default_mcp_tool_timeout(value: &u64) -> bool {
     *value == DEFAULT_MCP_TOOL_TIMEOUT_SECS
 }
 
-/// MCP server definition (global layer).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true_mcp() -> bool {
+    true
+}
+
+fn is_true_mcp(v: &bool) -> bool {
+    *v
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct McpServerDefinition {
+    #[serde(default = "default_true_mcp", skip_serializing_if = "is_true_mcp")]
+    pub enabled: bool,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -346,15 +242,16 @@ pub struct McpServerDefinition {
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub transport: McpTransport,
-    /// Tool-call timeout in seconds. Omitted or `0` means [`DEFAULT_MCP_TOOL_TIMEOUT_SECS`].
     #[serde(default = "default_mcp_tool_timeout")]
     #[serde(skip_serializing_if = "is_default_mcp_tool_timeout")]
+    #[ts(type = "number")]
     pub timeout: u64,
 }
 
 impl Default for McpServerDefinition {
     fn default() -> Self {
         Self {
+            enabled: true,
             command: String::new(),
             args: Vec::new(),
             env: HashMap::new(),
@@ -393,33 +290,8 @@ pub struct LogSettings {
     pub level: Option<String>,
 }
 
-/// Hosted Exa MCP endpoint (not user-configurable).
-pub const DEFAULT_WEBSEARCH_MCP_URL: &str = "https://mcp.exa.ai/mcp";
 
-/// Web search backend (global layer; Exa MCP).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WebSearchSettings {
-    /// Exa API key. Empty uses env `EXA_API_KEY` if set, else anonymous.
-    #[serde(default)]
-    pub api_key: Option<String>,
-}
 
-fn default_true_global() -> bool {
-    true
-}
-
-/// Global semantic retrieval switch owned by the daemon layer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GlobalRetrievalSettings {
-    #[serde(default = "default_true_global")]
-    pub enabled: bool,
-}
-
-impl Default for GlobalRetrievalSettings {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
 
 /// Global settings — provider credentials, agents, extensions, auth, log.
 ///
@@ -439,19 +311,15 @@ pub struct GlobalSettings {
     #[serde(default)]
     pub agents: HashMap<String, AgentProfile>,
     #[serde(default)]
-    pub custom_tools: Vec<CustomToolDefinition>,
-    #[serde(default)]
-    pub custom_suites: HashMap<String, CustomSuiteDefinition>,
-    #[serde(default)]
     pub mcp_servers: HashMap<String, McpServerDefinition>,
     #[serde(default)]
     pub auth: AuthSettings,
     #[serde(default)]
     pub log: LogSettings,
-    #[serde(default)]
-    pub websearch: WebSearchSettings,
-    #[serde(default)]
-    pub retrieval: GlobalRetrievalSettings,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rules: std::collections::BTreeMap<String, crate::config::layer::RuleDoc>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub skills: std::collections::BTreeMap<String, crate::config::layer::SkillEntry>,
 }
 
 impl GlobalSettings {
@@ -460,12 +328,9 @@ impl GlobalSettings {
         "provider_credentials",
         "disabled_models",
         "agents",
-        "custom_tools",
-        "custom_suites",
         "mcp_servers",
         "auth",
         "log",
-        "websearch",
         "retrieval",
     ];
 }

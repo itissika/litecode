@@ -81,6 +81,7 @@ export interface RemoteServeHandle {
   readonly pid: number;
   readonly port: number;
   readonly workspace: string;
+  resolvedWorkspace?: string;
 }
 
 export interface SshTunnelHandle {
@@ -628,12 +629,12 @@ export class SshSession {
       `home=${posixShellQuote(home)}`,
       'case "$workspace" in "$home"|"$home"/*) ;; *) echo "workspace escapes remote home" >&2; exit 64;; esac',
       'test -w "$workspace" || { echo "workspace is not writable" >&2; exit 66; }',
-      'mkdir -p -- "$state" "$home/.local/share/litecode" "$home/.litecode/snapshots"',
+      'mkdir -p -- "$state" "$home/.local/share/litecode"',
       'umask 077',
       'bindir=$(dirname -- "$bin")',
       'test -x "$bin" || chmod +x "$bin"',
       'cd "$bindir"',
-      'HOME="$home" LITECODE_TOKEN="$token" nohup "$bin" --workspace "$workspace" serve --bind "127.0.0.1:' +
+      'HOME="$home" LITECODE_TOKEN="$token" nohup "$bin" --workspace "$workspace" serve --daemon --bind "127.0.0.1:' +
         options.port +
         '" --loopback-only --require-auth </dev/null >>"$log" 2>&1 & pid=$!',
       'printf "%s\\n" "$pid" > "$pidfile"',

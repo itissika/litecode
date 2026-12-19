@@ -7,9 +7,7 @@ use litecode::client_protocol::observer::NoopObserver;
 use litecode::config::{
     TurnGuard, WorkspacePaths, WorkspaceState, init_workspace, load_workspace_state,
 };
-use litecode::engines::WorkspaceEngines;
 use litecode::ide_base::IdeBaseHandle;
-use litecode::optional::EngineManager;
 use litecode::runtime::{AgentRuntime, RuntimeHandle};
 use litecode::serve::ServeState;
 use litecode::serve::router;
@@ -46,8 +44,7 @@ fn test_state(project: PathBuf) -> (ServeState, common::TestServeFixture, PathBu
         paths: WorkspacePaths::for_workspace(&project, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
+        layer: Default::default(),
     };
     let agent = test_agent(vec![], "default", 50);
     let resolved = test_resolved("default", &agent.tools);
@@ -57,8 +54,6 @@ fn test_state(project: PathBuf) -> (ServeState, common::TestServeFixture, PathBu
         resolved,
         "default".into(),
         workspace,
-        serve.engine_manager.clone(),
-        Arc::new(WorkspaceEngines::new()),
         None,
         None,
         project,
@@ -201,8 +196,7 @@ fn agent_runtime_cwd_uses_resolved_workspace_not_process_cwd() {
 
     let provider = Arc::new(ScriptedProvider::with_text("ok"));
     let binding = test_turn_binding(&resolved, provider, "test-key", TEST_PRIMARY_MODEL_REF);
-    let workspace_engines = WorkspaceEngines::new();
-    let ide = IdeBaseHandle::open(&expected, Arc::new(workspace_engines.clone())).expect("ide");
+    let ide = IdeBaseHandle::open(&expected).expect("ide");
 
     std::env::set_current_dir(decoy_dir.path()).expect("chdir decoy");
 
@@ -211,8 +205,6 @@ fn agent_runtime_cwd_uses_resolved_workspace_not_process_cwd() {
             resolved,
             "default".into(),
             workspace,
-            Arc::new(EngineManager::new()),
-            Arc::new(workspace_engines),
             ide,
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
             db_path,

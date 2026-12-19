@@ -68,7 +68,7 @@ pub fn latest_user_anchor_from_items(items: &[litecode::types::Item]) -> String 
             })
             .collect::<String>();
         let text = text.trim();
-        if text.is_empty() || text.starts_with(litecode::reminder::SYSTEM_REMINDER_OPEN) {
+        if text.is_empty() || text.starts_with(litecode::session::SYSTEM_REMINDER_OPEN) {
             continue;
         }
         return text.chars().take(240).collect();
@@ -271,7 +271,7 @@ pub use scripted_provider::{DshSummaryProvider, ScriptedProvider};
 pub use seed::TEST_ALT_MODEL_REF;
 pub use seed::{
     TEST_CATALOG_ENDPOINT, TEST_PRIMARY_MODEL_REF, TEST_PROVIDER_ID, TestGlobalDb,
-    TestServeFixture, build_global_with_custom_tool, build_global_with_mcp_server, catalog_for_db,
+    TestServeFixture, build_global_with_mcp_server, catalog_for_db,
     default_test_catalog, default_test_global, fresh_test_global_db, insert_test_llm_registry,
     seed_global_db, seed_test_catalog, seed_test_catalog_with, test_catalog, test_catalog_toml,
     test_catalog_toml_windows, test_catalog_windows, test_serve_settings,

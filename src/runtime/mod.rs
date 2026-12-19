@@ -1,16 +1,15 @@
-pub mod bash_auto_turn;
 pub mod context;
+pub mod context_providers;
+pub mod context_wake;
 pub(crate) mod diagnostics;
 pub mod exec;
 pub mod friction;
-pub(crate) mod idle_auto_turn;
 pub mod llm_resolve;
 pub mod observer;
 pub mod pending_auto_turn;
 pub(crate) mod phase;
 pub mod provider_registry;
 mod stream_projection;
-pub mod subagent_auto_turn;
 
 pub use context::RuntimeContext;
 pub use llm_resolve::{
@@ -26,16 +25,14 @@ use std::thread::JoinHandle;
 
 use tokio::sync::mpsc;
 
-use crate::agent::{AgentDeps, TurnOutcome};
+use crate::agent::TurnOutcome;
 use crate::apps::AppService;
 use crate::config::{AgentConfig, ConfigManager, ResolvedConfig, WorkspaceState, log_filter};
 use crate::context_pipeline::{Context, build_context};
 use crate::context_pipeline::{ContextPipeline, ProviderPromptBaseline};
-use crate::engines::WorkspaceEngines;
 use crate::ide_base::IdeBaseHandle;
 use crate::llm::LlmProvider;
 use crate::mcp::McpConnectionPool;
-use crate::optional::EngineManager;
 use crate::permission::{CancellingPermissionSink, PermissionEngine, PermissionSink};
 use crate::runtime::observer::{
     ChannelObserver, InternalEnvelope, InternalEvent, RuntimeObserver, TurnEndReason,
@@ -59,15 +56,10 @@ pub struct RuntimeHandle {
     pub agent_name: String,
     desired_primary_agent: String,
     pub workspace: WorkspaceState,
-    pub engine_manager: Arc<EngineManager>,
-    pub workspace_engines: Arc<WorkspaceEngines>,
-    /// Shared editor-facing services consumed by workspace-scoped Agent tools.
     pub ide: Arc<IdeBaseHandle>,
-    /// Workbench app service; empty in CLI-only runtimes.
     apps: Arc<OnceLock<Arc<AppService>>>,
-    /// Process-level MCP stdio connections (start / restart / stop).
     pub mcp_pool: Arc<McpConnectionPool>,
-    /// Process-level subagent workers (launch / wait / stop).
+    pub mcp_host_bridge: Arc<crate::mcp::RuntimeMcpHostBridge>,
     pub subagent_hub: Arc<crate::tools::subagent::SubagentHub>,
     global_db_path: PathBuf,
     /// Global write-domain cursor (`global_db` commits).
@@ -89,25 +81,28 @@ impl RuntimeHandle {
         resolved: ResolvedConfig,
         agent_name: String,
         workspace: WorkspaceState,
-        engine_manager: Arc<EngineManager>,
-        workspace_engines: Arc<WorkspaceEngines>,
         ide: Arc<IdeBaseHandle>,
         settings_revision: Arc<AtomicU64>,
         global_db_path: impl Into<PathBuf>,
     ) -> Self {
         let loaded = settings_revision.load(Ordering::Acquire);
         let desired_primary_agent = agent_name.clone();
+        let mcp_host_bridge = Arc::new(crate::mcp::RuntimeMcpHostBridge::new(
+            &workspace.workspace_root,
+        ));
+        let mcp_pool = Arc::new(McpConnectionPool::new());
+        let bridge_trait: Arc<dyn crate::mcp::McpHostBridge> = mcp_host_bridge.clone();
+        mcp_pool.set_host_bridge(bridge_trait);
         Self {
             resolved,
             provider_registry: Arc::new(Mutex::new(ProviderRegistry::new())),
             agent_name: desired_primary_agent.clone(),
             desired_primary_agent,
             workspace,
-            engine_manager,
-            workspace_engines,
             ide,
             apps: Arc::new(OnceLock::new()),
-            mcp_pool: Arc::new(McpConnectionPool::new()),
+            mcp_pool,
+            mcp_host_bridge,
             subagent_hub: Arc::new(crate::tools::subagent::SubagentHub::new()),
             global_db_path: global_db_path.into(),
             // A runtime built without an explicit workspace cursor tracks both
@@ -136,8 +131,11 @@ impl RuntimeHandle {
         self
     }
 
-    /// Attach the workbench app service once serve state has built it.
     pub fn set_apps(&self, apps: Arc<AppService>) {
+        let weak = Arc::downgrade(&apps);
+        self.mcp_pool.set_app_resolver(Arc::new(move |app_id| {
+            weak.upgrade().and_then(|svc| svc.live_instance(app_id))
+        }));
         let _ = self.apps.set(apps);
     }
 
@@ -219,9 +217,6 @@ impl RuntimeHandle {
             );
             self.workspace = workspace;
         }
-        if plan.reconcile_engines {
-            self.workspace_engines.reconcile(&self.resolved);
-        }
         self.ensure_valid_desired_primary();
         self.loaded_workspace_revision.store(current, Ordering::Release);
         Ok(())
@@ -296,7 +291,7 @@ impl RuntimeHandle {
         let _lap = crate::telemetry::latency::lap("sync_workspace_tool_readiness");
         let workspace = crate::config::workspace::workspace_with_disk_readiness(&self.workspace);
         self.workspace = workspace.clone();
-        *self.resolved.workspace_mut() = workspace;
+        self.resolved.replace_workspace(workspace);
     }
 
     pub fn db_path(&self) -> String {
@@ -305,6 +300,75 @@ impl RuntimeHandle {
             .sessions_db
             .to_string_lossy()
             .into_owned()
+    }
+
+    pub fn builtin_mcp_servers(
+        &self,
+        profile: &crate::config::schema::AgentProfile,
+        agent_id: &str,
+    ) -> std::collections::HashMap<String, (String, crate::config::schema::McpServerDefinition)> {
+        let _ = (agent_id, profile);
+        crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root)
+    }
+
+    pub async fn ensure_builtin_core_running(&self) -> Result<()> {
+        if self
+            .mcp_pool
+            .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+        {
+            return Ok(());
+        }
+        let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root);
+        let Some((pool_key, def)) = defs.get(crate::mcp::BUILTIN_CORE_SERVER_ID) else {
+            return Err(LitecodeError::ToolExecution(
+                "built-in litecode-tools binary not found".into(),
+            ));
+        };
+        self.mcp_pool
+            .start(pool_key, def, Some(self.workspace.workspace_root.clone()))
+            .await?;
+        for uri in ["tools://jobs", "tools://engine/status"] {
+            let _ = self
+                .mcp_pool
+                .subscribe_resource(crate::mcp::BUILTIN_CORE_POOL_KEY, uri)
+                .await;
+        }
+        Ok(())
+    }
+
+    pub async fn ensure_builtin_mind_running(&self) -> Result<()> {
+        if self
+            .mcp_pool
+            .snapshot(crate::mcp::BUILTIN_MIND_POOL_KEY)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+        {
+            return Ok(());
+        }
+        let defs = crate::mcp::builtin_mcp_server_defs(&self.workspace.workspace_root);
+        let Some((pool_key, def)) = defs.get(crate::mcp::BUILTIN_MIND_SERVER_ID) else {
+            return Err(LitecodeError::ToolExecution(
+                "built-in in-process mind server definition missing".into(),
+            ));
+        };
+        self.mcp_pool
+            .start(pool_key, def, Some(self.workspace.workspace_root.clone()))
+            .await?;
+        for uri in [
+            "mind://sessions/*/todo",
+            "mind://sessions/*/plan",
+            "mind://sessions/*/memory",
+        ] {
+            let _ = self
+                .mcp_pool
+                .subscribe_resource(crate::mcp::BUILTIN_MIND_POOL_KEY, uri)
+                .await;
+        }
+        Ok(())
     }
 
     pub fn workspace_root(&self) -> &std::path::Path {
@@ -354,11 +418,10 @@ impl Clone for RuntimeHandle {
             agent_name: self.agent_name.clone(),
             desired_primary_agent: self.desired_primary_agent.clone(),
             workspace: self.workspace.clone(),
-            engine_manager: Arc::clone(&self.engine_manager),
-            workspace_engines: Arc::clone(&self.workspace_engines),
             ide: Arc::clone(&self.ide),
             apps: Arc::clone(&self.apps),
             mcp_pool: Arc::clone(&self.mcp_pool),
+            mcp_host_bridge: Arc::clone(&self.mcp_host_bridge),
             subagent_hub: Arc::clone(&self.subagent_hub),
             global_db_path: self.global_db_path.clone(),
             global_revision: Arc::clone(&self.global_revision),
@@ -575,6 +638,7 @@ pub struct AgentRuntime {
     /// Used only to stop a same-turn retry after a terminal failure.
     pub(crate) compaction_episode: Mutex<Option<String>>,
     pub(crate) compaction_failed_this_turn: AtomicBool,
+    pub(crate) context_providers: Vec<Arc<dyn context_providers::ContextStateProvider>>,
 }
 
 /// Parameters needed to call build_tool_list lazily on first turn.
@@ -690,6 +754,26 @@ impl AgentRuntime {
             bot,
         });
 
+        let rules_global_dir = if agent_name == "explore" {
+            None
+        } else {
+            runtime_handle
+                .global_db_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(std::path::Path::to_path_buf)
+        };
+        let context_providers = context_providers::default_state_providers_with_rules(
+            Arc::clone(&runtime_handle.mcp_pool),
+            crate::mcp::BUILTIN_MIND_POOL_KEY,
+            vec![
+                format!("mind://sessions/{session_id}/todo"),
+                format!("mind://sessions/{session_id}/plan"),
+                format!("mind://sessions/{session_id}/memory"),
+                "mind://knowledge/index".into(),
+            ],
+            rules_global_dir,
+        );
         let runtime = Self {
             resolved,
             session_id,
@@ -713,6 +797,7 @@ impl AgentRuntime {
             latency_turn_start: None,
             compaction_episode: Mutex::new(None),
             compaction_failed_this_turn: AtomicBool::new(false),
+            context_providers,
         };
         Ok(runtime)
     }
@@ -984,18 +1069,7 @@ impl AgentRuntime {
         );
         let data_root = self.sessions.data_root_path();
         let spill_threshold = output::DEFAULT_SPILL_THRESHOLD;
-        let write_lock = crate::tool::write_lock::process_write_lock();
         let session_reader = self.sessions.reader();
-        let note_sessions = Arc::clone(&self.sessions);
-        let note_sid = self.session_id.clone();
-        let file_note: Arc<dyn Fn(&[std::path::PathBuf]) + Send + Sync> = Arc::new(move |paths| {
-            note_sessions.note_touched_files(&note_sid, paths);
-        });
-        let plan_sessions = Arc::clone(&self.sessions);
-        let plan_sid = self.session_id.clone();
-        let plan_touch: crate::tool::executor::PlanTouch = Arc::new(move |call| {
-            plan_sessions.note_plan_tool_touch(&plan_sid, call);
-        });
         let code_host = Some(Arc::new(
             CodeToolHost::new(
                 permission.clone(),
@@ -1003,11 +1077,9 @@ impl AgentRuntime {
                 params.agent_name.to_string(),
                 Arc::clone(&permission_sink),
                 data_root.clone(),
-                Arc::clone(&write_lock),
                 Some(session_reader.clone()),
             )
-            .with_file_note(Arc::clone(&file_note))
-            .with_plan_touch(Arc::clone(&plan_touch)),
+            .with_mcp_pool(Arc::clone(&params.runtime.mcp_pool)),
         ));
 
         let tools_lap = crate::telemetry::latency::lap("build_tool_list");
@@ -1023,6 +1095,43 @@ impl AgentRuntime {
         )
         .await?;
         tools_lap.done();
+
+        if params
+            .runtime
+            .mcp_pool
+            .snapshot(crate::mcp::BUILTIN_MIND_POOL_KEY)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+        {
+            for uri in [
+                "mind://sessions/*/todo",
+                "mind://sessions/*/plan",
+                "mind://sessions/*/memory",
+                "mind://knowledge/index",
+            ] {
+                let _ = params
+                    .runtime
+                    .mcp_pool
+                    .subscribe_resource(crate::mcp::BUILTIN_MIND_POOL_KEY, uri)
+                    .await;
+            }
+        }
+        let core_pool_key = crate::mcp::BUILTIN_CORE_POOL_KEY;
+        if params
+            .runtime
+            .mcp_pool
+            .snapshot(core_pool_key)
+            .await
+            .status
+            == crate::mcp::McpRunState::Running
+        {
+            let _ = params
+                .runtime
+                .mcp_pool
+                .subscribe_resource(core_pool_key, "tools://jobs")
+                .await;
+        }
 
         let tool_names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
         tracing::debug!(
@@ -1042,13 +1151,10 @@ impl AgentRuntime {
             params.cancel.clone(),
             data_root,
             spill_threshold,
-            write_lock,
             Some(session_reader),
         ));
         let mut tool_pipeline = ToolPipeline::new(Arc::clone(&runtime_ctx));
         tool_pipeline.bind_session(self.session_id.clone());
-        tool_pipeline.set_file_note(file_note);
-        tool_pipeline.set_plan_touch(plan_touch);
         self.runtime_ctx = Some(runtime_ctx);
         self.tool_pipeline = Some(tool_pipeline);
         Ok(())
@@ -1103,6 +1209,13 @@ impl AgentRuntime {
         diagnostics::note_wire_pointer(&data_root_for_diag, &self.session_id);
         self.latency_turn_start = crate::telemetry::latency::now();
         self.ensure_tooling_initialized().await?;
+        let _elicitation_guard = self.runtime_ctx.as_ref().map(|rctx| {
+            self.runtime_handle.mcp_host_bridge.bind_turn_sink(
+                self.session_id.clone(),
+                Arc::clone(&rctx.permission_sink),
+                self.cancel.clone(),
+            )
+        });
 
         // Compaction is session-owned. A new turn starts with a clean
         // same-turn retry flag; any episode still running belongs to the
@@ -1163,6 +1276,25 @@ impl AgentRuntime {
         if !wake {
             let item = user_message(&user_input.text, &user_input.images);
             working.push(WorkingRow::pending(item));
+            if let Some(reminder) = crate::runtime::context_providers::build_skill_ref_reminder(
+                &user_input.text,
+                &self.base_ctx.skills,
+            ) {
+                self.sessions.deliver_context(
+                    &self.session_id,
+                    crate::session::ContextDelivery::Event {
+                        body: crate::session::ContextEventBody {
+                            source: "skill_ref".into(),
+                            event_id: format!("skill_ref:{turn_id}:init"),
+                            text: reminder,
+                            visible: false,
+                            display: None,
+                        },
+                        replace_key: None,
+                        wake: crate::session::WakePolicy::NoWake,
+                    },
+                );
+            }
         }
 
         // User Items are complete before any model stream. Persist
@@ -1187,14 +1319,6 @@ impl AgentRuntime {
             if commit_outcome.committed {
                 self.emit_internal(crate::runtime::observer::InternalEvent::StepCommitted);
             }
-            if !wake && commit_outcome.committed {
-                self.sessions
-                    .append_knowledge_status_for(
-                        &self.session_id,
-                        self.runtime_handle.workspace_root(),
-                    )
-                    .await;
-            }
             if !commit_outcome.sealed_seqs.is_empty() {
                 self.emit_internal(crate::runtime::observer::InternalEvent::BufferRestamp {
                     seqs: commit_outcome.sealed_seqs,
@@ -1216,8 +1340,6 @@ impl AgentRuntime {
             "session transcript loaded"
         );
 
-        self.emit_todo_progress();
-        self.emit_plan_changed();
 
         let outcome = {
             let observer = Arc::clone(&self.observer);
@@ -1284,6 +1406,7 @@ impl AgentRuntime {
         // A turn ending or being cancelled does not cancel the session-owned
         // episode: only revert/delete do.
         self.context_pipeline.end_turn();
+        crate::session::media::ephemeral_media_pool().evict_session(&self.session_id);
         finalize_result
     }
 }
@@ -1329,18 +1452,16 @@ mod domain_cursor_tests {
         let workspace_state = WorkspaceState::new(root);
         let resolved = resolve_without_catalog(settings, workspace_state.clone());
         let service = crate::workspace::WorkspaceService::new(root.to_path_buf()).unwrap();
-        let engines = Arc::new(WorkspaceEngines::new());
+        let path_index = Arc::new(crate::workspace::PathIndex::new());
         let ide = IdeBaseHandle::new(
             service,
-            Arc::clone(&engines),
+            path_index,
             Arc::new(crate::terminal::TerminalHub::new()),
         );
         RuntimeHandle::new(
             resolved,
             "default".into(),
             workspace_state,
-            Arc::new(EngineManager::new()),
-            engines,
             ide,
             global,
             root.join("global.db"),
@@ -1358,7 +1479,7 @@ mod domain_cursor_tests {
 
         global.fetch_add(1, Ordering::AcqRel);
         runtime
-            .apply(&[DocId::CustomToolsWorkspace])
+            .apply(&[DocId::McpWorkspace])
             .expect("a workspace-only commit is not a global apply");
         assert_eq!(
             runtime.loaded_global_revision.load(Ordering::Acquire),

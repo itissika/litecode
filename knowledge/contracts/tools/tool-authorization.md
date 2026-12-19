@@ -1,29 +1,29 @@
 ```node
 node : tool-authorization
 status : enabled
-summary : 控制边界与权限门闸：先验参再过 floor 与首命中求值，子代理 Ask 转 Deny。
-domain : tools
+summary : 权限门闸只负责放行与拦截：先验参再过系统硬底线和内置预设，外部插件默认放行，子代理绝不弹窗。
 x : 1494
 y : 360
+domain : tools
 ```
 
-**背景：** 工具声明能力与资源、系统与用户决定政策、管线负责求值执行，三者接缝清晰才能防止把统一入口误当沙箱、或让用户临时授权击穿硬底线。
+**背景：** 权限系统要解决的是“哪些操作可以直接做、哪些必须问人、哪些绝对禁止”，而不是充当系统沙箱。把边界讲清楚，才能避免用户误以为放行等于安全隔离，也避免临时授权击穿硬底线。
 
-**目标一句话：** 每次调用在参数校验通过后按「豁免 → 硬底线 floor → 首命中策略」单向收紧求值，`Allow` 仅表示不阻塞而非隔离保证。
+**目标一句话：** 工具调用先过参数校验，再依次经过“豁免名单 → 系统硬底线 → 内置安全预设”做权限判定；放行只代表流程不拦截，不代表工具运行在沙箱里。
 
 **必须做到：**
-- **控制接缝清醒**：明确区分三组边界——统一入口 ≠ 统一沙箱、提供上下文 ≠ 消费上下文、发出取消 ≠ 底层已停；策略返回 `Allow` 只代表门闸放行，不代表工具运行在受控沙箱内。
-- **求值顺序与豁免**：`run_tool` 严格按 `parse_tool_arguments` → `check_tool_input` → `evaluate_tool` 执行，任一前置失败即 `Denied`；`core_none_tools`（`plan`/`todo`/`ask_user`/`knowledge`/`subagent_tools`/`litecode_workspace`/`bot`）及其点号成员经 `member_owner` 归属到能力卡 binding 直接 `Allow`。
-- **硬底线 floor 不可放宽**：非豁免工具必先过 `check_floor`——`write`/`edit` 命中敏感系统路径、`bash` 命中危险命令均无条件 `Deny`，任何策略与用户授权不得覆盖。
-- **策略来源与首命中求值**：内置工具取 binding 的 `ToolPolicy` 与同源 `path_mode`，无 binding 时 `unwrap_or_default()` 为 `allow_all`；Custom 工具规则按 workspace 覆盖 global，仅「Safe 档且规则非空」才逐条求值，其余走 `allow_all`；求值取首命中规则，否则回落 `default`。
-- **子代理降级、临时授权与快照**：`subagent` 视图在引擎层把 `Ask` 直接转为 `Deny`（运行中不弹窗审批）；仅当求值为 `Ask` 且存在 runtime grant（`Allow`）时才软化；`always` 授权为进程内 static，按 `(workspace_root, agent)` + `(tool, rule_id)` 保存，TTL 为 1 小时、上限 100 条且不落盘；`PermissionEngine` 持有首次 turn 构造的 resolved 快照，不随磁盘配置逐次刷新。
+- **把概念界限讲清楚**：统一入口不等于沙箱隔离，发出取消也不等于底层进程立刻停住；权限判定为放行，只代表不需要弹窗确认。
+- **先验参、再判权**：参数格式和语义校验必须走在权限判定前面，参数本身不合法就直接拒绝；内置无副作用工具（计划、待办、提问、知识库、子代理调度、Bot 等）直接免审放行。
+- **系统硬底线不可突破**：无论什么模式或用户怎么授权，写敏感系统路径、执行高危危险命令一律无条件拒绝；处于 `plan` 模式时，写文件只能落在 `.litecode/plan/` 目录下。
+- **权限预设由系统写死，不开放复杂规则表**：日常主力与执行类内置 Agent 默认全放行；`plan` 和 `explore` 默认处于安全只读模式——安全模式下只读操作自动放行，修改类操作需弹窗确认（只读命令行白名单除外）。用户自己安装启用的外部插件（MCP）在不触发硬底线和安全模式时默认放行。
+- **子代理不弹窗、临时授权有边界**：子代理遇到需要确认的操作一律直接拒绝，绝不在后台弹窗打扰；用户点的“总是允许”只在当前进程内存生效（按工作区和 Agent 隔离，1 小时过期、最多 100 条、不写盘），且只能放行原本需要确认的操作；单轮对话内权限快照固定，不随中途改配置飘移。
 
 **绝对不做：**
-- 用用户 `always` 授权或 custom 规则绕过 `check_floor` 硬底线，或把 `Allow` 宣传为沙箱隔离保证。
-- 在 `subagent` 运行期弹出审批请求，或把跨工作区的 `always` 授权混用于同一 agent 名。
-- 在参数解析与 schema 校验之前做授权求值，或在 `Ask` 之外的状态应用 runtime grant。
+- 允许用户授权或外部插件绕过系统硬底线，或把“放行”包装成沙箱安全保证。
+- 在子代理运行期间弹出人工审批卡，或让不同工作区共用临时授权。
+- 在参数校验通过前就做权限判定，或把临时授权用来推翻硬拒绝。
 
 **靠什么：**
-- 依据：[authorize](src/tool/authorize.rs#authorize)、[PermissionEngine.evaluate_tool](src/permission/engine.rs#PermissionEngine.evaluate_tool)、[PermissionEngine.custom_tool_rules](src/permission/engine.rs#PermissionEngine.custom_tool_rules)、[PermissionEngine.effective_policy](src/permission/engine.rs#PermissionEngine.effective_policy)、[PermissionEngine.resolver](src/permission/engine.rs#PermissionEngine.resolver)、[check_floor](src/permission/floor.rs#check_floor)、[evaluate](src/permission/evaluate.rs#evaluate)、[grant_runtime](src/permission/grants.rs#grant_runtime)、[GRANT_TTL](src/permission/grants.rs#GRANT_TTL)、[MAX_GRANTS_PER_AGENT](src/permission/grants.rs#MAX_GRANTS_PER_AGENT)
+- 依据：[authorize](src/tool/authorize.rs#authorize)、[PermissionEngine.evaluate_tool](src/permission/engine.rs#PermissionEngine.evaluate_tool)、[PermissionEngine.evaluate_tool_with_owner](src/permission/engine.rs#PermissionEngine.evaluate_tool_with_owner)、[PermissionEngine.resolver](src/permission/engine.rs#PermissionEngine.resolver)、[check_floor](src/permission/floor.rs#check_floor)、[grant_runtime](src/permission/grants.rs#grant_runtime)、[GRANT_TTL](src/permission/grants.rs#GRANT_TTL)、[MAX_GRANTS_PER_AGENT](src/permission/grants.rs#MAX_GRANTS_PER_AGENT)
 - 上层：[tools](knowledge/domains/tools.md)
-- 相关：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)、[tool-web](knowledge/contracts/tools/tool-web.md)
+- 相关：[tool-pipeline](knowledge/contracts/tools/tool-pipeline.md)、[tool-call-contract](knowledge/contracts/tools/tool-call-contract.md)

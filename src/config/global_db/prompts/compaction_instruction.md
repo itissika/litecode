@@ -12,7 +12,7 @@ Output EXACTLY the Markdown structure below: keep every section, in order. Use t
 - [exact path: why it matters, key changes or snippets]
 
 ## Errors and Fixes
-- [error: how it was resolved, plus any related user feedback]
+- [still-relevant errors/fixes or recurring gotchas, plus related user feedback]
 
 ## Pending Jobs
 - [explicitly requested work not yet completed]
@@ -29,5 +29,7 @@ Output EXACTLY the Markdown structure below: keep every section, in order. Use t
 Rules:
 - Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.
 - Capture user feedback and explicit instructions faithfully, especially corrections.
+- Rewrite as a fresh, compact snapshot rather than appending onto a prior checkpoint. Compress already-completed work to one line per finished item (outcome, commit/key paths, and any constraint that still applies); drop superseded investigations, resolved trial-and-error logs, and obsolete command transcripts.
+- Keep full detail for active work, pending jobs, unresolved errors, and active constraints.
 - Do NOT mention this summarization request or that the context was compacted.
 - Output only the checkpoint text: do not call any tool or take any other action.

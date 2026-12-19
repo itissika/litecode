@@ -1,7 +1,7 @@
 //! Transcript token estimates for budget / row `token_estimate`.
 //!
 //! Text is counted with **tiktoken-rs cl100k_base**. Media costs come from
-//! [`crate::session::media_tokens`].
+//! [`crate::context_pipeline::media::tokens`].
 //!
 //! **Forbidden:** `item_text_preview` or character-length heuristics as budget truth.
 
@@ -13,7 +13,7 @@ use crate::authority::responses::{
     FunctionCallOutput, InputContent, Item, MessageItem, OutputMessageContent,
     ReasoningItemContent, SummaryPart,
 };
-use crate::session::media_tokens::input_content_media_tokens;
+use crate::context_pipeline::media::tokens::input_content_media_tokens;
 
 /// Per-tool cl100k slice (schema / call args / output). Not billed usage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

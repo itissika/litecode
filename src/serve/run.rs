@@ -2,8 +2,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::config::{ResolvedConfig, SettingsWriter, TurnGuardRegistry, WorkspaceState};
-use crate::engines::WorkspaceEngines;
-use crate::optional::EngineManager;
 use crate::serve::router;
 use crate::serve::state::ServeState;
 use crate::serve::web_dist;
@@ -93,33 +91,19 @@ pub fn run(
     crate::lsp::sweep_gate::global()
         .start_background(crate::proc_lifetime::sweep_orphan_lsp_processes);
 
-    // One guard per workspace root; this serve process owns exactly one workspace.
     let turn_guards = Arc::new(TurnGuardRegistry::new());
     let turn_guard = turn_guards.for_workspace(&workspace.workspace_root);
     let global_db_path = resolve_global_db_path(options.state_dir.as_deref())?;
-    let mut settings_writer = SettingsWriter::with_registry(global_db_path, Arc::clone(&turn_guards));
-    let engine_manager = Arc::new(EngineManager::new());
-    engine_manager.reconcile(&resolved);
-    let workspace_engines = Arc::new(WorkspaceEngines::new());
-    // Shared embed broker first: the worker inherits it at spawn time.
-    if let Some(broker) = engine_manager.embed_broker() {
-        let (addr, token) = broker.endpoint();
-        workspace_engines.set_embed_endpoint(addr, token);
-    }
-    settings_writer.set_engine_manager(Arc::clone(&engine_manager));
-    let settings_writer = Arc::new(settings_writer);
-    workspace_engines.reconcile(&resolved);
-    workspace_engines
-        .path_index()
-        .attach(resolved.workspace_root());
+    let settings_writer = Arc::new(SettingsWriter::with_registry(
+        global_db_path,
+        Arc::clone(&turn_guards),
+    ));
 
     let sessions_db = workspace.paths.sessions_db.clone();
     let state = ServeState::new(
         resolved,
         agent_name,
         workspace,
-        engine_manager,
-        workspace_engines,
         session_id,
         auth_token,
         turn_guard,
@@ -191,15 +175,12 @@ pub fn run_daemon(
 
     let turn_guards = Arc::new(TurnGuardRegistry::new());
     let global_db_path = resolve_global_db_path(options.state_dir.as_deref())?;
-    let mut settings_writer =
-        SettingsWriter::with_registry(global_db_path.clone(), Arc::clone(&turn_guards));
-    let engine_manager = Arc::new(EngineManager::new());
-    settings_writer.set_engine_manager(Arc::clone(&engine_manager));
-    let settings_writer = Arc::new(settings_writer);
+    let settings_writer = Arc::new(SettingsWriter::with_registry(
+        global_db_path.clone(),
+        Arc::clone(&turn_guards),
+    ));
 
-    // Zero instances at first: the default workspace below is the floor.
     let mut daemon = crate::serve::DaemonState::new(
-        engine_manager,
         settings_writer,
         turn_guards,
         auth_token,
@@ -237,21 +218,6 @@ pub fn run_daemon(
             })?;
         let default_id = default_mounted.state.workspace_id.clone();
         daemon.default_workspace_id = Some(default_id.clone());
-        {
-            let resolved = default_mounted
-                .state
-                .runtime
-                .read()
-                .expect("runtime lock")
-                .resolved
-                .clone();
-            daemon.engine_manager.reconcile(&resolved);
-            if let Some(broker) = daemon.engine_manager.embed_broker() {
-                let (addr, token) = broker.endpoint();
-                default_mounted.state.ide.engines.set_embed_endpoint(addr, token);
-            }
-            default_mounted.state.ide.engines.reconcile(&resolved);
-        }
         register_default_workspace(&global_db_path, &default_id, default_mounted.root());
         tracing::info!(
             workspace_id = %default_id,

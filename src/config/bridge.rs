@@ -18,26 +18,20 @@ fn provider_keyed(credentials: &HashMap<String, String>, provider_id: &str) -> b
         .is_some_and(|key| !key.trim().is_empty())
 }
 
-/// Whether a reference can run right now: declared in the catalog and its
-/// provider holds a credential.
-///
-/// The Settings → Models switch is deliberately not consulted: it governs the
-/// pickers, not the resolver (see [`ResolvedConfig::active_models`]).
-fn reference_usable(
+/// Whether a catalog model can run right now: declared, keyed, and enabled.
+pub fn model_runnable(
     catalog: &ProviderCatalog,
     credentials: &HashMap<String, String>,
+    disabled: &HashSet<String>,
     reference: &str,
 ) -> bool {
-    catalog
-        .model(reference.trim())
-        .is_some_and(|model| provider_keyed(credentials, &model.provider_id))
+    let reference = reference.trim();
+    catalog.model(reference).is_some_and(|model| {
+        provider_keyed(credentials, &model.provider_id) && !disabled.contains(&model.reference)
+    })
 }
 
-/// First model a user can actually run right now: catalog order, provider has a
-/// credential, not switched off in Settings → Models.
-///
-/// Tool-calling models win: the agent loop needs them, so a catalog whose first
-/// selectable model cannot call tools must not become everyone's fallback.
+/// First runnable model in catalog order, preferring tool-calling models.
 pub fn fallback_model_ref(
     catalog: &ProviderCatalog,
     credentials: &HashMap<String, String>,
@@ -46,8 +40,7 @@ pub fn fallback_model_ref(
     let usable: Vec<_> = catalog
         .models()
         .iter()
-        .filter(|model| provider_keyed(credentials, &model.provider_id))
-        .filter(|model| !disabled.contains(&model.reference))
+        .filter(|model| model_runnable(catalog, credentials, disabled, &model.reference))
         .collect();
     usable
         .iter()
@@ -56,33 +49,31 @@ pub fn fallback_model_ref(
         .map(|model| model.reference.clone())
 }
 
-/// Auto-heal every agent's `model_ref` in place, and return the repaired ids.
-///
-/// A ref that is empty, no longer declared in the catalog, or whose provider
-/// lost its credential cannot run a turn, so it collapses to
-/// [`fallback_model_ref`]. Nothing changes when the agent is already usable or
-/// when no model is selectable at all (the turn then reports the usual
-/// pick-a-model error).
-///
-/// Callers: every settings commit (`SettingsWriter`) and the boot-time bundle
-/// load (`ConfigManager::load_runtime_bundle_from`).
+/// Reconcile every agent's `model_ref` to a runnable model, or clear it when none can run.
 pub fn repair_agent_models(
     settings: &mut GlobalSettings,
     catalog: &ProviderCatalog,
 ) -> Vec<String> {
-    let Some(fallback) = fallback_model_ref(
+    let target = fallback_model_ref(
         catalog,
         &settings.provider_credentials,
         &settings.disabled_models,
-    ) else {
-        return Vec::new();
-    };
+    )
+    .unwrap_or_default();
     let mut repaired = Vec::new();
     for (id, profile) in settings.agents.iter_mut() {
-        if reference_usable(catalog, &settings.provider_credentials, &profile.model_ref) {
+        if model_runnable(
+            catalog,
+            &settings.provider_credentials,
+            &settings.disabled_models,
+            &profile.model_ref,
+        ) {
             continue;
         }
-        profile.model_ref = fallback.clone();
+        if profile.model_ref == target {
+            continue;
+        }
+        profile.model_ref = target.clone();
         repaired.push(id.clone());
     }
     repaired.sort();

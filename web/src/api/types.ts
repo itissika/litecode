@@ -201,8 +201,8 @@ export interface WireServerHello {
   workspaces?: WorkspaceListEntry[];
 }
 
-/** Sibling pushes (`session/list`, `session/lifecycle`) name their origin ws
- *  at the envelope top level, beside `params`. */
+/** Sibling pushes (`daemon/workspace_roster`, `session/lifecycle`, `bot/changed`)
+ *  name their origin workspace at the envelope top level, beside `params`. */
 export interface WorkspaceEnvelopeTag {
   workspace_id?: string;
 }
@@ -254,6 +254,37 @@ interface CompactedLogRow extends LogRowEnvelope {
    * are drawn at their own seq.
    */
   body: { summary: string; from: number; to: number; at?: number };
+}
+
+export interface ContextDisplay {
+  summary?: string;
+  target_session_id?: string;
+}
+
+export interface ContextStateEntry {
+  key: string;
+  version: string;
+}
+
+export interface ContextStateLogRow extends LogRowEnvelope {
+  kind: "ctx/state";
+  body: {
+    entries: ContextStateEntry[];
+    text: string;
+    visible: boolean;
+    display?: ContextDisplay;
+  };
+}
+
+export interface ContextEventLogRow extends LogRowEnvelope {
+  kind: "ctx/event";
+  body: {
+    source: string;
+    event_id: string;
+    text: string;
+    visible: boolean;
+    display?: ContextDisplay;
+  };
 }
 
 interface BashExitEntry {
@@ -317,6 +348,8 @@ interface ControlLogRow extends LogRowEnvelope {
 export type WireBufferEvent =
   | ItemLogRow
   | CompactedLogRow
+  | ContextStateLogRow
+  | ContextEventLogRow
   | BashExitReminderLogRow
   | SubagentSettledLogRow
   | PlanChangedLogRow
@@ -393,6 +426,7 @@ export interface ModelInfo {
   /** Wire model id; may contain `/`. */
   api_model_id: string;
   provider_id: string;
+  provider_name?: string;
   label: string;
   context_window: number;
   /** Input modalities this model accepts. Absent on an older handshake. */
@@ -410,6 +444,7 @@ export interface ServerStats {
   core_rss_kb?: number | null;
   embed_rss_kb?: number | null;
   lsp_rss_kb?: number | null;
+  tools_rss_kb?: number | null;
   ts_ms: number;
 }
 
@@ -505,12 +540,6 @@ export interface SessionFolder {
   sort_order: number;
 }
 
-export interface SessionList {
-  sessions: SessionInfo[];
-  /** Absent on older backends; treat as no folders. */
-  folders?: SessionFolder[];
-}
-
 type SessionLifecycleEvent =
   | "created"
   | "deleted"
@@ -520,7 +549,8 @@ type SessionLifecycleEvent =
   | "preview_updated"
   | "turn_step"
   /** WP-086: aggregate status change (e.g. parent ↔ running_with_subagent). */
-  | "status_changed";
+  | "status_changed"
+  | "model_changed";
 
 export type TurnStepKind = "reasoning" | "toolcall" | "text";
 
@@ -546,6 +576,10 @@ export interface SessionLifecycle {
   cancelled_by?: CancelledBy;
   /** WP-086: raw SessionStatus on turn_started / turn_finished / status_changed. */
   status?: SessionStatus;
+  /** Sent with `model_changed`. */
+  model_id?: string | null;
+  api_model_id?: string;
+  label?: string;
 }
 
 export interface WorkspaceChanged {
@@ -851,7 +885,6 @@ export type OperationKind =
   | "reload_session"
   | "new_session"
   | "delete_session"
-  | "list_sessions"
   | "compact_session"
   | "revert_to_user_anchor"
   | "set_active_primary"

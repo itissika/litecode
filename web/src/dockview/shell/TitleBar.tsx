@@ -1,3 +1,4 @@
+import i18n from "../../i18n";
 import { useEffect, useState, type CSSProperties } from "react";
 import { MenuBar } from "../menu/MenuBar";
 import { Logo } from "../../components/Logo";
@@ -11,6 +12,7 @@ import { remoteServeHint } from "../../lib/uiCopy";
 interface TitleBarProps {
   onMenuAction?: (item: string) => void;
   sessionMode?: "local" | "remote";
+  remoteLabel?: string | null;
   /** Replaces the default Options menu. */
   menuItems?: MenuItem[];
 }
@@ -18,6 +20,7 @@ interface TitleBarProps {
 export function TitleBar({
   onMenuAction,
   sessionMode = "local",
+  remoteLabel = null,
   menuItems,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
@@ -58,7 +61,7 @@ export function TitleBar({
         />
         {sessionMode === "remote" ? (
           <span
-            className="ml-2 px-1.5 text-[10px] uppercase tracking-wide"
+            className="ml-2 max-w-[220px] truncate px-1.5 text-[10px] tracking-wide"
             style={{
               ...noDrag,
               color: "var(--_dk-text-primary)",
@@ -68,7 +71,7 @@ export function TitleBar({
             }}
             title={remoteServeHint()}
           >
-            Remote
+            {remoteLabel ? `${i18n.t("common.remote")} · ${remoteLabel}` : i18n.t("common.remote")}
           </span>
         ) : null}
       </div>

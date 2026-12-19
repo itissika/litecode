@@ -13,8 +13,9 @@ import {
   type IpcTrustContext,
 } from "./ipc-trust";
 import {
-  LIST_LOCAL_WORKSPACES_CHANNEL,
+  LIST_ACTIVE_REMOTE_DIRS_CHANNEL,
   LIST_REMOTE_HISTORY_CHANNEL,
+  OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_WORKSPACE_FOLDER_CHANNEL,
   RECONNECT_REMOTE_CHANNEL,
 } from "./bridge-contract";
@@ -133,21 +134,22 @@ describe("Electron IPC trust classification", () => {
 describe("folder picker channel surfaces", () => {
   const channel = PICK_WORKSPACE_FOLDER_CHANNEL;
 
-  it("keeps workbench-only by default and lifts the folder picker", () => {
-    assert.equal(allowedSurfaceForChannel(channel), "both");
+  it("keeps folder picker workbench-only", () => {
+    assert.equal(allowedSurfaceForChannel(channel), "workbench");
     assert.equal(allowedSurfaceForChannel("litecode:save-layout"), "workbench");
   });
 
-  it("accepts hub and workbench senders, still rejects fine frames", () => {
+  it("accepts workbench senders and rejects hub or subframes", () => {
     const hubSender = sender(hubUrl);
-    assert.equal(
-      assertIpcSurface(
-        { sender: hubSender, senderFrame: hubSender.mainFrame },
-        hubSender,
-        context("hub"),
-        allowedSurfaceForChannel(channel),
-      ),
-      "hub",
+    assert.throws(
+      () =>
+        assertIpcSurface(
+          { sender: hubSender, senderFrame: hubSender.mainFrame },
+          hubSender,
+          context("hub"),
+          allowedSurfaceForChannel(channel),
+        ),
+      /workbench surface required/,
     );
 
     const workbenchSender = sender("https://workbench.example/project");
@@ -164,9 +166,9 @@ describe("folder picker channel surfaces", () => {
     assert.throws(
       () =>
         assertIpcSurface(
-          { sender: hubSender, senderFrame: { url: hubUrl } },
-          hubSender,
-          context(),
+          { sender: workbenchSender, senderFrame: { url: "https://workbench.example/project" } },
+          workbenchSender,
+          context("workbench"),
           allowedSurfaceForChannel(channel),
         ),
       /subframe/,
@@ -191,9 +193,9 @@ describe("folder picker channel surfaces", () => {
 });
 
 describe("open workspace channel surfaces", () => {
-  it("lifts menu-bar open-workspace for the aggregated workbench", () => {
+  it("keeps open-workspace workbench-only", () => {
     assert.equal(OPEN_WORKSPACE_CHANNEL, "litecode:open-workspace");
-    assert.equal(allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL), "both");
+    assert.equal(allowedSurfaceForChannel(OPEN_WORKSPACE_CHANNEL), "workbench");
   });
 
   it("mounts from the workbench and still rejects a popout sender", () => {
@@ -224,36 +226,15 @@ describe("open workspace channel surfaces", () => {
   });
 });
 
-describe("remote rail channel surfaces", () => {
-  const channels = [
-    LIST_REMOTE_HISTORY_CHANNEL,
-    RECONNECT_REMOTE_CHANNEL,
-    LIST_LOCAL_WORKSPACES_CHANNEL,
-  ];
-
-  it("lifts the rail channels for hub and workbench", () => {
-    for (const channel of channels) {
-      assert.equal(allowedSurfaceForChannel(channel), "both");
-    }
-    assert.equal(allowedSurfaceForChannel("litecode:connect-remote"), "workbench");
+describe("dedicated remote window channel surfaces", () => {
+  it("separates remote connect channels (hub) from workbench channels", () => {
+    assert.equal(allowedSurfaceForChannel(LIST_REMOTE_HISTORY_CHANNEL), "hub");
+    assert.equal(allowedSurfaceForChannel(RECONNECT_REMOTE_CHANNEL), "hub");
+    assert.equal(allowedSurfaceForChannel(OPEN_REMOTE_WINDOW_CHANNEL), "workbench");
+    assert.equal(allowedSurfaceForChannel(LIST_ACTIVE_REMOTE_DIRS_CHANNEL), "workbench");
   });
 
-  it("keeps unlisted channels workbench-only", () => {
-    const workbench = sender("https://workbench.example/project");
-    assert.equal(allowedSurfaceForChannel("litecode:list-recents"), "workbench");
-    assert.throws(
-      () =>
-        assertIpcSurface(
-          { sender: workbench, senderFrame: workbench.mainFrame },
-          workbench,
-          context("workbench"),
-          "hub",
-        ),
-      /hub surface required/,
-    );
-  });
-
-  it("accepts either surface and still denies popouts", () => {
+  it("accepts remote connect channels on hub and workbench channels on workbench, denying popouts", () => {
     const hubSender = sender(hubUrl);
     assert.equal(
       assertIpcSurface(
@@ -271,7 +252,16 @@ describe("remote rail channel surfaces", () => {
         { sender: workbenchSender, senderFrame: workbenchSender.mainFrame },
         workbenchSender,
         context("workbench"),
-        allowedSurfaceForChannel(RECONNECT_REMOTE_CHANNEL),
+        allowedSurfaceForChannel(OPEN_REMOTE_WINDOW_CHANNEL),
+      ),
+      "workbench",
+    );
+    assert.equal(
+      assertIpcSurface(
+        { sender: workbenchSender, senderFrame: workbenchSender.mainFrame },
+        workbenchSender,
+        context("workbench"),
+        allowedSurfaceForChannel(LIST_ACTIVE_REMOTE_DIRS_CHANNEL),
       ),
       "workbench",
     );
@@ -285,7 +275,7 @@ describe("remote rail channel surfaces", () => {
           { sender: popout, senderFrame: popout.mainFrame },
           popout,
           context("workbench"),
-          allowedSurfaceForChannel(LIST_LOCAL_WORKSPACES_CHANNEL),
+          allowedSurfaceForChannel(OPEN_REMOTE_WINDOW_CHANNEL),
         ),
       /popout/,
     );

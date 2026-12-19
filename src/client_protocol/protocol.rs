@@ -30,7 +30,6 @@ pub mod methods {
     pub const SESSION_RESTORE: &str = "session/restore";
     pub const SESSION_EMPTY_TRASH: &str = "session/empty_trash";
     /// Workspace bot directory. Bots are a product layer above sessions.
-    pub const BOT_LIST: &str = "bot/list";
     pub const BOT_CREATE: &str = "bot/create";
     /// Open a bot's one session. A missing session is an error.
     pub const BOT_OPEN: &str = "bot/open";
@@ -38,7 +37,12 @@ pub mod methods {
     pub const BOT_DELETE: &str = "bot/delete";
     /// Lifecycle notification: event = created | updated | deleted.
     pub const BOT_CHANGED: &str = "bot/changed";
-    pub const SESSION_LIST: &str = "session/list";
+    /// Daemon-owned lightweight global roster (all workspaces' sessions, folders, bots).
+    pub const DAEMON_ROSTER: &str = "daemon/roster";
+    /// Full sorted workspace list push (mount / unmount / reorder).
+    pub const DAEMON_WORKSPACES: &str = "daemon/workspaces";
+    /// Single-workspace authoritative roster push (structural session/folder/bot changes).
+    pub const DAEMON_WORKSPACE_ROSTER: &str = "daemon/workspace_roster";
     /// Display-only sidebar layout. These never touch the transcript.
     pub const SESSION_RENAME: &str = "session/rename";
     pub const SESSION_MOVE: &str = "session/move";
@@ -152,6 +156,9 @@ pub struct ModelInfo {
     /// Catalog provider id; the UI groups by it and picks a logo.
     #[serde(default)]
     pub provider_id: String,
+    /// Catalog provider display name.
+    #[serde(default)]
+    pub provider_name: String,
     /// Input modalities the model accepts (`text`, `image`, …).
     #[serde(default)]
     pub modalities: Vec<String>,
@@ -191,11 +198,12 @@ pub struct SettingsChanged {
 /// Periodic process memory sample for the Web status bar.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerStats {
-    /// Total RSS: core + embed + lsp child processes (KB).
+    /// Total RSS: core + embed + lsp + tools/MCP child processes (KB).
     pub rss_kb: Option<u64>,
     pub core_rss_kb: Option<u64>,
     pub embed_rss_kb: Option<u64>,
     pub lsp_rss_kb: Option<u64>,
+    pub tools_rss_kb: Option<u64>,
     pub ts_ms: i64,
 }
 
@@ -625,7 +633,6 @@ pub enum OperationKind {
     Start,
     NewSession,
     DeleteSession,
-    ListSessions,
     CompactSession,
     RevertToUserAnchor,
     SetActivePrimary,

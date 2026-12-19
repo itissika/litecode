@@ -26,7 +26,9 @@ import type {
   PICK_WORKSPACE_FOLDER_CHANNEL as PickWorkspaceFolderChannel,
   LIST_REMOTE_HISTORY_CHANNEL as ListRemoteHistoryChannel,
   RECONNECT_REMOTE_CHANNEL as ReconnectRemoteChannel,
-  LIST_LOCAL_WORKSPACES_CHANNEL as ListLocalWorkspacesChannel,
+  OPEN_REMOTE_WINDOW_CHANNEL as OpenRemoteWindowChannel,
+  GET_REMOTE_LABEL_CHANNEL as GetRemoteLabelChannel,
+  LIST_ACTIVE_REMOTE_DIRS_CHANNEL as ListActiveRemoteDirsChannel,
   WORKSPACE_MOUNTED_CHANNEL as WorkspaceMountedChannel,
   WorkspaceMountedEvent,
   TrayStatusEvent,
@@ -37,8 +39,6 @@ import type {
   ComponentStatus,
   EnsureComponentResult,
   LitecodeDesktopBridge,
-  LocalWorkspaceSummary,
-  RecentWorkspace,
   RemoteDisconnectedEvent,
   RemoteHistoryItem,
   RemoteProgressEvent,
@@ -77,8 +77,12 @@ const LIST_REMOTE_HISTORY_CHANNEL: typeof ListRemoteHistoryChannel =
   "litecode:list-remote-history";
 const RECONNECT_REMOTE_CHANNEL: typeof ReconnectRemoteChannel =
   "litecode:reconnect-remote";
-const LIST_LOCAL_WORKSPACES_CHANNEL: typeof ListLocalWorkspacesChannel =
-  "litecode:list-local-workspaces";
+const OPEN_REMOTE_WINDOW_CHANNEL: typeof OpenRemoteWindowChannel =
+  "litecode:open-remote-window";
+const GET_REMOTE_LABEL_CHANNEL: typeof GetRemoteLabelChannel =
+  "litecode:get-remote-label";
+const LIST_ACTIVE_REMOTE_DIRS_CHANNEL: typeof ListActiveRemoteDirsChannel =
+  "litecode:list-active-remote-dirs";
 const WORKSPACE_MOUNTED_CHANNEL: typeof WorkspaceMountedChannel =
   "litecode:workspace-mounted";
 const SESSIONS_ACTIVE_CHANNEL: typeof SessionsActiveChannel = "litecode:sessions-active";
@@ -101,6 +105,10 @@ const bridge = {
     const mode = ipcRenderer.sendSync("litecode:get-session-mode") as string | undefined;
     return mode === "remote" ? "remote" : "local";
   },
+  getRemoteLabel: (): string | null => {
+    const label = ipcRenderer.sendSync(GET_REMOTE_LABEL_CHANNEL) as string | null | undefined;
+    return typeof label === "string" && label.length > 0 ? label : null;
+  },
   loadLayout: (workspaceId?: string): string | null => {
     const raw = ipcRenderer.sendSync("litecode:load-layout", workspaceId) as
       | string
@@ -109,9 +117,6 @@ const bridge = {
   },
   saveLayout: (payload: string, workspaceId?: string): void => {
     void ipcRenderer.invoke("litecode:save-layout", payload, workspaceId);
-  },
-  pickFolder: async (): Promise<string | null> => {
-    return (await ipcRenderer.invoke("litecode:pick-folder")) as string | null;
   },
   pickWorkspaceFolder: async (): Promise<string | null> => {
     return (await ipcRenderer.invoke(PICK_WORKSPACE_FOLDER_CHANNEL)) as string | null;
@@ -128,26 +133,18 @@ const bridge = {
     ipcRenderer.on(WORKSPACE_MOUNTED_CHANNEL, listener);
     return () => ipcRenderer.removeListener(WORKSPACE_MOUNTED_CHANNEL, listener);
   },
-  listRecents: async (): Promise<RecentWorkspace[]> => {
-    return (await ipcRenderer.invoke("litecode:list-recents")) as RecentWorkspace[];
-  },
-  setRecentPinned: async (workspacePath: string, pinned: boolean): Promise<RecentWorkspace[]> => {
-    return (await ipcRenderer.invoke(
-      "litecode:set-recent-pinned",
-      workspacePath,
-      pinned,
-    )) as RecentWorkspace[];
-  },
-  removeRecent: async (workspacePath: string): Promise<RecentWorkspace[]> => {
-    return (await ipcRenderer.invoke("litecode:remove-recent", workspacePath)) as RecentWorkspace[];
-  },
   listRemoteHistory: async (): Promise<RemoteHistoryItem[]> => {
     return (await ipcRenderer.invoke(LIST_REMOTE_HISTORY_CHANNEL)) as RemoteHistoryItem[];
   },
-  listLocalWorkspaces: async (): Promise<LocalWorkspaceSummary[]> => {
-    return (await ipcRenderer.invoke(
-      LIST_LOCAL_WORKSPACES_CHANNEL,
-    )) as LocalWorkspaceSummary[];
+  openRemoteWindow: async (): Promise<void> => {
+    await ipcRenderer.invoke(OPEN_REMOTE_WINDOW_CHANNEL);
+  },
+  listActiveRemoteDirs: async (
+    remotePath = ".",
+  ): Promise<{ path: string; home: string; entries: Array<{ name: string }> }> => {
+    return (await ipcRenderer.invoke(LIST_ACTIVE_REMOTE_DIRS_CHANNEL, {
+      path: remotePath,
+    })) as { path: string; home: string; entries: Array<{ name: string }> };
   },
   setRemoteHistoryPinned: async (id: string, pinned: boolean): Promise<void> => {
     await ipcRenderer.invoke("litecode:set-remote-history-pinned", id, pinned);
@@ -245,15 +242,7 @@ const bridge = {
       workspacePath,
     )) as WorkspaceSwitchResult;
   },
-  returnToLocal: async (workspacePath: string): Promise<WorkspaceSwitchResult> => {
-    return (await ipcRenderer.invoke(
-      "litecode:return-to-local",
-      workspacePath,
-    )) as WorkspaceSwitchResult;
-  },
-  returnToHub: async (): Promise<void> => {
-    await ipcRenderer.invoke("litecode:return-to-hub");
-  },
+
   getUiTheme: (): "default" | "light" => {
     const theme = ipcRenderer.sendSync("litecode:get-ui-theme") as string | undefined;
     return theme === "light" ? "light" : "default";

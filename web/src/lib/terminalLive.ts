@@ -21,10 +21,17 @@ export function matchJobByCallId(
   return jobs.find((j) => j.call_id === callId);
 }
 
-/**
- * Transcript-derived full command strings for `exec_command` calls keyed by `call_id`
- * (the live job snapshot only carries an 80-char `command_preview`).
- */
+const EXEC_TOOL_NAMES = ["exec_command", "exec", "coding.exec"] as const;
+
+function isExecToolName(name: string): boolean {
+  return (
+    name === "exec_command" ||
+    name === "exec" ||
+    name.endsWith(".exec")
+  );
+}
+
+/** Full command strings for exec calls keyed by `call_id`. */
 export function terminalCallCommandByCallId(
   rows: HumanRow[],
 ): Map<string, string> {
@@ -32,7 +39,7 @@ export function terminalCallCommandByCallId(
   for (const row of rows) {
     const item = itemFromRow(row);
     if (!item || !isFunctionCall(item) || !item.call_id) continue;
-    if (item.name !== "exec_command") continue;
+    if (!isExecToolName(item.name)) continue;
     const args = parseFunctionArguments(item.arguments);
     if (args && typeof args === "object" && !Array.isArray(args)) {
       const cmd = (args as Record<string, unknown>).cmd;
@@ -81,7 +88,7 @@ export function terminalRevealCallId(
   if (parent) {
     return hasFunctionCall(rows, parent, ["run_code"]) ? parent : undefined;
   }
-  return hasFunctionCall(rows, callId, ["exec_command"])
+  return hasFunctionCall(rows, callId, EXEC_TOOL_NAMES)
     ? callId
     : undefined;
 }

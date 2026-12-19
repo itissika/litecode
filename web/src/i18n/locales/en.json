@@ -93,6 +93,26 @@
     "builtin": "Built-in",
     "builtinHint": "Built-in panel. Nothing to install or start.",
     "permissions": "Permissions",
+    "port": "Port",
+    "dataDir": "Data",
+    "viewLogs": "Runtime logs",
+    "hideLogs": "Hide logs",
+    "noLogs": "No process output yet.",
+    "mcpTitle": "Workspace MCP",
+    "mcpHint": "Saves a port-independent bridge into this workspace's .litecode/mcp.json. Enable {{id}} in Settings → Agents to expose its tools.",
+    "mcpConfigured": "Configured",
+    "mcpNotConfigured": "Not connected",
+    "mcpRunning": "Connected ({{count}} tools)",
+    "mcpPathPlaceholder": "MCP URL or path (e.g. {{path}})",
+    "mcpTokenPlaceholder": "Token ({{header}})",
+    "mcpTokenKeepPlaceholder": "New token (leave empty to keep existing {{header}})",
+    "mcpSave": "Save to workspace MCP",
+    "mcpTest": "Test connection",
+    "mcpPathRequired": "Paste the app's MCP URL or endpoint path first.",
+    "mcpTokenRequired": "Enter the MCP authentication token.",
+    "mcpSaved": "Saved to workspace plugins (MCP). {{id}} will take effect next turn (view in Settings → Plugins).",
+    "mcpConnected": "MCP connected ({{count}} tools).",
+    "mcpConnectFailed": "Failed to connect MCP.",
     "loading": "Loading…",
     "trustTitle": "Review before trusting",
     "trustHint": "This app was registered by a config file. Trust is recorded for this workspace and pinned to this definition.",
@@ -200,12 +220,11 @@
       "toolGroup": {
         "core": "Core tools",
         "engine": "Engine tools",
-        "custom": "Custom tools",
         "mcp": "MCP servers"
       },
       "toolGroupCount": "{{enabled}}/{{total}} on",
       "visibleToModel": "Visible to the model next turn",
-      "noToolsListed": "No tools listed. Start this MCP server from the MCP settings page.",
+      "noToolsListed": "No tools listed. Start this MCP server under Settings → Plugins.",
       "maxSteps": "Max steps",
       "maxStepsHint": "Long tasks may need ~200.",
       "allowedSubagents": "Allowed subagents",
@@ -236,8 +255,7 @@
       "workspaces": "Workspaces",
       "provider": "Providers",
       "models": "Models",
-      "customTools": "Custom Tools",
-      "mcp": "MCP Servers",
+      "plugins": "Plugins",
       "engines": "Engines",
       "advanced": "Advanced"
     },
@@ -263,10 +281,7 @@
       "gitignore": ".gitignore"
     },
     "advanced": {
-      "webSearch": "Web search",
       "logLevel": "Log level",
-      "exaKey": "Exa API key",
-      "exaHint": "Optional Exa API key (or EXA_API_KEY) for higher limits.",
       "level": "Level",
       "title": "Advanced"
     },
@@ -283,8 +298,60 @@
       "title": "Providers",
       "emptyKey": "Empty key",
       "currentKey": "Current: {{key}}",
+      "clearKey": "Clear API key for {{name}}",
+      "editProvider": "Edit provider {{name}}",
+      "deleteProvider": "Delete provider {{name}}",
+      "deleteProviderTitle": "Delete {{name}}?",
+      "deleteProviderBody": "Its models and API key are removed. Agents and sessions on these models switch to another available model.",
       "plan": "Plan",
-      "api": "API"
+      "api": "API",
+      "custom": "Custom",
+      "addCustom": "Add custom endpoint",
+      "addCustomHint": "OpenAI- or Anthropic-compatible, https only",
+      "customLoadError": "Custom providers in {{path}} were not loaded:\n{{error}}\nThe file is kept as .bak when you next add a custom provider."
+    },
+    "customProvider": {
+      "title": "Add custom endpoint",
+      "editTitle": "Edit custom endpoint",
+      "name": "Name",
+      "id": "ID",
+      "endpoint": "Base URL",
+      "protocol": "Protocol",
+      "apiKey": "API key",
+      "keepApiKey": "Leave blank to keep {{key}}",
+      "keepApiKeyEmpty": "Leave blank to keep current key",
+      "models": "Models",
+      "modelId": "Model ID",
+      "modelIdN": "Model ID {{n}}",
+      "contextWindow": "Input (context window)",
+      "contextWindowN": "Context window {{n}}",
+      "maxOutput": "Output (max tokens)",
+      "maxOutputN": "Max output {{n}}",
+      "reasoning": "Reasoning effort mapping",
+      "reasoningN": "Reasoning effort mapping {{n}}",
+      "tier": {
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High"
+      },
+      "addModel": "Add model",
+      "removeModel": "Remove model {{n}}",
+      "submit": "Add",
+      "save": "Save",
+      "errors": {
+        "name": "Enter a name.",
+        "id": "ID may use lowercase letters, digits, - and _, starting with a letter or digit.",
+        "idTaken": "{{id}} already exists.",
+        "endpoint": "Base URL must be an https:// address.",
+        "endpointBase": "Base URL must not include a query, fragment, or path suffix (/chat/completions, /responses, /messages).",
+        "apiKey": "Enter an API key.",
+        "noModels": "Add at least one model.",
+        "modelId": "Every model needs an ID.",
+        "modelDuplicate": "Model {{id}} is listed twice.",
+        "limits": "Model {{id}}: input and output must be positive whole numbers.",
+        "outputLimit": "Model {{id}}: max output must be smaller than the context window.",
+        "reasoning": "Model {{id}}: fill all three reasoning values."
+      }
     },
     "mcp": {
       "newServer": "New MCP server",
@@ -308,22 +375,6 @@
       "stopped": "stopped",
       "jsonRequired": "Valid JSON with id and stdio command is required"
     },
-    "customTools": {
-      "title": "Custom Tools",
-      "newTool": "New tool",
-      "newSuite": "New suite",
-      "suiteTag": "suite",
-      "memberOf": "suite {{suite}}",
-      "saveSuite": "Save suite",
-      "codeWarnings": "Code admission warnings",
-      "definitionErrors": "Definition errors",
-      "rulesCount": "{{count}} rule(s)",
-      "suiteIdPlaceholder": "suite_id",
-      "saveFailed": "Save failed",
-      "invalidSuiteJson": "Invalid suite JSON",
-      "suiteIdInvalid": "Suite id must match [a-z][a-z0-9_]*",
-      "jsonRequired": "Valid JSON with name, command, and schema is required"
-    },
     "persist": {
       "saving": "Saving…",
       "saved": "Saved",
@@ -336,7 +387,11 @@
       "refresh": "Refresh status",
       "embeddingModel": "Embedding model",
       "embedWorker": "Embed worker",
-      "embedWorkerHint": "One shared worker serves the embedding model for every workspace.",
+      "embedWorkerHint": "Master gate: one shared worker serves semantic retrieval across all workspaces. Turning it off stops all retrieval workers.",
+      "lspDefault": "Language servers (default)",
+      "lspDefaultHint": "Default for newly opened workspaces. Each workspace manages its own LSP switch independently.",
+      "globalDisabledHint": "Semantic retrieval is disabled globally — enable it in Global › Engines.",
+      "cliSetupHint": "Run `litecode-tools setup-model` in your terminal to download the embedding model.",
       "workerRunning": "running",
       "workerIdle": "idle",
       "pid": "PID {{pid}}",
@@ -349,8 +404,6 @@
       "warming": "warming",
       "stopped": "stopped",
       "unavailable": "unavailable",
-      "startEngine": "Start engine",
-      "stopEngine": "Stop engine",
       "refreshIndex": "Refresh index",
       "justNow": "just now",
       "minsAgo": "{{mins}}m ago",
@@ -400,21 +453,59 @@
       "restartToApply": "Settings changed — restart the server to apply",
       "effectiveNextTurn": "Settings changed — effective next turn",
       "loadFailed": "Failed to load settings"
+    },
+    "extensions": {
+      "title": "Plugins",
+      "globalHint": "Global plugins (combining MCP, Apps, rules, and skills in your LiteCode data directory). Workspaces inherit these unless overridden.",
+      "workspaceHint": "Effective plugins for this workspace (Workspace > Global > Built-in).",
+      "tabRules": "Rules",
+      "tabSkills": "Skills",
+      "tabPlugins": "Plugins",
+      "always": "Always",
+      "scoped": "Scoped",
+      "sourceBuiltin": "Built-in",
+      "sourceGlobal": "Global",
+      "sourceWorkspace": "Workspace",
+      "overridesGlobal": "Overrides global",
+      "emptyRules": "No rules yet. Create a rule to inject deterministic instructions into the system prompt.",
+      "emptySkills": "No skills yet. Create a skill package for on-demand workflows.",
+      "emptyPlugins": "No plugins found in plugins/<id>/plugin.json.",
+      "newRule": "New rule",
+      "newSkill": "New skill",
+      "idPlaceholder": "kebab-or-snake-id",
+      "pathsPlaceholder": "Optional glob paths (comma-separated, empty = always)",
+      "descPlaceholder": "Short description shown in <available_skills>",
+      "create": "Create",
+      "delete": "Delete",
+      "openDir": "Path",
+      "configErrors": "Configuration errors",
+      "roleModelsTitle": "Built-in Agents",
+      "roleModelsGlobalHint": "Default model for each built-in role (saved in settings.json).",
+      "roleModelsWorkspaceHint": "Override global role models for this workspace only (saved in .litecode/settings.json).",
+      "inheritGlobal": "Inherit global",
+      "resetToGlobal": "Reset to global",
+      "roleModelsHintGlobal": "Default model for each built-in agent.",
+      "roleModelsHintWorkspace": "Override models for this workspace (falls back to Global).",
+      "rolePrimary": "Primary",
+      "roleSubagent": "Subagent",
+      "inherited": "Inherited",
+      "askAgentGlobal": "Build Global Plugin with Agent",
+      "askAgentWorkspace": "Build Workspace Plugin with Agent",
+      "emptyExtensions": "No plugins yet. Ask the Agent to build one for you.",
+      "emptyItems": "No items in this plugin."
     }
   },
   "hub": {
     "home": {
-      "title": "Workspace",
-      "lead": "Open a local folder, or connect a remote machine over SSH.",
-      "openLocal": "Local",
-      "openRemote": "Remote",
-      "empty": "No workspaces yet.",
+      "title": "Remote Hosts",
+      "lead": "Connect to a remote machine over SSH in a dedicated multi-workspace window.",
+      "openRemote": "New Connection",
+      "empty": "No saved remote hosts yet.",
       "remove": "Remove",
       "pin": "Pin",
       "unpin": "Unpin"
     },
     "tag": {
-      "local": "local",
       "remote": "remote"
     },
     "chrome": {
@@ -425,7 +516,6 @@
     },
     "status": {
       "bridgeUnavailable": "Desktop bridge unavailable. Restart Litecode.",
-      "openingWorkspace": "Opening workspace…",
       "enterUserAtHost": "Enter user@host.",
       "starting": "Starting…",
       "connected": "Connected.",
@@ -508,11 +598,11 @@
   },
   "menu": {
     "options": "Options",
-    "home": "Home",
     "settings": "Settings...",
     "themeDark": "Theme: Dark",
     "themeLight": "Theme: Light",
-    "about": "About"
+    "about": "About",
+    "remoteWindow": "Remote Window"
   },
   "chrome": {
     "remoteServeHint": "Connected to a remote litecode serve (no local sidecar)",
@@ -595,7 +685,12 @@
     "restoreSession": "Restore session",
     "emptyTrash": "Empty trash",
     "emptyTrashTitle": "Empty trash?",
-    "emptyTrashConfirm": "Permanently delete all {{count}} trashed sessions? This cannot be undone."
+    "emptyTrashConfirm": "Permanently delete all {{count}} trashed sessions? This cannot be undone.",
+    "addRemoteWorkspace": "Add remote workspace",
+    "remoteFolderTitle": "Choose remote folder",
+    "remoteFolderLoading": "Loading remote directories…",
+    "remoteFolderEmpty": "No subdirectories found.",
+    "remoteFolderUse": "Add workspace"
   },
   "search": {
     "workspace": "Workspace",
@@ -837,5 +932,6 @@
       "ready": "{{label}} ready",
       "downloadFailed": "{{label}} download failed"
     }
-  }
+  },
+  "knowledge.emptyHint": "Create a node on the left to start organizing."
 }

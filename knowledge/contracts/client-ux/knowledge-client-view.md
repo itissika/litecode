@@ -2,9 +2,9 @@
 node : knowledge-client-view
 status : enabled
 summary : 知识库真相在磁盘并经后端索引裁决，前端只做展示与即时预览，不自行判断引用对错。
-domain : client-ux
 x : 5832
 y : 414
+domain : client-ux
 ```
 
 **背景：** 如果前端在打开知识面板时自行扫描文件树或符号接口去判定引用真假，不仅会拖垮打开时延，还会与后端索引产生两套互相冲突的裁决结果。
@@ -24,4 +24,4 @@ y : 414
 **靠什么：**
 - 依据：[fetchKnowledgeSnapshot](web/src/api/knowledge.ts#fetchKnowledgeSnapshot)、[acceptsKnowledgeVersion](web/src/lib/knowledge/snapshot.ts#acceptsKnowledgeVersion)、[pullSnapshot](web/src/stores/knowledgeStore.ts#pullSnapshot)
 - 上层：[client-ux](knowledge/domains/client-ux.md)
-- 相关：[client-projection](knowledge/contracts/client-ux/client-projection.md)、[knowledge-ref-authority](knowledge/contracts/knowledge/knowledge-ref-authority.md)
+- 相关：[client-projection](knowledge/contracts/serve/client-projection.md)、[knowledge-index](knowledge/contracts/knowledge/knowledge-index.md)

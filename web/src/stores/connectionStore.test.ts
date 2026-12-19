@@ -31,16 +31,15 @@ describe("sessionTitleBot", () => {
   });
 });
 
-describe("agent/subagent_bound → session/list refresh", () => {
+describe("agent/subagent_bound — no redundant roster pull", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     useMessageStore.setState({ bySession: new Map() });
   });
 
-  it("re-pulls the list so a newborn child is known without a subscribe", () => {
-    const listSessions = vi
-      .spyOn(useSessionStore.getState(), "listSessions")
-      .mockImplementation(() => {});
+  it("records the binding without triggering a full roster pull", () => {
+    const sendRpc = vi.fn(async () => ({}));
+    useConnectionStore.setState({ sendRpc } as never);
 
     useConnectionStore.getState().dispatchEnvelope({
       method: "agent/subagent_bound",
@@ -51,20 +50,10 @@ describe("agent/subagent_bound → session/list refresh", () => {
       },
     });
 
-    expect(listSessions).toHaveBeenCalledTimes(1);
-  });
-
-  it("leaves the list alone for unrelated notifications", () => {
-    const listSessions = vi
-      .spyOn(useSessionStore.getState(), "listSessions")
-      .mockImplementation(() => {});
-
-    useConnectionStore.getState().dispatchEnvelope({
-      method: "agent/turn_started",
-      params: { session_id: "parent-1" },
-    });
-
-    expect(listSessions).not.toHaveBeenCalled();
+    expect(
+      useMessageStore.getState().bySession.get("parent-1")?.subagentBindings?.call_a,
+    ).toBe("child-1");
+    expect(sendRpc).not.toHaveBeenCalled();
   });
 });
 

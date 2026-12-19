@@ -20,17 +20,13 @@ vi.mock("../api/settings", async (importOriginal) => {
     getLlmSettings: vi.fn(),
     putProviderKey: vi.fn(),
     deleteProviderKey: vi.fn(),
-    getAgent: vi.fn(),
-    putAgent: vi.fn(),
-    loadSettingsAgentIds: vi.fn(),
+    fetchLayer: vi.fn(),
+    putLayerModels: vi.fn(),
+    setLayerPluginEnabled: vi.fn(),
     getGlobalMcpServers: vi.fn(),
-    getAvailableTools: vi.fn(),
-    getGlobalCustomTools: vi.fn(),
     getLogSettings: vi.fn(),
-    getWebSearch: vi.fn(),
     getWorkspaceExcludes: vi.fn(),
     getWorkspaceEngines: vi.fn(),
-    getWorkspaceCustomTools: vi.fn(),
     getWorkspaceMcpServers: vi.fn(),
   };
 });
@@ -46,18 +42,13 @@ vi.mock("../api/workspace", async (importOriginal) => {
 import {
   SettingsApiError,
   deleteProviderKey,
-  getAgent,
-  getAvailableTools,
-  getGlobalCustomTools,
+  fetchLayer,
   getGlobalMcpServers,
   getLlmSettings,
   getSettingsSummary,
-  getWorkspaceCustomTools,
   getWorkspaceEngines,
   getWorkspaceExcludes,
   getWorkspaceMcpServers,
-  loadSettingsAgentIds,
-  putAgent,
   putProviderKey,
 } from "../api/settings";
 import type { CatalogProviderDto, LlmSettings } from "../api/settings";
@@ -66,15 +57,10 @@ const mockedSummary = vi.mocked(getSettingsSummary);
 const mockedLlm = vi.mocked(getLlmSettings);
 const mockedPutKey = vi.mocked(putProviderKey);
 const mockedDeleteKey = vi.mocked(deleteProviderKey);
-const mockedAgent = vi.mocked(getAgent);
-const mockedPutAgent = vi.mocked(putAgent);
-const mockedAgentIds = vi.mocked(loadSettingsAgentIds);
+const mockedLayer = vi.mocked(fetchLayer);
 const mockedMcp = vi.mocked(getGlobalMcpServers);
-const mockedTools = vi.mocked(getAvailableTools);
-const mockedCustom = vi.mocked(getGlobalCustomTools);
 const mockedWsExcludes = vi.mocked(getWorkspaceExcludes);
 const mockedWsEngines = vi.mocked(getWorkspaceEngines);
-const mockedWsCustom = vi.mocked(getWorkspaceCustomTools);
 const mockedWsMcp = vi.mocked(getWorkspaceMcpServers);
 
 function summary(revision: number) {
@@ -93,6 +79,7 @@ function provider(patch: Partial<CatalogProviderDto> = {}): CatalogProviderDto {
   return {
     id: "openai",
     name: "OpenAI",
+    source: "seed",
     visible: true,
     configured: false,
     masked_api_key: null,
@@ -105,6 +92,7 @@ function provider(patch: Partial<CatalogProviderDto> = {}): CatalogProviderDto {
 
 const llmDoc: LlmSettings = {
   catalog_path: "C:\\x\\provider-catalog.toml",
+  custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
   revision: 1,
   providers: [provider()],
   active_models: [],
@@ -128,16 +116,12 @@ const emptyExcludes = {
 };
 
 const emptyEngines = {
-  version: 1,
-  lsp: { desired: false, servers: [] as string[] },
-  retrieval: { desired: false },
-};
-
-const emptyCustomDoc = {
-  tools: [],
-  suites: {},
-  diagnostics: [],
-  code_rejections: [],
+  retrieval_override: null,
+  lsp_override: null,
+  retrieval_enabled: true,
+  lsp_enabled: true,
+  global_retrieval_enabled: true,
+  global_lsp_enabled: true,
 };
 
 function wsRow(
@@ -153,7 +137,7 @@ function wsRow(
     sort_index: 0,
     mounted: true,
     is_default: false,
-    active_turns: 0,
+    active_turns: false,
     ...patch,
   };
 }
@@ -169,9 +153,7 @@ beforeEach(() => {
     revision: 0,
     summary: null,
     llm: null,
-    availableTools: null,
-    globalCustomTools: null,
-    globalCustomSuites: null,
+    layer: null,
     globalMcpDefs: [],
     globalMcpRuntime: {},
     loadError: null,
@@ -191,15 +173,21 @@ beforeEach(() => {
   mockedLlm.mockReset().mockResolvedValue(llmDoc);
   mockedPutKey.mockReset().mockResolvedValue({ revision: 2, docs: ["llm"] });
   mockedDeleteKey.mockReset().mockResolvedValue({ revision: 2, docs: ["llm"] });
-  mockedAgent.mockReset();
-  mockedPutAgent.mockReset();
-  mockedAgentIds.mockReset().mockResolvedValue(["default"]);
+  mockedLayer.mockReset().mockResolvedValue({
+    scope: "global",
+    dir: "/global",
+    agents: [],
+    models: {},
+    effective_models: {},
+    extensions: [],
+    rules: [],
+    skills: [],
+    plugins: [],
+    errors: [],
+  });
   mockedMcp.mockReset().mockResolvedValue([]);
-  mockedTools.mockReset().mockResolvedValue([]);
-  mockedCustom.mockReset().mockResolvedValue(emptyCustomDoc);
   mockedWsExcludes.mockReset().mockResolvedValue(emptyExcludes);
   mockedWsEngines.mockReset().mockResolvedValue(emptyEngines);
-  mockedWsCustom.mockReset().mockResolvedValue(emptyCustomDoc);
   mockedWsMcp.mockReset().mockResolvedValue([]);
 });
 
@@ -216,30 +204,19 @@ describe("ensureSectionLoaded", () => {
 
     expect(useSettingsStore.getState().open).toBe(true);
     expect(mockedLlm).toHaveBeenCalled();
-    expect(mockedAgent).not.toHaveBeenCalled();
     expect(mockedMcp).not.toHaveBeenCalled();
-    expect(mockedCustom).not.toHaveBeenCalled();
     expect(mockedWsEngines).not.toHaveBeenCalled();
     expect(useSettingsStore.getState().llm?.catalog_path).toContain(
       "provider-catalog.toml",
     );
   });
 
-  it("loads llm + agents when opening Agents", async () => {
-    mockedAgent.mockResolvedValue({
-      role: "primary",
-      model_ref: "",
-      system_prompt: "",
-      description: "",
-      tools: {},
-      allowed_subagents: [],
-    });
-    useSettingsStore.getState().openSettings("agents");
+  it("loads llm when opening Models", async () => {
+    useSettingsStore.getState().openSettings("models");
     await waitFor(() => {
-      expect(mockedAgentIds).toHaveBeenCalled();
+      expect(mockedLlm).toHaveBeenCalled();
     });
-    expect(mockedLlm).toHaveBeenCalled();
-    expect(mockedMcp).toHaveBeenCalled();
+    expect(mockedMcp).not.toHaveBeenCalled();
   });
 
   it("does not fetch a settings document for the global Engines page", async () => {
@@ -285,18 +262,18 @@ describe("ensureSectionLoaded", () => {
   it("does not paint a failed Provider load onto another global page", async () => {
     mockedLlm.mockRejectedValue(new Error("catalog boom"));
     useSettingsStore.getState().openSettings("connection");
-    await useSettingsStore.getState().setSection("mcp");
+    await useSettingsStore.getState().setSection("plugins");
     await waitFor(() => {
       expect(mockedMcp).toHaveBeenCalled();
     });
     await Promise.resolve();
-    expect(useSettingsStore.getState().section).toBe("mcp");
+    expect(useSettingsStore.getState().section).toBe("plugins");
     expect(useSettingsStore.getState().loadError).toBeNull();
   });
 });
 
 describe("workspace block", () => {
-  it("loads all four workspace documents into that workspace's bucket", async () => {
+  it("loads all three workspace documents into that workspace's bucket", async () => {
     await useSettingsStore.getState().openWorkspaceSettings("ws-a");
 
     const bucket = useSettingsStore.getState().byWorkspace["ws-a"];
@@ -304,12 +281,10 @@ describe("workspace block", () => {
     expect(useSettingsStore.getState().selectedWorkspaceId).toBe("ws-a");
     expect(bucket.engines).toEqual(emptyEngines);
     expect(bucket.excludes).toEqual(emptyExcludes);
-    expect(bucket.customTools).toEqual(emptyCustomDoc);
     expect(bucket.mcpDefs).toEqual([]);
     expect(bucket.loading).toBe(false);
     expect(mockedWsEngines).toHaveBeenCalledWith("ws-a");
     expect(mockedWsExcludes).toHaveBeenCalledWith("ws-a");
-    expect(mockedWsCustom).toHaveBeenCalledWith("ws-a");
     expect(mockedWsMcp).toHaveBeenCalledWith("ws-a");
     // A mounted row never re-mounts.
     expect(mountOnly).not.toHaveBeenCalled();
@@ -365,28 +340,24 @@ describe("workspace block", () => {
       activeWorkspaceId: "ws-a",
       mountOnly,
     } as never);
-    mockedWsCustom.mockImplementation(async (id) => ({
-      ...emptyCustomDoc,
-      tools: [
-        {
-          name: `${id}_tool`,
-          description: "",
-          command: "echo",
-          schema: { type: "object", properties: {} },
-        },
-      ],
-    }));
+    mockedWsMcp.mockImplementation(async (id) => [
+      {
+        id: `${id}_srv`,
+        command: "npx",
+        origin: "workspace",
+      },
+    ]);
 
     await useSettingsStore.getState().openWorkspaceSettings("ws-a");
     await useSettingsStore.getState().openWorkspaceSettings("ws-b");
 
     const state = useSettingsStore.getState();
     expect(
-      state.byWorkspace["ws-a"].customTools?.tools.map((tool) => tool.name),
-    ).toEqual(["ws-a_tool"]);
+      state.byWorkspace["ws-a"].mcpDefs.map((srv) => srv.id),
+    ).toEqual(["ws-a_srv"]);
     expect(
-      state.byWorkspace["ws-b"].customTools?.tools.map((tool) => tool.name),
-    ).toEqual(["ws-b_tool"]);
+      state.byWorkspace["ws-b"].mcpDefs.map((srv) => srv.id),
+    ).toEqual(["ws-b_srv"]);
   });
 
   it("setSection('workspace') follows the active workspace and mounts it", async () => {
@@ -413,7 +384,7 @@ describe("reopen settings rereads gate docs", () => {
       docClock: { mcp: 1 },
     });
     mockedMcp.mockResolvedValue([{ id: "fs", command: "uvx", origin: "global" }]);
-    useSettingsStore.getState().openSettings("mcp");
+    useSettingsStore.getState().openSettings("plugins");
     await waitFor(() => {
       expect(useSettingsStore.getState().globalMcpDefs).toEqual([
         expect.objectContaining({ id: "fs", command: "uvx" }),
@@ -422,51 +393,17 @@ describe("reopen settings rereads gate docs", () => {
     expect(mockedMcp).toHaveBeenCalled();
   });
 
-  it("refetches custom tools when switching to that tab after a closed reopen", async () => {
-    useSettingsStore.setState({
-      open: false,
-      revision: 1,
-      llm: llmDoc,
-      globalCustomTools: emptyCustomDoc,
-      docClock: { llm: 1, customTools: 1, summary: 1 },
-    });
-    mockedCustom.mockResolvedValue({
-      ...emptyCustomDoc,
-      tools: [
-        {
-          name: "global_tool",
-          description: "from disk",
-          schema: { type: "object", properties: {} },
-          command: "echo",
-        },
-      ],
-    });
-    useSettingsStore.getState().openSettings("connection");
-    await waitFor(() => {
-      expect(useSettingsStore.getState().open).toBe(true);
-    });
-    await useSettingsStore.getState().setSection("custom-tools");
-    await waitFor(() => {
-      expect(
-        useSettingsStore
-          .getState()
-          .globalCustomTools?.tools.map((tool) => tool.name),
-      ).toEqual(["global_tool"]);
-    });
-    expect(mockedCustom).toHaveBeenCalled();
-  });
-
   it("does not drop clocks when settings is already open", async () => {
     useSettingsStore.setState({
       open: true,
-      section: "mcp",
+      section: "plugins",
       revision: 1,
       globalMcpDefs: [],
       globalMcpRuntime: {},
-      docClock: { mcp: 1 },
+      docClock: { mcp: 1, layer: 1 },
     });
     mockedMcp.mockClear();
-    useSettingsStore.getState().openSettings("mcp");
+    useSettingsStore.getState().openSettings("plugins");
     await Promise.resolve();
     expect(mockedMcp).not.toHaveBeenCalled();
   });
@@ -482,8 +419,7 @@ describe("watcher events", () => {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
-          customTools: emptyCustomDoc,
-          customSuites: {},
+          layer: null,
           mcpDefs: [],
           mcpRuntime: {},
           docClock: { excludes: 1 },
@@ -512,8 +448,7 @@ describe("watcher events", () => {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
-          customTools: emptyCustomDoc,
-          customSuites: {},
+          layer: null,
           mcpDefs: [],
           mcpRuntime: {},
           docClock: { mcp: 1 },
@@ -530,21 +465,19 @@ describe("watcher events", () => {
     expect(mockedWsMcp).not.toHaveBeenCalled();
   });
 
-  it("only drops the catalog clock, keeping the workspace MCP draft", async () => {
+  it("only drops the workspace mcp and layer clocks, keeping the workspace MCP draft", async () => {
     useSettingsStore.setState({
       open: true,
       section: "workspace",
       selectedWorkspaceId: "ws-a",
-      availableTools: [],
       byWorkspace: {
         "ws-a": {
           engines: emptyEngines,
           excludes: emptyExcludes,
-          customTools: emptyCustomDoc,
-          customSuites: {},
+          layer: null,
           mcpDefs: [{ id: "kept", command: "npx" }],
           mcpRuntime: {},
-          docClock: { mcp: 1, customTools: 1 },
+          docClock: { mcp: 1, layer: 1 },
           loading: false,
           error: null,
         },
@@ -559,36 +492,8 @@ describe("watcher events", () => {
     const bucket = useSettingsStore.getState().byWorkspace["ws-a"];
     expect(bucket.mcpDefs).toEqual([{ id: "kept", command: "npx" }]);
     expect(bucket.docClock.mcp).toBeUndefined();
-    expect(bucket.docClock.customTools).toBeUndefined();
+    expect(bucket.docClock.layer).toBeUndefined();
     expect(mockedWsMcp).not.toHaveBeenCalled();
-  });
-
-  it("refreshes available tools when custom_tools.json changes on Agents", async () => {
-    useSettingsStore.setState({
-      open: true,
-      section: "agents",
-      availableTools: [],
-      docClock: { availableTools: 1 },
-    });
-    mockedTools.mockResolvedValue([
-      {
-        id: "disk_tool",
-        kind: "custom",
-        origin: "workspace",
-        permission_surface: "fixed",
-      },
-    ]);
-
-    useSettingsStore
-      .getState()
-      .handleWorkspaceChange([".litecode/custom_tools.json"], "modified");
-
-    await waitFor(() => {
-      expect(mockedTools).toHaveBeenCalled();
-      expect(useSettingsStore.getState().availableTools).toEqual([
-        expect.objectContaining({ id: "disk_tool" }),
-      ]);
-    });
   });
 });
 
@@ -615,83 +520,16 @@ describe("settings persist toasts", () => {
   });
 });
 
-describe("agent writes", () => {
-  function profile(): Parameters<typeof mockedPutAgent>[1] {
-    return {
-      role: "primary",
-      model_ref: "prov/m1",
-      system_prompt: "builtin:default",
-      description: "Default agent",
-      tools: { read: { enabled: true, preset: "ALL" } },
-      allowed_subagents: ["general"],
-      builtin: true,
-    };
-  }
-
-  it("drops the create/delete agent actions from the store surface", () => {
-    const state = useSettingsStore.getState() as unknown as Record<
-      string,
-      unknown
-    >;
+describe("layer state consolidation", () => {
+  it("loads layer once per workspace bucket and drops legacy agent store actions", async () => {
+    const state = useSettingsStore.getState() as unknown as Record<string, unknown>;
     expect(state.createAgent).toBeUndefined();
-    expect(state.removeAgent).toBeUndefined();
-  });
+    expect(state.saveAgent).toBeUndefined();
+    expect(state.availableTools).toBeUndefined();
 
-  it("saveAgent PUTs the profile and stores the server-normalized read-back", async () => {
-    mockedPutAgent.mockResolvedValue({ revision: 6, docs: ["agents"] });
-    mockedAgent.mockResolvedValue({
-      ...profile(),
-      // Server normalization: the locked fields come back as the spec says,
-      // and only the non-core binding the user toggled is kept.
-      description: "Default agent (spec)",
-      tools: { read: { enabled: true, preset: "ALL" }, lsp: { enabled: true, preset: null } },
-      builtin: true,
-    });
-    useSettingsStore.setState({
-      revision: 1,
-      agents: { default: profile() },
-      selectedAgentId: "default",
-      docClock: { agents: 1 },
-    });
-
-    await useSettingsStore.getState().saveAgent("default", {
-      ...profile(),
-      tools: {
-        read: { enabled: true, preset: "ALL" },
-        lsp: { enabled: true, preset: null },
-      },
-    });
-
-    expect(mockedPutAgent).toHaveBeenCalledWith(
-      "default",
-      expect.objectContaining({
-        model_ref: "prov/m1",
-        tools: { read: { enabled: true, preset: "ALL" }, lsp: { enabled: true, preset: null } },
-      }),
-    );
-    const state = useSettingsStore.getState();
-    expect(state.revision).toBe(6);
-    expect(state.docClock.agents).toBe(6);
-    expect(state.agents.default?.builtin).toBe(true);
-    expect(state.agents.default?.description).toBe("Default agent (spec)");
-    expect(state.agents.default?.tools.lsp).toEqual({
-      enabled: true,
-      preset: null,
-    });
-  });
-
-  it("keeps the draft when the read-back fails after a successful PUT", async () => {
-    mockedPutAgent.mockResolvedValue({ revision: 7, docs: ["agents"] });
-    mockedAgent.mockRejectedValue(new Error("read back boom"));
-    const saved = {
-      ...profile(),
-      model_ref: "other/m1",
-    };
-    await useSettingsStore.getState().saveAgent("default", saved);
-
-    const state = useSettingsStore.getState();
-    expect(state.revision).toBe(7);
-    expect(state.agents.default?.model_ref).toBe("other/m1");
+    await useSettingsStore.getState().loadLayer("ws-a");
+    expect(mockedLayer).toHaveBeenCalledWith("ws-a");
+    expect(useSettingsStore.getState().byWorkspace["ws-a"]?.layer?.scope).toBe("global");
   });
 });
 

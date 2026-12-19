@@ -21,12 +21,12 @@ describe("groupToolCards", () => {
   it("keeps a fixed section order and drops empty sections", () => {
     const groups = groupToolCards([
       card("mcp_demo", "mcp"),
-      card("read", "core"),
+      card("subagent_tools", "core"),
       card("lsp", "engine"),
     ]);
     expect(groups.map((group) => group.kind)).toEqual(["core", "engine", "mcp"]);
     expect(groups.map((group) => group.tools.map((tool) => tool.id))).toEqual([
-      ["read"],
+      ["subagent_tools"],
       ["lsp"],
       ["mcp_demo"],
     ]);
@@ -34,69 +34,61 @@ describe("groupToolCards", () => {
 
   it("orders core cards by reading order and puts unknown ids last", () => {
     const [core] = groupToolCards([
-      card("write", "core"),
+      card("bot_tools", "core"),
       card("zeta", "core"),
       card("run", "core"),
-      card("read", "core"),
+      card("coding", "core"),
       card("alpha", "core"),
-      card("edit", "core"),
+      card("subagent_tools", "core"),
+      card("mind", "core"),
     ]);
-    // `run` is a retired tool id, so it sorts with the other unknown ids.
     expect(core.tools.map((tool) => tool.id)).toEqual([
-      "read",
-      "edit",
-      "write",
+      "coding",
+      "mind",
+      "subagent_tools",
+      "bot_tools",
       "alpha",
       "run",
       "zeta",
     ]);
   });
 
-  it("keeps web tools in the engine section, not the curated core order", () => {
+  it("keeps engine tools sorted alphabetically in the engine section", () => {
     const groups = groupToolCards([
-      card("webfetch", "engine"),
-      card("websearch", "engine"),
+      card("lsp", "engine"),
       card("code_search", "engine"),
-      card("read", "core"),
+      card("subagent_tools", "core"),
     ]);
     expect(groups.map((group) => group.kind)).toEqual(["core", "engine"]);
     expect(groups[1].tools.map((tool) => tool.id)).toEqual([
       "code_search",
-      "webfetch",
-      "websearch",
+      "lsp",
     ]);
   });
 
-  it("orders other sections by label, then id", () => {
+  it("orders global MCP sections by label, then id", () => {
     const groups = groupToolCards([
-      card("suite:zzz", "custom", { label: "alpha" }),
-      card("suite:aaa", "custom", { label: "beta" }),
-      card("suite:mm", "custom", { label: "  " }),
+      card("mcp_zzz", "mcp", { origin: "global", origin_scope: "global", label: "alpha" }),
+      card("mcp_aaa", "mcp", { origin: "global", origin_scope: "global", label: "beta" }),
+      card("mcp_mm", "mcp", { origin: "global", origin_scope: "global", label: "  " }),
     ]);
     expect(groups[0].tools.map((tool) => tool.id)).toEqual([
-      "suite:zzz",
-      "suite:aaa",
-      "suite:mm",
+      "mcp_zzz",
+      "mcp_aaa",
+      "mcp_mm",
     ]);
   });
 
   it("leaves the caller's array untouched", () => {
-    const tools = [card("write", "core"), card("read", "core")];
+    const tools = [card("bot_tools", "core"), card("subagent_tools", "core")];
     groupToolCards(tools);
-    expect(tools.map((tool) => tool.id)).toEqual(["write", "read"]);
+    expect(tools.map((tool) => tool.id)).toEqual(["bot_tools", "subagent_tools"]);
   });
 });
 
 describe("origin projection", () => {
-  it("splits custom / mcp into one group per origin, global first", () => {
+  it("splits mcp into built-in core, global, then workspace groups", () => {
     const groups = groupToolCards([
-      card("suite:repo", "custom", {
-        origin: "workspace",
-        origin_scope: "workspace",
-        workspace_id: "ws-b",
-        workspace_name: "beta",
-      }),
-      card("suite:shared", "custom", { origin: "global", origin_scope: "global" }),
       card("mcp_fs", "mcp", {
         origin: "workspace",
         origin_scope: "workspace",
@@ -104,20 +96,21 @@ describe("origin projection", () => {
         workspace_name: "alpha",
       }),
       card("mcp_web", "mcp", { origin: "global", origin_scope: "global" }),
+      card("mind", "mcp", { origin: "builtin", origin_scope: "core" }),
+      card("coding", "mcp", { origin: "builtin", origin_scope: "core" }),
     ]);
 
     expect(groups.map((group) => group.key)).toEqual([
-      "custom:global",
-      "custom:workspace:ws-b",
+      "mcp:core",
       "mcp:global",
       "mcp:workspace:ws-a",
     ]);
     expect(groups.map((group) => group.originLabel)).toEqual([
-      "global",
-      "beta",
+      null,
       "global",
       "alpha",
     ]);
+    expect(groups[0].tools.map((tool) => tool.id)).toEqual(["coding", "mind"]);
   });
 
   it("keeps same-id rows of two workspaces in separate groups", () => {
@@ -142,22 +135,24 @@ describe("origin projection", () => {
     ]);
   });
 
-  it("reads `-- global` / `-- <workspace>` suffixes for custom and mcp only", () => {
-    const global = card("suite:a", "custom", { origin: "global", origin_scope: "global" });
-    const scoped = card("suite:b", "custom", {
+  it("reads `-- global` / `-- <workspace>` suffixes for scoped mcp only", () => {
+    const global = card("mcp_a", "mcp", { origin: "global", origin_scope: "global" });
+    const scoped = card("mcp_b", "mcp", {
       origin: "workspace",
       origin_scope: "workspace",
       workspace_id: "ws-a",
       workspace_name: "alpha",
     });
-    const core = card("read", "core");
+    const builtinMcp = card("coding", "mcp", { origin: "builtin", origin_scope: "core" });
+    const core = card("subagent_tools", "core");
     expect(originSuffix(global)).toBe("global");
     expect(originSuffix(scoped)).toBe("alpha");
+    expect(originSuffix(builtinMcp)).toBeNull();
     expect(originSuffix(core)).toBeNull();
-    expect(cardHeading("custom", global, true)).toBe("custom -- global");
-    expect(cardHeading("custom", scoped, true)).toBe("custom -- alpha");
+    expect(cardHeading("mcp", global, true)).toBe("mcp -- global");
+    expect(cardHeading("mcp", scoped, true)).toBe("mcp -- alpha");
     // The bot editor turns the suffix off.
-    expect(cardHeading("custom", scoped, false)).toBe("custom");
+    expect(cardHeading("mcp", scoped, false)).toBe("mcp");
   });
 
   it("falls back to the workspace id when the payload has no folder name", () => {

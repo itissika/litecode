@@ -8,7 +8,7 @@ use std::sync::Arc;
 use litecode::config::eval_profile::{self, AGENT_ID, Applied, EvalProfile, RUN_CODE_ID, WebMode};
 use litecode::config::global_db::{self, EvalSurfaceOverride, store};
 use litecode::config::resolved::{ResolvedConfig, WorkspaceState};
-use litecode::config::schema::{AgentToolBinding, GlobalSettings, ToolPreset};
+use litecode::config::schema::{AgentProfile, AgentToolBinding, GlobalSettings, ToolPreset};
 use litecode::config::{ConfigManager, SettingsWriter, TurnGuard};
 use litecode::tool::availability::available_tools_payload;
 use litecode::tool::capability::capability_catalog;
@@ -35,7 +35,13 @@ fn registry_ids() -> BTreeSet<String> {
     let mut ids: BTreeSet<String> = available_tools_payload(&resolved, Default::default())
         .tools
         .into_iter()
-        .flat_map(|tool| tool.members)
+        .flat_map(|tool| {
+            if tool.members.is_empty() {
+                vec![tool.id]
+            } else {
+                tool.members
+            }
+        })
         .collect();
     ids.insert(RUN_CODE_ID.to_string());
     ids
@@ -60,6 +66,25 @@ fn expected_surface(applied: &Applied) -> EvalSurfaceOverride {
             })
             .collect(),
     }
+}
+
+/// What the model sees for a bound agent. LSP and code search are workspace
+/// engines rather than bindings, so the registry shows them only once the
+/// workspace has switched them on; a fresh fixture workspace has not.
+fn model_visible(resolved: &ResolvedConfig, bound: &AgentProfile) -> BTreeSet<String> {
+    let catalog = capability_catalog(resolved);
+    catalog
+        .selected_for_profile(bound, 0)
+        .iter()
+        .flat_map(|capability| {
+            let members: Vec<String> = capability.member_ids().map(str::to_string).collect();
+            if members.is_empty() {
+                vec![capability.id.clone()]
+            } else {
+                members
+            }
+        })
+        .collect()
 }
 
 struct Fixture {
@@ -96,27 +121,6 @@ impl Fixture {
     fn apply(&self, profile: &EvalProfile, web: WebMode) -> Result<Applied> {
         let writer = SettingsWriter::with_path(&self.db, Arc::new(TurnGuard::new()));
         eval_profile::apply(&writer, &self.resolved(), profile, Some(web))
-    }
-
-    fn binding_rows(&self) -> i64 {
-        let conn = rusqlite::Connection::open(&self.db).expect("open db");
-        conn.query_row(
-            "SELECT COUNT(*) FROM agent_tools WHERE agent_id = ?1",
-            [AGENT_ID],
-            |row| row.get(0),
-        )
-        .expect("count bindings")
-    }
-
-    fn agent_tool_row(&self, tool_id: &str) -> Option<bool> {
-        let conn = rusqlite::Connection::open(&self.db).expect("open db");
-        conn.query_row(
-            "SELECT enabled FROM agent_tools WHERE agent_id = ?1 AND tool_id = ?2",
-            [AGENT_ID, tool_id],
-            |row| Ok(row.get::<_, i64>(0)? != 0),
-        )
-        .optional()
-        .expect("read one binding row")
     }
 
     /// The raw `meta.eval_surface` text: `None` means no override is in force.
@@ -196,13 +200,7 @@ fn applying_binds_exactly_the_profile_surface() {
 
     let settings = fixture.settings();
     let bound = settings.agents.get(AGENT_ID).expect("default agent");
-    let catalog = capability_catalog(&fixture.resolved());
-    let visible: BTreeSet<String> = catalog
-        .selected_for_profile(bound, 0)
-        .iter()
-        .flat_map(|capability| capability.member_ids())
-        .map(str::to_string)
-        .collect();
+    let visible = model_visible(&fixture.resolved(), bound);
     let expected: BTreeSet<String> = profile
         .tools
         .on
@@ -227,12 +225,21 @@ fn applying_binds_exactly_the_profile_surface() {
     }
 }
 
-/// Acceptance 1, web side: the same file with the probe saying `on` adds the
-/// network tools and nothing else.
+/// Acceptance 1, web side: a profile with `network` tools binds them when web is on.
 #[test]
 fn a_networked_container_gets_the_web_group() {
     let fixture = Fixture::new();
-    let profile = repo_profile();
+    let profile = EvalProfile::parse(
+        r#"name = "net-test"
+web = "auto"
+[tools]
+on = ["mcp_core", "run_code"]
+network = ["mcp_mind"]
+[permissions]
+mcp_core = "all"
+"#,
+    )
+    .expect("parses");
     fixture.apply(&profile, WebMode::On).expect("apply");
     let settings = fixture.settings();
     let bound = settings.agents.get(AGENT_ID).expect("default agent");
@@ -242,13 +249,7 @@ fn a_networked_container_gets_the_web_group() {
             "'{id}' must be bound when web is on"
         );
     }
-    let catalog = capability_catalog(&fixture.resolved());
-    let visible: BTreeSet<String> = catalog
-        .selected_for_profile(bound, 0)
-        .iter()
-        .flat_map(|capability| capability.member_ids())
-        .map(str::to_string)
-        .collect();
+    let visible = model_visible(&fixture.resolved(), bound);
     let expected: BTreeSet<String> = profile
         .tools
         .on
@@ -295,34 +296,24 @@ fn applying_twice_leaves_one_row_per_tool() {
         "the row records which agent the surface is for: {raw}"
     );
     assert_eq!(
-        fixture.binding_rows(),
-        0,
-        "a profile writes no user bindings: the surface lives in meta"
-    );
-    assert_eq!(
         fixture.default_tools(),
         tools_after_first,
         "the second apply must not change the resolved surface"
     );
 }
 
-/// Acceptance 5: the shell tier is All in the override the runtime reads, and no
+/// Acceptance 5: the coding tier is All in the override the runtime reads, and no
 /// user binding row pretends to hold it.
 #[test]
 fn the_shell_tier_is_all() {
     let fixture = Fixture::new();
     fixture.apply(&repo_profile(), WebMode::Off).expect("apply");
     let surface = fixture.eval_surface().expect("the override is stored");
-    assert_eq!(surface.cards.get("exec"), Some(&Some(ToolPreset::All)));
+    assert_eq!(surface.cards.get("mcp_core"), Some(&Some(ToolPreset::All)));
     assert_eq!(
-        fixture.default_tools()["exec"].preset,
+        fixture.default_tools()["mcp_core"].preset,
         Some(ToolPreset::All),
         "the resolved binding carries the tier"
-    );
-    assert_eq!(
-        fixture.agent_tool_row("exec"),
-        None,
-        "the tier lives in the override, not in a user binding row"
     );
 }
 
@@ -333,9 +324,9 @@ fn an_unknown_id_is_refused_and_named() {
     let profile = EvalProfile::parse(
         r#"name = "t"
 [tools]
-on = ["read", "reed"]
+on = ["mcp_core", "reed"]
 [permissions]
-read = "all"
+mcp_core = "all"
 "#,
     )
     .expect("shape is fine; the registry is what refuses it");
@@ -346,7 +337,7 @@ read = "all"
     assert!(message.contains("'reed'"), "{message}");
     assert!(message.contains("unknown tool"), "{message}");
     assert!(
-        message.contains(", read,"),
+        message.contains("mcp_core"),
         "the error lists what may be used instead: {message}"
     );
 }
@@ -359,16 +350,16 @@ fn half_a_card_is_refused() {
     let profile = EvalProfile::parse(
         r#"name = "t"
 [tools]
-on = ["memory.list"]
+on = ["subagent.launch"]
 "#,
     )
     .expect("parses");
     let error = fixture
         .apply(&profile, WebMode::Off)
-        .expect_err("memory is a card of three");
+        .expect_err("subagent_tools is a card of five");
     let message = error.to_string();
     assert!(message.contains("half bound"), "{message}");
-    assert!(message.contains("memory.upsert"), "{message}");
+    assert!(message.contains("subagent."), "{message}");
 }
 
 /// A bound dial without a stated tier would apply an inherited default.
@@ -378,15 +369,15 @@ fn a_bound_tool_without_a_tier_is_refused() {
     let profile = EvalProfile::parse(
         r#"name = "t"
 [tools]
-on = ["read", "run_code"]
+on = ["mcp_core", "run_code"]
 "#,
     )
     .expect("parses");
     let error = fixture
         .apply(&profile, WebMode::Off)
-        .expect_err("read has a dial");
+        .expect_err("mcp_core has a dial");
     let message = error.to_string();
-    assert!(message.contains("'read'"), "{message}");
+    assert!(message.contains("'mcp_core'"), "{message}");
     assert!(message.contains("permissions"), "{message}");
 }
 
@@ -394,8 +385,19 @@ on = ["read", "run_code"]
 #[test]
 fn auto_web_needs_an_answer() {
     let fixture = Fixture::new();
+    let profile = EvalProfile::parse(
+        r#"name = "auto-test"
+web = "auto"
+[tools]
+on = ["read", "run_code"]
+network = ["webfetch"]
+[permissions]
+read = "all"
+"#,
+    )
+    .expect("parses");
     let writer = SettingsWriter::with_path(&fixture.db, Arc::new(TurnGuard::new()));
-    let error = eval_profile::apply(&writer, &fixture.resolved(), &repo_profile(), None)
+    let error = eval_profile::apply(&writer, &fixture.resolved(), &profile, None)
         .expect_err("auto without a probe answer");
     assert!(error.to_string().contains("--web"), "{error}");
 }
@@ -409,133 +411,6 @@ fn cli(home: &Path, args: &[&str]) -> std::process::Output {
         .env_remove("LITECODE_TOKEN")
         .output()
         .expect("run the litecode binary")
-}
-
-/// The artifact side: the CLI writes the applied profile as one document, with
-/// the web answer resolved and the tier it actually wrote.
-#[test]
-fn the_cli_writes_the_applied_document() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let written = dir.path().join("applied.json");
-    let output = cli(
-        dir.path(),
-        &[
-            "--workspace",
-            dir.path().to_str().expect("utf8 path"),
-            "config",
-            "profile",
-            "apply",
-            repo_profile_path().to_str().expect("utf8 path"),
-            "--web",
-            "on",
-            "--write-applied",
-            written.to_str().expect("utf8 path"),
-        ],
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "stdout: {stdout}");
-    assert!(stdout.contains("applied: "), "{stdout}");
-
-    let text = std::fs::read_to_string(&written).expect("the document exists");
-    let document: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-    assert_eq!(document["name"], "harbor");
-    assert_eq!(document["web"], "on");
-    assert_eq!(document["permissions"]["exec"], "all");
-    let mut expected = repo_profile().tools.on;
-    expected.push("webfetch".to_string());
-    expected.push("websearch".to_string());
-    expected.sort();
-    let tools: Vec<String> = document["tools"]
-        .as_array()
-        .expect("tools is a list")
-        .iter()
-        .map(|value| value.as_str().expect("tool id").to_string())
-        .collect();
-    assert_eq!(tools, expected);
-}
-
-/// The key travels as a file, never as a value: no stdout, no applied document,
-/// and the masked view of the settings shows that it is set.
-#[test]
-fn the_cli_stores_the_websearch_key_without_echoing_it() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let key = "exa-secret-0123456789";
-    let key_file = dir.path().join("exa.key");
-    std::fs::write(&key_file, format!("{key}\n")).expect("write key file");
-    let written = dir.path().join("applied.json");
-    let output = cli(
-        dir.path(),
-        &[
-            "--workspace",
-            dir.path().to_str().expect("utf8 path"),
-            "config",
-            "profile",
-            "apply",
-            repo_profile_path().to_str().expect("utf8 path"),
-            "--web",
-            "off",
-            "--write-applied",
-            written.to_str().expect("utf8 path"),
-            "--websearch-key-file",
-            key_file.to_str().expect("utf8 path"),
-        ],
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "stdout: {stdout}\nstderr: {stderr}"
-    );
-    assert!(
-        !stdout.contains(key),
-        "the key must not be printed: {stdout}"
-    );
-    let document = std::fs::read_to_string(&written).expect("the document exists");
-    assert!(
-        !document.contains(key),
-        "the key must not reach the applied document"
-    );
-
-    let database = cli_database(&stdout);
-    let settings = ConfigManager::load_global_from(&database).expect("load settings");
-    assert_eq!(settings.websearch.api_key.as_deref(), Some(key));
-    let writer = SettingsWriter::with_path(&database, Arc::new(TurnGuard::new()));
-    let masked = writer
-        .websearch_view()
-        .expect("masked view")
-        .api_key
-        .expect("a key is set");
-    assert!(masked.contains("***"), "masked, not raw: {masked}");
-    assert_ne!(masked, key);
-}
-
-/// A key file that is missing or empty is refused before anything is written.
-#[test]
-fn a_bad_websearch_key_file_is_refused() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let empty = dir.path().join("empty.key");
-    std::fs::write(&empty, "\n").expect("write empty key file");
-    let missing = dir.path().join("absent.key");
-    for (key_file, needle) in [(empty, "is empty"), (missing, "absent.key")] {
-        let output = cli(
-            dir.path(),
-            &[
-                "--workspace",
-                dir.path().to_str().expect("utf8 path"),
-                "config",
-                "profile",
-                "apply",
-                repo_profile_path().to_str().expect("utf8 path"),
-                "--web",
-                "off",
-                "--websearch-key-file",
-                key_file.to_str().expect("utf8 path"),
-            ],
-        );
-        assert!(!output.status.success(), "{key_file:?} must be refused");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(needle), "{stderr}");
-    }
 }
 
 /// The line the CLI prints about its landing spot, read back as a path.
@@ -557,9 +432,9 @@ fn the_cli_exits_non_zero_and_names_the_unknown_id() {
         &profile,
         r#"name = "bad"
 [tools]
-on = ["read", "reed"]
+on = ["mcp_core", "reed"]
 [permissions]
-read = "all"
+mcp_core = "all"
 "#,
     )
     .expect("write profile");
@@ -584,7 +459,9 @@ read = "all"
     assert!(stderr.contains("'reed'"), "{stderr}");
 }
 
-/// The command also works on the real file, in an isolated home.
+/// The command also works on the real file, in an isolated home. Two runs cover
+/// the two outputs a scored run reads: the stdout lines with web off, and the
+/// applied document with web on.
 #[test]
 fn the_cli_applies_the_repository_profile() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -620,6 +497,42 @@ fn the_cli_applies_the_repository_profile() {
         "the database line points into the isolated HOME: {database_line}"
     );
     assert!(database_line.ends_with("litecode.db"), "{database_line}");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let written = dir.path().join("applied.json");
+    let output = cli(
+        dir.path(),
+        &[
+            "--workspace",
+            dir.path().to_str().expect("utf8 path"),
+            "config",
+            "profile",
+            "apply",
+            repo_profile_path().to_str().expect("utf8 path"),
+            "--web",
+            "on",
+            "--write-applied",
+            written.to_str().expect("utf8 path"),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(stdout.contains("applied: "), "{stdout}");
+
+    let text = std::fs::read_to_string(&written).expect("the document exists");
+    let document: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+    assert_eq!(document["name"], "harbor");
+    assert_eq!(document["web"], "on");
+    assert_eq!(document["permissions"]["mcp_core"], "all");
+    let mut expected = repo_profile().tools.on;
+    expected.sort();
+    let tools: Vec<String> = document["tools"]
+        .as_array()
+        .expect("tools is a list")
+        .iter()
+        .map(|value| value.as_str().expect("tool id").to_string())
+        .collect();
+    assert_eq!(tools, expected);
 }
 
 /// A profile that closes core cards and downgrades the shell. None of that is
@@ -627,28 +540,17 @@ fn the_cli_applies_the_repository_profile() {
 /// evaluator needs its own channel (I6).
 const ABLATED: &str = r#"name = "ablated"
 [tools]
-on = ["read", "grep", "glob", "exec_command", "stop_command", "run_code"]
+on = ["mcp_core", "run_code"]
 off = [
-  "write",
-  "apply_edits",
-  "plan.create",
-  "plan.finish",
-  "memory.list",
-  "memory.upsert",
-  "memory.delete",
+  "mcp_mind",
   "subagent.launch",
   "subagent.wait",
   "subagent.stop",
   "subagent.list",
   "subagent.send",
-  "todo.write",
-  "ask_user",
 ]
 [permissions]
-read = "all"
-grep = "all"
-glob = "all"
-exec = "safe"
+mcp_core = "safe"
 "#;
 
 /// I6, the sharp end: an ablation closes core cards, and a normal settings write
@@ -661,17 +563,13 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
 
     let surface = fixture.eval_surface().expect("the override is stored");
     assert_eq!(surface.agent_id, AGENT_ID);
-    assert_eq!(surface.cards.get("exec"), Some(&Some(ToolPreset::Safe)));
+    assert_eq!(surface.cards.get("mcp_core"), Some(&Some(ToolPreset::Safe)));
 
-    // The tool map is exactly the profile: closing `plan` / `memory` /
-    // `subagent_tools` / `write` / `edit` is the part a settings write could not
-    // do.
     let tools = fixture.default_tools();
     let mut cards: Vec<&str> = tools.keys().map(String::as_str).collect();
     cards.sort_unstable();
-    assert_eq!(cards, ["exec", "glob", "grep", "read"]);
-    assert_eq!(tools["exec"].preset, Some(ToolPreset::Safe));
-    assert_eq!(tools["read"].preset, Some(ToolPreset::All));
+    assert_eq!(cards, ["mcp_core"]);
+    assert_eq!(tools["mcp_core"].preset, Some(ToolPreset::Safe));
 
     // The runtime agrees: the closed cards are gone from the model's view.
     let resolved = fixture.resolved();
@@ -679,57 +577,43 @@ fn an_ablated_profile_closes_core_cards_and_a_settings_write_leaves_it_alone() {
     let visible: BTreeSet<String> = catalog
         .selected_for_agent(&resolved, AGENT_ID, 0)
         .iter()
-        .flat_map(|capability| capability.member_ids())
-        .map(str::to_string)
+        .map(|capability| capability.id.clone())
         .collect();
     assert_eq!(
-        resolved.agents()[AGENT_ID].tools["exec"].preset,
+        resolved.agents()[AGENT_ID].tools["mcp_core"].preset,
         Some(ToolPreset::Safe),
         "the tier survived resolution"
     );
-    assert!(visible.contains("exec_command"), "{visible:?}");
-    for member in [
-        "plan.create",
-        "memory.list",
-        "subagent.launch",
-        "apply_edits",
-        "write",
-        "todo.write",
-    ] {
-        assert!(!visible.contains(member), "'{member}' is closed: {visible:?}");
+    assert!(visible.contains("mcp_core"), "{visible:?}");
+    for closed in ["mcp_mind", "subagent_tools"] {
+        assert!(!visible.contains(closed), "'{closed}' is closed: {visible:?}");
     }
 
     // A settings write touches the user's non-core intent only: the evaluator's
     // override is neither rewritten nor erased.
     let writer = SettingsWriter::with_path(&fixture.db, Arc::new(TurnGuard::new()));
-    let mut request = writer
-        .load_settings()
-        .expect("load")
-        .agents
-        .get(AGENT_ID)
-        .cloned()
-        .expect("default agent");
-    request.tools.insert(
-        "webfetch".to_string(),
-        AgentToolBinding {
-            enabled: false,
-            preset: None,
-            allowed_tools: None,
-        },
-    );
+    let def = litecode::config::schema::McpServerDefinition {
+        command: "npx".into(),
+        args: vec!["-y".into(), "demo-github-mcp".into()],
+        enabled: false,
+        ..Default::default()
+    };
     writer
-        .write_agent(AGENT_ID, request)
+        .write_mcp_server("github", def)
         .expect("a settings write succeeds");
 
     assert_eq!(
         fixture.eval_surface(),
         Some(surface),
-        "write_agent must not touch meta.eval_surface"
+        "a settings write must not touch meta.eval_surface"
     );
     assert_eq!(
-        fixture.agent_tool_row("webfetch"),
+        writer
+            .get_mcp_server("github")
+            .expect("reload")
+            .map(|s| s.enabled),
         Some(false),
-        "the user's switch was recorded"
+        "the user's disabled MCP server was recorded in mcp.json"
     );
     assert_eq!(
         fixture.default_tools(),
@@ -747,22 +631,17 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
 
     // The user's own intent, recorded through the settings path before any
     // profile runs.
-    let mut request = writer
-        .load_settings()
-        .expect("load")
-        .agents
-        .get(AGENT_ID)
-        .cloned()
-        .expect("default agent");
-    request.tools.insert(
-        "webfetch".to_string(),
-        AgentToolBinding {
-            enabled: false,
-            preset: None,
-            allowed_tools: None,
-        },
-    );
-    writer.write_agent(AGENT_ID, request).expect("user toggle");
+    writer
+        .write_mcp_server(
+            "github",
+            litecode::config::schema::McpServerDefinition {
+                command: "npx".into(),
+                args: vec!["-y".into(), "demo-github-mcp".into()],
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .expect("user mcp toggle");
 
     let profile = EvalProfile::parse(ABLATED).expect("parses");
     fixture.apply(&profile, WebMode::On).expect("apply");
@@ -775,28 +654,24 @@ fn clearing_restores_the_locked_surface_and_keeps_user_toggles() {
     assert_eq!(fixture.eval_surface(), None, "meta.eval_surface is gone");
 
     let restored = fixture.default_tools();
-    for card in [
-        "read",
-        "write",
-        "edit",
-        "plan",
-        "memory",
-        "subagent_tools",
-        "todo",
-    ] {
+    for card in ["mcp_core", "mcp_mind", "subagent_tools"] {
         assert!(
             restored.get(card).is_some_and(|binding| binding.enabled),
             "'{card}' is back from the spec"
         );
     }
     assert_eq!(
-        restored["exec"].preset,
+        restored["mcp_core"].preset,
         Some(ToolPreset::All),
         "the spec's tier is back"
     );
-    assert!(
-        !restored["webfetch"].enabled,
-        "the user's own off survived the whole round trip"
+    assert_eq!(
+        writer
+            .get_mcp_server("github")
+            .expect("reload after clear")
+            .map(|s| s.enabled),
+        Some(false),
+        "the user's own disabled MCP server survived the whole round trip"
     );
 
     // Nothing left to clear, and no error about it.

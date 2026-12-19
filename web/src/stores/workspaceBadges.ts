@@ -5,6 +5,7 @@ import type {
   SessionLifecycle,
   SessionStatus,
 } from "../api/types";
+import type { WorkspaceRosterEntry } from "../api/workspaces";
 import { isWaitingForUserPhase } from "../api/types";
 import { unreadCountForWorkspace } from "./unreadStore";
 
@@ -25,6 +26,7 @@ export interface WorkspaceBadgeSummary {
 
 interface WorkspaceBadgesStore {
   byWorkspace: Record<string, WorkspaceBadge>;
+  applyDaemonRoster: (rosters: WorkspaceRosterEntry[]) => void;
   applySessionList: (wsId: string, rows: SessionListRow[]) => void;
   applyLifecycle: (wsId: string, event: SessionLifecycle) => void;
   getSummary: (wsId: string) => WorkspaceBadgeSummary;
@@ -58,6 +60,21 @@ function rowAsks(row: SessionInfo): boolean {
 export const useWorkspaceBadgesStore = create<WorkspaceBadgesStore>(
   (set, get) => ({
     byWorkspace: {},
+
+    applyDaemonRoster: (rosters) => {
+      const now = Date.now();
+      const next: Record<string, WorkspaceBadge> = {};
+      for (const entry of rosters) {
+        if (!entry.workspace_id) continue;
+        const list = entry.sessions ?? [];
+        next[entry.workspace_id] = {
+          running: list.filter(rowRuns).map((row) => row.id),
+          asking: list.filter(rowAsks).map((row) => row.id),
+          updatedAt: now,
+        };
+      }
+      set({ byWorkspace: next });
+    },
 
     applySessionList: (wsId, rows) => {
       if (!wsId) return;

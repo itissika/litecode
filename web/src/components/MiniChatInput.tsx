@@ -168,6 +168,7 @@ export function MiniChatInput({
             onPaste={rejectOversizedPaste}
             onEscape={onDismiss}
             onMentionDrop
+            enableSkills
           />
         </div>
         <button

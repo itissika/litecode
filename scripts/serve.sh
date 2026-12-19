@@ -256,10 +256,12 @@ trap cleanup EXIT INT TERM
 run_api_local() {
     local -a cargo_args=(run)
     if [[ "$USE_RELEASE" -eq 1 ]]; then
-        echo "==> building release binary from current sources..."
-        cargo build --release
+        echo "==> building release binaries (litecode + litecode-tools) from current sources..."
+        cargo build --release -p litecode -p litecode-tools
         cargo_args+=(--release)
     else
+        echo "==> building built-in litecode-tools binary..."
+        cargo build -p litecode-tools
         echo "==> starting API via cargo run (rebuilds when sources change)..."
     fi
 

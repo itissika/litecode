@@ -11,9 +11,8 @@ use crate::session::store::{SessionContextMeter, occupancy_usage};
 pub struct ProviderPromptBaseline {
     prompt_tokens: AtomicU64,
     covered_seq: AtomicU64,
-    /// Set when the transcript surface was rewritten (mechanical prune) and
-    /// neither the live bill nor the persisted rollup describes the new request
-    /// any more. A real provider bill clears it via [`Self::record`].
+    /// Set when the transcript surface changed (compaction or stale-media drop)
+    /// and the prior bill no longer describes the current prefix.
     invalidated: AtomicBool,
 }
 
@@ -74,9 +73,6 @@ pub fn occupancy_bill_from(
     latest: Option<(u64, crate::session::store::ProviderUsage)>,
     meter: &SessionContextMeter,
 ) -> Option<OccupancyBill> {
-    // A mechanical prune changed the prefix after the last bill. The persisted
-    // rollup would double-count the removed bytes, so fall back to the exact
-    // local envelope until the next provider bill arrives.
     if baseline.is_invalidated() {
         return None;
     }

@@ -5,13 +5,14 @@ pub mod gate;
 pub mod git_install;
 pub mod global_db;
 pub mod guides;
+pub mod global_watcher;
+pub mod layer;
 pub mod log_filter;
 pub mod manager;
 pub mod path;
 pub mod resolved;
 pub mod schema;
 pub mod settings_writer;
-pub mod suite_bindings;
 pub mod turn_guard;
 pub mod workspace;
 pub mod workspace_identity;
@@ -26,8 +27,8 @@ pub use path::{
 pub use resolved::{ResolvedConfig, WorkspacePaths, WorkspaceState, resolve};
 pub use schema::GlobalSettings;
 pub use settings_writer::{
-    CatalogModelView, LlmProviderView, LlmSettingsView, SettingsChangedEvent, SettingsSummary,
-    SettingsWriteError, SettingsWriter,
+    CatalogModelView, CustomCatalogView, LlmProviderView, LlmSettingsView, SettingsChangedEvent,
+    SettingsSummary, SettingsWriteError, SettingsWriter,
 };
 pub use turn_guard::{TurnGuard, TurnGuardRegistry, cli_turn_guard};
 pub use workspace::{

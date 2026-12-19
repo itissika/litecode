@@ -13,8 +13,7 @@ pub fn test_workspace(dir: &Path) -> WorkspaceState {
         paths: WorkspacePaths::for_workspace(dir, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
+        layer: Default::default(),
     }
 }
 

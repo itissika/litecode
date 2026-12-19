@@ -1,9 +1,7 @@
 //! Config gate: document identity, commit ack, and generationed notify.
-//!
-//! `SettingsWriter` is the process lock + storage dispatcher. This module owns
-//! the types that make a second write path fail to type-check.
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// Persistable settings document. Not catalog, not runtime status.
 pub type PersistDoc = DocId;
@@ -17,25 +15,16 @@ pub enum EvalView {
     InstallProgress,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub enum DocId {
-    /// The single LLM document: provider credentials from the database plus the
-    /// provider catalog projection. Provider/model facts themselves need a
-    /// restart, never a settings commit.
     #[serde(rename = "llm")]
     Llm,
     #[serde(rename = "agents")]
     Agents,
     #[serde(rename = "log")]
     Log,
-    #[serde(rename = "websearch")]
-    Websearch,
     #[serde(rename = "retrieval")]
     Retrieval,
-    #[serde(rename = "custom_tools.global")]
-    CustomToolsGlobal,
-    #[serde(rename = "custom_tools.workspace")]
-    CustomToolsWorkspace,
     #[serde(rename = "mcp.global")]
     McpGlobal,
     #[serde(rename = "mcp.workspace")]
@@ -51,10 +40,7 @@ impl DocId {
         DocId::Llm,
         DocId::Agents,
         DocId::Log,
-        DocId::Websearch,
         DocId::Retrieval,
-        DocId::CustomToolsGlobal,
-        DocId::CustomToolsWorkspace,
         DocId::McpGlobal,
         DocId::McpWorkspace,
         DocId::Engines,
@@ -64,21 +50,12 @@ impl DocId {
     pub fn reloads_global(self) -> bool {
         matches!(
             self,
-            DocId::Llm
-                | DocId::Agents
-                | DocId::Log
-                | DocId::Websearch
-                | DocId::Retrieval
-                | DocId::CustomToolsGlobal
-                | DocId::McpGlobal
+            DocId::Llm | DocId::Agents | DocId::Log | DocId::Retrieval | DocId::McpGlobal
         )
     }
 
     pub fn reloads_workspace(self) -> bool {
-        matches!(
-            self,
-            DocId::CustomToolsWorkspace | DocId::McpWorkspace | DocId::Engines | DocId::Excludes
-        )
+        matches!(self, DocId::McpWorkspace | DocId::Engines | DocId::Excludes)
     }
 
     pub fn needs_engine_reconcile(docs: &[DocId]) -> bool {
@@ -94,7 +71,6 @@ impl DocId {
     }
 }
 
-/// What `RuntimeHandle::apply` may do for a commit. Engines reconcile is never implied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApplyPlan {
     pub reload_global: bool,
@@ -102,7 +78,6 @@ pub struct ApplyPlan {
     pub reconcile_engines: bool,
 }
 
-/// Successful gate commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitAck {
     pub generation: u64,
@@ -115,6 +90,3 @@ impl CommitAck {
         self.generation
     }
 }
-
-#[cfg(test)]
-mod tests {}

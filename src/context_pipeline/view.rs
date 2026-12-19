@@ -59,6 +59,8 @@ pub struct PreparedView {
     /// model. Counted at build time because the projection must run before
     /// media refs are expanded; carried into the request's port report.
     pub projected_parts: u32,
+    /// Ephemeral tool media names expanded for this single request; evicted immediately after send.
+    pub ephemeral_tool_refs: Vec<String>,
     /// Optional system / instructions string for this step (set by prepare or caller).
     pub instructions: Option<String>,
 }

@@ -3,14 +3,11 @@ use std::sync::Arc;
 
 use litecode::config::SettingsWriter;
 use litecode::config::TurnGuard;
-use litecode::optional::EngineManager;
 use tempfile::TempDir;
 
 use litecode::config::ConfigManager;
 use litecode::config::global_db;
-use litecode::config::schema::{
-    CustomToolDefinition, GlobalSettings, McpServerDefinition, ToolSchema,
-};
+use litecode::config::schema::{GlobalSettings, McpServerDefinition};
 use litecode::provider_catalog::ProviderCatalog;
 
 /// Provider id every integration fixture catalog declares.
@@ -187,29 +184,23 @@ pub fn fresh_test_global_db() -> TestGlobalDb {
 pub struct TestServeFixture {
     pub global_db: TestGlobalDb,
     pub settings_writer: Arc<SettingsWriter>,
-    pub engine_manager: Arc<EngineManager>,
 }
 
-/// Test serve wiring: isolated global DB + settings writer reconcile hook.
+/// Test serve wiring: isolated global DB + settings writer.
 pub fn test_serve_settings(turn_guard: Arc<TurnGuard>) -> TestServeFixture {
     let global_db = fresh_test_global_db();
-    let (settings_writer, engine_manager) =
-        test_serve_settings_with_db(turn_guard, &global_db.path);
+    let settings_writer = test_serve_settings_with_db(turn_guard, &global_db.path);
     TestServeFixture {
         global_db,
         settings_writer,
-        engine_manager,
     }
 }
 
 pub fn test_serve_settings_with_db(
     turn_guard: Arc<TurnGuard>,
     db_path: impl Into<PathBuf>,
-) -> (Arc<SettingsWriter>, Arc<EngineManager>) {
-    let engine_manager = Arc::new(EngineManager::new());
-    let mut writer = SettingsWriter::with_path(db_path, turn_guard);
-    writer.set_engine_manager(Arc::clone(&engine_manager));
-    (Arc::new(writer), engine_manager)
+) -> Arc<SettingsWriter> {
+    Arc::new(SettingsWriter::with_path(db_path, turn_guard))
 }
 
 /// Programmatic global settings matching a fresh DB seed plus test credentials.
@@ -218,34 +209,6 @@ pub fn default_test_global() -> GlobalSettings {
     let db = dir.path().join("litecode.db");
     let mut settings = ConfigManager::load_global_from(&db).expect("seed");
     insert_test_llm_registry(&mut settings, "sk-test");
-    settings
-}
-
-/// Build global settings with a custom tool and default-agent binding.
-#[allow(dead_code)] // kept for removed-suite / future fixtures
-pub fn build_global_with_custom_tool(
-    name: &str,
-    command: &str,
-    args: Vec<String>,
-    schema: ToolSchema,
-) -> GlobalSettings {
-    let mut settings = default_test_global();
-    let def = CustomToolDefinition {
-        name: name.into(),
-        description: String::new(),
-        schema,
-        command: command.into(),
-        args,
-        timeout: 120,
-        rules: Vec::new(),
-        suite: None,
-    };
-    settings.custom_tools.push(def);
-    if let Some(agent) = settings.agents.get_mut("default") {
-        agent
-            .tools
-            .insert(name.into(), super::bindings::binding_all_for(name));
-    }
     settings
 }
 

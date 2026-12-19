@@ -1,46 +1,5 @@
-import { createHighlighterCore, type HighlighterCore } from "shiki/core";
+import { createHighlighterCore, type HighlighterCore, type LanguageInput } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
-import astro from "shiki/langs/astro.mjs";
-import bash from "shiki/langs/bash.mjs";
-import c from "shiki/langs/c.mjs";
-import cpp from "shiki/langs/cpp.mjs";
-import csharp from "shiki/langs/csharp.mjs";
-import css from "shiki/langs/css.mjs";
-import diff from "shiki/langs/diff.mjs";
-import docker from "shiki/langs/docker.mjs";
-import dotenv from "shiki/langs/dotenv.mjs";
-import elixir from "shiki/langs/elixir.mjs";
-import go from "shiki/langs/go.mjs";
-import graphql from "shiki/langs/graphql.mjs";
-import hlsl from "shiki/langs/hlsl.mjs";
-import html from "shiki/langs/html.mjs";
-import ini from "shiki/langs/ini.mjs";
-import java from "shiki/langs/java.mjs";
-import javascript from "shiki/langs/javascript.mjs";
-import json from "shiki/langs/json.mjs";
-import jsonc from "shiki/langs/jsonc.mjs";
-import jsx from "shiki/langs/jsx.mjs";
-import kotlin from "shiki/langs/kotlin.mjs";
-import lua from "shiki/langs/lua.mjs";
-import makefile from "shiki/langs/makefile.mjs";
-import markdown from "shiki/langs/markdown.mjs";
-import php from "shiki/langs/php.mjs";
-import python from "shiki/langs/python.mjs";
-import ruby from "shiki/langs/ruby.mjs";
-import rust from "shiki/langs/rust.mjs";
-import scala from "shiki/langs/scala.mjs";
-import shaderlab from "shiki/langs/shaderlab.mjs";
-import shell from "shiki/langs/shell.mjs";
-import sql from "shiki/langs/sql.mjs";
-import svelte from "shiki/langs/svelte.mjs";
-import swift from "shiki/langs/swift.mjs";
-import toml from "shiki/langs/toml.mjs";
-import tsx from "shiki/langs/tsx.mjs";
-import typescript from "shiki/langs/typescript.mjs";
-import vue from "shiki/langs/vue.mjs";
-import xml from "shiki/langs/xml.mjs";
-import yaml from "shiki/langs/yaml.mjs";
-import zig from "shiki/langs/zig.mjs";
 import darkPlus from "shiki/themes/dark-plus.mjs";
 import minLight from "shiki/themes/min-light.mjs";
 
@@ -84,105 +43,87 @@ export function normalizeLang(raw: string): string {
   return LANG_ALIASES[lang] ?? lang;
 }
 
-const SUPPORTED_LANGS = new Set([
-  "astro",
-  "bash",
-  "c",
-  "cpp",
-  "csharp",
-  "css",
-  "diff",
-  "docker",
-  "dotenv",
-  "elixir",
-  "go",
-  "graphql",
-  "hlsl",
-  "html",
-  "ini",
-  "java",
-  "javascript",
-  "json",
-  "jsonc",
-  "jsx",
-  "kotlin",
-  "lua",
-  "makefile",
-  "markdown",
-  "php",
-  "python",
-  "ruby",
-  "rust",
-  "scala",
-  "shaderlab",
-  "shell",
-  "sql",
-  "svelte",
-  "swift",
-  "toml",
-  "tsx",
-  "typescript",
-  "vue",
-  "xml",
-  "yaml",
-  "zig",
-]);
+const LANG_LOADERS: Record<string, () => Promise<LanguageInput>> = {
+  astro: () => import("shiki/langs/astro.mjs"),
+  bash: () => import("shiki/langs/bash.mjs"),
+  c: () => import("shiki/langs/c.mjs"),
+  cpp: () => import("shiki/langs/cpp.mjs"),
+  csharp: () => import("shiki/langs/csharp.mjs"),
+  css: () => import("shiki/langs/css.mjs"),
+  diff: () => import("shiki/langs/diff.mjs"),
+  docker: () => import("shiki/langs/docker.mjs"),
+  dotenv: () => import("shiki/langs/dotenv.mjs"),
+  elixir: () => import("shiki/langs/elixir.mjs"),
+  go: () => import("shiki/langs/go.mjs"),
+  graphql: () => import("shiki/langs/graphql.mjs"),
+  hlsl: () => import("shiki/langs/hlsl.mjs"),
+  html: () => import("shiki/langs/html.mjs"),
+  ini: () => import("shiki/langs/ini.mjs"),
+  java: () => import("shiki/langs/java.mjs"),
+  javascript: () => import("shiki/langs/javascript.mjs"),
+  json: () => import("shiki/langs/json.mjs"),
+  jsonc: () => import("shiki/langs/jsonc.mjs"),
+  jsx: () => import("shiki/langs/jsx.mjs"),
+  kotlin: () => import("shiki/langs/kotlin.mjs"),
+  lua: () => import("shiki/langs/lua.mjs"),
+  makefile: () => import("shiki/langs/makefile.mjs"),
+  markdown: () => import("shiki/langs/markdown.mjs"),
+  php: () => import("shiki/langs/php.mjs"),
+  python: () => import("shiki/langs/python.mjs"),
+  ruby: () => import("shiki/langs/ruby.mjs"),
+  rust: () => import("shiki/langs/rust.mjs"),
+  scala: () => import("shiki/langs/scala.mjs"),
+  shaderlab: () => import("shiki/langs/shaderlab.mjs"),
+  shell: () => import("shiki/langs/shell.mjs"),
+  sql: () => import("shiki/langs/sql.mjs"),
+  svelte: () => import("shiki/langs/svelte.mjs"),
+  swift: () => import("shiki/langs/swift.mjs"),
+  toml: () => import("shiki/langs/toml.mjs"),
+  tsx: () => import("shiki/langs/tsx.mjs"),
+  typescript: () => import("shiki/langs/typescript.mjs"),
+  vue: () => import("shiki/langs/vue.mjs"),
+  xml: () => import("shiki/langs/xml.mjs"),
+  yaml: () => import("shiki/langs/yaml.mjs"),
+  zig: () => import("shiki/langs/zig.mjs"),
+};
 
 export function isSupportedHighlightLang(lang: string): boolean {
-  return SUPPORTED_LANGS.has(normalizeLang(lang));
+  return Object.prototype.hasOwnProperty.call(LANG_LOADERS, normalizeLang(lang));
 }
 
 let highlighterPromise: Promise<HighlighterCore> | null = null;
+const langLoadPromises = new Map<string, Promise<void>>();
 
-export function getMarkdownHighlighter() {
+async function ensureLangLoaded(hl: HighlighterCore, rawLang: string): Promise<void> {
+  const lang = normalizeLang(rawLang);
+  const loader = LANG_LOADERS[lang];
+  if (!loader) return;
+  if (hl.getLoadedLanguages().includes(lang)) return;
+  let inflight = langLoadPromises.get(lang);
+  if (!inflight) {
+    inflight = loader()
+      .then((mod) => hl.loadLanguage(mod))
+      .catch((err) => {
+        langLoadPromises.delete(lang);
+        throw err;
+      });
+    langLoadPromises.set(lang, inflight);
+  }
+  await inflight;
+}
+
+export async function getMarkdownHighlighter(langs?: string | readonly string[]): Promise<HighlighterCore> {
   if (!highlighterPromise) {
     highlighterPromise = createHighlighterCore({
       themes: [darkPlus, minLight],
-      langs: [
-        astro,
-        bash,
-        c,
-        cpp,
-        csharp,
-        css,
-        diff,
-        docker,
-        dotenv,
-        elixir,
-        go,
-        graphql,
-        hlsl,
-        html,
-        ini,
-        java,
-        javascript,
-        json,
-        jsonc,
-        jsx,
-        kotlin,
-        lua,
-        makefile,
-        markdown,
-        php,
-        python,
-        ruby,
-        rust,
-        scala,
-        shaderlab,
-        shell,
-        sql,
-        svelte,
-        swift,
-        toml,
-        tsx,
-        typescript,
-        vue,
-        xml,
-        yaml,
-        zig,
-      ],
+      langs: [],
       engine: createJavaScriptRegexEngine(),
     });
   }
-  return highlighterPromise;
+  const hl = await highlighterPromise;
+  if (langs) {
+    const list = typeof langs === "string" ? [langs] : langs;
+    await Promise.all(list.map((l) => ensureLangLoaded(hl, l)));
+  }
+  return hl;
 }

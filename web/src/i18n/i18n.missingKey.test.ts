@@ -28,13 +28,13 @@ describe("i18n missing-key / skeleton keys", () => {
 
   it("exposes settings.agents.title and hub.home.title in en", () => {
     expect(i18n.t("settings.agents.title")).toBe("Agents");
-    expect(i18n.t("hub.home.title")).toBe("Workspace");
+    expect(i18n.t("hub.home.title")).toBe("Remote Hosts");
   });
 
   it("exposes the same keys in zh-CN", async () => {
     await i18n.changeLanguage("zh-CN");
     expect(i18n.t("settings.agents.title")).toBe("智能体");
-    expect(i18n.t("hub.home.title")).toBe("工作区");
+    expect(i18n.t("hub.home.title")).toBe("远程主机");
     await i18n.changeLanguage("en");
   });
 

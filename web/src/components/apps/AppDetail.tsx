@@ -1,23 +1,27 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
+  ArrowClockwise,
   ArrowSquareOut,
   DownloadSimple,
   Play,
   Prohibit,
+  TerminalWindow,
   Trash,
   X,
 } from "@phosphor-icons/react";
 
-import type { AppView } from "../../api/apps";
+import { fetchAppLogs, type AppView } from "../../api/apps";
 import { builtinAppName, openAppPanel, openBuiltinAppView } from "../../lib/appPanel";
 import { appDescription } from "../../lib/appText";
 import i18n from "../../i18n";
 import { useDockWorkspaceId } from "../../lib/panelVisibility";
 import { getAppsBucket, useAppsStore } from "../../stores/appsStore";
 import { useToastStore } from "../../stores/toastStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { AgentMarkdown } from "../AgentMarkdown";
 import { AppIcon } from "./AppIcon";
+import { AppMcpSection } from "./AppMcpSection";
 
 function statusLabel(status: AppView["status"]): string {
   return i18n.t(`apps.status.${status}`, { defaultValue: status });
@@ -39,7 +43,9 @@ export function AppDetail({
   close: () => void;
 }) {
   const dockWsId = useDockWorkspaceId();
+  const activeWsId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const wsScope = dockWsId || undefined;
+  const effectiveWsId = dockWsId || activeWsId || undefined;
   const busy = useAppsStore((state) => getAppsBucket(state, wsScope).busy[app.id]);
   const install = useAppsStore((state) => state.install);
   const start = useAppsStore((state) => state.start);
@@ -48,6 +54,9 @@ export function AppDetail({
   const trust = useAppsStore((state) => state.trust);
   const showToast = useToastStore((state) => state.showToast);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logsText, setLogsText] = useState<string | null>(null);
+  const [logsBusy, setLogsBusy] = useState(false);
   const isBuiltin = app.source === "builtin";
   const managed = app.install;
   const isInstalled = managed?.installed ?? true;
@@ -61,7 +70,20 @@ export function AppDetail({
 
   useEffect(() => {
     setConfirmUninstall(false);
+    setLogsOpen(false);
+    setLogsText(null);
   }, [app.id]);
+
+  const loadLogs = useCallback(async () => {
+    setLogsBusy(true);
+    try {
+      setLogsText(await fetchAppLogs(app.id, wsScope));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      setLogsBusy(false);
+    }
+  }, [app.id, showToast, wsScope]);
 
   const action = async (task: () => Promise<void>) => {
     try {
@@ -222,10 +244,7 @@ export function AppDetail({
             {progress.percent !== null ? <span>{progress.percent}%</span> : null}
           </div>
           <div className="apps-progress-track">
-            <div
-              className="apps-progress-fill"
-              style={{ width: `${progress.percent ?? 8}%` }}
-            />
+            <div className="apps-progress-fill" style={{ width: `${progress.percent ?? 8}%` }} />
           </div>
           {progress.message ? (
             <div className="apps-progress-message">{progress.message}</div>
@@ -249,6 +268,10 @@ export function AppDetail({
         </div>
       ) : null}
 
+      {app.mcp && effectiveWsId ? (
+        <AppMcpSection app={app} spec={app.mcp} workspaceId={effectiveWsId} />
+      ) : null}
+
       {showTrust ? (
         <div className="apps-trust">
           <div className="apps-section-title">{i18n.t("apps.trustTitle")}</div>
@@ -268,6 +291,60 @@ export function AppDetail({
           >
             {i18n.t("apps.trust")}
           </button>
+        </div>
+      ) : null}
+
+      {app.data_dir || app.port ? (
+        <div className="apps-meta-rows">
+          {app.port ? (
+            <div className="apps-meta-row">
+              <span className="apps-path-label">{i18n.t("apps.port")}</span>
+              <code>127.0.0.1:{app.port}</code>
+            </div>
+          ) : null}
+          {app.data_dir ? (
+            <div className="apps-meta-row">
+              <span className="apps-path-label">{i18n.t("apps.dataDir")}</span>
+              <code>{app.data_dir}</code>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!app.builtin_view && isInstalled ? (
+        <div className="apps-logs">
+          <div className="apps-logs-head">
+            <button
+              type="button"
+              className="apps-action"
+              onClick={() => {
+                const next = !logsOpen;
+                setLogsOpen(next);
+                if (next) void loadLogs();
+              }}
+            >
+              <TerminalWindow size={13} />
+              {logsOpen ? i18n.t("apps.hideLogs") : i18n.t("apps.viewLogs")}
+            </button>
+            {logsOpen ? (
+              <button
+                type="button"
+                className="apps-icon-button"
+                aria-label={i18n.t("apps.refresh")}
+                disabled={logsBusy}
+                onClick={() => void loadLogs()}
+              >
+                <ArrowClockwise size={12} />
+              </button>
+            ) : null}
+          </div>
+          {logsOpen ? (
+            <pre className="apps-pre apps-logs-pre">
+              {logsBusy && logsText === null
+                ? i18n.t("apps.loading")
+                : logsText?.trim() || i18n.t("apps.noLogs")}
+            </pre>
+          ) : null}
         </div>
       ) : null}
 

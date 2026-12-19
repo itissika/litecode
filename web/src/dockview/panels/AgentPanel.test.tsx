@@ -410,8 +410,6 @@ describe("AgentPanel — fail-closed identity classification", () => {
             },
           ],
           folders: [],
-          loading: false,
-          error: null,
         },
       },
     });
@@ -444,8 +442,6 @@ describe("AgentPanel — fail-closed identity classification", () => {
               },
             ],
             folders: [],
-            loading: false,
-            error: null,
           },
         },
       });

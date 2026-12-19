@@ -25,9 +25,9 @@ use crate::llm::http_runtime::{self, RouteKey};
 use crate::llm::provider::LlmProvider;
 use crate::llm::request::ModelRequest;
 use crate::platform_knobs::ThinkingSpec;
+use crate::context_pipeline::media::tokens::classify_input_file;
 use crate::provider_catalog::{ProviderQuirk, ReasoningReplay, ResolvedModel};
-use crate::session::media_tokens::classify_input_file;
-use crate::types::{LitecodeError, Result, StreamEvents};
+use crate::types::{LitecodeError, MediaKind, Result, StreamEvents};
 
 use super::http::{
     EmptyStreamAction, ReconnectBudget, on_broken_stream, preserve_partial, send_cancellable,
@@ -67,6 +67,13 @@ impl ResponsesCodec {
     }
 
     fn build_body(&self, params: &ModelRequest, stream: bool) -> Result<Value> {
+        if params.purpose == crate::llm::RequestPurpose::Compaction
+            && crate::context_pipeline::media_budget::any_item_has_media(&params.input)
+        {
+            return Err(LitecodeError::Llm(
+                "hard gate: compaction request must never carry media".into(),
+            ));
+        }
         let model = &self.model;
         let effort = self.effort(params.thinking);
         let thinking_active = self.thinking_active(params.thinking);
@@ -308,16 +315,42 @@ fn map_input_content(content: &InputContent) -> serde_json::Result<Value> {
     let Some(url) = file.file_data.as_deref().or(file.file_url.as_deref()) else {
         return serde_json::to_value(content);
     };
-    let (part_type, url_key) = match classify_input_file(file) {
-        Some("image") => ("input_image", "image_url"),
-        Some("video") => ("input_video", "video_url"),
-        Some("audio") => ("input_audio", "audio_url"),
-        _ => return serde_json::to_value(content),
-    };
-    let mut mapped = serde_json::Map::new();
-    mapped.insert("type".into(), Value::from(part_type));
-    mapped.insert(url_key.into(), Value::from(url));
-    Ok(Value::Object(mapped))
+    match classify_input_file(file) {
+        Some(MediaKind::Image) => Ok(serde_json::json!({
+            "type": "input_image",
+            "image_url": url,
+        })),
+        Some(MediaKind::Video) => Ok(serde_json::json!({
+            "type": "input_video",
+            "video_url": url,
+        })),
+        Some(MediaKind::Audio) => {
+            if let Some(rest) = url.strip_prefix("data:")
+                && let Some((meta, b64)) = rest.split_once(";base64,")
+            {
+                let mime = meta.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                let format = match mime.as_str() {
+                    "audio/mpeg" | "audio/mp3" => "mp3",
+                    "audio/wav" | "audio/x-wav" => "wav",
+                    "audio/ogg" => "ogg",
+                    "audio/flac" => "flac",
+                    "audio/mp4" | "audio/m4a" => "m4a",
+                    "audio/webm" => "webm",
+                    _ => "mp3",
+                };
+                Ok(serde_json::json!({
+                    "type": "input_audio",
+                    "input_audio": { "data": b64.trim(), "format": format },
+                }))
+            } else {
+                Ok(serde_json::json!({
+                    "type": "input_audio",
+                    "audio_url": url,
+                }))
+            }
+        }
+        _ => serde_json::to_value(content),
+    }
 }
 
 /// Final wire-shape cleanup.
@@ -433,13 +466,7 @@ impl ResponsesCodec {
                     error_prefix(&self.model)
                 )));
             }
-            let resp = match check_event_stream_content_type(resp).await {
-                Ok(resp) => resp,
-                Err(error) => match on_broken_stream(&mut budget, cancel, false).await? {
-                    EmptyStreamAction::Retry => continue 'open,
-                    EmptyStreamAction::GiveUp => return Err(error),
-                },
-            };
+            let resp = check_event_stream_content_type(resp).await?;
 
             let mut terminal_items: Option<Vec<Item>> = None;
             let mut reader = SseLineReader::new();
@@ -1179,12 +1206,7 @@ endpoint_type = "responses"
     #[tokio::test]
     async fn non_event_stream_content_type_surfaces_the_proxy_body() {
         let body = r#"{"error":{"message":"upstream exploded"}}"#;
-        let endpoint = serve_times(
-            super::ReconnectBudget::max_attempts() as usize,
-            body.to_string(),
-            "application/json",
-        )
-        .await;
+        let endpoint = serve_once(body.to_string(), "application/json", None).await;
         let codec = codec_at(OPENAI_PROVIDER, &endpoint);
         let message = codec
             .complete_with_stream_events(

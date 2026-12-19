@@ -275,11 +275,12 @@ export function SearchPanel(props: IDockviewPanelProps) {
       const detail = await getEnginesDetail(dockWsId || undefined);
       const retrieval = detail.retrieval;
       const enabled =
-        retrieval.desired &&
-        (retrieval.global_enabled ?? true) &&
-        retrieval.usable !== "unavailable";
+        retrieval.enabled &&
+        retrieval.global_enabled &&
+        retrieval.model_ready &&
+        retrieval.state !== "failed";
       setSemanticEnabled(enabled);
-      setRetrievalReady(enabled && retrieval.usable === "ready");
+      setRetrievalReady(enabled && retrieval.available && (retrieval.state === "warm" || retrieval.worker_alive));
       setCudaOrt(retrieval.embed_device === "cuda-ort");
     } catch {
       setSemanticEnabled(false);

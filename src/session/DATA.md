@@ -161,37 +161,34 @@ AgentView/projector 在读取边界把它展开成唯一形状：
 
 摘要验收只检查 provider finish 为 `Completed`、trim 后非空、无 tool call/image、且 `summary_tokens < source_tokens`；失败时以完全相同的请求重试一次，第二次失败是硬失败且不写 checkpoint。不存在质量分、章节、anchor、placeholder 或 prior-summary 验收启发式。
 
-#### `reminder/*` — 一条提醒独占一个 seq
+#### `ctx/state` 与 `ctx/event` — 去中心化上下文投递
 
-提醒只有一个写入口 `append_reminder`。body 是冻结的 `Reminder` JSON（结构化字段 + 写入时生成的 `text`），不是 `Item`。AgentView 对每个 reminder seq 投影恰好一个 user `Item`：`<system-reminder>\n{text}\n</system-reminder>`。已发送前缀不重写。锚点仍只认 `item/user`。
+内核不再持有中心化提醒引擎（原 `src/reminder/` 已物理删除），也不解析任何业务枚举或业务字段。内核只提供两个业务无关的基础能力：
 
-只在请求缝隙、构建 view 之前追加。缝隙顺序：`sync_request_seam` → 必要时压缩 → 压缩后再 sync 一次 → `prepare_view`。同一缝隙内的写入顺序固定。
+1. **只读活脊骨视图** `ContextSpineView`：记录当前活脊骨上已落盘的 `latest_states: Map<key, version>`、`seen_event_ids: Set<event_id>` 以及 `has_checkpoint: bool`（活脊骨是否以压缩摘要起步）。压缩（`compacted`）或回退（`truncate`）后，旧脊骨上的 `ctx/state` 自动离开 `ContextSpineView`，无需维护专用恢复行。
+2. **通用投递箱与原子批次落盘** `ContextBox` + `CommitContextBatch`：外部提供方按自身节奏调用 `SessionService::deliver_context` 投递 `ContextDelivery::State`（活状态，按 `(key, version)` 幂等）或 `ContextDelivery::Event`（一次性事件，按 `event_id` 持久幂等，可带 `replace_key` 合并未落盘事件），并声明可见性（`Visible` / `Hidden`）与空闲唤醒策略（`NoWake` / `WakeIfWatched`）。
 
-压缩后的重新注入会折成一条：脊骨以 `compacted` 开头时，同一缝隙里的 env / tasks / memory / background 合并成一条 `reminder/restore`（`RestoreBody.parts` 保留各分量），模型只看到**一个** user `Item`。只有这四类 Hidden 提醒折叠；`bash_exit` / `subagent_settled` 的可见切痕和其余 kind 仍各占一行。`view_from_spine` 对 bundle 逐分量登记 `latest_by_kind` / `kinds_after_compacted`，env 的 Diff 与另三类的「压缩后只补一次」不变。
+单步顺序固定为：**`compact_if_needed` → 单次 `sync_request_seam` → `prepare_view`**（即使发生压缩也只同步一次上下文）。请求缝隙采用 **非破坏性 `peek_all` → 单事务 `CommitContextBatch` → 落盘成功后 `ack`**，落盘失败绝不丢失待投递项，无需回滚胶水。
 
-| kind | 触发 | HumanView | 何时写 |
+- **同缝隙隐藏活状态自动合并**：同一批次中来自不同提供方的多个隐藏（`visible: false`）`ctx/state` 更新由内核按业务无关规则合并为**一条** `ctx/state` 行（`entries: [{ key, version }, ...]`、`text` 以 `\n\n` 连接），保持「一行 = 一个 `seq` = 一个 `<system-reminder>` user Item」，避免连续多条 user Item 冲淡模型权重，同时保证已发送前缀的 Prompt Cache 稳定。可见状态与 `ctx/event` 各自独立占行。
+- **幂等与去重**：同一缝隙重复 `key` 只保留最新值；活脊骨已存在相同 `(key, version)` 的状态自动跳过；`ctx/event` 通过同事务 `session_operations`（`ctx_event:{event_id}`）实现跨压缩/跨重启持久幂等。
+- **统一空闲唤醒**：`runtime/context_wake.rs` 仅询问业务无关的 `has_waking_context(session_id)`，满足有 UI 订阅且会话空闲时以 `TurnInput::Wake` 拉起回合，由首个请求缝隙原子落盘。
+
+| kind | 语义 | HumanView | body |
 |---|---|---|---|
-| `reminder/env` | Diff | 隐藏 | 工作目录、系统、日期（精确到日）、时区相对脊骨上同 kind 最新一行变了 |
-| `reminder/tasks` | Restore | 隐藏 | 脊骨以 `compacted` 开头、压缩后还没有这个 kind、待办或活动计划非空 |
-| `reminder/background` | Restore | 隐藏 | 同上，仍在跑的 bash 或子会话计数非空 |
-| `reminder/restore` | Restore | 隐藏 | 压缩后同一缝隙里 env/tasks/memory/background 命中 ≥2 条时折成这一条；分量在 `parts` 里 |
-| `reminder/plan_changed` | **已停写** | 隐藏 | 不再产生新行；仍是可读 kind，老行按原 body 渲染（曾按磁盘 revision 与 `active_plan.revision` 的 Diff 写出） |
-| `reminder/files_changed` | Event | 隐藏 | 外部改了本会话跟踪的文件。只列路径，不带内容 |
-| `reminder/bash_exit` | Event | 切痕「后台终端退出」 | 后台 `run` 作业**进程退出**（不等 stdout/stderr 读完，孙进程仍持管道时也照发）。`wait` 或 `kill` 已消费的通知不进这里 |
-| `reminder/subagent_settled` | Event | 切痕「子会话结束」 | 后台子会话回合结束 |
-| `reminder/custom_tool_settled` | Event | 切痕「后台自定义工具结束」 | 后台自定义工具任务结束。结果经 mailbox 在请求缝隙写入，不发明 FunctionCallOutput |
-| `reminder/mentions` | **已停写** | 隐藏 | 不再产生新行；仍是可读 kind，老行按原 body 渲染（曾是消息引用的知识节点/符号快照附着） |
-| `reminder/knowledge_status` | Diff（按 class） | 隐藏 | 人键入 user 消息后附着知识库 class 提示；没有 enabled 节点不写（pending / disabled 视同空库，它们的问题也不计入）；只统计 enabled 节点上的错误，没有错误则报 enabled 数量；活面上同 class 不重复写 |
+| `ctx/state` | 活状态快照（按 `(key, version)` 幂等） | `visible=false` 隐藏（带 `hidden: true`）；`visible=true` 渲染为系统切痕 | `{ entries: [{ key, version }], text, visible, display?: { summary?, target_session_id? } }` |
+| `ctx/event` | 一次性异步事件（按 `event_id` 持久幂等） | 同上，优先展示 `display.summary`，带 `target_session_id` 时可点击跳转 | `{ source, event_id, text, visible, display?: { summary?, target_session_id? } }` |
 
-隐藏行仍然下发，带 `hidden: true`，seq 游标保持连续。可见性只在 Rust 的 `ReminderKind::visibility` 声明；前端只认 `hidden`。
+当前外部提供方自治清单：
+- **活状态提供方**（`runtime/context_providers.rs`）：
+  - `env`（工作目录/系统/日期）：按 `(key, version)` 实时差分投递；
+  - `todo`（待办）、`plan`（活动计划，每次缝隙仍无感校验并清理已删计划文件）、`memory`（会话记忆）：彼此完全解耦，且仅在压缩后（`has_checkpoint && state_version(key).is_none()`）恢复投递一次（同缝隙与 `env` 自动合并为单条 `ctx/state`），平时不复读模型自身工具调用结果。
+- **一次性事件提供方**：后台 bash 进程退出/用户 Kill（仅汇报退出本身，不夹带运行中列表；已被 `wait` 消费则撤回待投递事件；`WakeIfWatched`）；子会话结束（`settled`，`WakeIfWatched`）、子会话被停止（`stopped`，`NoWake`）、子会话被删除（`deleted`，`NoWake`，无跳转目标）。
+- **已移除主动推送**：外部文件变更主动提醒（原 `FileTracker` / `reminder/files_changed`）、`reminder/knowledge_status` 旁路、运行中后台任务活状态推送（原 `reminder/background` 与 `background_job_ids`）、`reminder/restore` 专用行。
 
-进程退出与输出读完是两个事实：registry 的 `alive` 只表示进程未回收，`reader_eof` 表示管道读完。`bash_exit` 与 `running` 列表只认前者；日志仍可能增长的作业（`alive=false, reader_eof=false`）不再出现在 running 列表里。
+#### 历史 `reminder/*` — 只读冻结回放
 
-bash 退出、子会话结束和后台自定义工具结束不再在 auto-turn 里先写提醒再把同一段文本当用户输入。它们只做非消费的「是否有待处理」检查，然后 `TurnInput::Wake`。首个缝隙写出对应行。回合中途的 bash 退出也不再拼进 tool result，而是在下一个请求缝隙独占一个 seq。
-
-文件跟踪是会话上的 Live 状态，不进 SessionEvent。工具管线在每次调用后把 `resource_keys` 里的文件路径交给 `FileTracker`；每个 tool batch 结束后 `absorb()` 重新快照，本会话自己的 edit / write / bash 副作用不报告。缝隙里先比 mtime 和长度，变了再用 hash 确认。最多跟踪 256 个文件（LRU）；超过 2MB 只比 mtime 和长度；删除也报告。进程重启后清空。
-
-打开旧库时一次性把 `reminder/job_exit`、`reminder/plan` 原地改成新 kind 和新 body，并剥掉 `compacted` 摘要里内嵌的 `<system-reminder>`。不改 `seq` 和 `next_seq`。已写入的 `reminder/model` 与 `reminder/step_budget` 不再是活 kind：读入时不进脊骨、不发给模型，HumanView 隐藏。
+旧 SQLite 库中已存在的 `reminder/*` 行保持只读可加载（禁止新写）：AgentView 直接按 `data.text` 渲染为 `<system-reminder>\n{text}\n</system-reminder>`；HumanView 按原可见性展示（`reminder/bash_exit`、`reminder/subagent_settled` 可见，其余隐藏）；已退役的 `reminder/model` 与 `reminder/step_budget` 仍降级为 `Unknown(ignorable=true)` 不进脊骨。
 
 #### 系统代发的用户消息 — 不是人键入；body 仍是 user `Item`
 
@@ -227,7 +224,7 @@ bash 退出、子会话结束和后台自定义工具结束不再在 auto-turn �
 | 职责 | 模型原子 |
 | 身份 | 无（`ItemId` / `CallId` 都不是 `LogSeq`） |
 | 形状 | SDK `message` / `reasoning` / `function_call` / `function_call_output` |
-| 规则 | 人键入的 user `message` 记 `item/user`。提醒记 `reminder/<kind>`，body 是冻结的 `Reminder` JSON；AgentView 再投影成带 `<system-reminder>` 的 user `Item`。新会话不单独发 `bash` / `wait_shell` / `kill_shell`；旧的这类 Item 仍是 `function_call`，可以回放。websearch 仍是 `function_call` |
+| 规则 | 人键入的 user `message` 记 `item/user`。上下文投递记 `ctx/state` 或 `ctx/event`（历史只读 `reminder/*` 仍可回放），body 含写入时冻结的 `text`；AgentView 投影成带 `<system-reminder>` 的 user `Item`。新会话不单独发 `bash` / `wait_shell` / `kill_shell`；旧的这类 Item 仍是 `function_call`，可以回放。websearch 仍是 `function_call` |
 
 ---
 
@@ -290,7 +287,7 @@ bash 退出、子会话结束和后台自定义工具结束不再在 auto-turn �
 
 ```text
 SessionEvent → 脊骨 → GateRow（已入账行 log_seq 皆 Some）
-append  item/user | reminder/* | plan/execute | item/* | compacted | 控制面
+append  item/user | ctx/state | ctx/event | plan/execute | item/* | compacted | 控制面
 seal    未闭合的 item/assistant 或 item/tool_call     → 取消本轮
 AgentView = 装配(脊骨)
 结束    已入账 LogSeq 不再当新行提交

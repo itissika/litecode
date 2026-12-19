@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-import { turnMapIsBusy, useTurnStore } from "../stores/turnStore";
+import { useTurnBusy } from "../stores/turnActivity";
 
 export type PersistStatus =
   | "idle"
@@ -222,14 +222,16 @@ export class SettingsPersistController<D, P> {
 
 export function useSettingsPersist<D, P>(
   draft: D,
-  opts: SettingsPersistOptions<D, P> & { enabled?: boolean },
+  opts: SettingsPersistOptions<D, P> & {
+    enabled?: boolean;
+    workspaceId?: string;
+  },
 ): void {
-  // The backend rejects settings writes while any turn is running. Gate the
-  // controller on turn-busy centrally: while blocked nothing is scheduled or
-  // flushed (no doomed PUT + error/revert); when the turn ends the held draft
-  // saves itself. The controller is NOT disposed for this — a fresh one would
-  // treat the dirty draft as its committed baseline and swallow the edit.
-  const turnBusy = useTurnStore((s) => turnMapIsBusy(s.byId));
+  // Gate the controller on the exact same per-workspace / global turn-busy
+  // source as the UI lock banner and settingsStore write guards: while blocked
+  // nothing is scheduled or flushed (no doomed PUT + error/revert); when the
+  // turn ends the held draft saves itself.
+  const turnBusy = useTurnBusy(opts.workspaceId);
   const enabled = opts.enabled ?? true;
   const controllerRef = useRef<SettingsPersistController<D, P> | null>(null);
   const optsRef = useRef(opts);

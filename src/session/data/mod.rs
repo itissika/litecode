@@ -5,7 +5,6 @@ pub mod command;
 #[cfg(test)]
 mod final_immutability_tests;
 mod metrics;
-mod reader;
 pub(crate) mod sqlite;
 mod writer;
 
@@ -25,7 +24,7 @@ pub use command::{
     SessionRevision, StreamItemUpdate,
 };
 pub use metrics::{WriterMetricsSnapshot, WriterState};
-pub use reader::SessionReadPool;
+pub use sqlite::read_pool::SessionReadPool;
 pub use writer::{FaultKind, MAX_GROUP_COMMIT, WRITER_QUEUE_CAPACITY, WriteOptions};
 use writer::{WriterHandle, WriterHooks};
 

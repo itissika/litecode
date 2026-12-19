@@ -141,7 +141,7 @@ export function registerShaderSupport(monaco: typeof Monaco): void {
     monaco.languages.registerCompletionItemProvider(id, completion);
   }
 
-  void getMarkdownHighlighter()
+  void getMarkdownHighlighter(SHADER_LANGUAGE_IDS)
     .then((highlighter) => {
       for (const id of SHADER_LANGUAGE_IDS) {
         monaco.languages.setTokensProvider(

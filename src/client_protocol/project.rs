@@ -14,6 +14,26 @@ use super::protocol::{
     SessionSnapshot, StructuredError, TurnSnapshot, TurnTokenStats, WireEvent, WireTurnPhase,
 };
 
+/// Whether HumanView hides this row on the wire.
+///
+/// `ctx/state` and `ctx/event` rows self-describe visibility via `data.visible`.
+/// Historical `reminder/*` rows preserve their original read-only visibility.
+pub fn is_hidden_event(event: &crate::session::event::SessionEvent) -> bool {
+    match &event.event_type {
+        crate::session::event::EventType::ContextState
+        | crate::session::event::EventType::ContextEvent => !event
+            .data
+            .get("visible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        crate::session::event::EventType::LegacyReminder(kind) => !matches!(
+            kind.as_str(),
+            "reminder/bash_exit" | "reminder/subagent_settled"
+        ),
+        _ => false,
+    }
+}
+
 /// Project one durable SessionEvent row for `buffer/item`.
 pub fn buffer_log_row(
     session_id: &str,
@@ -42,7 +62,7 @@ pub fn buffer_log_row(
     if let Some(child_id) = child_session_id {
         params["child_session_id"] = Value::String(child_id);
     }
-    if crate::reminder::hidden_kind(event.event_type.as_str()) {
+    if is_hidden_event(event) {
         params["hidden"] = Value::Bool(true);
     }
     notification(super::protocol::methods::BUFFER_ITEM, params)
@@ -76,7 +96,7 @@ pub fn binding_projection(
         Some(id) => match resolved.catalog().model(id) {
             Some(m) => (
                 m.id.clone(),
-                m.label.clone(),
+                m.display_label().to_string(),
                 effective_context_window(m, context_mode_enum),
                 m.max_output,
             ),
@@ -127,7 +147,7 @@ pub fn list_binding_projection(
         Some(id) => match resolved.catalog().model(id) {
             Some(m) => (
                 m.id.clone(),
-                m.label.clone(),
+                m.display_label().to_string(),
                 effective_context_window(m, context_mode_enum),
                 m.max_output,
             ),
@@ -712,12 +732,35 @@ fn turn_error(
     }
 }
 
-pub fn session_list(list: super::protocol::SessionList) -> serde_json::Value {
+pub fn daemon_roster(snapshot: &crate::serve::DaemonRosterSnapshot) -> serde_json::Value {
     notification(
-        "session/list",
+        super::protocol::methods::DAEMON_ROSTER,
         serde_json::json!({
-            "sessions": list.sessions,
-            "folders": list.folders,
+            "workspaces": snapshot.workspaces,
+            "rosters": snapshot.rosters,
+        }),
+    )
+}
+
+pub fn daemon_workspaces(workspaces: &[crate::serve::WorkspaceListEntry]) -> serde_json::Value {
+    notification(
+        super::protocol::methods::DAEMON_WORKSPACES,
+        serde_json::json!({
+            "workspaces": workspaces,
+        }),
+    )
+}
+
+pub fn daemon_workspace_roster(roster: &crate::serve::WorkspaceRoster) -> serde_json::Value {
+    notification_ws(
+        super::protocol::methods::DAEMON_WORKSPACE_ROSTER,
+        &roster.workspace_id,
+        serde_json::json!({
+            "workspace_id": roster.workspace_id,
+            "mounted": roster.mounted,
+            "sessions": roster.sessions,
+            "folders": roster.folders,
+            "bots": roster.bots,
         }),
     )
 }
@@ -799,6 +842,7 @@ pub fn model_infos(resolved: &crate::config::ResolvedConfig) -> Vec<ModelInfo> {
             label: model.display_label().to_string(),
             context_window: model.context_window,
             provider_id: model.provider_id.clone(),
+            provider_name: model.provider_name.clone(),
             modalities: model
                 .modalities
                 .iter()
@@ -856,6 +900,7 @@ pub fn server_stats(sample: crate::telemetry::MemorySample) -> serde_json::Value
             "core_rss_kb": sample.core_kb,
             "embed_rss_kb": sample.embed_kb,
             "lsp_rss_kb": sample.lsp_kb,
+            "tools_rss_kb": sample.tools_kb,
             "ts_ms": chrono::Utc::now().timestamp_millis(),
         }),
     )
@@ -1150,6 +1195,22 @@ pub fn lifecycle_event_to_wire(ev: &LifecycleEvent) -> Value {
             kind,
             progress,
         } => session_lifecycle_turn_step(session_id, kind, &turn_progress_to_snapshot(progress)),
+        LifecycleEvent::SessionModelChanged {
+            session_id,
+            model_id,
+            api_model_id,
+            label,
+        } => notification(
+            "session/lifecycle",
+            json!({
+                "session_id": session_id,
+                "event": "model_changed",
+                "turn": null,
+                "model_id": model_id,
+                "api_model_id": api_model_id,
+                "label": label,
+            }),
+        ),
     }
 }
 

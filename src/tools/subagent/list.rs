@@ -68,7 +68,7 @@ impl SubagentListTool {
             if !last_send.is_empty() {
                 out.push_str(&format!("  last_send: {last_send}\n"));
             }
-            out.push_str(&format!("  state: {}\n", status.as_str()));
+            out.push_str(&format!("  status: {}\n", status.as_str()));
             let mut row = serde_json::Map::new();
             row.insert("id".into(), Value::String(id.clone()));
             row.insert("agent".into(), Value::String(meta.agent_id.clone()));
@@ -76,7 +76,7 @@ impl SubagentListTool {
                 "responsibility".into(),
                 Value::String(meta.responsibility.clone()),
             );
-            row.insert("state".into(), Value::String(status.as_str().to_string()));
+            row.insert("status".into(), Value::String(status.as_str().to_string()));
             // Live from session data for human-facing content text.
             match service.transcript_file(&id) {
                 Ok(file) => {
@@ -104,7 +104,7 @@ impl SubagentListTool {
             rows.push(Value::Object(row));
         }
         ToolCallResult::ok(out).with_data(json!({
-            "sessions": rows,
+            "children": rows,
         }))
     }
 }
@@ -127,6 +127,35 @@ impl Tool for SubagentListTool {
         "subagent.list"
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "List child subagents spawned by this session.".into(),
+            input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["children"],
+                "properties": {
+                    "children": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "agent", "responsibility", "status"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "agent": { "type": "string" },
+                                "responsibility": { "type": "string" },
+                                "status": { "type": "string" },
+                                "reason": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
+            })),
+        })
+    }
+
     fn execute(
         &self,
         _input: Value,
@@ -147,9 +176,6 @@ impl Tool for SubagentListTool {
         true
     }
 
-    fn set_active_session(&self, session_id: String) {
-        *self.session_id.lock().unwrap() = session_id;
-    }
 }
 
 #[cfg(test)]

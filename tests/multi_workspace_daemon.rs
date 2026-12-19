@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use litecode::config::{SettingsWriter, TurnGuardRegistry, init_workspace, peek_workspace_id};
-use litecode::optional::EngineManager;
 use litecode::serve::router;
 use litecode::serve::{DaemonState, ServeState};
 use litecode::session::WorkspaceWriteLease;
@@ -331,12 +330,8 @@ impl Env {
         seed_global_db(&db_path);
 
         let turn_guards = Arc::new(TurnGuardRegistry::new());
-        let engine_manager = Arc::new(EngineManager::new());
-        let mut writer =
-            SettingsWriter::with_registry(db_path.clone(), Arc::clone(&turn_guards));
-        writer.set_engine_manager(Arc::clone(&engine_manager));
+        let writer = SettingsWriter::with_registry(db_path.clone(), Arc::clone(&turn_guards));
         let mut daemon = DaemonState::new(
-            engine_manager,
             Arc::new(writer),
             Arc::clone(&turn_guards),
             None,
@@ -421,69 +416,6 @@ impl Env {
     fn write(&self, root: &Path, name: &str, contents: &str) {
         std::fs::write(root.join(name), contents).expect("write marker");
     }
-}
-
-// ── 0. Index residency LRU: cooling evicts, unmount forgets, broker lives ──
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn daemon_index_lru_cooling_and_broker_survives_unmount() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db_path = dir.path().join("litecode.db");
-    seed_global_db(&db_path);
-
-    let turn_guards = Arc::new(TurnGuardRegistry::new());
-    let engine_manager = Arc::new(EngineManager::new());
-    let mut writer = SettingsWriter::with_registry(db_path.clone(), Arc::clone(&turn_guards));
-    writer.set_engine_manager(Arc::clone(&engine_manager));
-    let daemon = DaemonState::new(
-        engine_manager,
-        Arc::new(writer),
-        Arc::clone(&turn_guards),
-        None,
-        db_path,
-        None,
-        true,
-    );
-    daemon.set_index_lru_max_for_test(1);
-
-    let (root_a, _) = make_workspace(dir.path(), "ws_lru_a");
-    let (root_b, _) = make_workspace(dir.path(), "ws_lru_b");
-    let id_a = daemon
-        .mount_workspace(root_a, None)
-        .expect("mount a")
-        .workspace_id()
-        .to_string();
-    let id_b = daemon
-        .mount_workspace(root_b, None)
-        .expect("mount b")
-        .workspace_id()
-        .to_string();
-    assert_eq!(daemon.mounted_count(), 2);
-    // Both workspaces share one daemon-wide broker.
-    assert!(daemon.engine_manager.embed_broker().is_some());
-
-    daemon.touch_workspace_index(&id_a);
-    assert!(daemon.hot_index_workspaces().contains(&id_a));
-    daemon.touch_workspace_index(&id_b);
-    daemon.cool_lru_workspaces(&id_b);
-
-    let hot = daemon.hot_index_workspaces();
-    assert!(!hot.contains(&id_a), "LRU evicts A, hot = {hot:?}");
-    assert!(hot.contains(&id_b), "B stays hot, hot = {hot:?}");
-
-    let removed = daemon
-        .unmount_workspace(&id_a, false)
-        .await
-        .expect("unmount a");
-    assert!(removed, "A unmounted");
-    let hot = daemon.hot_index_workspaces();
-    assert!(!hot.contains(&id_a), "unmount forgets A, hot = {hot:?}");
-    assert!(
-        daemon.engine_manager.embed_broker().is_some(),
-        "broker survives an unmount"
-    );
-    assert!(daemon.get_mounted(&id_b).is_some(), "B stays mounted");
-    assert_eq!(daemon.mounted_count(), 1);
 }
 
 // ── 1. HTTP routing + isolation ─────────────────────────────────────────────
@@ -640,7 +572,7 @@ async fn daemon_http_workspace_routing_and_isolation() {
 // ── 2. Per-workspace turn guard on two different write domains ──────────────
 
 fn engine_body() -> Value {
-    json!({ "version": 1, "lsp": { "desired": false, "servers": [] }, "retrieval": { "desired": false } })
+    json!({ "lsp_override": false, "retrieval_override": false })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -827,21 +759,38 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
         "hello on A must carry every workspace: {hello}"
     );
 
-    // Dynamically mounting D pushes workspace/mounted onto A's open socket.
+    // Dynamically mounting D pushes daemon/workspaces and daemon/workspace_roster onto A's open socket.
     let id_d = env.mount(&env.root_d).await;
-    let mounted = until_workspace_method(&mut ws_a, "workspace/mounted", &id_d).await;
-    assert_eq!(mounted["workspace_id"], json!(id_d));
+    let workspaces_ev = until_method(&mut ws_a, "daemon/workspaces").await;
+    let mounted_row = workspaces_ev["params"]["workspaces"]
+        .as_array()
+        .expect("workspaces array")
+        .iter()
+        .find(|row| row["workspace_id"] == json!(id_d))
+        .expect("daemon/workspaces carries newly mounted D");
+    assert_eq!(mounted_row["mounted"], json!(true));
     assert!(
-        mounted["params"]["root"].as_str().is_some_and(|root| !root.is_empty()),
-        "mounted frame names D's root: {mounted}"
+        mounted_row["root"].as_str().is_some_and(|root| !root.is_empty()),
+        "daemon/workspaces names D's root: {mounted_row}"
     );
+    let roster_ev = until_method(&mut ws_a, "daemon/workspace_roster").await;
+    assert_eq!(roster_ev["params"]["workspace_id"], json!(id_d));
+    assert_eq!(roster_ev["params"]["mounted"], json!(true));
 
     // B's socket is the control plane witness for A's unmount later.
     let mut ws_b = ws_connect(env.addr, &id_b).await;
     let _ = until_method(&mut ws_b, "server/hello").await;
 
     // B's lifecycle reaches A's socket tagged with B — cross-workspace fanout.
+    // Empty root sessions stay unlisted until content/title/delete; deleting emits SessionRemoved.
     let session_b = new_session(&mut ws_b).await;
+    ws_b.send(Message::Text(
+        json!({"jsonrpc": "2.0", "id": 102, "method": "session/delete", "params": {"id": session_b}})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("delete session_b");
     let cross = until_workspace_method(&mut ws_a, "session/lifecycle", &id_b).await;
     assert_eq!(
         frame_workspace(&cross),
@@ -854,9 +803,16 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
         "B's own session must be the one announced: {cross}"
     );
 
-    // A's own lifecycle is delivered once, through its own instance path, and
-    // is never re-tagged as B or duplicated by the daemon forwarder.
+    // A's own lifecycle is delivered once, through the daemon forwarder, and
+    // is never re-tagged as B or duplicated.
     let session_a = new_session(&mut ws_a).await;
+    ws_a.send(Message::Text(
+        json!({"jsonrpc": "2.0", "id": 103, "method": "session/delete", "params": {"id": session_a}})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("delete session_a");
     let own = drain_for(&mut ws_a, QUIET_WINDOW).await;
     let mut seen: Vec<(String, String, String)> = Vec::new();
     for frame in &own {
@@ -912,34 +868,34 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
     );
     guard_a.end_turn();
 
-    // Multiplexed RPC: send session/list targeting B over A's open socket.
+    // Daemon-level RPC: request unified daemon/roster over A's open socket.
     ws_a.send(Message::Text(
         json!({
             "jsonrpc": "2.0",
             "id": 701,
-            "method": "session/list",
-            "workspace_id": id_b,
+            "method": "daemon/roster",
             "params": {}
         })
         .to_string()
         .into(),
     ))
     .await
-    .expect("send multiplexed session/list");
+    .expect("send daemon/roster");
     let mux_reply = loop {
         let frame = next_frame(&mut ws_a, FRAME_TIMEOUT)
             .await
-            .expect("multiplexed session/list reply");
+            .expect("daemon/roster reply");
         if frame.get("id") == Some(&json!(701)) {
             break frame;
         }
     };
-    assert_eq!(
-        mux_reply["workspace_id"],
-        json!(id_b),
-        "multiplexed RPC reply must carry target workspace_id: {mux_reply}"
+    let rosters = mux_reply["result"]["rosters"]
+        .as_array()
+        .expect("rosters array");
+    assert!(
+        rosters.iter().any(|r| r["workspace_id"] == json!(id_b)),
+        "daemon/roster includes sibling B: {mux_reply}"
     );
-    assert!(mux_reply["result"]["sessions"].is_array(), "{mux_reply}");
 
     // Unmount A while ws_a is open: A's lane tears down, but the multiplexed WS stays open.
     let removed = env.api.delete(&format!("/api/workspaces/{id_a}")).await;
@@ -958,7 +914,7 @@ async fn daemon_ws_multiplexing_and_unmount_lease_release() {
         json!({
             "jsonrpc": "2.0",
             "id": 702,
-            "method": "session/list",
+            "method": "session/new",
             "workspace_id": id_b,
             "params": {}
         })
@@ -1096,11 +1052,8 @@ async fn zero_mount_daemon(
     web_dist: &Path,
 ) -> (DaemonState, Api, std::net::SocketAddr) {
     let turn_guards = Arc::new(TurnGuardRegistry::new());
-    let engine_manager = Arc::new(EngineManager::new());
-    let mut writer = SettingsWriter::with_registry(db_path.to_path_buf(), Arc::clone(&turn_guards));
-    writer.set_engine_manager(Arc::clone(&engine_manager));
+    let writer = SettingsWriter::with_registry(db_path.to_path_buf(), Arc::clone(&turn_guards));
     let daemon = DaemonState::new(
-        engine_manager,
         Arc::new(writer),
         turn_guards,
         None,
@@ -1165,23 +1118,17 @@ async fn daemon_cold_registry_boot_and_background_sessions_endpoint() {
     assert_eq!(mounted.status, 200, "{:?}", mounted.body);
     assert_eq!(mounted.id(), id_a);
 
-    let sessions = api.get(&format!("/api/workspaces/{id_a}/sessions")).await;
-    assert_eq!(sessions.status, 200, "{:?}", sessions.body);
-    assert_eq!(sessions.body["ok"], json!(true));
-    assert_eq!(sessions.body["mounted"], json!(true));
-    assert_eq!(sessions.body["workspace_id"], json!(id_a));
+    // Legacy HTTP session-list endpoints are retired (404 / 405).
+    let retired_one = api.get(&format!("/api/workspaces/{id_a}/sessions")).await;
+    assert_eq!(retired_one.status, 404, "legacy per-workspace sessions route must be gone");
+    let retired_all = api.get("/api/workspaces/sessions").await;
     assert!(
-        sessions.body["sessions"].is_array(),
-        "a mounted workspace must answer a session array: {:?}",
-        sessions.body
+        retired_all.status == 404 || retired_all.status == 405,
+        "legacy bulk sessions route must be gone, got {}",
+        retired_all.status
     );
-    assert!(sessions.body["folders"].is_array(), "{:?}", sessions.body);
 
-    let unknown = api.get("/api/workspaces/nope/sessions").await;
-    assert_eq!(unknown.status, 404, "{:?}", unknown.body);
-    assert_eq!(unknown.error(), "unknown_workspace");
-
-    // 3. The socket route and its handshake agree with the mount set.
+    // 3. The socket handshake pushes both `server/hello` and `daemon/roster`.
     let mut ws = ws_connect(addr, &id_a).await;
     let hello = until_method(&mut ws, "server/hello").await;
     assert_eq!(hello["params"]["workspace_id"], json!(id_a), "{hello}");
@@ -1190,6 +1137,18 @@ async fn daemon_cold_registry_boot_and_background_sessions_endpoint() {
         Some(1),
         "hello must carry the one mounted workspace: {hello}"
     );
+    let initial_roster = until_method(&mut ws, "daemon/roster").await;
+    let ws_a_roster = initial_roster["params"]["rosters"]
+        .as_array()
+        .expect("rosters")
+        .iter()
+        .find(|row| row["workspace_id"] == json!(id_a))
+        .expect("mounted A in daemon/roster");
+    assert_eq!(ws_a_roster["mounted"], json!(true));
+    assert!(ws_a_roster["sessions"].is_array());
+    assert!(ws_a_roster["folders"].is_array());
+    assert!(ws_a_roster["bots"].is_array());
+
     // Seed one titled session via WS so it is listed even after A unmounts.
     let seeded_sid = new_session(&mut ws).await;
     ws.send(Message::Text(
@@ -1205,58 +1164,46 @@ async fn daemon_cold_registry_boot_and_background_sessions_endpoint() {
     ))
     .await
     .expect("rename seeded session");
-    loop {
+    let mut saw_rename_reply = false;
+    let mut saw_roster_push = false;
+    while !(saw_rename_reply && saw_roster_push) {
         let frame = next_frame(&mut ws, FRAME_TIMEOUT)
             .await
-            .expect("rename reply");
+            .expect("rename reply + daemon/workspace_roster push");
         if frame.get("id") == Some(&json!(901)) {
             assert!(frame.get("error").is_none(), "rename failed: {frame}");
-            break;
+            saw_rename_reply = true;
+        }
+        if frame.get("method") == Some(&json!("daemon/workspace_roster"))
+            && frame.get("workspace_id") == Some(&json!(id_a))
+            && frame["params"]["sessions"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|s| s["id"] == json!(seeded_sid) && s["title"] == json!("cold readable session")))
+        {
+            saw_roster_push = true;
         }
     }
     drop(ws);
 
-    // 4. Unmount keeps the registry row; cold sessions endpoint reads disk read-only.
+    // 4. Unmount keeps the registry row; daemon roster serves cold A read-only without mounting.
     let unmounted = api.delete(&format!("/api/workspaces/{id_a}")).await;
     assert_eq!(unmounted.status, 200, "{:?}", unmounted.body);
     assert!(daemon.get_mounted(&id_a).is_none(), "A is unmounted");
-    let cold = api.get(&format!("/api/workspaces/{id_a}/sessions")).await;
-    assert_eq!(cold.status, 200, "{:?}", cold.body);
-    assert_eq!(cold.body["mounted"], json!(false));
-    let cold_ids: Vec<&str> = cold.body["sessions"]
-        .as_array()
-        .expect("cold sessions array")
+    let cold_snap = daemon.roster_snapshot().await.expect("cold daemon roster snapshot");
+    let cold_row = cold_snap
+        .rosters
         .iter()
-        .filter_map(|row| row["id"].as_str())
-        .collect();
+        .find(|row| row.workspace_id == id_a)
+        .expect("cold A stays in daemon roster");
+    assert!(!cold_row.mounted);
     assert!(
-        cold_ids.contains(&seeded_sid.as_str()),
-        "cold read must return real persisted sessions: {:?}",
-        cold.body
+        cold_row.sessions.iter().any(|s| s.id == seeded_sid),
+        "cold daemon roster must retain persisted sessions: {:?}",
+        cold_row.sessions
     );
     assert!(
         daemon.get_mounted(&id_a).is_none(),
-        "cold read must not mount workspace A"
-    );
-
-    // Bulk sessions endpoint covers cold workspaces too.
-    let bulk = api.get("/api/workspaces/sessions").await;
-    assert_eq!(bulk.status, 200, "{:?}", bulk.body);
-    assert_eq!(bulk.body["ok"], json!(true));
-    let bulk_row = bulk.body["per_workspace"]
-        .as_array()
-        .expect("per_workspace")
-        .iter()
-        .find(|row| row["workspace_id"] == json!(id_a))
-        .expect("bulk includes cold A");
-    assert_eq!(bulk_row["mounted"], json!(false));
-    assert!(
-        bulk_row["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["id"] == json!(seeded_sid)),
-        "bulk includes seeded cold session: {bulk_row}"
+        "cold roster read must not mount workspace A"
     );
     // Cold reads must never acquire WorkspaceWriteLease.
     let lease = WorkspaceWriteLease::acquire(&root_a.join(".litecode"))
@@ -1290,10 +1237,14 @@ async fn daemon_cold_registry_boot_and_background_sessions_endpoint() {
     let live = after.body["workspaces"].as_array().expect("workspaces");
     assert_eq!(live.len(), 1, "{after:?}");
     assert_eq!(live[0]["workspace_id"], json!(id_a));
-    let restored_sessions = api2.get(&format!("/api/workspaces/{id_a}/sessions")).await;
-    assert_eq!(restored_sessions.status, 200, "{:?}", restored_sessions.body);
-    assert_eq!(restored_sessions.body["mounted"], json!(true));
-    assert!(restored_sessions.body["sessions"].is_array());
+    let restored_snap = daemon2.roster_snapshot().await.expect("restored roster");
+    let restored_row = restored_snap
+        .rosters
+        .iter()
+        .find(|row| row.workspace_id == id_a)
+        .expect("restored A in roster");
+    assert!(restored_row.mounted);
+    assert!(restored_row.sessions.iter().any(|s| s.id == seeded_sid));
 
     let _ = api2.delete(&format!("/api/workspaces/{id_a}")).await;
 }
@@ -1302,8 +1253,8 @@ async fn daemon_cold_registry_boot_and_background_sessions_endpoint() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_default_workspace_engine_and_aggregated_tool_surfaces() {
-    use litecode::config::schema::{CustomToolDefinition, ToolSchema};
-    use litecode::config::workspace::{WorkspaceCustomToolsFile, write_workspace_custom_tools};
+    use litecode::config::schema::McpServerDefinition;
+    use litecode::config::workspace::{WorkspaceMcpFile, write_workspace_mcp};
 
     let env = Env::start().await;
     let id_a = env.mount(&env.root_a).await;
@@ -1351,34 +1302,17 @@ async fn daemon_default_workspace_engine_and_aggregated_tool_surfaces() {
         "{:?}",
         engines.body
     );
-    for engine in ["webfetch", "websearch"] {
-        assert!(
-            engines.body["data"]["shared_engines"][engine].is_object(),
-            "{engine} is a daemon engine: {:?}",
-            engines.body
-        );
-    }
 
     // A workspace definition reaches the aggregate tagged with its own owner.
-    let mut file = WorkspaceCustomToolsFile::default();
-    file.tools.insert(
+    let mut file = WorkspaceMcpFile::default();
+    file.servers.insert(
         "ws_probe".into(),
-        CustomToolDefinition {
-            name: "ws_probe".into(),
-            description: "workspace scoped".into(),
-            schema: ToolSchema {
-                schema_type: "object".into(),
-                properties: json!({}),
-                required: Vec::new(),
-            },
+        McpServerDefinition {
             command: "echo".into(),
-            args: Vec::new(),
-            timeout: 120,
-            rules: Vec::new(),
-            suite: None,
+            ..Default::default()
         },
     );
-    write_workspace_custom_tools(&env.root_a, &file).expect("workspace custom tool write");
+    write_workspace_mcp(&env.root_a, &file).expect("workspace mcp write");
 
     let tools = env.api.get("/api/settings/available-tools").await;
     assert_eq!(tools.status, 200, "{:?}", tools.body);
@@ -1397,7 +1331,7 @@ async fn daemon_default_workspace_engine_and_aggregated_tool_surfaces() {
     );
     let scoped = cards
         .iter()
-        .find(|card| card["id"] == json!("ws_probe"))
+        .find(|card| card["id"] == json!("mcp_ws_probe"))
         .unwrap_or_else(|| panic!("workspace card missing: {:?}", tools.body));
     assert_eq!(scoped["origin_scope"], json!("workspace"), "{scoped}");
     assert_eq!(scoped["workspace_id"], json!(id_a), "{scoped}");

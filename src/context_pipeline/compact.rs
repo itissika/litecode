@@ -336,14 +336,19 @@ fn measure_final_surface(
     request: &CompactionRequestContext,
     checkpoint: &CompactionCheckpoint,
     rows_after_cut: &[WorkingRow],
-    data_root: &std::path::Path,
+    _data_root: &std::path::Path,
 ) -> ContextMeter {
     let envelope = ContextEnvelope::from_compaction_request(request);
     let mut view = vec![checkpoint.model_item()];
     view.extend(rows_after_cut.iter().map(|row| row.payload.model_item()));
     let view_seqs = vec![None; view.len()];
-    let projection =
-        super::project_model_view(&view, &view_seqs, None, None, &request.target, data_root);
+    let projection = super::project_model_view(
+        &view,
+        &view_seqs,
+        None,
+        &request.target,
+        crate::context_pipeline::MediaProjectionMode::MainView,
+    );
     ContextMeter::measure_local(
         request.context_window,
         request.target.context_window_max,
@@ -1467,29 +1472,26 @@ fn build_compaction_input(
     cut: usize,
     output_cap: u32,
 ) -> Result<(Vec<Item>, bool)> {
-    let (turn_view, source_seqs, inherited_before_checkpoint, replacement_media) =
+    let (turn_view, source_seqs, inherited_before_checkpoint) =
         if let Some(view) = CompactedView::from_working_rows(rows) {
             (
                 view.items,
                 view.item_seqs,
                 Some(view.inherited_before_checkpoint),
-                view.replacement_media,
             )
         } else {
             (
                 project_items(rows),
                 rows.iter().map(|row| row.log_seq).collect(),
                 None,
-                rows.iter().map(|row| row.replacement_media).collect(),
             )
         };
     let projection = project_model_view(
         &turn_view,
         &source_seqs,
         inherited_before_checkpoint.as_deref(),
-        Some(&replacement_media),
         request.target.as_ref(),
-        &sessions.data_root_path(),
+        crate::context_pipeline::MediaProjectionMode::CompactionNoMedia,
     );
 
     let mut input = Vec::new();

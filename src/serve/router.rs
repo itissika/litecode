@@ -25,11 +25,6 @@ use crate::serve::workspaces_api;
 use crate::session::manager::EMPTY_SESSION_TTL;
 use crate::workspace::{restart_watcher, workspace_router};
 
-/// How often the idle tick checks the session corpus for drift.
-const SESSION_INDEX_TICK: std::time::Duration = std::time::Duration::from_secs(30);
-/// Silent incremental code-index pass (WP-079 `code_index_tick`).
-const CODE_INDEX_TICK: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// Response header naming the workspace an API reply came from.
 const WORKSPACE_HEADER: HeaderName = HeaderName::from_static("x-litecode-workspace-id");
 
@@ -39,7 +34,6 @@ fn instance_api_router() -> Router<ServeState> {
     Router::new()
         .nest("/api/workspace", workspace_router())
         .nest("/api/workspace/apps", crate::apps::routes::router())
-        .nest("/api/apps", crate::apps::routes::router())
         .nest("/api/settings", settings::workspace_router())
         .nest("/api/media", crate::serve::media::router())
 }
@@ -268,52 +262,67 @@ pub(crate) async fn spawn_workspace_upkeep(
 ) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
     restart_watcher(&state.watcher, state.workspace.clone()).await?;
     let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    if let Ok(global_watcher) =
+        crate::config::global_watcher::GlobalConfigWatcher::start(Arc::clone(&state.settings_writer))
+    {
+        handles.push(tokio::spawn(async move {
+            let _keep_alive = global_watcher;
+            std::future::pending::<()>().await;
+        }));
+    }
+    {
+        let mcp_pool = state.runtime.read().expect("runtime lock").mcp_pool.clone();
+        handles.push(crate::serve::mcp_projection::spawn_mcp_projection_bridge(
+            mcp_pool,
+            Arc::clone(&state.service),
+        ));
+    }
     // Resident knowledge index: builds in the background, follows the change bus.
     let knowledge = crate::knowledge::index::start(state.workspace.sandbox().root());
     {
         let workspace = state.workspace.clone();
-        let engines = state.workspace_engines.clone();
+        let path_index = Arc::clone(&state.ide.path_index);
         let runtime = state.runtime.clone();
-        let turn_guard = state.turn_guard.clone();
         handles.push(tokio::spawn(async move {
             let mut rx = workspace.subscribe_changes();
             loop {
                 match rx.recv().await {
                     Ok(change) => {
                         knowledge.notify_paths(&change.paths);
-                        // Sole per-workspace reload of mcp.json / custom_tools.json.
-                        if !turn_guard.is_turn_in_progress()
-                            && change
-                                .paths
-                                .iter()
-                                .any(|p| crate::config::workspace::is_workspace_tool_defs_rel(p))
-                        {
-                            let rt = runtime.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                rt.write()
-                                    .expect("runtime lock")
-                                    .sync_workspace_tool_readiness();
-                            })
-                            .await;
-                        }
-                        let deleted = change.kind == "deleted";
-                        engines.code_search().notify_fs_changes(&change.paths, deleted);
-                        engines.path_index().notify_fs_changes(&change.paths, deleted);
+                        // External plugin/MCP/rule/skill changes hot-sync immediately even during an active turn
+                        // (turn_guard protects only Core prompt/tool prefix, never external plugins).
                         if change
                             .paths
                             .iter()
-                            .any(|p| crate::workspace::filter::path_triggers_code_index_sync(p))
+                            .any(|p| crate::config::workspace::is_workspace_tool_defs_rel(p))
                         {
-                            engines.request_index_sync(workspace.sandbox().root());
+                            let rt = runtime.clone();
+                            let synced = tokio::task::spawn_blocking(move || {
+                                let mut guard = rt.write().expect("runtime lock");
+                                guard.sync_workspace_tool_readiness();
+                                let active_keys: std::collections::HashSet<String> = guard
+                                    .resolved
+                                    .mcp_servers()
+                                    .into_iter()
+                                    .filter(|(_, def)| def.enabled)
+                                    .map(|(id, _)| guard.resolved.mcp_pool_key(&id))
+                                    .collect();
+                                (Arc::clone(&guard.mcp_pool), active_keys)
+                            })
+                            .await;
+                            if let Ok((pool, active_keys)) = synced {
+                                pool.reconcile_external_servers(&active_keys).await;
+                            }
                         }
+                        let deleted = change.kind == "deleted";
+                        path_index.notify_fs_changes(&change.paths, deleted);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         tracing::warn!(
                             skipped,
-                            "workspace change subscriber lagged; requesting index reconcile"
+                            "workspace change subscriber lagged; requesting path rescan"
                         );
-                        engines.code_search().request_reconcile();
-                        engines.path_index().request_rescan();
+                        path_index.request_rescan();
                         knowledge.notify_lagged();
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -322,58 +331,18 @@ pub(crate) async fn spawn_workspace_upkeep(
         }));
     }
     handles.push(spawn_empty_session_gc(state.service.clone()));
-    // Idle maintenance of both session indexes; never on the search path.
-    {
-        let engines = state.workspace_engines.clone();
-        let turn_guard = state.turn_guard.clone();
-        let settled = state.service.clone();
-        handles.push(tokio::spawn(async move {
-            settled.wait_startup_settled().await;
-            let mut tick = tokio::time::interval(SESSION_INDEX_TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                if let Some(reader) = engines.session_reader() {
-                    crate::engines::session_search::spawn_sparse_maintenance(&reader);
-                }
-                if turn_guard.is_turn_in_progress() {
-                    continue;
-                }
-                let engines = engines.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = engines.consume_session_index_work();
-                })
-                .await;
-            }
-        }));
-    }
-    // Periodic incremental code-index pass; never rebuilds, safe during turns.
-    {
-        let engines = state.workspace_engines.clone();
-        handles.push(tokio::spawn(async move {
-            let mut tick = tokio::time::interval(CODE_INDEX_TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                let engines = engines.clone();
-                let _ = tokio::task::spawn_blocking(move || engines.code_index_tick()).await;
-            }
-        }));
-    }
-    // WP-141: watcher error / Rescan / overflow → full disk reconcile.
     {
         let workspace = state.workspace.clone();
-        let engines = state.workspace_engines.clone();
+        let path_index = Arc::clone(&state.ide.path_index);
         handles.push(tokio::spawn(async move {
             let mut rx = workspace.subscribe_rescan();
             loop {
                 match rx.recv().await {
                     Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        tracing::warn!("workspace watcher lost events; requesting index reconcile");
-                        let engines = engines.clone();
+                        tracing::warn!("workspace watcher lost events; requesting path rescan");
+                        let idx = Arc::clone(&path_index);
                         let _ = tokio::task::spawn_blocking(move || {
-                            engines.code_search().request_reconcile();
-                            engines.path_index().request_rescan();
+                            idx.request_rescan();
                         })
                         .await;
                     }
@@ -424,6 +393,14 @@ pub async fn listen_daemon(
     writeln!(std::io::stdout(), "{ready_line}")?;
     std::io::stdout().flush()?;
     tracing::info!("{ready_line}");
+    {
+        let hydrate_daemon = daemon.clone();
+        tokio::spawn(async move {
+            if let Err(error) = hydrate_daemon.hydrate_roster().await {
+                tracing::warn!(%error, "background daemon roster hydrate failed");
+            }
+        });
+    }
     let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown::wait_for_shutdown(shutdown_watch).await;

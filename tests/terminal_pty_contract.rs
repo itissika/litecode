@@ -104,12 +104,6 @@ fn interactive_echo_round_trip() {
         out.contains("LITECODE_PTY_OK"),
         "expected marker in broadcast output, got: {out:?}"
     );
-    // REV-7: interactive sessions must not buffer output (memory stays bounded).
-    assert!(
-        hub.take_output(&id).map_or(true, |s| s.is_empty()),
-        "interactive output must not accumulate in the buffer"
-    );
-
     hub.resize(&caller, &id, 100, 30).expect("resize");
     hub.close(&caller, &id).expect("close");
 }

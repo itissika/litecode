@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { lazy, Suspense, useEffect, useState, useCallback, useMemo } from "react";
 
 import { ShellRail } from "./shell/ShellRail";
 import { WorkspaceStage } from "./shell/WorkspaceStage";
@@ -12,7 +12,6 @@ import {
   THEME_CHANGE_EVENT,
   type ThemeName,
 } from "../lib/theme";
-import { SettingsDialog } from "./panels/SettingsDialog";
 import { useSettingsStore } from "../stores/settingsStore";
 import { AboutContent } from "./panels/AboutPanel";
 import { Logo } from "../components/Logo";
@@ -20,16 +19,21 @@ import { foreignDropIntent, previewForeignDrop } from "../lib/externalDrop";
 import { installNativeViewOcclusion } from "../lib/nativeViewOcclusion";
 import "../lib/litecodeTerminal";
 
+const LazySettingsDialog = lazy(() => import("./panels/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
+
 function readSessionMode(): "local" | "remote" {
   return window.litecode?.getSessionMode?.() === "remote" ? "remote" : "local";
+}
+
+function readRemoteLabel(): string | null {
+  return window.litecode?.getRemoteLabel?.() ?? null;
 }
 
 export function AppShellDockview() {
   const [dialogVisible, setDialogVisible] = useState(false);
   const [aboutReplay, setAboutReplay] = useState(0);
-  const [sessionMode, setSessionMode] = useState<"local" | "remote">(
-    readSessionMode,
-  );
+  const [sessionMode] = useState<"local" | "remote">(readSessionMode);
+  const [remoteLabel] = useState<string | null>(readRemoteLabel);
   const [appTheme, setAppTheme] = useState<ThemeName>(() => getTheme());
   const dockviewTheme = useMemo(
     () => dockviewThemeForApp(appTheme),
@@ -37,12 +41,9 @@ export function AppShellDockview() {
   );
 
   const openSettings = useSettingsStore((s) => s.openSettings);
+  const settingsOpen = useSettingsStore((s) => s.open);
 
   useEffect(() => installNativeViewOcclusion(), []);
-
-  useEffect(() => {
-    setSessionMode(readSessionMode());
-  }, []);
 
   useEffect(() => {
     const onTheme = (e: Event) => {
@@ -55,8 +56,8 @@ export function AppShellDockview() {
 
   const handleMenuAction = useCallback(
     (item: string) => {
-      if (item === "Home") {
-        void window.litecode?.returnToHub?.();
+      if (item === "Remote Window") {
+        void window.litecode?.openRemoteWindow?.();
       } else if (item === "About") {
         setAboutReplay((n) => n + 1);
         setDialogVisible(true);
@@ -75,7 +76,7 @@ export function AppShellDockview() {
     <>
       <div className="litecode-dv-base relative flex h-[100dvh] w-screen flex-col overflow-clip">
         <Logo size="lg" splash />
-        <TitleBar onMenuAction={handleMenuAction} sessionMode={sessionMode} />
+        <TitleBar onMenuAction={handleMenuAction} sessionMode={sessionMode} remoteLabel={remoteLabel} />
 
         {/* clip, not hidden: hidden is still a scroll container, so focusing a
             canvas node scrolls the whole dockview. */}
@@ -115,7 +116,7 @@ export function AppShellDockview() {
         >
           <AboutContent replay={aboutReplay} />
         </FloatingDialog>
-        <SettingsDialog />
+        {settingsOpen ? <Suspense fallback={null}><LazySettingsDialog /></Suspense> : null}
       </div>
     </>
   );

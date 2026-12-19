@@ -1,14 +1,13 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Link,
   CircleNotch,
-  Code,
   Cube,
   Cpu,
   FolderSimple,
   GearSix,
-  PlugsConnected,
-  Robot,
+  PuzzlePiece,
 } from "@phosphor-icons/react";
 
 import {
@@ -17,18 +16,16 @@ import {
 } from "../../stores/settingsStore";
 import type { GlobalSettingsSection } from "../../stores/settingsDocuments";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { SettingsSkeleton } from "../../components/ui/Skeleton";
 import { FloatingDialog } from "../components/FloatingDialog";
 import { ProvidersSection } from "./settings/ProvidersSection";
 import { ModelsSection } from "./settings/ModelsSection";
-import { CustomToolsSection } from "./settings/CustomToolsSection";
-import { McpServersSection } from "./settings/McpServersSection";
-import { AgentsSection } from "./settings/AgentsSection";
+import { ExtensionsSection } from "./settings/ExtensionsSection";
 import { AdvancedSection } from "./settings/AdvancedSection";
 import { GlobalEnginesSection } from "./settings/engines/GlobalEnginesSection";
 import { WorkspaceSettingsPage } from "./settings/WorkspaceSettingsPage";
 import { pathBasename } from "./settings/scope";
-import { useSettingsBlockedReason } from "./settings/shared";import i18n from "../../i18n";
 
 /** Sections that write daemon-wide documents (Block 1 of the nav). */
 type GlobalSection = GlobalSettingsSection;
@@ -40,29 +37,10 @@ const GLOBAL_NAV: {
 }[] = [
   { id: "connection", labelKey: "settings.nav.provider", Icon: Link },
   { id: "models", labelKey: "settings.nav.models", Icon: Cube },
-  { id: "agents", labelKey: "settings.agents.title", Icon: Robot },
-  { id: "custom-tools", labelKey: "settings.nav.customTools", Icon: Code },
-  { id: "mcp", labelKey: "settings.nav.mcp", Icon: PlugsConnected },
+  { id: "plugins", labelKey: "settings.nav.plugins", Icon: PuzzlePiece },
   { id: "engines", labelKey: "settings.nav.engines", Icon: Cpu },
   { id: "advanced", labelKey: "settings.nav.advanced", Icon: GearSix },
 ];
-
-/**
- * Global-block banner. Workspace pages never see it: they carry their own
- * per-workspace lock note (a busy Workspace A must not block Workspace B).
- */
-function TurnBlockedBanner() {
-  const reason = useSettingsBlockedReason();
-  if (!reason) return null;
-  return (
-    <div
-      className="border-b border-(--_dk-tag-warn-border) bg-(--_dk-tag-warn-bg) px-4 py-2 text-sm text-(--_dk-amber-500)"
-      role="note"
-    >
-      {i18n.t(reason)}
-    </div>
-  );
-}
 
 function GlobalSectionContent({ section }: { section: GlobalSection }) {
   switch (section) {
@@ -70,12 +48,8 @@ function GlobalSectionContent({ section }: { section: GlobalSection }) {
       return <ProvidersSection />;
     case "models":
       return <ModelsSection />;
-    case "agents":
-      return <AgentsSection />;
-    case "custom-tools":
-      return <CustomToolsSection scope="global" />;
-    case "mcp":
-      return <McpServersSection scope="global" />;
+    case "plugins":
+      return <ExtensionsSection scope="global" />;
     case "engines":
       return <GlobalEnginesSection />;
     case "advanced":
@@ -91,16 +65,16 @@ function GlobalSectionContent({ section }: { section: GlobalSection }) {
  * button) and renders that workspace's single consolidated page.
  */
 export function SettingsDialog() {
+  const { t } = useTranslation();
   const open = useSettingsStore((s) => s.open);
   const section = useSettingsStore((s) => s.section);
   const selectedWorkspaceId = useSettingsStore((s) => s.selectedWorkspaceId);
   const mountingWorkspaceId = useSettingsStore((s) => s.mountingWorkspaceId);
   const revision = useSettingsStore((s) => s.revision);
   const loadError = useSettingsStore((s) => s.loadError);
-  // Readiness spans several documents; the store object is a stable reference
-  // per state version, so this stays one subscription.
-  const state = useSettingsStore((s) => s);
-  const showSkeleton = sectionNeedsSkeleton(section, state);
+  const showSkeleton = useSettingsStore((s) =>
+    sectionNeedsSkeleton(s.section, s),
+  );
   const closeSettings = useSettingsStore((s) => s.closeSettings);
   const setSection = useSettingsStore((s) => s.setSection);
   const openWorkspaceSettings = useSettingsStore(
@@ -122,20 +96,17 @@ export function SettingsDialog() {
   return (
     <FloatingDialog
       visible={open}
-      title={i18n.t("settings.dialog.revision", { revision })}
+      title={t("settings.dialog.revision", { revision })}
       onClose={() => void closeSettings()}
       defaultWidth={860}
       defaultHeight={640}
     >
       <div className="flex h-full flex-col">
-        {/* Only the Global block: a busy workspace is reported by its own page. */}
-        {!isWorkspacePage ? <TurnBlockedBanner /> : null}
-
         <div className="flex min-h-0 flex-1">
           <nav className="settings-nav shrink-0 bg-(--_dk-side)">
             <div className="settings-nav-group">
               <div className="settings-nav-group-title">
-                {i18n.t("settings.nav.global")}
+                {t("settings.nav.global")}
               </div>
               {GLOBAL_NAV.map((item) => {
                 const Icon = item.Icon;
@@ -153,7 +124,7 @@ export function SettingsDialog() {
                   >
                     <span className="settings-nav-item-content">
                       <Icon size={14} />
-                      <span>{i18n.t(item.labelKey)}</span>
+                      <span>{t(item.labelKey)}</span>
                     </span>
                   </button>
                 );
@@ -162,7 +133,7 @@ export function SettingsDialog() {
 
             <div className="settings-nav-group">
               <div className="settings-nav-group-title">
-                {i18n.t("settings.nav.workspaces")}
+                {t("settings.nav.workspaces")}
               </div>
               {workspaceRows.map((row) => {
                 const active =
@@ -211,19 +182,24 @@ export function SettingsDialog() {
               }
               className="settings-content-enter min-h-0 flex-1"
             >
-              {isWorkspacePage ? (
-                <WorkspaceSettingsPage workspaceId={selectedWorkspaceId} />
-              ) : showSkeleton ? (
-                <div className="h-full overflow-y-auto px-6 py-5">
-                  <SettingsSkeleton />
-                </div>
-              ) : loadError ? (
-                <p className="px-6 py-5 text-sm text-(--_dk-red-500)">
-                  {loadError}
-                </p>
-              ) : (
-                <GlobalSectionContent section={section as GlobalSection} />
-              )}
+              <ErrorBoundary
+                label="Settings"
+                resetKey={isWorkspacePage ? `ws:${selectedWorkspaceId}` : `global:${section}`}
+              >
+                {isWorkspacePage ? (
+                  <WorkspaceSettingsPage workspaceId={selectedWorkspaceId} />
+                ) : showSkeleton ? (
+                  <div className="h-full overflow-y-auto px-6 py-5">
+                    <SettingsSkeleton />
+                  </div>
+                ) : loadError ? (
+                  <p className="px-6 py-5 text-sm text-(--_dk-red-500)">
+                    {loadError}
+                  </p>
+                ) : (
+                  <GlobalSectionContent section={section as GlobalSection} />
+                )}
+              </ErrorBoundary>
             </div>
           </div>
         </div>

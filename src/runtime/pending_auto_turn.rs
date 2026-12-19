@@ -101,11 +101,7 @@ pub fn try_begin_pending_flush(
             Err(LitecodeError::AgentAlreadyRunning) => return PendingFlush::SkippedBusy,
             Err(_) => return PendingFlush::SkippedSessionGone,
         };
-        let anchor_user_seq = match service.append_user_message_with_knowledge_status(
-            sid,
-            input.clone(),
-            workspace_root,
-        ) {
+        let anchor_user_seq = match service.append_user_message_blocking(sid, input.clone()) {
             Ok(seq) => seq,
             Err(error) => {
                 tracing::warn!(session_id = sid, %error, "failed to persist follow-up");
@@ -140,9 +136,7 @@ pub fn try_begin_pending_flush(
     };
 
     let input = crate::session::manager::merge_pending(&claimed);
-    let anchor_user_seq =
-        match service.append_user_message_with_knowledge_status(sid, input.clone(), workspace_root)
-        {
+    let anchor_user_seq = match service.append_user_message_blocking(sid, input.clone()) {
             Ok(seq) => seq,
             Err(error) => {
                 tracing::warn!(session_id = sid, %error, "failed to persist pending messages");
@@ -245,28 +239,19 @@ pub fn install_pending_flush(
     service: Arc<SessionService>,
     workspace_root: PathBuf,
 ) {
-    let mut rx = service.subscribe_lifecycle();
     let runtime = Arc::downgrade(&runtime);
-    let service = Arc::downgrade(&service);
-    let _ = std::thread::Builder::new()
-        .name("pending-flush".into())
-        .spawn(move || {
-            loop {
-                match rx.blocking_recv() {
-                    Ok(LifecycleEvent::TurnFinished { session_id, .. }) => {
-                        let (Some(runtime), Some(service)) =
-                            (runtime.upgrade(), service.upgrade())
-                        else {
-                            break;
-                        };
-                        maybe_spawn_pending_flush(&runtime, &service, &workspace_root, &session_id);
-                    }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
+    let weak_service = Arc::downgrade(&service);
+    service.on_lifecycle(move |event| match event {
+        Ok(LifecycleEvent::TurnFinished { session_id, .. }) => {
+            let (Some(runtime), Some(service)) = (runtime.upgrade(), weak_service.upgrade()) else {
+                return false;
+            };
+            maybe_spawn_pending_flush(&runtime, &service, &workspace_root, &session_id);
+            true
+        }
+        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+        Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
+    });
 }
 
 #[cfg(test)]
@@ -275,9 +260,7 @@ mod tests {
     use crate::config::TurnGuard;
     use crate::config::resolved::{WorkspaceState, resolve_without_catalog};
     use crate::config::schema::{AgentProfile, AgentRole, GlobalSettings};
-    use crate::engines::WorkspaceEngines;
     use crate::ide_base::IdeBaseHandle;
-    use crate::optional::EngineManager;
     use crate::session::SessionManager;
     use crate::workspace::WorkspaceService;
     use std::sync::atomic::AtomicU64;
@@ -295,15 +278,13 @@ mod tests {
         let workspace_state = WorkspaceState::new(root);
         let resolved = resolve_without_catalog(global, workspace_state.clone());
         let workspace = WorkspaceService::new(root.to_path_buf()).unwrap();
-        let engines = Arc::new(WorkspaceEngines::new());
+        let path_index = Arc::new(crate::workspace::PathIndex::new());
         let hub = Arc::new(crate::terminal::TerminalHub::new());
-        let ide = IdeBaseHandle::new(workspace, Arc::clone(&engines), Arc::clone(&hub));
+        let ide = IdeBaseHandle::new(workspace, path_index, Arc::clone(&hub));
         let runtime = RuntimeHandle::new(
             resolved,
             "default".into(),
             workspace_state,
-            Arc::new(EngineManager::new()),
-            engines,
             ide,
             Arc::new(AtomicU64::new(0)),
             root.join("global.db"),

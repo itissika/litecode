@@ -111,6 +111,29 @@ impl Tool for SubagentStopTool {
         "subagent.stop"
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Stop a running child subagent.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Child subagent session ID." }
+                }
+            }),
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                    "status": { "type": "string", "enum": ["stopped", "nothing_running"] },
+                    "reason": { "type": "string", "description": "Present when nothing was running." },
+                    "output": { "type": "string", "description": "Last completed turn output, if any." }
+                },
+                "additionalProperties": false
+            })),
+        })
+    }
+
     fn execute(
         &self,
         input: Value,
@@ -127,9 +150,6 @@ impl Tool for SubagentStopTool {
         self.call_stop(input)
     }
 
-    fn set_active_session(&self, session_id: String) {
-        *self.session_id.lock().unwrap() = session_id;
-    }
 }
 
 #[cfg(test)]

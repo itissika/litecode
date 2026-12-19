@@ -5,7 +5,6 @@ import type {
   SessionInfo,
   SessionFolder,
   SessionLifecycle,
-  SessionList,
   OperationResult,
   OperationKind,
   PrimaryAgentInfo,
@@ -14,6 +13,7 @@ import type {
   ThinkingTier,
   ContextMode,
 } from "../api/types";
+import type { WorkspaceRosterEntry } from "../api/workspaces";
 import { useConnectionStore } from "./connectionStore";
 import { closePanel } from "../dockview/workbench/commands";
 import { useBashStore } from "./bashStore";
@@ -21,36 +21,22 @@ import { useToastStore } from "./toastStore";
 import { useTurnStore } from "./turnStore";
 import { noteSessionFinished, useUnreadStore } from "./unreadStore";
 import { useMessageStore } from "./messageStore";
-import { useWorkspaceBadgesStore } from "./workspaceBadges";
-import { listWorkspaceSessions } from "../api/workspaces";
 import type { FolderScope } from "../lib/botFolders";
 import { openSessionPanel } from "../lib/sessionPanelNav";
+import { queueComposerDraft } from "./composerDraft";
 import { deleteRejectedMessage, rpcErrorCode } from "../lib/sessionErrors";
-import { noteSessionListSettled } from "../lib/centreSettle";
 import { bucketId, readBucket, wireWorkspaceId } from "./workspaceScope";
 import i18n from "../i18n";
 
 export interface WorkspaceSessionBucket {
   sessions: SessionInfo[];
   folders: SessionFolder[];
-  loading: boolean;
-  error: string | null;
 }
 
 export const EMPTY_SESSION_BUCKET: WorkspaceSessionBucket = Object.freeze({
   sessions: [],
   folders: [],
-  loading: false,
-  error: null,
 }) as WorkspaceSessionBucket;
-
-const listInFlightByWs = new Set<string>();
-const listPendingByWs = new Set<string>();
-
-export function resetListSessionsInFlight(): void {
-  listInFlightByWs.clear();
-  listPendingByWs.clear();
-}
 
 const deleteInFlight = new Set<string>();
 
@@ -149,6 +135,8 @@ function getSlice(
 interface SessionState {
   byId: Map<string, SessionSlice>;
   byWorkspace: Record<string, WorkspaceSessionBucket>;
+  rosterHydrated: boolean;
+  rosterError: string | null;
 
   activePrimary: string;
   pendingPrimaryId: string | null;
@@ -165,11 +153,13 @@ interface SessionStore extends SessionState {
   onModelsChanged: (models: ModelInfo[]) => void;
   onPrimaryAgentsChanged: (agents: PrimaryAgentInfo[]) => void;
   applySnapshot: (snap: SessionSnapshot, wsId?: string) => void;
+  applyDaemonRoster: (rosters: WorkspaceRosterEntry[]) => void;
   onWorkspaceSessionList: (
     wsId: string,
     sessions: SessionInfo[],
     folders: SessionFolder[],
   ) => void;
+  setRosterError: (error: string | null) => void;
   onWorkspaceSessionLifecycle: (wsId: string, params: SessionLifecycle) => void;
   onSessionAttached: (
     params: { session_id: string; turn: any },
@@ -177,14 +167,12 @@ interface SessionStore extends SessionState {
   ) => void;
   onOperationResult: (op: OperationResult, wsId?: string) => void;
 
-  newSession: (workspaceId?: string) => void;
+  newSession: (workspaceId?: string, initialDraft?: string) => void;
   deleteSession: (id: string, wsId?: string) => void;
   trashSession: (id: string, wsId?: string) => void;
   restoreSession: (id: string, wsId?: string) => void;
   emptyTrash: (wsId?: string) => void;
   stopSubagent: (childId: string, wsId?: string) => void;
-  listSessions: (wsId?: string) => void;
-  listSessionsFor: (wsId: string) => Promise<void>;
   setPrimary: (sessionId: string, agentId: string, wsId?: string) => void;
   setModel: (sessionId: string, modelId: string, wsId?: string) => void;
   setThinkingTier: (
@@ -384,7 +372,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     }
 
     if (op.op === "delete_session") {
-      get().listSessions(wsId);
+      void useConnectionStore.getState().requestDaemonRoster();
       return;
     }
 
@@ -443,6 +431,9 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       responsibility,
       reason,
       status,
+      model_id,
+      api_model_id,
+      label,
     } = params;
     const hasCancelledBy = "cancelled_by" in params;
     const cancelledBy = params.cancelled_by ?? null;
@@ -477,6 +468,24 @@ export const useSessionStore = create<SessionStore>((set, get) => {
           scope.sessions.map((s) =>
             s.id === session_id
               ? { ...s, status, running: status !== "idle" }
+              : s,
+          ),
+        ),
+      });
+    }
+    if (event === "model_changed") {
+      if (!exists) return unchanged();
+      return unchanged({
+        changed: true,
+        sessions: sortSessions(
+          scope.sessions.map((s) =>
+            s.id === session_id
+              ? {
+                  ...s,
+                  model_id: model_id ?? null,
+                  api_model_id: api_model_id ?? "",
+                  label: label ?? "",
+                }
               : s,
           ),
         ),
@@ -656,7 +665,18 @@ export const useSessionStore = create<SessionStore>((set, get) => {
 
     if (outcome.deleted) set({ deletedSessionIds: outcome.deletedSessionIds });
     if (outcome.changed) writeScope(key, { sessions: outcome.sessions });
-    if (params.event === "turn_started" && params.turn?.turn_id) {
+    if (
+      !scope.deletedSessionIds[params.session_id] &&
+      params.event === "model_changed" &&
+      get().byId.has(params.session_id)
+    ) {
+      patch(params.session_id, {
+        modelId: params.model_id ?? null,
+        apiModelId: params.api_model_id ?? "",
+        label: params.label ?? "",
+      });
+    }
+    if (!scope.deletedSessionIds[params.session_id] && params.event === "turn_started" && params.turn?.turn_id) {
       useTurnStore.getState().onTurnStarted({
         session_id: params.session_id,
         turn_id: params.turn.turn_id,
@@ -687,6 +707,8 @@ export const useSessionStore = create<SessionStore>((set, get) => {
   return {
     byId: new Map(),
     byWorkspace: {},
+    rosterHydrated: false,
+    rosterError: null,
     activePrimary: "default",
     pendingPrimaryId: null,
     primaryAgents: [],
@@ -716,6 +738,32 @@ export const useSessionStore = create<SessionStore>((set, get) => {
 
     applySnapshot,
 
+    applyDaemonRoster: (rosters: WorkspaceRosterEntry[]) => {
+      const deleted = get().deletedSessionIds;
+      const present = new Set<string>();
+      const next: Record<string, WorkspaceSessionBucket> = {};
+      for (const entry of rosters) {
+        if (!entry.workspace_id) continue;
+        for (const row of entry.sessions ?? []) present.add(row.id);
+        next[entry.workspace_id] = {
+          sessions: sortSessions(
+            (entry.sessions ?? []).filter((s) => !deleted[s.id]),
+          ),
+          folders: sortFolders(entry.folders ?? []),
+        };
+      }
+      const nextDeleted: Record<string, true> = {};
+      for (const id of Object.keys(deleted)) {
+        if (present.has(id)) nextDeleted[id] = true;
+      }
+      set({
+        byWorkspace: next,
+        deletedSessionIds: nextDeleted,
+        rosterHydrated: true,
+        rosterError: null,
+      });
+    },
+
     onWorkspaceSessionList: (
       wsId: string,
       sessions: SessionInfo[],
@@ -726,9 +774,12 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       writeScope(key, {
         sessions: sortSessions(sessions.filter((s) => !deleted[s.id])),
         folders: sortFolders(folders),
-        loading: false,
-        error: null,
       });
+      set({ rosterHydrated: true, rosterError: null });
+    },
+
+    setRosterError: (error) => {
+      set({ rosterError: error });
     },
 
     onWorkspaceSessionLifecycle: (wsId, params) => {
@@ -764,7 +815,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
 
     onOperationResult,
 
-    newSession: (workspaceId) => {
+    newSession: (workspaceId, initialDraft) => {
       const { pendingSessionOp } = get();
       if (pendingSessionOp !== null) return;
       const targetWs = wireWorkspaceId(workspaceId);
@@ -776,6 +827,9 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         .then((result) => {
           set({ pendingSessionOp: null, statusMessage: null });
           if (result.session_id) {
+            if (initialDraft) {
+              queueComposerDraft(result.session_id, initialDraft);
+            }
             openSessionPanel(result.session_id, undefined, targetWs);
           }
         })
@@ -826,8 +880,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
               code ? deleteRejectedMessage(err) : "Failed to delete session",
               "error",
             );
-          if (wireWs) void get().listSessionsFor(wireWs);
-          else get().listSessions();
+          void useConnectionStore.getState().requestDaemonRoster();
         })
         .finally(() => {
           deleteInFlight.delete(id);
@@ -870,8 +923,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
               code ? deleteRejectedMessage(err) : "Failed to move session to trash",
               "error",
             );
-          if (wireWs) void get().listSessionsFor(wireWs);
-          else get().listSessions();
+          void useConnectionStore.getState().requestDaemonRoster();
         })
         .finally(() => {
           deleteInFlight.delete(id);
@@ -895,8 +947,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
           useToastStore
             .getState()
             .showToast("Failed to restore session", "error");
-          if (wireWs) void get().listSessionsFor(wireWs);
-          else get().listSessions();
+          void useConnectionStore.getState().requestDaemonRoster();
         });
     },
 
@@ -924,8 +975,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
           useToastStore
             .getState()
             .showToast("Failed to empty trash", "error");
-          if (wireWs) void get().listSessionsFor(wireWs);
-          else get().listSessions();
+          void useConnectionStore.getState().requestDaemonRoster();
         });
     },
 
@@ -945,69 +995,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         .catch(() => {
           useToastStore.getState().showToast(i18n.t("session.stopFailed"), "error");
         });
-    },
-
-    listSessions: (wsId?: string) => {
-      const wireWs =
-        wireWorkspaceId(wsId) ??
-        (useConnectionStore.getState().workspaceId || undefined);
-      const key = bucketId(wireWs);
-      if (listInFlightByWs.has(key)) {
-        listPendingByWs.add(key);
-        return;
-      }
-      listInFlightByWs.add(key);
-      const settle = () => {
-        listInFlightByWs.delete(key);
-        if (listPendingByWs.delete(key)) {
-          get().listSessions(wireWs);
-        }
-      };
-      writeScope(key, { loading: true, error: null });
-      sendSessionRpc<SessionList>("session/list", undefined, wireWs)
-        .then((data) => {
-          if (!Array.isArray(data?.sessions)) {
-            writeScope(key, { loading: false });
-            return;
-          }
-          get().onWorkspaceSessionList(
-            key,
-            data.sessions,
-            data.folders ?? [],
-          );
-        })
-        .catch((err: unknown) => {
-          writeScope(key, {
-            loading: false,
-            error:
-              err instanceof Error ? err.message : "Failed to load sessions",
-          });
-        })
-        .finally(() => {
-          noteSessionListSettled();
-          settle();
-        });
-    },
-
-    listSessionsFor: async (wsId: string) => {
-      if (!wsId) return;
-      writeScope(wsId, { loading: true, error: null });
-      try {
-        const roster = await listWorkspaceSessions(wsId);
-        const deleted = get().deletedSessionIds;
-        writeScope(wsId, {
-          sessions: sortSessions(roster.sessions.filter((s) => !deleted[s.id])),
-          folders: sortFolders(roster.folders ?? []),
-          loading: false,
-          error: null,
-        });
-        useWorkspaceBadgesStore.getState().applySessionList(wsId, roster.sessions);
-      } catch (err) {
-        writeScope(wsId, {
-          loading: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
     },
 
     setPrimary: (sessionId, agentId, wsId) => {

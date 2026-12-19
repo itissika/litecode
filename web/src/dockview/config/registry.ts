@@ -1,20 +1,25 @@
+import { createElement } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 
+import { ErrorBoundary } from "../../components/ErrorBoundary";
+
 import { LazyEditorPanel } from "./lazyEditorPanel";
+import { LazyTerminalPanel } from "./lazyTerminalPanel";
+import {
+  LazyAboutPanel,
+  LazyAppsPanel,
+  LazyAppViewPanel,
+  LazyBrowserPanel,
+  LazyGalleryPanel,
+  LazyGitPanel,
+  LazyKnowledgeGraphPanel,
+  LazyKnowledgePanel,
+  LazySearchPanel,
+  LazySubagentPanel,
+} from "./lazyPanels";
 
 import { FileTreePanel } from "../panels/FileTreePanel";
-import { GalleryPanel } from "../../components/gallery/GalleryPanel";
-import { SearchPanel } from "../panels/SearchPanel";
-import { GitPanelHost as GitPanel } from "../panels/GitPanel";
 import { AgentPanel } from "../panels/AgentPanel";
-import { SubagentReadOnlyPanel } from "../panels/SubagentReadOnlyPanel";
-import { AboutPanel } from "../panels/AboutPanel";
-import { TerminalPanel } from "../panels/TerminalPanel";
-import { KnowledgePanel } from "../panels/KnowledgePanel";
-import { KnowledgeGraphPanel } from "../panels/KnowledgeGraphPanel";
-import { BrowserPanel } from "../panels/BrowserPanel";
-import { AppsPanel } from "../../components/apps/AppsPanel";
-import { AppViewPanel } from "../panels/AppViewPanel";
 
 import { EdgeTab } from "../tabs/EdgeTab";
 import { EditorTab } from "../tabs/EditorTab";
@@ -22,24 +27,41 @@ import { AgentTab } from "../tabs/AgentTab";
 import { AppTab } from "../tabs/AppTab";
 import { DefaultTab } from "../tabs/DefaultTab";
 
+function withPanelBoundary(
+  label: string,
+  Panel: React.FunctionComponent<IDockviewPanelProps>,
+): React.FunctionComponent<IDockviewPanelProps> {
+  return function GuardedPanel(props: IDockviewPanelProps) {
+    return createElement(
+      ErrorBoundary,
+      {
+        label,
+        resetKey: props.api?.id,
+        onClose: () => props.api?.close?.(),
+      },
+      createElement(Panel, props),
+    );
+  };
+}
+
 export const panelComponents: Record<
   string,
   React.FunctionComponent<IDockviewPanelProps>
 > = {
-  filetree: FileTreePanel,
-  gallery: GalleryPanel,
-  search: SearchPanel,
-  git: GitPanel,
-  editor: LazyEditorPanel,
+  filetree: withPanelBoundary("File Tree", FileTreePanel),
+  gallery: withPanelBoundary("Gallery", LazyGalleryPanel),
+  search: withPanelBoundary("Search", LazySearchPanel),
+  git: withPanelBoundary("Source Control", LazyGitPanel),
+  knowledge: withPanelBoundary("Knowledge", LazyKnowledgePanel),
+  knowledgeGraph: withPanelBoundary("Knowledge Graph", LazyKnowledgeGraphPanel),
+  editor: withPanelBoundary("Editor", LazyEditorPanel),
   agent: AgentPanel,
-  subagent: SubagentReadOnlyPanel,
-  about: AboutPanel, // registered; not in the default layout, kept for a future standalone panel
-  terminal: TerminalPanel,
-  knowledge: KnowledgePanel,
-  knowledgeGraph: KnowledgeGraphPanel,
-  browser: BrowserPanel,
-  apps: AppsPanel,
-  appview: AppViewPanel,
+  subagent: withPanelBoundary("Subagent", LazySubagentPanel),
+  about: withPanelBoundary("About", LazyAboutPanel),
+  terminal: withPanelBoundary("Terminal", LazyTerminalPanel),
+  browser: withPanelBoundary("Browser", LazyBrowserPanel),
+  apps: withPanelBoundary("Apps", LazyAppsPanel),
+  appview: withPanelBoundary("App View", LazyAppViewPanel),
 };
 
 export const tabComponents: Record<

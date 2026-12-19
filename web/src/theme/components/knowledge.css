@@ -1,5 +1,4 @@
-/* Knowledge browser (side list) and the graph canvas.
-   React Flow's stylesheet is imported before this file so these rules win. */
+/* Knowledge browser (side list), document surface, and citation chips. */
 
 /* Side-list row: the whole card is the target, so the fill spans it — the same
    wash folder rows get. Focus keeps its own halo at rest and steps up one level
@@ -34,8 +33,8 @@
   color: var(--_dk-amber-500);
 }
 
-/* Amber exclamation after a list-item / canvas title: warning-class issues
-   need attention, the same set the rail badge counts. */
+/* Amber exclamation after a list-item title: warning-class issues need
+   attention, the same set the rail badge counts. */
 .knowledge-attention-icon {
   display: inline-flex;
   flex-shrink: 0;
@@ -69,191 +68,6 @@
   }
 }
 
-.knowledge-status {
-  flex-shrink: 0;
-  border-radius: 999px;
-  padding: 0 0.3rem;
-  color: var(--_dk-text-muted);
-}
-
-.knowledge-status.is-enabled {
-  color: var(--_dk-emerald-500);
-}
-
-.knowledge-status.is-disabled {
-  color: var(--_dk-text-disabled);
-}
-
-.knowledge-status.is-pending {
-  color: var(--_dk-amber-500);
-}
-
-.knowledge-count {
-  flex-shrink: 0;
-  min-width: 1rem;
-  border-radius: 999px;
-  padding: 0 0.28rem;
-  text-align: center;
-  line-height: 1.3;
-}
-
-.knowledge-count.is-error {
-  color: var(--_dk-red-500);
-}
-
-.knowledge-count.is-warning {
-  color: var(--_dk-amber-500);
-}
-
-.knowledge-markdown {
-  color: inherit;
-  font-size: inherit;
-  line-height: inherit;
-}
-
-.knowledge-markdown p,
-.knowledge-markdown ul,
-.knowledge-markdown ol {
-  margin: 0 0 0.35rem;
-}
-
-.knowledge-markdown p:last-child,
-.knowledge-markdown ul:last-child,
-.knowledge-markdown ol:last-child {
-  margin-bottom: 0;
-}
-
-.knowledge-markdown ul,
-.knowledge-markdown ol {
-  padding-left: 1.1rem;
-}
-
-.knowledge-inline-code,
-.knowledge-code {
-  font-family: var(--_dk-font-code);
-}
-
-.knowledge-inline-code {
-  padding: 0 0.2em;
-  border-radius: 0.2rem;
-  background: var(--_dk-side);
-}
-
-.knowledge-code {
-  margin: 0.3rem 0;
-  padding: 0.35rem 0.45rem;
-  overflow-x: auto;
-  border-radius: var(--radius-sm);
-  background: var(--_dk-side);
-}
-
-.knowledge-card-body {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  color: var(--_dk-text-body);
-  font-size: var(--_dk-text-xs);
-  line-height: 1.45;
-  cursor: pointer;
-}
-
-.knowledge-card-body .knowledge-token {
-  position: relative;
-  z-index: 1;
-}
-
-.knowledge-relations-divider {
-  flex-shrink: 0;
-  height: 1px;
-  margin: 0.35rem 8% 0;
-  background: var(--_dk-line);
-}
-
-.knowledge-relations-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.2rem 0.3rem;
-  padding: 0.35rem 0 0.1rem;
-}
-
-.knowledge-issues {
-  margin: 0.4rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.knowledge-issues li.is-error {
-  color: var(--_dk-red-500);
-}
-
-.knowledge-issues li.is-warning {
-  color: var(--_dk-amber-500);
-}
-
-/* `clip`, not `hidden`: hidden is still a scroll container. The focus scrim
-   is 100000px and a node sits on a large translate, so focus scrolls it. */
-.knowledge-graph {
-  overflow: clip;
-  isolation: isolate;
-  background: var(--_dk-editor);
-  color: var(--_dk-text-body);
-  /* Frosted cards: low editor mix so blur reads on the same-tone canvas. */
-  --_dk-knowledge-card-fill: color-mix(in srgb, var(--_dk-editor) 40%, transparent);
-}
-
-:root[data-dv-theme="light"] .knowledge-graph {
-  --_dk-knowledge-card-fill: color-mix(in srgb, var(--_dk-editor) 58%, transparent);
-}
-
-.knowledge-graph .react-flow {
-  overflow: clip;
-  background: var(--_dk-editor);
-}
-
-.knowledge-graph .react-flow__node-knowledge {
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.knowledge-graph .react-flow__node-knowledge.knowledge-node-leave {
-  pointer-events: none;
-}
-
-.knowledge-graph .react-flow__handle {
-  width: 6px;
-  height: 6px;
-  border: none;
-  background: var(--_dk-text-muted);
-}
-
-.knowledge-graph .react-flow__controls {
-  overflow: hidden;
-  border: 1px solid var(--_dk-line);
-  border-radius: var(--radius-sm);
-  box-shadow: none;
-}
-
-.knowledge-graph .react-flow__controls-button {
-  border-bottom-color: var(--_dk-line);
-  background: var(--_dk-surface-raised);
-  fill: var(--_dk-text-secondary);
-}
-
-.knowledge-graph .react-flow__controls-button:hover {
-  background: var(--_dk-hover);
-}
-
-.knowledge-graph .react-flow__minimap {
-  overflow: hidden;
-  border: 1px solid var(--_dk-line);
-  border-radius: var(--radius-sm);
-  background: var(--_dk-editor);
-}
-
 .knowledge-card-label {
   display: flex;
   min-width: 0;
@@ -265,31 +79,6 @@
 .knowledge-card-label .knowledge-card-title {
   min-width: 0;
   flex: 0 1 auto;
-}
-
-.knowledge-row-action {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 1.15rem;
-  height: 1.15rem;
-  padding: 0;
-  border: none;
-  border-radius: 0.15rem;
-  background: transparent;
-  color: var(--_dk-text-muted);
-  cursor: pointer;
-}
-
-.knowledge-row-action:hover {
-  background: var(--_dk-ix-bg-selected);
-  color: var(--_dk-text-primary);
-}
-
-.knowledge-folder-line {
-  display: flex;
-  align-items: center;
 }
 
 .knowledge-create-input[aria-invalid="true"] {
@@ -305,533 +94,6 @@
   background: var(--_dk-ix-bg-pressed);
 }
 
-/* The folder frame is decoration; the header label is its drag handle. React
-   Flow writes `pointer-events` inline on every node wrapper (a draggable node
-   gets `all`), so the stylesheet needs !important to keep the frame itself
-   out of hit-testing: the body then behaves like blank canvas — a click clears
-   the canvas focus, a drag pans — while the label opts back in below. */
-.react-flow__node-knowledgeFolder {
-  pointer-events: none !important;
-}
-
-.knowledge-flow-folder {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100%;
-  border: 1px solid var(--_dk-line);
-  border-radius: var(--radius-md);
-  /* ~10% editor tint — no blur; sits under relation edges (see KNOWLEDGE_*_Z). */
-  background: color-mix(in srgb, var(--_dk-editor) 10%, transparent);
-}
-
-.knowledge-flow-folder-label {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  height: 28px;
-  padding: 0 0.5rem;
-  pointer-events: auto;
-  color: var(--_dk-text-secondary);
-  font-size: var(--_dk-text-xs);
-  cursor: grab;
-}
-
-.knowledge-flow-folder-label:active {
-  cursor: grabbing;
-}
-
-.knowledge-edge-inactive-break {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 0.85rem;
-  height: 0.85rem;
-  pointer-events: none;
-  font-size: 0.7rem;
-  line-height: 1;
-  color: var(--_dk-red-500);
-  background: var(--_dk-editor);
-}
-
-.knowledge-graph .react-flow__attribution {
-  background: transparent;
-  color: var(--_dk-text-muted);
-}
-
-/* Glass: lighter fill than composer — canvas is the same editor tone. */
-.knowledge-flow-card {
-  position: relative;
-  box-sizing: border-box;
-  display: flex;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--_dk-line);
-  border-radius: var(--radius-md);
-  background: var(--_dk-knowledge-card-fill);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  backdrop-filter: blur(14px) saturate(1.2);
-  box-shadow: var(--_dk-composer-card-shadow);
-  color: var(--_dk-text-body);
-  font-size: var(--_dk-text-xs);
-  transform-origin: top left;
-  transition:
-    box-shadow 150ms ease,
-    border-color 150ms ease;
-}
-
-/* Cards: border-only ix feedback (enter/leave/expand anim excluded). */
-.knowledge-flow-card:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave) {
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.knowledge-flow-card:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave):hover {
-  border-color: var(--_dk-ix-border-hover);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    0 0 0 1px var(--_dk-ix-border-hover);
-}
-
-.knowledge-flow-card:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave):active {
-  border-color: var(--_dk-line);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    inset 0 0 0 1px color-mix(in srgb, var(--_dk-text-primary) 10%, transparent);
-}
-
-.knowledge-flow-card.is-focused:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave):hover {
-  border-color: var(--_dk-ix-border-hover);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    0 0 0 1px var(--_dk-accent-ring),
-    0 0 0 2px var(--_dk-ix-border-hover);
-}
-
-.knowledge-flow-card.is-focused:not(.is-scale-in):not(.is-scale-out):not(.is-arrive):not(.is-leave):active {
-  border-color: var(--_dk-line);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    0 0 0 1px var(--_dk-accent-ring),
-    inset 0 0 0 1px color-mix(in srgb, var(--_dk-text-primary) 10%, transparent);
-}
-
-.knowledge-flow-card.is-scale-in {
-  animation: knowledge-flow-card-scale-in 240ms cubic-bezier(0.34, 1.12, 0.64, 1);
-}
-
-.knowledge-flow-card.is-scale-out {
-  animation: knowledge-flow-card-scale-out 220ms cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-@keyframes knowledge-flow-card-scale-in {
-  from {
-    transform: scale(0.93);
-  }
-
-  to {
-    transform: scale(1);
-  }
-}
-
-@keyframes knowledge-flow-card-scale-out {
-  from {
-    transform: scale(1);
-  }
-
-  to {
-    transform: scale(0.94);
-  }
-}
-
-.knowledge-flow-card.is-arrive {
-  transform-origin: center;
-  animation: knowledge-card-arrive 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.knowledge-flow-card.is-leave {
-  transform-origin: center;
-  pointer-events: none;
-  animation: knowledge-card-leave 220ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-.knowledge-graph .react-flow__handle.is-arrive {
-  animation: knowledge-handle-arrive 240ms ease;
-}
-
-.knowledge-graph .react-flow__handle.is-leave {
-  animation: knowledge-handle-fade 220ms ease forwards;
-}
-
-.knowledge-content-wave {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  border: 1.5px solid var(--_dk-cat-green);
-  border-radius: var(--radius-md);
-  pointer-events: none;
-  transform-origin: center;
-  animation: knowledge-content-wave 460ms cubic-bezier(0.16, 0.84, 0.32, 1) forwards;
-}
-
-@keyframes knowledge-card-arrive {
-  from {
-    transform: scale(0.82);
-    opacity: 0;
-  }
-
-  to {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-@keyframes knowledge-card-leave {
-  from {
-    transform: scale(1);
-    opacity: 1;
-  }
-
-  to {
-    transform: scale(0.72);
-    opacity: 0;
-  }
-}
-
-@keyframes knowledge-handle-arrive {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes knowledge-handle-fade {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes knowledge-content-wave {
-  from {
-    transform: scale(1);
-    opacity: 0.9;
-  }
-
-  to {
-    transform: scale(1.16);
-    opacity: 0;
-  }
-}
-
-.knowledge-flow-card.is-focused {
-  border-color: var(--_dk-border-visible);
-  box-shadow:
-    var(--_dk-composer-card-shadow),
-    0 0 0 1px var(--_dk-accent-ring);
-}
-
-/* Viewport-sized scrim (see KnowledgeFocusScrim); sits above folders/edges/cards, below focused card z-index. */
-.knowledge-focus-scrim {
-  position: absolute;
-  left: -50000px;
-  top: -50000px;
-  width: 100000px;
-  height: 100000px;
-  z-index: 35; /* sync KNOWLEDGE_FOCUS_SCRIM_Z */
-  pointer-events: none;
-  background: color-mix(in srgb, var(--_dk-editor) 33%, transparent);
-  -webkit-backdrop-filter: blur(8px) saturate(0.94);
-  backdrop-filter: blur(8px) saturate(0.94);
-}
-
-.knowledge-flow-disabled-veil {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--_dk-editor) 35%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-  opacity: 0.88;
-  pointer-events: none;
-}
-
-.knowledge-flow-foldcard.foldcard {
-  display: flex;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
-}
-
-.knowledge-flow-foldcard .foldcard-header {
-  flex: 1 1 0;
-  min-height: 0;
-  padding: 0 0.45rem;
-  animation: none;
-}
-
-.knowledge-flow-foldcard.foldcard-instant-body .foldcard-body {
-  transition: none;
-}
-
-.knowledge-flow-foldcard:has(.foldcard-body.is-open) .foldcard-header {
-  flex: 0 0 36px;
-}
-
-.knowledge-flow-foldcard:has(.foldcard-body.is-open) .foldcard-body.is-open {
-  flex: 1 1 0;
-  min-height: 0;
-}
-
-.knowledge-flow-foldcard:has(.foldcard-body.is-open) .foldcard-body-inner,
-.knowledge-flow-foldcard:has(.foldcard-body.is-open) .foldcard-scroll-frame,
-.knowledge-flow-foldcard:has(.foldcard-body.is-open) .foldcard-scroll {
-  height: 100%;
-  max-height: none;
-  overflow-x: hidden;
-  overflow-y: auto;
-}
-
-/* React Flow ships its own bottom-right handle (5px, blue, translated half
-   outside the corner). The card clips overflow, so only a sliver of that showed
-   and the grip icon never read. Five classes out-specify React Flow's
-   `.react-flow__resize-control.handle.bottom.right` — its sheet is imported
-   first in index.css — and the grip now sits fully inside the card. */
-.knowledge-flow-card .react-flow__resize-control.knowledge-flow-resize-handle.bottom.right {
-  inset: auto 0 0 auto;
-  translate: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 0 0 var(--radius-md) 0;
-  background: transparent;
-  color: var(--_dk-text-muted);
-  cursor: nwse-resize;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
-}
-
-.knowledge-flow-card .knowledge-flow-resize-handle:hover {
-  background: var(--_dk-ix-bg-selected);
-  color: var(--_dk-text-primary);
-}
-
-.knowledge-flow-foldcard .foldcard-title {
-  font-family: var(--_dk-font-code);
-}
-
-.knowledge-flow-foldcard .foldcard-title .knowledge-node-title:not(.is-disabled):not(.is-error):not(.is-pending) {
-  color: var(--_dk-text-primary);
-}
-
-.knowledge-flow-foldcard .foldcard-summary-divider {
-  flex-shrink: 0;
-  height: 1px;
-  margin: 0 8%;
-  background: var(--_dk-line);
-}
-
-.knowledge-flow-foldcard .foldcard-summary {
-  display: flex;
-  flex: 1 1 0;
-  min-height: 0;
-  align-items: center;
-  padding: 0 0.45rem;
-}
-
-.knowledge-flow-foldcard .foldcard-body-inner {
-  height: 100%;
-}
-
-.knowledge-flow-foldcard .foldcard-scroll-frame {
-  height: 100%;
-  background: transparent;
-}
-
-.knowledge-flow-foldcard .foldcard-scroll {
-  padding: 0.2rem 0.45rem 0.35rem;
-}
-
-.knowledge-inline-body {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--_dk-text-secondary);
-  font-size: var(--_dk-text-xs);
-  line-height: 1.35;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.knowledge-inline-body .knowledge-token,
-.knowledge-inline-body .knowledge-inline-text {
-  vertical-align: baseline;
-}
-
-.knowledge-inline-text {
-  white-space: nowrap;
-}
-
-.knowledge-flow-title {
-  display: flex;
-  flex: 0 0 36px;
-  align-items: center;
-  gap: 0.35rem;
-  height: 36px;
-  padding: 0 0.4rem 0 0.45rem;
-}
-
-.knowledge-key-button,
-.knowledge-key-input {
-  min-width: 0;
-  flex: 0 1 auto;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--_dk-text-primary);
-  font: inherit;
-  text-align: left;
-}
-
-.knowledge-key-input {
-  outline: 1px solid var(--_dk-accent-ring);
-  border-radius: 0.15rem;
-}
-
-.knowledge-key-input[aria-invalid="true"] {
-  outline-color: var(--_dk-red-500);
-}
-
-.knowledge-flow-title-fill {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.knowledge-flow-caret {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 1.1rem;
-  height: 1.1rem;
-  padding: 0;
-  border: none;
-  border-radius: 0.15rem;
-  background: transparent;
-  color: var(--_dk-text-muted);
-  cursor: pointer;
-}
-
-.knowledge-flow-caret.is-open {
-  transform: rotate(180deg);
-}
-
-.knowledge-flow-summary {
-  min-width: 0;
-  flex: 1 1 auto;
-  padding: 0 0.5rem 0.35rem;
-  overflow: hidden;
-  color: var(--_dk-text-secondary);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.knowledge-flow-editors {
-  display: flex;
-  min-height: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 0.35rem;
-  padding: 0 0.4rem 0.45rem;
-  overflow: hidden;
-}
-
-.knowledge-flow-body {
-  display: flex;
-  min-height: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.knowledge-flow-body-bar {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.35rem;
-}
-
-.knowledge-flow-body-edit {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 1.1rem;
-  height: 1.1rem;
-  padding: 0;
-  border: none;
-  border-radius: 0.15rem;
-  background: transparent;
-  color: var(--_dk-text-muted);
-  cursor: pointer;
-}
-
-.knowledge-flow-body-edit:hover,
-.knowledge-flow-body-edit[aria-pressed="true"] {
-  background: var(--_dk-ix-bg-selected);
-  color: var(--_dk-text-primary);
-}
-
-.knowledge-flow-body-scroll {
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.knowledge-flow-body-preview {
-  min-width: 0;
-  color: var(--_dk-text-body);
-  font-size: var(--_dk-text-xs);
-  line-height: 1.5;
-  overflow-wrap: break-word;
-}
-
-.knowledge-flow-body-preview .agent-markdown > p,
-.knowledge-flow-body-preview .agent-markdown > ul,
-.knowledge-flow-body-preview .agent-markdown > ol,
-.knowledge-flow-body-preview .agent-markdown > blockquote {
-  max-width: none;
-  margin-bottom: 0.375rem;
-}
-
-.knowledge-flow-body-preview .agent-markdown > :last-child {
-  margin-bottom: 0;
-}
-
-.knowledge-flow-body-preview .agent-markdown > h1,
-.knowledge-flow-body-preview .agent-markdown > h2,
-.knowledge-flow-body-preview .agent-markdown > h3 {
-  max-width: none;
-  margin-bottom: 0.25rem;
-  font-size: var(--_dk-text-sm);
-}
-
-.knowledge-flow-body .knowledge-source-body {
-  overflow: visible;
-}
-
 .knowledge-source-field {
   position: relative;
   display: flex;
@@ -839,15 +101,6 @@
   flex: 0 0 auto;
   flex-direction: column;
   gap: 0.15rem;
-}
-
-.knowledge-source-field.is-fill {
-  flex: 1 1 auto;
-}
-
-.knowledge-source-field.is-fill .knowledge-source-input {
-  flex: 1 1 auto;
-  min-height: 4.5rem;
 }
 
 .knowledge-source-label {
@@ -873,16 +126,6 @@
   font-size: var(--_dk-text-xs);
   line-height: 1.4;
   padding: 0.25rem 0.35rem;
-}
-
-.knowledge-flow-card .knowledge-source-input,
-.knowledge-flow-card .knowledge-source-body,
-.knowledge-flow-card .knowledge-source-body .ProseMirror {
-  background: transparent;
-}
-
-.knowledge-source-input.is-invalid {
-  color: var(--_dk-red-500);
 }
 
 .knowledge-source-body {
@@ -983,16 +226,6 @@
   color: var(--_dk-text-muted);
   font-family: var(--_dk-font-code);
   font-size: var(--_dk-text-xs);
-}
-
-.knowledge-token-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.2rem;
-}
-
-.knowledge-slash-input {
-  min-height: 1.6rem;
 }
 
 /* One tone variable per chip state: the base rule and the light-theme rule
@@ -1193,31 +426,6 @@ button.knowledge-token-label {
   font-size: var(--_dk-text-xs);
 }
 
-.knowledge-token-text {
-  white-space: pre-wrap;
-}
-
-.knowledge-token-invalid {
-  color: var(--_dk-red-500);
-  white-space: pre-wrap;
-}
-
-.knowledge-complete-list {
-  position: absolute;
-  z-index: 4;
-  top: 100%;
-  right: 0;
-  left: 0;
-  max-height: 8rem;
-  margin: 0.1rem 0 0;
-  padding: 0.15rem;
-  overflow: auto;
-  list-style: none;
-  border: 1px solid var(--_dk-line-visible);
-  border-radius: var(--radius-sm);
-  background: var(--_dk-surface-raised);
-}
-
 .knowledge-complete-item {
   display: block;
   width: max-content;
@@ -1400,6 +608,10 @@ button.knowledge-token-label {
   margin-top: 1.6rem;
 }
 
+.knowledge-document-body:not(.is-editing) {
+  cursor: text;
+}
+
 .knowledge-document-body-bar {
   display: flex;
   align-items: center;
@@ -1412,6 +624,16 @@ button.knowledge-token-label {
 .knowledge-document-body .agent-markdown {
   color: var(--_dk-text-body);
   font-size: var(--_dk-text-base);
+}
+
+.knowledge-document-body .agent-markdown > p,
+.knowledge-document-body .agent-markdown > ul,
+.knowledge-document-body .agent-markdown > ol,
+.knowledge-document-body .agent-markdown > blockquote,
+.knowledge-document-body .agent-markdown > h1,
+.knowledge-document-body .agent-markdown > h2,
+.knowledge-document-body .agent-markdown > h3 {
+  max-width: none;
 }
 
 .knowledge-document-editor .knowledge-source-field {
@@ -1488,16 +710,5 @@ button.knowledge-token-label {
   .knowledge-folder-row {
     transition: none;
   }
-
-  .knowledge-flow-card.is-scale-in,
-  .knowledge-flow-card.is-scale-out,
-  .knowledge-flow-card.is-arrive,
-  .knowledge-flow-card.is-leave,
-  .knowledge-content-wave,
-  .knowledge-graph .react-flow__handle.is-arrive,
-  .knowledge-graph .react-flow__handle.is-leave {
-    animation: none;
-  }
-
 }
 

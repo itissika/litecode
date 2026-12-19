@@ -620,4 +620,73 @@ describe("sessionStore lifecycle — subagent child metadata (P7)", () => {
     expect(created).toBeDefined();
     expect(created?.running).toBe(false);
   });
+
+  it("updates roster row and open session slice on model_changed, including clearing to null", () => {
+    seedSessions([
+      {
+        id: "s-model",
+        project: "/p",
+        updated_at: 10,
+        preview: "hi",
+        running: false,
+        turn: null,
+        agent_id: "default",
+        model_id: "openai/gpt-5",
+        api_model_id: "gpt-5",
+        label: "GPT-5",
+      },
+    ]);
+    useSessionStore.getState().applySnapshot({
+      session_id: "s-model",
+      project: "/p",
+      agent_id: "default",
+      model_id: "openai/gpt-5",
+      api_model_id: "gpt-5",
+      label: "GPT-5",
+      thinking_tier: "medium",
+      context_mode: "standard",
+      context_window: 128000,
+      max_output_tokens: 4096,
+      turn: null,
+      buffer: { last_seq: 0, next_seq: 0, revision: 0 },
+    } as never);
+
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "s-model",
+        event: "model_changed",
+        turn: null,
+        model_id: "anthropic/claude",
+        api_model_id: "claude",
+        label: "Claude",
+      });
+
+    expect(sessions().find((s) => s.id === "s-model")?.model_id).toBe(
+      "anthropic/claude",
+    );
+    expect(useSessionStore.getState().byId.get("s-model")).toMatchObject({
+      modelId: "anthropic/claude",
+      apiModelId: "claude",
+      label: "Claude",
+    });
+
+    useSessionStore
+      .getState()
+      .onWorkspaceSessionLifecycle(FALLBACK_WORKSPACE_BUCKET, {
+        session_id: "s-model",
+        event: "model_changed",
+        turn: null,
+        model_id: null,
+        api_model_id: "",
+        label: "",
+      });
+
+    expect(sessions().find((s) => s.id === "s-model")?.model_id).toBeNull();
+    expect(useSessionStore.getState().byId.get("s-model")).toMatchObject({
+      modelId: null,
+      apiModelId: "",
+      label: "",
+    });
+  });
 });

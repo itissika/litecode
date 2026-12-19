@@ -2,9 +2,9 @@
 node : stream-projection
 status : enabled
 summary : 一次模型调用的输出只落一份日志，流式到达时开行并就地更新，调用返回时用权威结果封口。
-domain : session-context
 x : 5364
 y : 1458
+domain : session-context
 ```
 
 **背景：** 若流式增量与模型最终返回值各自写库，同一条输出会变成两份不同 `seq` 的记录，造成推理错序且重载无法自愈。
@@ -24,5 +24,5 @@ y : 1458
 
 **靠什么：**
 - 依据：[StreamProjection](src/runtime/stream_projection.rs#StreamProjection)、[StreamProjection.settle](src/runtime/stream_projection.rs#StreamProjection.settle)、[death_list_gate.rs](src/types/death_list_gate.rs)
-- 上层：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)
-- 相关：[item-authority](knowledge/contracts/session-context/item-authority.md)、[llm-stream-contract](knowledge/contracts/model-config/llm-stream-contract.md)
+- 上层：[session-context](knowledge/domains/session-context.md)
+- 相关：[session-model](knowledge/contracts/session-context/session-model.md)、[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)、[llm-stream-contract](knowledge/contracts/llm/llm-stream-contract.md)

@@ -26,9 +26,6 @@ pub(crate) use replay_compat::{
     FixedPrefix, ItemProducer, fixed_prefix_digests, producers_for_seqs,
 };
 
-#[cfg(test)]
-pub(crate) use replay_compat::strip_rebased_signatures;
-
 /// Folding a provider's stream into canonical `Item`s.
 ///
 /// The dialect stays inside `codec`; what crosses the boundary is the product

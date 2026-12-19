@@ -1947,7 +1947,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "litecode"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -1965,27 +1965,25 @@ dependencies = [
  "http",
  "ignore",
  "image",
- "jieba-rs",
  "libc",
- "ndarray",
+ "litecode-codemode",
+ "litecode-knowledge",
+ "litecode-lsp",
+ "litecode-retrieval",
  "notify",
- "ort",
  "petname",
  "portable-pty",
  "regex",
  "reqwest",
- "rquickjs",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "strsim",
- "tantivy",
  "tar",
  "tempfile",
  "thiserror 2.0.18",
  "tiktoken-rs",
- "tokenizers",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tokio-util",
@@ -1994,6 +1992,45 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "ts-rs",
+ "ulid",
+ "url",
+ "uuid",
+ "windows-sys 0.59.0",
+ "zip",
+]
+
+[[package]]
+name = "litecode-codemode"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "image",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-javascript",
+ "tree-sitter-typescript",
+ "uuid",
+]
+
+[[package]]
+name = "litecode-knowledge"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
  "tree-sitter",
  "tree-sitter-c",
  "tree-sitter-c-sharp",
@@ -2004,12 +2041,107 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
- "ulid",
+]
+
+[[package]]
+name = "litecode-lsp"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "futures-util",
+ "glob",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "ts-rs",
  "url",
- "usearch",
  "uuid",
  "windows-sys 0.59.0",
  "zip",
+]
+
+[[package]]
+name = "litecode-retrieval"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "glob",
+ "grep",
+ "ignore",
+ "jieba-rs",
+ "libc",
+ "ndarray",
+ "ort",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tantivy",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokenizers",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+ "ts-rs",
+ "usearch",
+ "uuid",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "litecode-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "flate2",
+ "fs2",
+ "futures-util",
+ "glob",
+ "grep",
+ "ignore",
+ "libc",
+ "litecode-codemode",
+ "litecode-knowledge",
+ "litecode-lsp",
+ "litecode-retrieval",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4075,6 +4207,28 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "ts-rs"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
+dependencies = [
+ "thiserror 2.0.18",
+ "ts-rs-macros",
+]
+
+[[package]]
+name = "ts-rs-macros"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38d90eea51bc7988ef9e674bf80a85ba6804739e535e9cab48e4bb34a8b652aa"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+ "termcolor",
+]
 
 [[package]]
 name = "tungstenite"

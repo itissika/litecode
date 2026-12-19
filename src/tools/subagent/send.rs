@@ -260,6 +260,34 @@ impl Tool for SubagentSendTool {
         "subagent.send"
     }
 
+    fn dynamic_code_spec(&self) -> Option<crate::tool::DynamicCodeSpec> {
+        Some(crate::tool::DynamicCodeSpec {
+            description: "Send a follow-up message to an existing child subagent.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["id", "message"],
+                "properties": {
+                    "id": { "type": "string", "description": "Child subagent session ID." },
+                    "message": { "type": "string", "description": "Follow-up prompt for the child." },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["queue", "steer", "stop_and_send"],
+                        "description": "Delivery mode when busy (default 'queue')."
+                    }
+                }
+            }),
+            output_schema: Some(serde_json::json!({
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                    "status": { "type": "string", "enum": ["started", "queued", "steered"] },
+                    "position": { "type": "integer", "description": "1-based queue position when status='queued'." }
+                },
+                "additionalProperties": false
+            })),
+        })
+    }
+
     fn execute(
         &self,
         input: Value,
@@ -286,9 +314,6 @@ impl Tool for SubagentSendTool {
         SendMode::parse(input).map(|_| ())
     }
 
-    fn set_active_session(&self, session_id: String) {
-        *self.session_id.lock().unwrap() = session_id;
-    }
 }
 
 #[cfg(test)]

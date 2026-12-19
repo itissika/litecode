@@ -21,19 +21,32 @@ vi.mock("../../api/workspace", async (importOriginal) => {
     ...actual,
     getEnginesDetail: vi.fn(() => new Promise(() => {})),
     getDaemonEngines: vi.fn(async () => ({
-      embedding_model: null,
+      embedding_model: {
+        model_dir: "C:\\models",
+        model_path: "C:\\models\\model.onnx",
+        tokenizer_path: "C:\\models\\tokenizer.json",
+        model_found: false,
+        tokenizer_found: false,
+        ready: false,
+      },
       embed_worker: { alive: false, pid: null },
+      daemon_running: false,
+      retrieval_enabled: true,
+      lsp_default_enabled: true,
+      retrieval_accepted: false,
     })),
   };
 });
 
 const llmDoc: LlmSettings = {
   catalog_path: "C:\\x\\provider-catalog.toml",
+  custom_catalog: { path: "C:\\x\\custom-providers.toml", error: null },
   revision: 1,
   providers: [
     {
       id: "openai",
       name: "OpenAI",
+      source: "seed",
       visible: true,
       configured: false,
       masked_api_key: null,
@@ -54,18 +67,21 @@ vi.mock("../../api/settings", async (importOriginal) => {
     putProviderKey: vi.fn(),
     deleteProviderKey: vi.fn(),
     putModelEnabled: vi.fn(),
-    getAgent: vi.fn(async () => ({})),
-    loadSettingsAgentIds: vi.fn(async () => ["default"]),
+    fetchLayer: vi.fn(async () => ({
+      scope: "global",
+      dir: "/global",
+      agents: [],
+      models: {},
+      effective_models: {},
+      extensions: [],
+      rules: [],
+      skills: [],
+      plugins: [],
+      errors: [],
+    })),
     getGlobalMcpServers: vi.fn(async () => []),
     getAvailableTools: vi.fn(async () => []),
-    getGlobalCustomTools: vi.fn(async () => ({
-      tools: [],
-      suites: {},
-      diagnostics: [],
-      code_rejections: [],
-    })),
     getLogSettings: vi.fn(async () => ({ level: "info" })),
-    getWebSearch: vi.fn(async () => ({ configured: false })),
     getWorkspaceEngines: vi.fn(async () => ({
       version: 1,
       lsp: { desired: false, servers: [] },
@@ -86,12 +102,6 @@ vi.mock("../../api/settings", async (importOriginal) => {
         git_ignore: true,
         explorer_git_ignore: false,
       },
-    })),
-    getWorkspaceCustomTools: vi.fn(async () => ({
-      tools: [],
-      suites: {},
-      diagnostics: [],
-      code_rejections: [],
     })),
     getWorkspaceMcpServers: vi.fn(async () => []),
   };
@@ -115,7 +125,7 @@ function wsRow(
     sort_index: 0,
     mounted: true,
     is_default: false,
-    active_turns: 0,
+    active_turns: false,
     ...patch,
   };
 }
@@ -164,20 +174,15 @@ describe("SettingsDialog", () => {
     expect(getEnginesDetail).not.toHaveBeenCalled();
   });
 
-  it("shows a turn banner when a session is running and keeps navigation clickable", () => {
+  it("keeps global settings editable and banner-free while a workspace turn runs", () => {
     render(<SettingsDialog />);
-    expect(screen.queryByText(/saving is paused/i)).toBeNull();
-
     act(() => {
       useTurnStore.setState({
         byId: new Map([["sess", { ...EMPTY_SLICE, runState: "running" }]]),
       });
     });
-
-    expect(screen.getByText(/saving is paused/i)).toBeTruthy();
+    expect(screen.queryByText(/saving is paused/i)).toBeNull();
     const provider = screen.getByRole("button", { name: /Provider/ });
-    expect(provider.hasAttribute("disabled")).toBe(false);
-    fireEvent.click(provider);
     expect(provider.hasAttribute("disabled")).toBe(false);
   });
 
@@ -210,7 +215,7 @@ describe("SettingsDialog", () => {
           wsRow("ws-a", {
             is_default: true,
             display_name: "Default",
-            active_turns: 1,
+            active_turns: true,
           }),
           wsRow("ws-b"),
         ],
@@ -226,8 +231,7 @@ describe("SettingsDialog", () => {
           "ws-b": {
             engines: null,
             excludes: null,
-            customTools: null,
-            customSuites: null,
+            layer: null,
             mcpDefs: [],
             mcpRuntime: {},
             docClock: {},
@@ -306,7 +310,7 @@ describe("SettingsDialog", () => {
       ".settings-workspace-body",
     ) as HTMLElement;
     expect(body).toBeTruthy();
-    for (const label of ["Engines", "Files", "MCP", "Custom Tools"]) {
+    for (const label of ["Engines", "Files", "Plugins"]) {
       expect(
         within(body).getAllByText(label, { selector: "h3" }).length,
       ).toBeGreaterThanOrEqual(1);
@@ -329,8 +333,7 @@ describe("SettingsDialog", () => {
           "ws-b": {
             engines: null,
             excludes: null,
-            customTools: null,
-            customSuites: null,
+            layer: null,
             mcpDefs: [],
             mcpRuntime: {},
             docClock: {},

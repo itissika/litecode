@@ -51,15 +51,8 @@ interface BotDialogProps {
  */
 export const BOT_BASE_AGENT_ID = "default";
 
-/**
- * `default`'s optional builtins that the bot base keeps on no matter what the
- * Settings → Agents page last saved (`bot::resolve::spec_tool_bindings`).
- */
-export const BOT_DEFAULT_OPTIONAL_TOOL_IDS = [
-  "code_search",
-  "webfetch",
-  "websearch",
-] as const;
+/** Default optional tool ids kept on for bots (built-ins come from the locked spec). */
+export const BOT_DEFAULT_OPTIONAL_TOOL_IDS: readonly string[] = [];
 
 /** Widest the sheet ever gets; matches the panel's `max-w-[70rem]`. */
 const DIALOG_MAX_WIDTH = 1120;

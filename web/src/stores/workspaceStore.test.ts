@@ -12,12 +12,17 @@ import "./messageStore";
 import "./telemetryStore";
 import "./treeStore";
 import "./turnStore";
+import { useBotStore } from "./botStore";
 import { useConnectionStore } from "./connectionStore";
 import { useSessionStore } from "./sessionStore";
 import { markUnread, unreadCountForWorkspace, useUnreadStore } from "./unreadStore";
 import { useWorkbenchTierStore } from "./workbenchTierStore";
 import { useWorkspaceBadgesStore } from "./workspaceBadges";
-import { useWorkspaceStore } from "./workspaceStore";
+import {
+  isWorkspaceFolderOpen,
+  useWorkspaceStore,
+  WORKSPACE_FOLDERS_OPEN_KEY,
+} from "./workspaceStore";
 
 const ACTIVE_KEY = "litecode-active-workspace-v1";
 const ws = () => useWorkspaceStore.getState();
@@ -34,7 +39,7 @@ function entry(
     pinned: false,
     sort_index: 0,
     mounted: true,
-    active_turns: 0,
+    active_turns: false,
     ...patch,
   };
 }
@@ -65,35 +70,12 @@ function envelope(
   } as unknown as WireEnvelope;
 }
 
-/** Route HTTP roster calls: the longest matching path wins. */
-function stubApi(routes: Record<string, unknown>): void {
-  const keys = Object.keys(routes).sort((a, b) => b.length - a.length);
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: unknown) => {
-      const url = String(input);
-      const hit = keys.find((key) => url.includes(key));
-      if (!hit) {
-        return { ok: false, status: 404, text: async () => "not_found" };
-      }
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify(routes[hit]),
-      };
-    }),
-  );
-}
-
-function roster(workspaceId: string, sessions: SessionInfo[]): unknown {
-  return { ok: true, workspace_id: workspaceId, mounted: true, sessions };
-}
-
 beforeEach(() => {
   window.localStorage.clear();
   useWorkspaceStore.setState({
     workspaces: [],
     activeWorkspaceId: null,
+    openByWorkspace: {},
     loading: false,
     error: null,
     booted: false,
@@ -109,11 +91,8 @@ beforeEach(() => {
     liveIds: [],
     tiers: {},
   });
-  useSessionStore.setState({ sessions: [] } as never);
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => ({ ok: true, json: async () => ({}) })),
-  );
+  useSessionStore.setState({ byWorkspace: {}, rosterHydrated: false, rosterError: null });
+  useBotStore.setState({ byWorkspace: {} });
 });
 
 afterEach(async () => {
@@ -122,135 +101,72 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe("workspaceStore bootstrap", () => {
-  it("picks the persisted mounted workspace and ignores unmounted rows (P1-10)", async () => {
-    window.localStorage.setItem(ACTIVE_KEY, "w1");
-    stubApi({
-      "/api/workspaces/w2/sessions": roster("w2", [session("s2")]),
-      "/api/workspaces": {
-        ok: true,
-        workspaces: [entry("w1", { mounted: false }), entry("w2")],
-      },
-    });
-
-    const id = await ws().bootstrap();
-
-    expect(id).toBe("w2");
-    expect(ws().activeWorkspaceId).toBe("w2");
-    expect(ws().booted).toBe(true);
-    expect(getActiveWorkspaceId()).toBe("w2");
-    expect(window.localStorage.getItem(ACTIVE_KEY)).toBe("w2");
-    expect(useWorkbenchTierStore.getState().getTier("w2")).toBe(0);
-  });
-
-  it("refuses a roster with nothing mounted (no 0-mount fallback)", async () => {
-    window.localStorage.setItem(ACTIVE_KEY, "stale-ws");
-    stubApi({
-      "/api/workspaces": {
-        ok: true,
-        workspaces: [entry("w1", { mounted: false })],
-      },
-    });
-
-    await expect(ws().bootstrap()).rejects.toThrow("no mounted workspace");
-
-    expect(ws().activeWorkspaceId).toBeNull();
-    expect(ws().booted).toBe(false);
-    expect(ws().workspaces).toEqual([]);
-  });
-
-  it("exposes is_default on the roster for the unified rail", async () => {
-    window.localStorage.setItem(ACTIVE_KEY, "w2");
-    stubApi({
-      "/api/workspaces": {
-        ok: true,
-        workspaces: [entry("w2"), entry("w1", { is_default: true })],
-      },
-    });
-
-    const id = await ws().bootstrap();
-
-    expect(id).toBe("w2");
-    expect(ws().workspaces.find((row) => row.workspace_id === "w1")?.is_default).toBe(true);
-  });
-
-  it("hydrates sibling session rosters for background workspaces (P1-3)", async () => {
-    useWorkspaceStore.setState({
-      workspaces: [entry("w1"), entry("w2")],
-      activeWorkspaceId: "w1",
-      booted: true,
-    });
-    stubApi({
-      "/api/workspaces/w2/sessions": roster("w2", [session("s2")]),
-      "/api/workspaces/w1/sessions": roster("w1", [session("s1")]),
-    });
-
-    await ws().hydrateBackgroundSessions();
-
-    const sessions = useSessionStore.getState();
-    expect(sessions.byWorkspace.w2?.sessions.map((row) => row.id)).toEqual(["s2"]);
-    expect(sessions.byWorkspace.w1?.sessions.map((row) => row.id)).toEqual(["s1"]);
-  });
-
-  it("hydrates cold (unmounted) workspaces alongside mounted ones", async () => {
-    useWorkspaceStore.setState({
-      workspaces: [entry("w1"), entry("w2", { mounted: false })],
-      activeWorkspaceId: "w1",
-      booted: true,
-    });
-    stubApi({
-      "/api/workspaces/sessions": {
-        ok: true,
-        per_workspace: [
-          { workspace_id: "w1", mounted: true, sessions: [session("s1")], folders: [] },
-          { workspace_id: "w2", mounted: false, sessions: [session("s2")], folders: [] },
+describe("daemon/roster & applyWorkspaces", () => {
+  it("hydrates mounted + cold workspaces, sessions, folders, and bots from a single daemon/roster push", () => {
+    useConnectionStore.getState().dispatchEnvelope({
+      method: "daemon/roster",
+      params: {
+        workspaces: [entry("w1", { is_default: true }), entry("w2", { mounted: false })],
+        rosters: [
+          {
+            workspace_id: "w1",
+            mounted: true,
+            sessions: [session("s1")],
+            folders: [{ id: "f1", name: "Work", sort_order: 0 }],
+            bots: [],
+          },
+          {
+            workspace_id: "w2",
+            mounted: false,
+            sessions: [session("s2")],
+            folders: [],
+            bots: [],
+          },
         ],
-        errors: [],
       },
-    });
-
-    await ws().hydrateBackgroundSessions();
-
-    const sessions = useSessionStore.getState();
-    expect(sessions.byWorkspace.w2?.sessions.map((row) => row.id)).toEqual(["s2"]);
-    expect(sessions.byWorkspace.w1?.sessions.map((row) => row.id)).toEqual(["s1"]);
-  });
-});
-
-describe("workspaceStore refreshWorkspaces", () => {
-  it("moves activeWorkspaceId A -> B without reconnecting WS", async () => {
-    useWorkspaceStore.setState({
-      workspaces: [entry("w1"), entry("w2")],
-      activeWorkspaceId: "w1",
-      booted: true,
-    });
-    stubApi({
-      "/api/workspaces/w2/sessions": roster("w2", []),
-      "/api/workspaces/w1/sessions": roster("w1", []),
-      "/api/workspaces": {
-        ok: true,
-        workspaces: [entry("w1", { mounted: false }), entry("w2")],
-      },
-    });
-
-    await ws().refreshWorkspaces();
-
-    expect(ws().activeWorkspaceId).toBe("w2");
-  });
-
-  it("keeps activeWorkspaceId when every roster row goes cold (1 -> 0)", async () => {
-    useWorkspaceStore.setState({
-      workspaces: [entry("w1")],
-      activeWorkspaceId: "w1",
-      booted: true,
-    });
-    stubApi({
-      "/api/workspaces": { ok: true, workspaces: [entry("w1", { mounted: false })] },
-    });
-
-    await ws().refreshWorkspaces();
+    } as unknown as WireEnvelope);
 
     expect(ws().activeWorkspaceId).toBe("w1");
+    expect(ws().booted).toBe(true);
+    expect(useSessionStore.getState().byWorkspace.w1?.sessions.map((r) => r.id)).toEqual(["s1"]);
+    expect(useSessionStore.getState().byWorkspace.w2?.sessions.map((r) => r.id)).toEqual(["s2"]);
+  });
+
+  it("moves activeWorkspaceId A -> B when daemon/workspaces marks A cold", () => {
+    ws().applyHello([entry("w1"), entry("w2")], "w1");
+
+    ws().applyWorkspaces([entry("w1", { mounted: false }), entry("w2")]);
+
+    expect(ws().activeWorkspaceId).toBe("w2");
+  });
+
+  it("keeps activeWorkspaceId when every roster row goes cold (1 -> 0)", () => {
+    ws().applyHello([entry("w1")], "w1");
+
+    ws().applyWorkspaces([entry("w1", { mounted: false })]);
+
+    expect(ws().activeWorkspaceId).toBe("w1");
+  });
+
+  it("persists workspace folder open/collapsed state independently of activeWorkspaceId", () => {
+    const wDef = entry("w-def", { is_default: true });
+    const wOther = entry("w-other");
+    ws().applyHello([wDef, wOther], "w-def");
+
+    expect(isWorkspaceFolderOpen(wDef, ws().openByWorkspace)).toBe(true);
+    expect(isWorkspaceFolderOpen(wOther, ws().openByWorkspace)).toBe(false);
+
+    ws().toggleWorkspaceOpen("w-other", false);
+    ws().toggleWorkspaceOpen("w-def", true);
+    expect(JSON.parse(window.localStorage.getItem(WORKSPACE_FOLDERS_OPEN_KEY) ?? "{}")).toEqual({
+      "w-other": true,
+      "w-def": false,
+    });
+
+    ws().switchTo("w-other");
+    ws().applyWorkspaces([wDef, wOther]);
+    expect(isWorkspaceFolderOpen(wDef, ws().openByWorkspace)).toBe(false);
+    expect(isWorkspaceFolderOpen(wOther, ws().openByWorkspace)).toBe(true);
   });
 });
 
@@ -263,19 +179,6 @@ describe("workspaceStore cold rows", () => {
     expect(ws().activeWorkspaceId).toBe("w1");
     expect(window.localStorage.getItem(ACTIVE_KEY)).toBe("w1");
     expect(getActiveWorkspaceId()).toBe("w1");
-  });
-
-  it("isolates the pre-hello tier store from the real roster (P2-2)", async () => {
-    stubApi({
-      "/api/workspaces": { ok: true, workspaces: [entry("w1")] },
-    });
-
-    const id = await ws().bootstrap();
-
-    const tiers = useWorkbenchTierStore.getState();
-    expect(id).toBe("w1");
-    expect(tiers.activeId).toBe("w1");
-    expect(tiers.liveIds).toEqual(["w1"]);
   });
 });
 

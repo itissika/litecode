@@ -40,9 +40,8 @@ pub struct CompactionRequestContext {
     pub api_key: String,
     /// Wire model id of the current main binding.
     pub model: String,
-    /// Session product context window (`256K` / `1M`), used to size
-    /// keep-recent retention, mechanical prune protection, and post-compact
-    /// hard-limit checks. The compaction call itself uses `target.context_window_max`.
+    /// Session product context window (`256K` / `1M`), used to size keep-recent
+    /// retention and post-compact hard-limit checks.
     pub context_window: usize,
     /// Resolved main model, used for the same projection as the main view.
     pub target: Arc<ResolvedModel>,
@@ -68,6 +67,8 @@ impl CompactionRequestContext {
         mut input: Vec<Item>,
         max_output_tokens: u32,
     ) -> ModelRequest {
+        // Hard invariant: compaction requests never carry media.
+        crate::context_pipeline::media_budget::strip_all_media(&mut input);
         input.push(user_text(COMPACTION_INSTRUCTION.to_string()));
         ModelRequest {
             model: self.model.clone(),

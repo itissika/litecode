@@ -22,36 +22,25 @@ import { getEnginesDetail } from "../../../../api/workspace";
 const mockedDetail = vi.mocked(getEnginesDetail);
 
 function warmingDetail(): EnginesDetail {
+  const ready = { state: "ready" as const, phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null };
   return {
     retrieval: {
-      desired: true,
-      state: "warming",
-      usable: "warming",
-      error: null,
+      enabled: true,
+      global_enabled: true,
       model_ready: false,
-      total: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      code: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      session: { state: "ready", phase: null, chunks_done: 0, chunks_total: 0, chunks_pending: 0, files_pending: 0, error: null },
-      index: {
-        exists: false,
-        needs_rebuild: false,
-        vectors_ready: false,
-        indexed_files: 0,
-      },
-      policy: {
-        product_internal_dirs: [],
-        exclude_globs: [],
-        max_file_bytes: 0,
-        binary_files: false,
-      },
+      available: false,
+      state: "warming",
+      error: null,
+      worker_alive: false,
+      total: ready,
+      code: ready,
     },
     lsp: {
-      desired: true,
-      state: "warming",
-      usable: "warming",
-      configured_servers: [],
-      probes: [],
-      servers: [],
+      enabled: true,
+      auto_install: false,
+      active: false,
+      pids: [],
+      installs: {},
     },
   };
 }
@@ -80,9 +69,8 @@ describe("EnginesSection", () => {
 
   it("refetches when an embed model install settles, even when idle (no poll)", async () => {
     const idle = warmingDetail();
-    idle.retrieval = { ...idle.retrieval, state: "failed", usable: "unavailable" };
-    idle.retrieval.index = { ...idle.retrieval.index, exists: false };
-    idle.lsp = { ...idle.lsp, state: "stopped", usable: "stopped" };
+    idle.retrieval = { ...idle.retrieval, state: "failed", available: false };
+    idle.lsp = { ...idle.lsp, enabled: false, active: false };
     mockedDetail.mockReset().mockResolvedValue(idle);
     const { unmount } = render(<EnginesSection workspaceId="ws-a" />);
     await act(async () => undefined);

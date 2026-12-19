@@ -44,7 +44,7 @@ export function CodeBlock({
 
     void (async () => {
       try {
-        const highlighter = await getMarkdownHighlighter();
+        const highlighter = await getMarkdownHighlighter(normalizedLang);
         const highlighted = highlighter.codeToHtml(code, {
           lang: normalizedLang,
           themes: { light: SHIKI_THEME_LIGHT, dark: SHIKI_THEME_DARK },

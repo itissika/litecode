@@ -16,9 +16,7 @@ use litecode::config::resolved::resolve;
 use litecode::config::schema::{AgentProfile, AgentRole};
 use litecode::config::TurnGuard;
 use litecode::context_pipeline::Context;
-use litecode::engines::WorkspaceEngines;
 use litecode::llm::{LlmProvider, ModelRequest};
-use litecode::optional::EngineManager;
 use litecode::permission::{PermissionEngine, deny_permission_sink};
 use litecode::session::SessionService;
 use litecode::session::manager::{SessionManager, SessionStatus};
@@ -26,7 +24,6 @@ use litecode::tool::Tool;
 use litecode::tool::ToolPipeline;
 use litecode::tool::output::DEFAULT_SPILL_THRESHOLD;
 use litecode::tool::trait_::ToolExecutionContext;
-use litecode::tool::write_lock::process_write_lock;
 use litecode::tools::code::{CodeTool, CodeToolHost};
 use litecode::tools::subagent::{SubagentHub, SubagentLaunchTool, SubagentStopTool};
 use litecode::types::{
@@ -63,18 +60,16 @@ fn launch_tool_with_hub(
     let workspace =
         litecode::workspace::WorkspaceService::new(resolved.workspace_root().to_path_buf())
             .expect("workspace");
-    let engines = WorkspaceEngines::new();
+    let path_index = Arc::new(litecode::workspace::PathIndex::new());
     let ide = litecode::ide_base::IdeBaseHandle::new(
         workspace,
-        Arc::new(engines.clone()),
+        path_index,
         Arc::new(litecode::terminal::TerminalHub::new()),
     );
     let runtime = litecode::runtime::RuntimeHandle::new(
         resolved.clone(),
         "default".into(),
         test_workspace(resolved.workspace_root()),
-        Arc::new(EngineManager::new()),
-        Arc::new(engines),
         ide,
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
         // Dummy global DB path: never applied (revision stays 0).
@@ -281,6 +276,8 @@ async fn pipeline_runs_two_launches_concurrently() {
         workspace_paths: resolved.paths().clone(),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let host = Arc::new(CodeToolHost::new(
         permission.clone(),
@@ -288,7 +285,6 @@ async fn pipeline_runs_two_launches_concurrently() {
         "default",
         deny_permission_sink(),
         sessions.data_root_path(),
-        process_write_lock(),
         Some(sessions.reader()),
     ));
     let code_tool = Arc::new(CodeTool::new(vec![tool as Arc<dyn Tool>], host));
@@ -301,7 +297,6 @@ async fn pipeline_runs_two_launches_concurrently() {
         CancellationToken::new(),
         sessions.data_root_path(),
         DEFAULT_SPILL_THRESHOLD,
-        process_write_lock(),
         Some(sessions.reader()),
     ));
     let mut pipeline = ToolPipeline::new(Arc::clone(&runtime_ctx));

@@ -13,7 +13,7 @@ function entry(id: string): WorkspaceListEntry {
     pinned: false,
     sort_index: 0,
     mounted: true,
-    active_turns: 0,
+    active_turns: false,
   };
 }
 
@@ -60,8 +60,8 @@ describe("active dock workspace follows workspaceStore", () => {
     expect(activeDockviewWorkspace()).toBe("w2");
   });
 
-  it("tracks applyMounted when it promotes a workspace", () => {
-    useWorkspaceStore.getState().applyMounted(entry("w3"));
+  it("tracks applyWorkspaces when daemon pushes a mounted workspace", () => {
+    useWorkspaceStore.getState().applyWorkspaces([entry("w3")]);
 
     expect(activeDockviewWorkspace()).toBe("w3");
     expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("w3");

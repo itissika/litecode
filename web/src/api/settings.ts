@@ -1,8 +1,21 @@
-import { apiFetch } from "./auth";
+import { apiFetch, getActiveWorkspaceId } from "./auth";
+import type {
+  ExtensionGroup as GeneratedExtensionGroup,
+  ExtensionItem as GeneratedExtensionItem,
+  LayerAgentInfo as GeneratedLayerAgentInfo,
+  LayerErrorItem as GeneratedLayerErrorItem,
+  LayerPluginItem as GeneratedLayerPluginItem,
+  LayerResponse as GeneratedLayerResponse,
+  LayerRuleItem as GeneratedLayerRuleItem,
+  LayerSkillItem as GeneratedLayerSkillItem,
+  LayerSource as GeneratedLayerSource,
+  WorkspaceEnginesConfig as GeneratedWorkspaceEnginesConfig,
+  WorkspaceEnginesPatch as GeneratedWorkspaceEnginesPatch,
+} from "./generated/contracts";
 
 export type AgentRole = "primary" | "subagent";
 export type ToolPreset = "ALL" | "SAFE";
-export type AvailableKind = "core" | "engine" | "custom" | "mcp";
+export type AvailableKind = "core" | "engine" | "mcp";
 export type ToolOrigin = "builtin" | "global" | "workspace";
 /** Owning layer of a projected card: install-wide core, global or one workspace. */
 export type ToolOriginScope = "core" | "global" | "workspace";
@@ -35,7 +48,7 @@ export interface SettingsSummary {
   setup_guidance?: string | null;
 }
 
-/** Wire shape of one entry from `provider-catalog.toml` (backend-owned). */
+/** One catalog model: built-in seed or a user's custom provider. */
 export interface CatalogModelDto {
   /** Stable composite reference `{provider_id}/{model_id}`; sessions store this. */
   ref: string;
@@ -47,18 +60,24 @@ export interface CatalogModelDto {
   provider_name: string;
   context_window: number;
   context_window_max: number;
+  max_output?: number;
   modalities: string[];
   tool_call: boolean;
   json_output: boolean;
   /** The Models page switched it on. Off models stay out of every picker. */
   enabled: boolean;
+  reasoning?: CustomReasoningInput;
 }
 
 export type EndpointType = "responses" | "chat_completions" | "messages";
 
+/** `seed` ships with the build; `custom` was added in Settings. */
+export type ProviderSource = "seed" | "custom";
+
 export interface CatalogProviderDto {
   id: string;
   name: string;
+  source: ProviderSource;
   /** Catalog providers the user may add a credential for. */
   visible: boolean;
   /** A credential exists. */
@@ -71,12 +90,54 @@ export interface CatalogProviderDto {
 
 /** `GET /api/settings/llm` — the single read model for every LLM surface. */
 export interface LlmSettings {
-  /** Absolute path of the user-editable catalog, for diagnostics. */
+  /** Name of the built-in catalog, for diagnostics. */
   catalog_path: string;
   revision: number;
   providers: CatalogProviderDto[];
   /** Only models whose provider holds a credential. */
   active_models: CatalogModelDto[];
+  custom_catalog: CustomCatalogStatus;
+}
+
+/** Custom provider file; `error` says why it was not loaded at startup. */
+export interface CustomCatalogStatus {
+  path: string;
+  error: string | null;
+}
+
+/** Every custom provider id is this prefix plus the user's suffix. */
+export const CUSTOM_PROVIDER_PREFIX = "custom-";
+
+export interface CustomReasoningInput {
+  low: string;
+  medium: string;
+  high: string;
+}
+
+export interface CustomModelInput {
+  id: string;
+  context_window: number;
+  max_output: number;
+  /** Vendor literals for the low / medium / high thinking tiers. */
+  reasoning?: CustomReasoningInput;
+}
+
+export interface CustomProviderInput {
+  id_suffix: string;
+  name: string;
+  endpoint: string;
+  endpoint_type: EndpointType;
+  api_key: string;
+  models: CustomModelInput[];
+}
+
+export interface CustomProviderUpdate {
+  name: string;
+  endpoint: string;
+  endpoint_type: EndpointType;
+  /** Omit or leave empty to preserve the stored API key. */
+  api_key?: string;
+  models: CustomModelInput[];
 }
 
 /**
@@ -95,10 +156,6 @@ export function splitModelRef(ref: string): {
 
 export function modelRefLabel(model: CatalogModelDto): string {
   return model.label.trim() || model.id;
-}
-
-export interface WebSearchView {
-  api_key: string | null;
 }
 
 export interface AgentToolBinding {
@@ -190,69 +247,14 @@ export function settingsToolSwitches(
   return tools.filter((tool) => tool.id !== CODE_TRANSPORT_TOOL_ID);
 }
 
-export interface ToolSchema {
-  type: string;
-  properties: Record<string, unknown>;
-  required?: string[];
-}
-
-export type PermissionActionName = "allow" | "ask" | "deny";
-
-export interface ToolPermissionRule {
-  id: string;
-  when: { kind: string } & Record<string, unknown>;
-  action: PermissionActionName;
-}
-
-export interface CustomToolDefinition {
-  name: string;
-  description?: string;
-  schema: ToolSchema;
-  command: string;
-  args?: string[];
-  timeout?: number;
-  /** Standalone only: Agents can switch ALL/SAFE. Suite members leave it empty. */
-  rules?: ToolPermissionRule[];
-  /** Suite member reference; the suite owns rules. */
-  suite?: string | null;
-}
-
-export interface CustomSuiteDefinition {
-  label?: string;
-  rules?: ToolPermissionRule[];
-}
-
-export interface CustomToolDiagnostic {
-  source: string;
-  file?: string | null;
-  tool?: string | null;
-  suite?: string | null;
-  field: string;
-  actual?: string | null;
-  expected: string;
-  fix: string;
-  message: string;
-}
-
-export interface ToolRejection {
-  name: string;
-  reason: string;
-}
-
-/** One scope's custom-tool document. The scope is the URL, never a query flag. */
-export interface CustomToolsDoc {
-  tools: CustomToolDefinition[];
-  suites: Record<string, CustomSuiteDefinition>;
-  diagnostics: CustomToolDiagnostic[];
-  code_rejections: ToolRejection[];
-}
-
 export type McpTransport =
   | { type: "stdio" }
-  | { type: "remote"; url: string; headers?: Record<string, string> };
+  | { type: "remote"; url: string; headers?: Record<string, string> }
+  | { type: "app"; app_id: string; path: string; headers?: Record<string, string> };
 
 export interface McpServerDefinition {
-  command: string;
+  enabled?: boolean;
+  command?: string;
   args?: string[];
   env?: Record<string, string>;
   transport?: McpTransport;
@@ -303,11 +305,8 @@ export interface RevisionResponse {
   docs: string[];
 }
 
-export interface WorkspaceEnginesDoc {
-  version: number;
-  lsp: { desired: boolean; servers: string[] };
-  retrieval: { desired: boolean };
-}
+export type WorkspaceEnginesDoc = GeneratedWorkspaceEnginesConfig;
+export type WorkspaceEnginesPatch = GeneratedWorkspaceEnginesPatch;
 
 interface ApiOk<T> {
   ok: true;
@@ -416,6 +415,37 @@ export async function getLlmSettings(): Promise<LlmSettings> {
   return requestJson<LlmSettings>("/api/settings/llm");
 }
 
+/** Add a custom provider with its models and key; 409 when the id is taken. */
+export async function postCustomProvider(
+  input: CustomProviderInput,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    "/api/settings/custom-providers",
+    jsonInit("POST", input),
+  );
+}
+
+/** Update a custom provider's facts, models and optionally its API key. */
+export async function putCustomProvider(
+  providerId: string,
+  input: CustomProviderUpdate,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `/api/settings/custom-providers/${encodeURIComponent(providerId)}`,
+    jsonInit("PUT", input),
+  );
+}
+
+/** Remove a custom provider with its models and key. */
+export async function deleteCustomProvider(
+  providerId: string,
+): Promise<RevisionResponse> {
+  return requestJson<RevisionResponse>(
+    `/api/settings/custom-providers/${encodeURIComponent(providerId)}`,
+    { method: "DELETE" },
+  );
+}
+
 /** Store (or replace) one provider credential. Never writes the catalog file. */
 export async function putProviderKey(
   providerId: string,
@@ -427,7 +457,7 @@ export async function putProviderKey(
   );
 }
 
-/** Drop one provider credential; the catalog provider is never deleted. */
+/** Drop one provider credential; the provider itself stays. */
 export async function deleteProviderKey(
   providerId: string,
 ): Promise<RevisionResponse> {
@@ -451,19 +481,6 @@ export async function putModelEnabled(
   return requestJson<RevisionResponse>(
     "/api/settings/models/enabled",
     jsonInit("PUT", { ref: modelRef, enabled }),
-  );
-}
-
-export async function getWebSearch(): Promise<WebSearchView> {
-  return requestJson<WebSearchView>("/api/settings/websearch");
-}
-
-export async function putWebSearch(body: {
-  api_key?: string;
-}): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    "/api/settings/websearch",
-    jsonInit("PUT", body),
   );
 }
 
@@ -511,60 +528,6 @@ export async function getAvailableTools(): Promise<AvailableTool[]> {
     "/api/settings/available-tools",
   );
   return data.tools ?? [];
-}
-
-/** Install-wide custom-tool document (`tools`, `suites`, diagnostics). */
-export async function getGlobalCustomTools(): Promise<CustomToolsDoc> {
-  const data = await requestJson<{
-    tools?: CustomToolDefinition[];
-    suites?: Record<string, CustomSuiteDefinition>;
-    diagnostics?: CustomToolDiagnostic[];
-    code_rejections?: ToolRejection[];
-  }>("/api/settings/custom-tools");
-  return {
-    tools: data.tools ?? [],
-    suites: data.suites ?? {},
-    diagnostics: data.diagnostics ?? [],
-    code_rejections: data.code_rejections ?? [],
-  };
-}
-
-export async function putGlobalCustomTool(
-  id: string,
-  def: CustomToolDefinition,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `/api/settings/custom-tools/${encodeURIComponent(id)}`,
-    jsonInit("PUT", def),
-  );
-}
-
-export async function deleteGlobalCustomTool(
-  id: string,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `/api/settings/custom-tools/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
-  );
-}
-
-export async function putGlobalCustomSuite(
-  id: string,
-  def: CustomSuiteDefinition,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `/api/settings/custom-suites/${encodeURIComponent(id)}`,
-    jsonInit("PUT", def),
-  );
-}
-
-export async function deleteGlobalCustomSuite(
-  id: string,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `/api/settings/custom-suites/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
-  );
 }
 
 /** Install-wide MCP definitions; the process lives in the default mount's pool. */
@@ -633,7 +596,7 @@ export async function getWorkspaceEngines(
 
 export async function putWorkspaceEngines(
   workspaceId: string,
-  body: WorkspaceEnginesDoc,
+  body: WorkspaceEnginesPatch,
 ): Promise<RevisionResponse> {
   return requestJson<RevisionResponse>(
     `${settingsBase(workspaceId)}/engines`,
@@ -656,65 +619,6 @@ export async function putWorkspaceExcludes(
   return requestJson<WorkspaceExcludes>(
     `${settingsBase(workspaceId)}/excludes`,
     jsonInit("PUT", body),
-  );
-}
-
-export async function getWorkspaceCustomTools(
-  workspaceId: string,
-): Promise<CustomToolsDoc> {
-  const data = await requestJson<{
-    tools?: CustomToolDefinition[];
-    suites?: Record<string, CustomSuiteDefinition>;
-    diagnostics?: CustomToolDiagnostic[];
-    code_rejections?: ToolRejection[];
-  }>(`${settingsBase(workspaceId)}/custom-tools`);
-  return {
-    tools: data.tools ?? [],
-    suites: data.suites ?? {},
-    diagnostics: data.diagnostics ?? [],
-    code_rejections: data.code_rejections ?? [],
-  };
-}
-
-export async function putWorkspaceCustomTool(
-  workspaceId: string,
-  id: string,
-  def: CustomToolDefinition,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `${settingsBase(workspaceId)}/custom-tools/${encodeURIComponent(id)}`,
-    jsonInit("PUT", def),
-  );
-}
-
-export async function deleteWorkspaceCustomTool(
-  workspaceId: string,
-  id: string,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `${settingsBase(workspaceId)}/custom-tools/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
-  );
-}
-
-export async function putWorkspaceCustomSuite(
-  workspaceId: string,
-  id: string,
-  def: CustomSuiteDefinition,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `${settingsBase(workspaceId)}/custom-suites/${encodeURIComponent(id)}`,
-    jsonInit("PUT", def),
-  );
-}
-
-export async function deleteWorkspaceCustomSuite(
-  workspaceId: string,
-  id: string,
-): Promise<RevisionResponse> {
-  return requestJson<RevisionResponse>(
-    `${settingsBase(workspaceId)}/custom-suites/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
   );
 }
 
@@ -842,4 +746,60 @@ export async function loadSettingsAgentIds(): Promise<string[]> {
   });
   storeAgentIds(unique.length > 0 ? unique : ["default"]);
   return unique.length > 0 ? unique : ["default"];
+}
+
+
+// ---- Isomorphic Declarative Layer API (settings.json models, rules, skills, plugins) ----
+
+export type LayerSource = GeneratedLayerSource;
+export type LayerRuleItem = GeneratedLayerRuleItem;
+export type LayerSkillItem = GeneratedLayerSkillItem;
+export type LayerPluginItem = GeneratedLayerPluginItem;
+export type LayerErrorItem = GeneratedLayerErrorItem;
+export type LayerAgentInfo = GeneratedLayerAgentInfo;
+export type LayerExtensionItem = GeneratedExtensionItem;
+export type LayerExtensionGroup = GeneratedExtensionGroup;
+export type LayerResponse = GeneratedLayerResponse;
+
+function layerBaseUrl(workspaceId?: string | null): string {
+  return workspaceId
+    ? `/api/workspaces/${encodeURIComponent(workspaceId)}/settings/layer`
+    : "/api/settings/layer";
+}
+
+export async function fetchLayer(
+  workspaceId?: string | null,
+): Promise<LayerResponse> {
+  return requestJson<LayerResponse>(layerBaseUrl(workspaceId));
+}
+
+export async function fetchWorkspaceSkills(
+  workspaceId?: string | null,
+): Promise<LayerSkillItem[]> {
+  const target = workspaceId ?? getActiveWorkspaceId();
+  const res = await requestJson<{ skills?: LayerSkillItem[] }>(
+    `${layerBaseUrl(target)}/skills`,
+  );
+  return res.skills ?? [];
+}
+
+export async function putLayerModels(
+  models: Record<string, string>,
+  workspaceId?: string | null,
+): Promise<void> {
+  await requestJson<Record<string, unknown>>(
+    `${layerBaseUrl(workspaceId)}/models`,
+    jsonInit("PUT", { models }),
+  );
+}
+
+export async function setLayerPluginEnabled(
+  id: string,
+  enabled: boolean,
+  workspaceId?: string | null,
+): Promise<void> {
+  await requestJson<Record<string, unknown>>(
+    `${layerBaseUrl(workspaceId)}/plugins/${encodeURIComponent(id)}/enabled`,
+    jsonInit("PUT", { enabled }),
+  );
 }

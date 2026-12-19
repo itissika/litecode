@@ -32,17 +32,14 @@ import { composerEditor, composerText, pressComposerKey, setComposerText } from 
 
 const COMPOSER = "Message the agent";
 
-vi.mock("../lib/imageNormalize", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/imageNormalize")>();
+vi.mock("../api/media", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/media")>();
   return {
     ...actual,
-    normalizeImage: vi.fn(async (file: Blob) => file),
+    fetchMediaPolicy: vi.fn(async () => actual.DEFAULT_MEDIA_POLICY),
+    uploadMedia: vi.fn(),
   };
 });
-
-vi.mock("../api/media", () => ({
-  uploadMedia: vi.fn(),
-}));
 
 vi.mock("../api/settings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/settings")>();
@@ -564,15 +561,28 @@ describe("AgentChatInput model gate", () => {
     );
     expect(useConnectionStore.getState().sendRpc).not.toHaveBeenCalled();
   });
+
+  it("stays blocked when availableModels is empty even if sessionModelId is stale", () => {
+    useSessionStore.setState({ availableModels: [] } as never);
+    render(<AgentChatInput sessionId="session-1" />);
+    setComposerText(COMPOSER, "hello");
+
+    expect((screen.getByTitle("Send") as HTMLButtonElement).disabled).toBe(true);
+    pressComposerKey(COMPOSER, "Enter");
+    expect(useConnectionStore.getState().sendRpc).not.toHaveBeenCalled();
+  });
 });
 
 describe("AgentChatInput images", () => {
   beforeEach(() => {
     vi.mocked(uploadMedia).mockResolvedValue({
       ref: MEDIA_REF,
+      kind: "image",
       mime: "image/jpeg",
+      byte_len: 3,
       width: 4,
       height: 4,
+      estimated_tokens: 16,
     });
     URL.createObjectURL = vi.fn(() => "blob:preview");
     URL.revokeObjectURL = vi.fn();
@@ -616,9 +626,30 @@ describe("AgentChatInput images", () => {
     } as never);
   }
 
-  it("blocks send and masks the image when the model has no image modality", async () => {
+  it("blocks upload upfront when the model has no image modality", async () => {
+    vi.mocked(uploadMedia).mockClear();
     render(<AgentChatInput sessionId="session-1" />);
-    await pasteShot();
+    const field = document.querySelector(`[aria-label="${COMPOSER}"]`);
+    if (!field) throw new Error("composer missing");
+    const file = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+    fireEvent.paste(field, {
+      clipboardData: {
+        getData: () => "",
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+        files: [file],
+      },
+    });
+    expect(uploadMedia).not.toHaveBeenCalled();
+    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toContain(
+      "Switch to a model that supports images",
+    );
+  });
+
+  it("blocks send and masks recalled attachments when the model lacks that modality", () => {
+    render(<AgentChatInput sessionId="session-1" />);
+    act(() => {
+      appendComposerText("session-1", "", [MEDIA_REF]);
+    });
     expect(screen.getByText("Unsupported")).toBeTruthy();
     const send = screen.getByTitle(
       "Switch to a model that supports images",
@@ -649,6 +680,28 @@ describe("AgentChatInput images", () => {
         }),
       ]);
     });
+  });
+
+  it("rejects an oversized 500MB video upfront via ctx policy without uploading", async () => {
+    vi.mocked(uploadMedia).mockClear();
+    render(<AgentChatInput sessionId="session-1" />);
+    const hugeVideo = new File([new Uint8Array([0])], "huge.mp4", {
+      type: "video/mp4",
+    });
+    Object.defineProperty(hugeVideo, "size", { value: 500 * 1024 * 1024 });
+    const field = document.querySelector(`[aria-label="${COMPOSER}"]`);
+    if (!field) throw new Error("composer missing");
+    fireEvent.paste(field, {
+      clipboardData: {
+        getData: () => "",
+        items: [{ kind: "file", type: "video/mp4", getAsFile: () => hugeVideo }],
+        files: [hugeVideo],
+      },
+    });
+    expect(uploadMedia).not.toHaveBeenCalled();
+    expect(
+      useToastStore.getState().toasts.some((t) => t.message.includes("ctx limit")),
+    ).toBe(true);
   });
 
   it("puts recalled images back on the draft", () => {
@@ -704,7 +757,7 @@ describe("composer placeholder", () => {
         manualCompacting: false,
         queuing: false,
       }),
-    ).toBe("@ file / knowledge · # symbol");
+    ).toBe("@ file / knowledge · # symbol · / skill");
     expect(
       composerPlaceholder({
         connected: true,

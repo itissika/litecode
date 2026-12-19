@@ -9,7 +9,6 @@
 use std::sync::Arc;
 
 use litecode::config::{ConfigManager, TurnGuard, WorkspacePaths, WorkspaceState, init_workspace};
-use litecode::engines::WorkspaceEngines;
 use litecode::serve::ServeState;
 use litecode::serve::router;
 use tempfile::TempDir;
@@ -47,8 +46,7 @@ fn build_state(project: std::path::PathBuf, global_db_path: std::path::PathBuf) 
         paths: WorkspacePaths::for_workspace(&project, &workspace_id),
         workspace_tool_readiness: Default::default(),
         workspace_mcp_servers: Default::default(),
-        workspace_custom_tools: Default::default(),
-        workspace_custom_suites: Default::default(),
+        layer: Default::default(),
     };
     let settings = ConfigManager::load_global_from(&global_db_path).expect("load seeded global");
     let resolved = ConfigManager::resolve(
@@ -57,14 +55,11 @@ fn build_state(project: std::path::PathBuf, global_db_path: std::path::PathBuf) 
         litecode::provider_catalog::shared_for_db(&global_db_path).expect("catalog"),
     );
     let turn_guard = Arc::new(TurnGuard::new());
-    let (settings_writer, engine_manager) =
-        test_serve_settings_with_db(turn_guard.clone(), &global_db_path);
+    let settings_writer = test_serve_settings_with_db(turn_guard.clone(), &global_db_path);
     ServeState::with_project(
         resolved,
         "default".into(),
         workspace,
-        engine_manager,
-        Arc::new(WorkspaceEngines::new()),
         None,
         Some(TOKEN.to_string()),
         project,

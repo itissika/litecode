@@ -349,7 +349,7 @@ export function AppsPanel(_props: IDockviewPanelProps) {
             className="apps-icon-button"
             aria-label={i18n.t("apps.refresh")}
             title={i18n.t("apps.refresh")}
-            onClick={() => void load()}
+            onClick={() => void load(wsScope)}
           >
             <ArrowClockwise size={12} />
           </button>

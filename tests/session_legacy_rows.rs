@@ -11,11 +11,11 @@ mod common;
 
 use std::sync::Arc;
 
+use litecode::client_protocol::project::is_hidden_event;
 use litecode::config::TurnGuard;
-use litecode::reminder::ReminderKind;
 use litecode::session::manager::SessionManager;
 use litecode::session::surface::derive_messages;
-use litecode::session::{EventType, SessionData, WorkspaceWriteLease};
+use litecode::session::{EventDraft, EventType, SessionData, WorkspaceWriteLease};
 use litecode::types::user_text;
 use rusqlite::Connection;
 use serde_json::json;
@@ -109,8 +109,8 @@ fn a_legacy_log_opens_and_keeps_its_reminders() {
         .expect("plan row");
     assert!(
         matches!(
-            plan.event_type,
-            EventType::Reminder(ReminderKind::PlanChanged)
+            &plan.event_type,
+            EventType::LegacyReminder(kind) if kind == "reminder/plan_changed"
         ),
         "{:?}",
         plan.event_type
@@ -121,8 +121,8 @@ fn a_legacy_log_opens_and_keeps_its_reminders() {
         .expect("mentions row");
     assert!(
         matches!(
-            mentions.event_type,
-            EventType::Reminder(ReminderKind::Mentions)
+            &mentions.event_type,
+            EventType::LegacyReminder(kind) if kind == "reminder/mentions"
         ),
         "{:?}",
         mentions.event_type
@@ -150,4 +150,98 @@ fn a_legacy_log_opens_and_keeps_its_reminders() {
     assert!(rendered.contains("mention order"), "{rendered}");
     assert!(!rendered.contains("model/changed"), "{rendered}");
     assert!(!rendered.contains("request/context"), "{rendered}");
+}
+
+#[test]
+fn legacy_reminder_rows_preserve_original_visibility_and_reject_new_writes() {
+    let dir = TempDir::new().expect("tempdir");
+    let db = dir.path().join("sessions.db");
+    let lease = WorkspaceWriteLease::acquire(dir.path()).expect("lease");
+    let sid = {
+        let data = SessionData::open(&lease, &db).expect("open");
+        let sid = data.create_session("/p", "default", None).expect("create");
+        data.insert_items(&sid, &[user_text("hi")]).expect("user");
+        data.shutdown();
+        sid
+    };
+
+    let cases: &[(&str, &str, bool)] = &[
+        ("reminder/env", "env text", true),
+        ("reminder/tasks", "tasks text", true),
+        ("reminder/memory", "memory text", true),
+        ("reminder/background", "bg text", true),
+        ("reminder/restore", "restore text", true),
+        ("reminder/files_changed", "files text", true),
+        ("reminder/knowledge_status", "knowledge text", true),
+        ("reminder/plan_changed", "plan text", true),
+        ("reminder/mentions", "mentions text", true),
+        ("reminder/bash_exit", "bash exit text", false),
+        ("reminder/subagent_settled", "subagent settled text", false),
+    ];
+    let conn = Connection::open(&db).expect("rw");
+    for (idx, (kind, text, _)) in cases.iter().enumerate() {
+        insert_reminder(&conn, &sid, (idx + 1) as i64, kind, &json!({ "text": text }));
+    }
+    insert_reminder(
+        &conn,
+        &sid,
+        (cases.len() + 1) as i64,
+        "reminder/model",
+        &json!({ "text": "retired model" }),
+    );
+    insert_reminder(
+        &conn,
+        &sid,
+        (cases.len() + 2) as i64,
+        "reminder/step_budget",
+        &json!({ "text": "retired budget" }),
+    );
+    drop(conn);
+
+    let data = SessionData::open(&lease, &db).expect("reopen");
+    let events = data.events_blocking(&sid).expect("load events");
+
+    for (idx, (kind, text, expected_hidden)) in cases.iter().enumerate() {
+        let seq = (idx + 1) as u64;
+        let event = events
+            .iter()
+            .find(|e| e.seq == seq)
+            .unwrap_or_else(|| panic!("missing seq {seq}"));
+        assert!(
+            matches!(&event.event_type, EventType::LegacyReminder(k) if k == kind),
+            "seq {seq}: {:?}",
+            event.event_type
+        );
+        assert_eq!(
+            is_hidden_event(event),
+            *expected_hidden,
+            "visibility mismatch for {kind}"
+        );
+        let payload =
+            litecode::session::event::spine_working_payload(event).expect("legacy reminder renders");
+        let serialized = serde_json::to_string(&payload.model_item()).unwrap();
+        assert!(serialized.contains(text), "{kind}: {serialized}");
+    }
+
+    // Retired reminder/model and reminder/step_budget remain ignorable Unknown.
+    for seq in [(cases.len() + 1) as u64, (cases.len() + 2) as u64] {
+        let event = events.iter().find(|e| e.seq == seq).expect("retired row");
+        assert!(matches!(event.event_type, EventType::Unknown(_)));
+        assert!(event.ignorable);
+    }
+
+    // Reject writing any new LegacyReminder row.
+    let bad = EventDraft {
+        time: 0,
+        event_type: EventType::LegacyReminder("reminder/env".into()),
+        data: json!({ "text": "forbidden" }),
+        surface_op: Some(litecode::session::SurfaceOp::Append),
+        source_seqs: None,
+        ignorable: false,
+        state: litecode::session::LogState::Final,
+    };
+    assert!(
+        litecode::session::event::finalize_draft(99, bad).is_err(),
+        "new writes of LegacyReminder must be rejected"
+    );
 }

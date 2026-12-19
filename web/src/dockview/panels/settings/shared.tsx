@@ -11,34 +11,21 @@ import type {
   PersistDocKey,
   SettingsSection,
 } from "../../../stores/settingsDocuments";
-import { turnMapIsBusy, useTurnStore } from "../../../stores/turnStore";
-import { useWorkspaceStore } from "../../../stores/workspaceStore";
+import { useTurnBusy } from "../../../stores/turnActivity";
 
 export { FieldLabel, TextArea, TextInput } from "../../../components/ui/FormField";
 
-/**
- * Is saving blocked?
- *
- * Global pages write daemon documents, which any running turn rejects. A
- * workspace page writes only its own `.litecode` layer, so it must stay
- * editable while a *different* workspace is busy — that is the same per-
- * workspace gate the store applies (`workspaceTurnRunning`).
- */
+/** Global settings stay editable during turns; workspace pages gate per workspace. */
 export function useSettingsSaveBlocked(workspaceId?: string): boolean {
-  const anyBusy = useTurnStore((s) => turnMapIsBusy(s.byId));
-  const roster = useWorkspaceStore((s) => s.workspaces);
-  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
-  if (workspaceId == null) return anyBusy;
-  const row = roster.find((entry) => entry.workspace_id === workspaceId);
-  if (row && row.active_turns > 0) return true;
-  return activeWorkspaceId === workspaceId && anyBusy;
+  const busy = useTurnBusy(workspaceId);
+  return workspaceId ? busy : false;
 }
 
-/** Banner copy for the block a page belongs to (per-workspace when scoped). */
+/** Banner copy for a busy workspace page (null for global scope). */
 export function useSettingsBlockedReason(workspaceId?: string): string | null {
   const blocked = useSettingsSaveBlocked(workspaceId);
-  if (!blocked) return null;
-  return workspaceId ? "settings.workspace.turnLock" : "settings.dialog.busy";
+  if (!blocked || !workspaceId) return null;
+  return "settings.workspace.turnLock";
 }
 
 /** Non-hook form of the same gate, for `disabled` math outside a render. */
@@ -64,10 +51,8 @@ function persistLabel(status: PersistStatus): string | null {
 const SECTION_PERSIST_DOCS: Partial<Record<SettingsSection, PersistDocKey[]>> = {
   connection: ["llm"],
   models: ["llm"],
-  agents: ["agents"],
-  "custom-tools": ["customTools"],
-  mcp: ["mcp"],
-  advanced: ["log", "websearch"],
+  plugins: ["mcp"],
+  advanced: ["log"],
   engines: ["engines"],
 };
 

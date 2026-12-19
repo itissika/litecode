@@ -15,6 +15,10 @@ impl SessionService {
         self.sessions.subscribe_lifecycle()
     }
 
+    pub(crate) fn subscribe_roster_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.roster_tx.subscribe()
+    }
+
     pub(crate) fn idle_child_session_ids(&self) -> Vec<(String, String)> {
         self.sessions.idle_child_session_ids()
     }
@@ -42,18 +46,6 @@ impl SessionService {
 
     pub(crate) fn entry_events(&self, session_id: &str) -> Result<Vec<SessionEvent>> {
         self.sessions.data().events_blocking(session_id)
-    }
-
-    pub(crate) fn entry_task_state(&self, session_id: &str) -> anyhow::Result<TaskReminders> {
-        self.sessions
-            .with_entry_task_state(session_id, |state| Ok(state.clone()))
-    }
-
-    pub(crate) fn entry_memory(
-        &self,
-        session_id: &str,
-    ) -> Result<crate::session::memory::SessionMemory> {
-        self.sessions.load_memory(session_id)
     }
 
     // ── UI transport / buffer facts ───────────────────────────────────────
@@ -200,7 +192,42 @@ impl SessionService {
         session_id: &str,
         agent_id: &str,
     ) -> Option<String> {
-        crate::runtime::ensure_session_model(resolved, &self.sessions, session_id, agent_id).await
+        let before = self.sessions.session_model_id(session_id);
+        let after =
+            crate::runtime::ensure_session_model(resolved, &self.sessions, session_id, agent_id)
+                .await;
+        if before != after {
+            let (api_model_id, label) = after
+                .as_deref()
+                .and_then(|id| resolved.catalog().model(id))
+                .map(|m| (m.id.clone(), m.display_label().to_string()))
+                .unwrap_or_default();
+            self.sessions
+                .emit_model_changed(session_id, after.clone(), api_model_id, label);
+        }
+        after
+    }
+
+    pub(crate) async fn sync_loaded_session_models(
+        &self,
+        resolved: &ResolvedConfig,
+        default_primary: &str,
+    ) -> usize {
+        let mut changed = 0;
+        for session_id in self.sessions.loaded_session_ids() {
+            let agent_id = self
+                .sessions
+                .resolve_primary_agent(&session_id, default_primary, resolved)
+                .unwrap_or_else(|_| default_primary.to_string());
+            let before = self.sessions.session_model_id(&session_id);
+            let after = self
+                .ensure_session_model(resolved, &session_id, &agent_id)
+                .await;
+            if before != after {
+                changed += 1;
+            }
+        }
+        changed
     }
 
     pub(crate) fn preview_session_model(
@@ -253,6 +280,31 @@ impl SessionService {
 
     pub(crate) fn set_turn_status_hook(&self, hook: TurnStatusHook) {
         self.sessions.set_turn_status_hook(hook);
+    }
+
+    pub(crate) fn set_context_wake_hook(&self, hook: crate::session::manager::ContextWakeHook) {
+        self.sessions.set_context_wake_hook(hook);
+    }
+
+    pub fn deliver_context(
+        &self,
+        session_id: &str,
+        delivery: crate::session::context_box::ContextDelivery,
+    ) {
+        self.sessions.deliver_context(session_id, delivery);
+    }
+
+    pub fn retract_pending_context_event(&self, session_id: &str, event_id: &str) -> bool {
+        self.sessions
+            .retract_pending_context_event(session_id, event_id)
+    }
+
+    pub fn has_waking_context(&self, session_id: &str) -> bool {
+        self.sessions.has_waking_context(session_id)
+    }
+
+    pub fn clear_context_box(&self, session_id: &str) {
+        self.sessions.clear_context_box(session_id);
     }
 
     pub(crate) fn try_begin_compaction_episode(
@@ -318,18 +370,11 @@ impl SessionService {
         )
     }
 
-    /// Persist the user row plus its knowledge-status reminder.
-    ///
-    /// The underlying manager call is async, but every caller of this adapter
-    /// is a synchronous auto-turn helper (they already own a dedicated thread
-    /// and runtime). Bridging here keeps that signature without parking a Tokio
-    /// worker on the shared serve runtime — the same shape as
-    /// `WriterHandle::submit_blocking`.
-    pub(crate) fn append_user_message_with_knowledge_status(
+    /// Persist a queued/follow-up user message row on a dedicated sync bridge thread.
+    pub(crate) fn append_user_message_blocking(
         &self,
         session_id: &str,
         input: impl Into<UserInput>,
-        workspace: &Path,
     ) -> anyhow::Result<Seq> {
         let input = input.into();
         std::thread::scope(|scope| {
@@ -339,11 +384,7 @@ impl SessionService {
                         .enable_all()
                         .build()
                         .map_err(|error| anyhow::anyhow!("user row runtime: {error}"))?;
-                    rt.block_on(self.sessions.append_user_message_with_knowledge_status(
-                        session_id,
-                        input,
-                        workspace,
-                    ))
+                    rt.block_on(self.sessions.append_user_message(session_id, input))
                 })
                 .join()
                 .map_err(|_| anyhow::anyhow!("user row append thread panicked"))?

@@ -159,7 +159,10 @@ function ApprovalAsk({
       kind="approval"
       icon={glyphFor(tool)}
       title={
-        tool === "plan"
+        tool === "plan" ||
+        tool === "plan_create" ||
+        tool === "plan.create" ||
+        tool.endsWith(".plan_create")
           ? "The agent wants to create a plan"
           : `The agent needs approval for ${tool}`
       }

@@ -7,6 +7,7 @@ import { formatToken } from "../lib/tokens";
 import { FoldCard } from "./FoldCard";
 import { Popover } from "./ui/Popover";
 import { useSessionUsage } from "../api/usage";
+import { useDockWorkspaceId } from "../lib/panelVisibility";
 import { UsageBars } from "./UsageBars";
 
 function cacheHitRate(hit: number, miss: number): number | null {
@@ -485,7 +486,8 @@ function UsageSection({
   hitRate: number | null;
   color: string;
 }) {
-  const usage = useSessionUsage(sessionId, usageKey);
+  const dockWsId = useDockWorkspaceId();
+  const usage = useSessionUsage(sessionId, usageKey, dockWsId || undefined);
   const billedTokens = usage.series
     ? usage.series.totals.prompt_tokens + usage.series.totals.completion_tokens
     : null;

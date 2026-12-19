@@ -122,6 +122,14 @@ export function NodeView({
     }
     case "compact_cut":
       return <TranscriptMark kind={node.kind} summary={node.summary} />;
+    case "context_mark":
+      return (
+        <TranscriptMark
+          kind={node.kind}
+          detail={node.detail}
+          childId={node.targetSessionId}
+        />
+      );
     case "job_exit":
       return <TranscriptMark kind={node.kind} detail={node.detail} />;
     case "subagent_exit":

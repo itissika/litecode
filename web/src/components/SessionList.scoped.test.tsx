@@ -12,7 +12,6 @@ import { useConnectionStore } from "../stores/connectionStore";
 import {
   getSessionBucket,
   resetDeleteSessionInFlight,
-  resetListSessionsInFlight,
   useSessionStore,
 } from "../stores/sessionStore";
 import { useUnreadStore } from "../stores/unreadStore";
@@ -55,7 +54,6 @@ let sendRpc: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   window.localStorage.clear();
-  resetListSessionsInFlight();
   resetDeleteSessionInFlight();
   routeToWorkspace.mockClear();
   sendRpc = vi.fn(async () => ({ sessions: [], folders: [] }));

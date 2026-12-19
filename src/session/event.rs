@@ -3,7 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::reminder::{Reminder, ReminderKind, render_item};
+use super::context_box::{ContextEventBody, ContextStateBody, render_context_item};
 use crate::types::{Item, LitecodeError, Result, item_text_preview};
 
 use super::model::{CompactedBody, LogState, SessionKind};
@@ -22,7 +22,9 @@ pub enum EventType {
     ItemToolCall,
     ItemToolResult,
     Compacted,
-    Reminder(ReminderKind),
+    ContextState,
+    ContextEvent,
+    LegacyReminder(String),
     PlanExecute,
     TurnStart,
     TurnEnd,
@@ -51,13 +53,15 @@ impl EventType {
             "item/tool_call" => Self::ItemToolCall,
             "item/tool_result" => Self::ItemToolResult,
             "compacted" => Self::Compacted,
+            "ctx/state" => Self::ContextState,
+            "ctx/event" => Self::ContextEvent,
             "plan/execute" => Self::PlanExecute,
             "turn/start" => Self::TurnStart,
             "turn/end" => Self::TurnEnd,
             "request/header" => Self::RequestHeader,
             other => {
-                if let Some(kind) = ReminderKind::parse_wire(other) {
-                    Self::Reminder(kind)
+                if other.starts_with("reminder/") {
+                    Self::LegacyReminder(other.to_string())
                 } else {
                     Self::Unknown(other.to_string())
                 }
@@ -72,7 +76,9 @@ impl EventType {
             Self::ItemToolCall => "item/tool_call",
             Self::ItemToolResult => "item/tool_result",
             Self::Compacted => "compacted",
-            Self::Reminder(kind) => kind.wire(),
+            Self::ContextState => "ctx/state",
+            Self::ContextEvent => "ctx/event",
+            Self::LegacyReminder(kind) => kind.as_str(),
             Self::PlanExecute => "plan/execute",
             Self::TurnStart => "turn/start",
             Self::TurnEnd => "turn/end",
@@ -89,7 +95,9 @@ impl EventType {
                 | Self::ItemToolCall
                 | Self::ItemToolResult
                 | Self::Compacted
-                | Self::Reminder(_)
+                | Self::ContextState
+                | Self::ContextEvent
+                | Self::LegacyReminder(_)
                 | Self::PlanExecute
         )
     }
@@ -105,7 +113,11 @@ impl EventType {
         self.is_item()
             || matches!(
                 self,
-                Self::Compacted | Self::Reminder(_) | Self::PlanExecute
+                Self::Compacted
+                    | Self::ContextState
+                    | Self::ContextEvent
+                    | Self::LegacyReminder(_)
+                    | Self::PlanExecute
             )
     }
 
@@ -161,12 +173,25 @@ impl EventDraft {
         Self::item_with_state(event_type, item, surface_op, LogState::Final)
     }
 
-    /// A reminder row. The durable body is the reminder, not an `Item`.
-    pub fn reminder(reminder: &Reminder) -> Result<Self> {
+    /// A durable `ctx/state` row (frozen live-state batch).
+    pub fn context_state(body: &ContextStateBody) -> Result<Self> {
         Ok(Self {
             time: 0,
-            event_type: EventType::Reminder(reminder.kind()),
-            data: serde_json::to_value(reminder)?,
+            event_type: EventType::ContextState,
+            data: serde_json::to_value(body)?,
+            surface_op: Some(SurfaceOp::Append),
+            source_seqs: None,
+            ignorable: false,
+            state: LogState::Final,
+        })
+    }
+
+    /// A durable `ctx/event` row (frozen one-shot event).
+    pub fn context_event(body: &ContextEventBody) -> Result<Self> {
+        Ok(Self {
+            time: 0,
+            event_type: EventType::ContextEvent,
+            data: serde_json::to_value(body)?,
             surface_op: Some(SurfaceOp::Append),
             source_seqs: None,
             ignorable: false,
@@ -259,18 +284,36 @@ pub fn finalize_draft(seq: Seq, draft: EventDraft) -> Result<SessionEvent> {
 
     let frozen: Value = serde_json::from_str(&draft.data.to_string())?;
 
-    if let EventType::Reminder(kind) = &draft.event_type {
-        let reminder: Reminder = serde_json::from_value(frozen.clone()).map_err(|e| {
-            LitecodeError::InvalidSessionEvent(format!("reminder body is invalid: {e}"))
+    if matches!(draft.event_type, EventType::LegacyReminder(_)) {
+        return Err(LitecodeError::InvalidSessionEvent(
+            "legacy reminder rows are read-only and cannot be written".into(),
+        ));
+    } else if matches!(draft.event_type, EventType::ContextState) {
+        let body: ContextStateBody = serde_json::from_value(frozen.clone()).map_err(|e| {
+            LitecodeError::InvalidSessionEvent(format!("ctx/state body is invalid: {e}"))
         })?;
-        if reminder.kind() != *kind {
+        if body.entries.is_empty() {
             return Err(LitecodeError::InvalidSessionEvent(
-                "reminder kind does not match its body".into(),
+                "ctx/state must contain at least one entry".into(),
             ));
         }
         if draft.surface_op.is_none() {
             return Err(LitecodeError::InvalidSessionEvent(
-                "reminder event must carry surface_op".into(),
+                "ctx/state event must carry surface_op".into(),
+            ));
+        }
+    } else if matches!(draft.event_type, EventType::ContextEvent) {
+        let body: ContextEventBody = serde_json::from_value(frozen.clone()).map_err(|e| {
+            LitecodeError::InvalidSessionEvent(format!("ctx/event body is invalid: {e}"))
+        })?;
+        if body.event_id.is_empty() {
+            return Err(LitecodeError::InvalidSessionEvent(
+                "ctx/event must carry a non-empty event_id".into(),
+            ));
+        }
+        if draft.surface_op.is_none() {
+            return Err(LitecodeError::InvalidSessionEvent(
+                "ctx/event event must carry surface_op".into(),
             ));
         }
     } else if matches!(draft.event_type, EventType::Compacted) {
@@ -322,9 +365,26 @@ pub fn spine_working_payload(event: &SessionEvent) -> Result<WorkingPayload> {
         return Ok(WorkingPayload::Checkpoint(CompactionCheckpoint::from(body)));
     }
     let item = match &event.event_type {
-        EventType::Reminder(_) => {
-            let reminder: Reminder = serde_json::from_value(event.data.clone())?;
-            render_item(&reminder)
+        EventType::ContextState => {
+            let body: ContextStateBody = serde_json::from_value(event.data.clone())?;
+            render_context_item(&body.text)
+        }
+        EventType::ContextEvent => {
+            let body: ContextEventBody = serde_json::from_value(event.data.clone())?;
+            render_context_item(&body.text)
+        }
+        EventType::LegacyReminder(_) => {
+            let text = event
+                .data
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    LitecodeError::InvalidSessionEvent(format!(
+                        "legacy reminder row {} is missing frozen text",
+                        event.seq
+                    ))
+                })?;
+            render_context_item(text)
         }
         _ => item_from_event(event)?,
     };

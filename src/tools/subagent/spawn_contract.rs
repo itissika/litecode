@@ -11,9 +11,7 @@ use crate::config::TurnGuard;
 use crate::config::global_db;
 use crate::config::resolved::{WorkspaceState, resolve};
 use crate::config::schema::{AgentProfile, AgentRole, GlobalSettings};
-use crate::engines::WorkspaceEngines;
 use crate::ide_base::IdeBaseHandle;
-use crate::optional::EngineManager;
 use crate::provider_catalog;
 use crate::runtime::RuntimeHandle;
 use crate::session::SessionService;
@@ -99,19 +97,19 @@ endpoint_type = "responses"
 [[models]]
 id = "m1"
 provider_id = "p1"
-context_window = 8000
+context_window = 32000
 max_output = 1024
 
 [[models]]
 id = "m2"
 provider_id = "p2"
-context_window = 8000
+context_window = 32000
 max_output = 1024
 
 [[models]]
 id = "m3"
 provider_id = "p2"
-context_window = 8000
+context_window = 32000
 max_output = 1024
 "#
     )
@@ -175,10 +173,7 @@ async fn spawn_env(explore_model: &str, catalog_toml: &str) -> SpawnEnv {
         .expect("test catalog"),
     );
     provider_catalog::pin(&db_path, catalog);
-    {
-        let conn = global_db::open(&db_path).unwrap();
-        global_db::store::replace_all(&conn, &global).unwrap();
-    }
+    global_db::save_global(&db_path, &global).unwrap();
 
     let workspace = WorkspaceState::new(dir.path());
     let catalog = provider_catalog::shared_for_db(&db_path).unwrap();
@@ -197,19 +192,12 @@ async fn spawn_env(explore_model: &str, catalog_toml: &str) -> SpawnEnv {
     let writer = SettingsWriter::with_path(db_path.clone(), turn_guard);
     let revision = writer.revision_handle();
 
-    let engines = WorkspaceEngines::new();
-    let ide = IdeBaseHandle::open(
-        workspace.workspace_root.as_path(),
-        Arc::new(engines.clone()),
-    )
-    .expect("ide base");
+    let ide = IdeBaseHandle::open(workspace.workspace_root.as_path()).expect("ide base");
 
     let runtime = RuntimeHandle::new(
         resolved,
         "default".into(),
         workspace,
-        Arc::new(EngineManager::new()),
-        Arc::new(engines),
         ide,
         Arc::clone(&revision),
         db_path,

@@ -59,8 +59,8 @@ fn code_only(body: &str) -> String {
 }
 
 const SERVE_RUN: &str = include_str!("../src/serve/run.rs");
-const HUB: &str = include_str!("../src/lsp/hub.rs");
-const SWEEP_GATE: &str = include_str!("../src/lsp/sweep_gate.rs");
+const HUB: &str = include_str!("../crates/litecode-lsp/src/hub.rs");
+const SWEEP_GATE: &str = include_str!("../crates/litecode-lsp/src/sweep_gate.rs");
 
 #[test]
 fn serve_run_does_not_sweep_inline() {
@@ -73,18 +73,13 @@ fn serve_run_does_not_sweep_inline() {
         has_ident(&body, "start_background"),
         "serve::run must start the sweep through the gate"
     );
-    // WP-165: gate must be armed before ServeState / LspHub exist, otherwise
-    // a concurrent first-need spawn could race an unarmed gate.
     let start = body
         .find("start_background")
         .expect("start_background call");
-    let engines = body
-        .find("WorkspaceEngines::new")
-        .expect("WorkspaceEngines::new creates LspHub");
     let state = body.find("ServeState::new").expect("ServeState::new");
     assert!(
-        start < engines && start < state,
-        "start_background must precede ServeState and LspHub construction"
+        start < state,
+        "start_background must precede ServeState construction"
     );
 }
 

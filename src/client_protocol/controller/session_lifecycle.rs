@@ -336,25 +336,21 @@ impl SessionController {
         }
         self._workspace_outgoing.push(operation_msg);
         self._workspace_outgoing.push(snapshot_msg);
-        let _ = self.push_session_list().await;
         Ok(sid)
     }
 
     pub async fn delete_session(&mut self, id: &str) -> anyhow::Result<()> {
-        // WP-091 K4/R6: shared delete entry (precheck descendant_running,
-        // lease, remove_session, purge/forget every removed id).
+        let child_agent = self.service.agent_id(id);
         let deleted = self
             .service
             .delete_session_tree(&self.runtime.subagent_hub, id)
             .await?;
-        // K5: user deleted a child → note the surviving parent, never wake it.
         if let Some(parent) = deleted.parent_session_id.as_deref() {
-            self.runtime.subagent_hub.notify_parent_no_wake(
+            self.runtime.subagent_hub.notify_child_deleted(
                 parent,
-                crate::tools::subagent::ParentNotice::ChildDeleted {
-                    child_session_id: id.to_string(),
-                    by: crate::types::StopOrigin::User,
-                },
+                id,
+                child_agent.as_deref(),
+                crate::types::StopOrigin::User,
             );
         }
         for removed in &deleted.removed {
@@ -362,9 +358,6 @@ impl SessionController {
         }
         self.projections.remove(id);
 
-        // Workspace-level outs: delete must not depend on remaining projections
-        // (Session List alone / deleting the only subscribed session).
-        let _ = self.push_session_list().await;
         let project_str = self.project.clone();
         let snapshot = project::buffer_snapshot(
             id,
@@ -395,14 +388,12 @@ impl SessionController {
         for sid in &affected {
             self.projections.remove(sid);
         }
-        let _ = self.push_session_list().await;
         Ok(trashed_at)
     }
 
     /// Restore a trashed root session (and its descendant tree) back to active.
     pub async fn restore_session(&mut self, id: &str) -> anyhow::Result<()> {
         self.service.restore_session(id).await?;
-        let _ = self.push_session_list().await;
         Ok(())
     }
 
@@ -414,25 +405,7 @@ impl SessionController {
                 self.projections.remove(id);
             }
         }
-        // Always refresh session/list even if a later tree failed mid-batch.
-        let _ = self.push_session_list().await;
         Ok(res?)
-    }
-
-    pub async fn list_sessions(&mut self) -> anyhow::Result<SessionList> {
-        build_session_list(&self.service, &self.runtime.resolved).await
-    }
-
-    /// Build one `session/list` payload and fan it out to every projection and
-    /// the workspace queue. Layout writes call this after mutating SQLite.
-    pub(crate) async fn push_session_list(&mut self) -> anyhow::Result<()> {
-        let list = self.list_sessions().await?;
-        let message = project::session_list(list);
-        for projection in self.projections.values_mut() {
-            projection.push_outgoing(message.clone());
-        }
-        self._workspace_outgoing.push(message);
-        Ok(())
     }
 
     /// Display-only title override; `None` restores the auto preview.
@@ -447,7 +420,6 @@ impl SessionController {
         self.service
             .set_session_title(session_id, title.as_deref())
             .await?;
-        self.push_session_list().await?;
         Ok(())
     }
 
@@ -468,19 +440,16 @@ impl SessionController {
         self.service
             .set_session_folder(session_id, folder_id.as_deref())
             .await?;
-        self.push_session_list().await?;
         Ok(())
     }
 
     pub async fn create_session_folder(&mut self, name: &str, bot: bool) -> anyhow::Result<String> {
         let folder_id = self.service.create_session_folder(name, bot).await?;
-        self.push_session_list().await?;
         Ok(folder_id)
     }
 
     pub async fn rename_session_folder(&mut self, id: &str, name: &str) -> anyhow::Result<()> {
         self.service.rename_session_folder(id, name).await?;
-        self.push_session_list().await?;
         Ok(())
     }
 
@@ -490,7 +459,6 @@ impl SessionController {
         if let Some(bots) = self.runtime.bots() {
             bots.clear_folder(id);
         }
-        self.push_session_list().await?;
         Ok(())
     }
 
@@ -498,7 +466,6 @@ impl SessionController {
     /// keep their relative order at the end.
     pub async fn reorder_session_folders(&mut self, ids: Vec<String>) -> anyhow::Result<()> {
         self.service.reorder_session_folders(&ids).await?;
-        self.push_session_list().await?;
         Ok(())
     }
 
@@ -681,17 +648,7 @@ impl SessionController {
             return Ok(());
         }
         self.runtime.apply_non_engine()?;
-        let selectable = self
-            .runtime
-            .resolved
-            .catalog()
-            .model(model_id)
-            .is_some_and(|model| {
-                self.runtime
-                    .resolved
-                    .provider_api_key(&model.provider_id)
-                    .is_some()
-            });
+        let selectable = self.runtime.resolved.is_model_runnable(model_id);
         if !selectable {
             let binding = self.session_binding(session_id);
             if let Some(proj) = self.projection_mut(session_id) {
@@ -892,7 +849,7 @@ impl crate::session::delete::RemovedSessionCleanup for crate::tools::subagent::S
 /// reply is not queued behind a subscribe/replay on the serial session loop;
 /// [`SessionController::list_sessions`] delegates here, so both paths return
 /// the same rows.
-pub(crate) async fn build_session_list(
+pub async fn build_session_list(
     service: &crate::session::SessionService,
     resolved: &crate::config::ResolvedConfig,
 ) -> anyhow::Result<SessionList> {
@@ -999,7 +956,7 @@ pub(crate) async fn build_session_list(
 }
 
 /// Read-only session roster for an unmounted (cold) workspace from disk.
-pub(crate) async fn build_session_list_cold(
+pub async fn build_session_list_cold(
     root: &std::path::Path,
     catalog: Option<&crate::provider_catalog::ProviderCatalog>,
 ) -> anyhow::Result<SessionList> {
@@ -1037,7 +994,7 @@ pub(crate) async fn build_session_list_cold(
         let model_id = row.model_id.filter(|id| !id.is_empty());
         let (api_model_id, label) = match (model_id.as_deref(), catalog) {
             (Some(id), Some(cat)) => match cat.model(id) {
-                Some(m) => (m.id.clone(), m.label.clone()),
+                Some(m) => (m.id.clone(), m.display_label().to_string()),
                 None => (String::new(), String::new()),
             },
             _ => (String::new(), String::new()),

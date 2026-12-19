@@ -9,6 +9,7 @@ export function KnowledgeBodyEditor({
   value,
   candidates,
   rows,
+  autoFocus = false,
   onChange,
   onBlur,
 }: {
@@ -17,6 +18,7 @@ export function KnowledgeBodyEditor({
   value: string;
   candidates: readonly KnowledgeMentionCandidate[];
   rows: number;
+  autoFocus?: boolean;
   onChange: (next: string) => void;
   onBlur?: () => void;
 }) {
@@ -29,6 +31,7 @@ export function KnowledgeBodyEditor({
       candidates={candidates}
       className="knowledge-source-input knowledge-source-body"
       style={style}
+      autoFocus={autoFocus}
       onChange={onChange}
       onBlur={onBlur}
     />

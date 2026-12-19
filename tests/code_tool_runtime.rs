@@ -8,19 +8,36 @@ use litecode::context_pipeline::Context;
 use litecode::permission::{PermissionEngine, deny_permission_sink};
 use litecode::tool::Tool;
 use litecode::tool::executor::run_tool;
-use litecode::tool::write_lock::process_write_lock;
 use litecode::tools::code::{CodeTool, CodeToolHost};
-use litecode::tools::read::ReadTool;
 use litecode::types::{FunctionToolCall, ToolErrorKind, ToolSignalLevel};
+
+#[derive(Default)]
+struct MockReadTool;
+
+impl Tool for MockReadTool {
+    fn name(&self) -> &str {
+        "coding.read"
+    }
+
+    fn dynamic_code_spec(&self) -> Option<litecode::tool::DynamicCodeSpec> {
+        Some(litecode::tool::DynamicCodeSpec {
+            description: "mock read".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            output_schema: None,
+        })
+    }
+}
 use serde_json::{Value, json};
 
+/// The returned value is the last line; anything above it is the inspect stream.
 fn run_code_result(content: &str) -> Value {
-    let rest = content
-        .split_once("\n\n")
-        .unwrap_or_else(|| panic!("missing stream section in {content}"))
-        .1;
-    let last = rest.lines().last().unwrap_or("").trim();
-    serde_json::from_str(last).unwrap_or_else(|_| Value::String(rest.trim().to_string()))
+    let last = content.lines().last().unwrap_or("").trim();
+    serde_json::from_str(last).unwrap_or_else(|_| Value::String(last.to_string()))
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -37,18 +54,19 @@ async fn code_tool_captures_logs_and_enforces_output_ledger() {
         workspace_paths: WorkspacePaths::for_legacy_root(root),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let data_root = root.join(".litecode");
     std::fs::create_dir_all(&data_root).unwrap();
 
-    let bundle: Vec<Arc<dyn Tool>> = vec![Arc::new(ReadTool::default())];
+    let bundle: Vec<Arc<dyn Tool>> = vec![Arc::new(MockReadTool::default())];
     let host = Arc::new(CodeToolHost::new(
         permission.clone(),
         ctx.clone(),
         "default",
         deny_permission_sink(),
         data_root.clone(),
-        process_write_lock(),
         None,
     ));
     let code: Arc<dyn Tool> = Arc::new(CodeTool::new(bundle, host));
@@ -79,7 +97,6 @@ inspect({ ok: true });
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;
@@ -122,7 +139,6 @@ inspect({ ok: true });
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;
@@ -161,7 +177,6 @@ inspect({ ok: true });
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;
@@ -191,6 +206,8 @@ async fn code_tool_has_no_process_filesystem_or_module_surface() {
         workspace_paths: WorkspacePaths::for_legacy_root(root),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let data_root = root.join(".litecode");
     std::fs::create_dir_all(&data_root).unwrap();
@@ -201,10 +218,9 @@ async fn code_tool_has_no_process_filesystem_or_module_surface() {
         "default",
         deny_permission_sink(),
         data_root.clone(),
-        process_write_lock(),
         None,
     ));
-    let code: Arc<dyn Tool> = Arc::new(CodeTool::new(vec![Arc::new(ReadTool::default())], host));
+    let code: Arc<dyn Tool> = Arc::new(CodeTool::new(vec![Arc::new(MockReadTool::default())], host));
     let tools = vec![Arc::clone(&code)];
 
     let script = r#"
@@ -240,7 +256,6 @@ inspect({
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;
@@ -269,6 +284,8 @@ async fn fixed_run_timeout_keeps_the_log_tail() {
         workspace_paths: WorkspacePaths::for_legacy_root(root),
         agents_md: None,
         claude_md: None,
+            rules: Default::default(),
+            skills: Default::default(),
     };
     let data_root = root.join(".litecode");
     std::fs::create_dir_all(&data_root).unwrap();
@@ -279,11 +296,10 @@ async fn fixed_run_timeout_keeps_the_log_tail() {
         "default",
         deny_permission_sink(),
         data_root.clone(),
-        process_write_lock(),
         None,
     ));
     let code: Arc<dyn Tool> = Arc::new(
-        CodeTool::new(vec![Arc::new(ReadTool::default())], host)
+        CodeTool::new(vec![Arc::new(MockReadTool::default())], host)
             .with_run_timeout(Duration::from_millis(300)),
     );
     let tools = vec![Arc::clone(&code)];
@@ -311,7 +327,6 @@ async fn fixed_run_timeout_keeps_the_log_tail() {
         &data_root,
         32_768,
         None,
-        process_write_lock(),
         None,
     )
     .await;

@@ -3,15 +3,12 @@
 //! These requests share `/ws` with agent sessions but deliberately do not
 //! depend on session subscriptions or client-side agent projections.
 
-use std::time::Duration;
-
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::client_protocol::connection::emit;
 use crate::client_protocol::protocol::{
     JsonRpcErrorBody, JsonRpcRequestEnvelope, JsonRpcResponse, methods,
 };
-use crate::engines::EngineState;
 use crate::runtime::RuntimeHandle;
 
 fn ok_response(id: serde_json::Value, result: serde_json::Value) -> JsonRpcResponse {
@@ -36,55 +33,46 @@ fn err_response(id: serde_json::Value, code: i64, message: impl Into<String>) ->
     }
 }
 
-fn lsp_unavailable_message(runtime: &RuntimeHandle) -> String {
-    let root = runtime.workspace_root().display();
-    match runtime.workspace_engines.state("lsp") {
-        Some(EngineState::Warming) => {
-            format!(
-                "LSP is loading for the current workspace (root={root}); please wait until it is Warm and retry."
-            )
+fn lsp_tool_for_method(method: &str, params: &serde_json::Value) -> Option<(&'static str, serde_json::Value)> {
+    let uri = params
+        .pointer("/textDocument/uri")
+        .and_then(|v| v.as_str())
+        .and_then(|u| url::Url::parse(u).ok())
+        .and_then(|u| u.to_file_path().ok())
+        .map(|p| p.display().to_string());
+    let line = params
+        .pointer("/position/line")
+        .and_then(|v| v.as_u64())
+        .map(|l| l + 1);
+    let character = params
+        .pointer("/position/character")
+        .and_then(|v| v.as_u64())
+        .map(|c| c + 1);
+    match method {
+        "textDocument/definition" => Some((
+            "go_to_definition",
+            serde_json::json!({ "path": uri?, "line": line?, "character": character? }),
+        )),
+        "textDocument/references" => Some((
+            "find_references",
+            serde_json::json!({ "path": uri?, "line": line?, "character": character? }),
+        )),
+        "textDocument/implementation" => Some((
+            "go_to_implementation",
+            serde_json::json!({ "path": uri?, "line": line?, "character": character? }),
+        )),
+        "textDocument/hover" => Some((
+            "hover",
+            serde_json::json!({ "path": uri?, "line": line?, "character": character? }),
+        )),
+        "textDocument/documentSymbol" => {
+            Some(("document_symbol", serde_json::json!({ "path": uri? })))
         }
-        Some(EngineState::Failed) => format!(
-            "LSP is unavailable for the current workspace (root={root}): {}. \
-             Check Settings → Engines → LSP, then retry.",
-            runtime
-                .workspace_engines
-                .last_error("lsp")
-                .unwrap_or_else(|| "language engine failed to start".into())
-        ),
-        _ => format!(
-            "LSP is not enabled for the current workspace (root={root}). \
-             Configure and start an LSP server in Settings → Engines → LSP."
-        ),
-    }
-}
-
-/// How long `bash/kill` waits for the supervisor's exit before it settles the
-/// record itself. Same budget as the `kill` tool's reap wait.
-const KILL_REAP_WAIT: Duration = Duration::from_secs(2);
-/// Poll step while waiting for that exit record.
-const KILL_REAP_POLL: Duration = Duration::from_millis(20);
-
-/// Wait for the supervisor to record the exit of `id`. The registry keeps its
-/// own word (`alive`), so this only observes it. When the budget runs out the
-/// record is reconciled against the OS: a process that is already gone seals
-/// the record (the supervisor missed the exit), a live one stays running and is
-/// reported as such.
-async fn settle_killed_job(
-    jobs: &crate::terminal::AgentJobRegistry,
-    id: &str,
-) -> (bool, Option<u32>) {
-    let deadline = tokio::time::Instant::now() + KILL_REAP_WAIT;
-    loop {
-        match jobs.get(id) {
-            Some((false, exit_code, ..)) => return (false, exit_code),
-            None => return (false, None),
-            Some((true, ..)) => {}
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return jobs.seal_if_reaped(id);
-        }
-        tokio::time::sleep(KILL_REAP_POLL).await;
+        "workspace/symbol" => Some((
+            "workspace_symbol",
+            serde_json::json!({ "query": params.get("query").and_then(|v| v.as_str()).unwrap_or("") }),
+        )),
+        _ => None,
     }
 }
 
@@ -116,8 +104,8 @@ pub async fn handle_jsonrpc(
             struct Params {
                 method: String,
                 params: serde_json::Value,
-                #[serde(default)]
-                rpc_id: Option<u64>,
+                #[serde(default, rename = "rpc_id")]
+                _rpc_id: Option<u64>,
             }
             let params: Params = match serde_json::from_value(rpc.params) {
                 Ok(params) => params,
@@ -134,30 +122,42 @@ pub async fn handle_jsonrpc(
                     return;
                 }
             };
-            if !runtime.workspace_engines.is_warmed("lsp") {
-                // Hub-active (engine Warm / activate). Instance Running is
-                // enforced inside the Hub; unready servers return silence.
+            let Some((tool_name, tool_args)) = lsp_tool_for_method(&params.method, &params.params)
+            else {
                 emit(
                     sink,
                     serde_json::to_value(err_response(
                         id,
-                        -32001,
-                        lsp_unavailable_message(runtime),
+                        -32601,
+                        format!("unsupported LSP method: {}", params.method),
                     ))
                     .unwrap(),
                 );
                 return;
+            };
+            if let Err(error) = runtime.ensure_builtin_core_running().await {
+                emit(
+                    sink,
+                    serde_json::to_value(err_response(id, -32001, error.to_string())).unwrap(),
+                );
+                return;
             }
-            let hub = runtime.workspace_engines.lsp_hub();
-            match hub
-                .request_ex(&params.method, params.params, params.rpc_id)
+            match runtime
+                .mcp_pool
+                .call_running_tool(crate::mcp::BUILTIN_CORE_POOL_KEY, tool_name, tool_args, 30)
                 .await
             {
-                Ok(result) => emit(
-                    sink,
-                    serde_json::to_value(ok_response(id, serde_json::json!({ "result": result })))
-                        .unwrap(),
-                ),
+                Ok(result) => {
+                    let payload = result
+                        .get("structuredContent")
+                        .cloned()
+                        .unwrap_or(result);
+                    emit(
+                        sink,
+                        serde_json::to_value(ok_response(id, serde_json::json!({ "result": payload })))
+                            .unwrap(),
+                    );
+                }
                 Err(error) => emit(
                     sink,
                     serde_json::to_value(err_response(id, -32000, error.to_string())).unwrap(),
@@ -393,7 +393,12 @@ pub async fn handle_jsonrpc(
                     return;
                 }
             };
-            match terminal_hub.jobs.tail_view(&params.bash_id) {
+            match crate::serve::mcp_projection::read_coding_job_tail(
+                &runtime.mcp_pool,
+                &params.bash_id,
+            )
+            .await
+            {
                 Some(view) => emit(
                     sink,
                     serde_json::to_value(ok_response(
@@ -439,72 +444,27 @@ pub async fn handle_jsonrpc(
                     return;
                 }
             };
-            let bash_id = params.bash_id.clone();
-            let hub = std::sync::Arc::clone(terminal_hub);
-            let signalled = tokio::task::spawn_blocking(move || {
-                let killed = hub.kill_from_ui(&bash_id)?;
-                let _ = hub.close_agent(&bash_id);
-                Ok::<_, crate::terminal::TerminalError>(killed)
-            })
-            .await;
-            let killed = match signalled {
-                Ok(Ok(killed)) => killed,
-                Ok(Err(error)) => {
-                    emit(
-                        sink,
-                        serde_json::to_value(err_response(id, -32000, error.to_string()))
-                            .unwrap(),
-                    );
-                    return;
-                }
-                Err(error) => {
-                    emit(
-                        sink,
-                        serde_json::to_value(err_response(id, -32000, error.to_string()))
-                            .unwrap(),
-                    );
-                    return;
-                }
-            };
-            // Stale card: the job is already gone, so the kill is complete.
-            if killed.is_none() {
-                emit(
-                    sink,
-                    serde_json::to_value(ok_response(
-                        id,
-                        serde_json::json!({
-                            "ok": true,
-                            "alive": false,
-                            "exit_code": null,
-                            "gone": true,
-                        }),
-                    ))
-                    .unwrap(),
-                );
-                return;
-            }
-            // A signal is not a death, and the card must never be told "killed"
-            // for a process that outlived it. The reap wait runs off the read
-            // loop: this socket also carries terminal keystrokes, so a kill must
-            // not hold the connection for its confirmation.
             let sink = sink.clone();
-            let jobs = std::sync::Arc::clone(&terminal_hub.jobs);
+            let pool = std::sync::Arc::clone(&runtime.mcp_pool);
             let bash_id = params.bash_id;
             tokio::spawn(async move {
-                let (alive, exit_code) = settle_killed_job(&jobs, &bash_id).await;
-                emit(
-                    &sink,
-                    serde_json::to_value(ok_response(
-                        id,
-                        serde_json::json!({
-                            "ok": true,
-                            "alive": alive,
-                            "exit_code": exit_code,
-                            "gone": false,
-                        }),
-                    ))
-                    .unwrap(),
-                );
+                let payload = match crate::serve::mcp_projection::stop_coding_job(&pool, &bash_id)
+                    .await
+                {
+                    Some((alive, exit_code)) => serde_json::json!({
+                        "ok": true,
+                        "alive": alive,
+                        "exit_code": exit_code,
+                        "gone": false,
+                    }),
+                    None => serde_json::json!({
+                        "ok": true,
+                        "alive": false,
+                        "exit_code": null,
+                        "gone": true,
+                    }),
+                };
+                emit(&sink, serde_json::to_value(ok_response(id, payload)).unwrap());
             });
         }
         _ => unreachable!("workspace router only receives workspace methods"),

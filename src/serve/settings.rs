@@ -4,11 +4,11 @@
 //!   install-wide definition (providers, models, agents, web engines, log level,
 //!   global custom tools/suites/MCP) plus the aggregated tool catalog.
 //! * [`workspace_router`] is mounted per workspace: workspace files only
-//!   (`engines.json`, `excludes.json`, `.litecode` custom tools/MCP).
+//!   (`tools.json`, `excludes.json`, `.litecode` custom tools/MCP).
 //!
 //! Scope is a URL dimension, never a `?scope=` query flag.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,21 +18,21 @@ use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::config::schema::{
-    AgentProfile, AvailableStatus, CustomSuiteDefinition, CustomToolDefinition, LogSettings,
-    McpServerDefinition, ToolOrigin,
+    AgentProfile, AvailableStatus, LogSettings, McpServerDefinition, ToolOrigin,
 };
-use crate::config::workspace::WorkspaceEnginesFile;
+use litecode_retrieval::WorkspaceEnginesPatch;
 use crate::config::{CommitAck, ConfigManager, DocId, ResolvedConfig, WorkspaceState};
 use crate::mcp::{McpConnectionPool, McpRunState, McpServerSnapshot, McpToolSchema};
 use crate::serve::daemon::{DaemonState, MountedWorkspace};
 use crate::serve::state::ServeState;
 use crate::tool::availability::{
     SCOPE_CORE, SCOPE_GLOBAL, SCOPE_WORKSPACE, WorkspaceTag, available_tools_payload_in,
-    retain_diagnostic_source, retain_scope,
+    retain_scope,
 };
 use crate::workspace::filter::{
     WorkspaceExcludesFile, WorkspaceExcludesLists, WorkspaceExcludesView,
@@ -51,15 +51,11 @@ struct ApiErr {
     error: String,
 }
 
-#[derive(Serialize)]
-struct RevisionBody {
-    revision: u64,
-    docs: Vec<DocId>,
-}
-
-#[derive(Deserialize)]
-struct WebSearchBody {
-    api_key: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RevisionBody {
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub docs: Vec<DocId>,
 }
 
 #[derive(Deserialize)]
@@ -98,23 +94,9 @@ struct AgentDetailBody {
     profile: AgentProfile,
 }
 
-/// Install-wide definitions: `GET /api/settings/custom-tools`.
-#[derive(Serialize)]
-struct CustomToolsBody {
-    tools: Vec<CustomToolDefinition>,
-    suites: BTreeMap<String, CustomSuiteDefinition>,
-    diagnostics: Vec<crate::config::schema::CustomToolDiagnostic>,
-    code_rejections: Vec<crate::tool::project::RejectedTool>,
-}
-
-#[derive(Serialize)]
-struct CustomSuitesBody {
-    suites: BTreeMap<String, CustomSuiteDefinition>,
-}
-
-#[derive(Serialize)]
-struct McpServersBody {
-    servers: Vec<McpServerItem>,
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct McpServersBody {
+    pub servers: Vec<McpServerItem>,
 }
 
 // ---------------------------------------------------------------------------
@@ -129,27 +111,17 @@ pub fn daemon_router() -> Router<DaemonState> {
             "/providers/{id}/key",
             put(put_provider_key).delete(delete_provider_key),
         )
+        .route("/custom-providers", post(post_custom_provider))
+        .route(
+            "/custom-providers/{id}",
+            put(put_custom_provider).delete(delete_custom_provider),
+        )
         // The model ref travels in the body, never in the path: a ref carries two
         // slashes (`commandcode/deepseek/deepseek-v4-flash`).
         .route("/models/enabled", put(put_model_enabled))
-        .route("/websearch", get(get_websearch).put(put_websearch))
         .route("/agents", get(list_agents))
         .route("/agents/{id}", get(get_agent).put(put_agent))
         .route("/available-tools", get(get_available_tools))
-        .route("/custom-tools", get(list_global_custom_tools))
-        .route("/custom-suites", get(list_global_custom_suites))
-        .route(
-            "/custom-suites/{id}",
-            get(get_global_custom_suite)
-                .put(put_global_custom_suite)
-                .delete(delete_global_custom_suite),
-        )
-        .route(
-            "/custom-tools/{id}",
-            get(get_global_custom_tool)
-                .put(put_global_custom_tool)
-                .delete(delete_global_custom_tool),
-        )
         .route("/mcp-servers", get(list_global_mcp_servers))
         .route(
             "/mcp-servers/{id}",
@@ -165,6 +137,13 @@ pub fn daemon_router() -> Router<DaemonState> {
             post(restart_global_mcp_server),
         )
         .route("/log", get(get_log).put(put_log))
+        .route("/layer", get(get_global_layer))
+        .route("/layer/models", put(put_global_layer_models))
+        .route("/layer/rules", post(post_global_rule))
+        .route("/layer/rules/{id}", delete(delete_global_rule))
+        .route("/layer/skills", get(get_global_skills).post(post_global_skill))
+        .route("/layer/skills/{id}", delete(delete_global_skill))
+        .route("/layer/plugins/{id}/enabled", put(put_global_plugin_enabled))
         // An unknown settings path is an API 404, not a static-file response. The
         // SPA fallback (`ServeDir`) answers 405 for POST/PUT/DELETE, which would
         // turn a removed route into a misleading "wrong method" error.
@@ -204,20 +183,13 @@ pub fn workspace_router() -> Router<ServeState> {
     Router::new()
         .route("/engines", get(get_engines).put(put_engines))
         .route("/excludes", get(get_excludes).put(put_excludes))
-        .route("/custom-tools", get(list_workspace_custom_tools))
-        .route("/custom-suites", get(list_workspace_custom_suites))
-        .route(
-            "/custom-suites/{id}",
-            get(get_workspace_custom_suite)
-                .put(put_workspace_custom_suite)
-                .delete(delete_workspace_custom_suite),
-        )
-        .route(
-            "/custom-tools/{id}",
-            get(get_workspace_custom_tool)
-                .put(put_workspace_custom_tool)
-                .delete(delete_workspace_custom_tool),
-        )
+        .route("/layer", get(get_workspace_layer))
+        .route("/layer/models", put(put_workspace_layer_models))
+        .route("/layer/rules", post(post_workspace_rule))
+        .route("/layer/rules/{id}", delete(delete_workspace_rule))
+        .route("/layer/skills", get(get_workspace_skills).post(post_workspace_skill))
+        .route("/layer/skills/{id}", delete(delete_workspace_skill))
+        .route("/layer/plugins/{id}/enabled", put(put_workspace_plugin_enabled))
         .route("/mcp-servers", get(list_workspace_mcp_servers))
         .route(
             "/mcp-servers/{id}",
@@ -379,6 +351,7 @@ async fn put_provider_key(
     {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -395,6 +368,85 @@ async fn delete_provider_key(
     match daemon.settings_writer.delete_provider_key(&provider_id) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+/// 409 on an id that is already taken; everything else is the writer's call.
+async fn post_custom_provider(
+    State(daemon): State<DaemonState>,
+    Json(body): Json<crate::provider_catalog::CustomProviderInput>,
+) -> Response {
+    let provider_id = body.provider_id();
+    match daemon.settings_writer.catalog() {
+        Ok(catalog) if catalog.provider(&provider_id).is_some() => {
+            return (
+                StatusCode::CONFLICT,
+                Json(ApiErr {
+                    ok: false,
+                    error: format!("provider '{provider_id}' already exists"),
+                }),
+            )
+                .into_response();
+        }
+        Ok(_) => {}
+        Err(error) => return settings_error(error),
+    }
+    match daemon.settings_writer.add_custom_provider(&body) {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+/// Only custom providers can be edited; a seed id is a not-found.
+async fn put_custom_provider(
+    State(daemon): State<DaemonState>,
+    AxumPath(provider_id): AxumPath<String>,
+    Json(body): Json<crate::provider_catalog::CustomProviderUpdate>,
+) -> Response {
+    let declared = match daemon.settings_writer.catalog() {
+        Ok(catalog) => catalog.provider(&provider_id).is_some(),
+        Err(error) => return settings_error(error),
+    };
+    if !crate::provider_catalog::is_custom_provider_id(&provider_id) || !declared {
+        return not_found(format!("custom provider '{provider_id}' does not exist"));
+    }
+    match daemon
+        .settings_writer
+        .update_custom_provider(&provider_id, &body)
+    {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
+            ok_json(revision_body(ack))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+/// Only custom providers can be deleted; a seed id is a not-found.
+async fn delete_custom_provider(
+    State(daemon): State<DaemonState>,
+    AxumPath(provider_id): AxumPath<String>,
+) -> Response {
+    let declared = match daemon.settings_writer.catalog() {
+        Ok(catalog) => catalog.provider(&provider_id).is_some(),
+        Err(error) => return settings_error(error),
+    };
+    if !crate::provider_catalog::is_custom_provider_id(&provider_id) || !declared {
+        return not_found(format!("custom provider '{provider_id}' does not exist"));
+    }
+    match daemon.settings_writer.delete_custom_provider(&provider_id) {
+        Ok(ack) => {
+            daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -419,34 +471,7 @@ async fn put_model_enabled(
     {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn get_websearch(State(daemon): State<DaemonState>) -> Response {
-    match daemon.settings_writer.websearch_view() {
-        Ok(view) => ok_json(view),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_websearch(
-    State(daemon): State<DaemonState>,
-    Json(body): Json<WebSearchBody>,
-) -> Response {
-    let mut current = match daemon.settings_writer.load_settings() {
-        Ok(s) => s.websearch,
-        Err(e) => return settings_error(e),
-    };
-    current.api_key = crate::config::settings_writer::SettingsWriter::apply_api_key_patch(
-        current.api_key,
-        body.api_key.as_deref(),
-    );
-    match daemon.settings_writer.write_websearch(current) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -518,6 +543,7 @@ async fn put_agent(
     match daemon.settings_writer.write_agent(&id, body.profile) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -563,9 +589,6 @@ async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
             Some(SCOPE_CORE) | Some(SCOPE_GLOBAL)
         )
     });
-    payload
-        .custom_diagnostics
-        .retain(|diagnostic| diagnostic.source != "workspace");
 
     for mounted in daemon.mounted_workspaces() {
         let workspace_id = mounted.workspace_id().to_string();
@@ -610,166 +633,36 @@ async fn get_available_tools(State(daemon): State<DaemonState>) -> Response {
             }),
         );
         retain_scope(&mut scoped, SCOPE_WORKSPACE);
-        retain_diagnostic_source(&mut scoped, "workspace");
         payload.tools.extend(scoped.tools);
         payload.code_rejections.extend(scoped.code_rejections);
         payload.catalog_errors.extend(scoped.catalog_errors);
-        payload.custom_diagnostics.extend(scoped.custom_diagnostics);
     }
     ok_json(payload)
-}
-
-// ---------------------------------------------------------------------------
-// Global custom tools / suites
-// ---------------------------------------------------------------------------
-
-fn global_custom_tools_body(daemon: &DaemonState) -> crate::types::Result<CustomToolsBody> {
-    let resolved = daemon_global_resolved(daemon)?;
-    let suites: BTreeMap<String, CustomSuiteDefinition> =
-        daemon.settings_writer.list_custom_suites()?.into_iter().collect();
-    let mut diagnostics = crate::tool::availability::custom_tool_diagnostics(&resolved);
-    diagnostics.retain(|diagnostic| diagnostic.source != "workspace");
-    Ok(CustomToolsBody {
-        tools: daemon.settings_writer.list_custom_tools()?,
-        suites,
-        diagnostics,
-        code_rejections: crate::tool::availability::code_rejections_for(&resolved),
-    })
-}
-
-async fn list_global_custom_tools(State(daemon): State<DaemonState>) -> Response {
-    match global_custom_tools_body(&daemon) {
-        Ok(body) => ok_json(body),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn get_global_custom_tool(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match daemon.settings_writer.get_custom_tool(&id) {
-        Ok(Some(tool)) => ok_json(tool),
-        Ok(None) => not_found(format!("custom tool not found: {id}")),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_global_custom_tool(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Response {
-    let body: CustomToolDefinition = match serde_json::from_value(body) {
-        Ok(body) => body,
-        Err(error) => {
-            return settings_write_error(crate::types::LitecodeError::Config(format!(
-                "invalid custom tool body: {error}"
-            )));
-        }
-    };
-    match daemon.settings_writer.write_custom_tool(&id, body) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn delete_global_custom_tool(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let workspace = default_workspace_layer(&daemon);
-    match daemon.settings_writer.delete_custom_tool(&id, &workspace) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn list_global_custom_suites(State(daemon): State<DaemonState>) -> Response {
-    match daemon.settings_writer.list_custom_suites() {
-        Ok(suites) => ok_json(CustomSuitesBody {
-            suites: suites.into_iter().collect(),
-        }),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn get_global_custom_suite(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match daemon.settings_writer.get_custom_suite(&id) {
-        Ok(Some(suite)) => ok_json(suite),
-        Ok(None) => not_found(format!("custom suite not found: {id}")),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_global_custom_suite(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Response {
-    let body: CustomSuiteDefinition = match serde_json::from_value(body) {
-        Ok(body) => body,
-        Err(error) => {
-            return settings_write_error(crate::types::LitecodeError::Config(format!(
-                "invalid custom suite body: {error}"
-            )));
-        }
-    };
-    match daemon.settings_writer.write_custom_suite(&id, body) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn delete_global_custom_suite(
-    State(daemon): State<DaemonState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let workspace = default_workspace_layer(&daemon);
-    match daemon.settings_writer.delete_custom_suite(&id, &workspace) {
-        Ok(ack) => {
-            daemon.settings_writer.reload_all_global(&ack.docs);
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
 }
 
 // ---------------------------------------------------------------------------
 // Global MCP servers (definitions here, process in the default mount's pool)
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize)]
-struct McpServerItem {
-    id: String,
-    origin: ToolOrigin,
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct McpServerItem {
+    pub id: String,
+    pub origin: ToolOrigin,
     #[serde(flatten)]
-    def: McpServerDefinition,
-    status: McpRunState,
-    tools: Vec<McpToolSchema>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub def: McpServerDefinition,
+    pub status: McpRunState,
+    pub tools: Vec<McpToolSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
-#[derive(Serialize)]
-struct McpProbeResult {
-    ready: bool,
-    status: McpRunState,
-    tools: Vec<McpToolSchema>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct McpProbeResult {
+    pub ready: bool,
+    pub status: McpRunState,
+    pub tools: Vec<McpToolSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 fn global_pool_key(id: &str) -> String {
@@ -842,6 +735,7 @@ async fn put_global_mcp_server(
     match daemon.settings_writer.write_mcp_server(&id, body) {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -965,6 +859,7 @@ async fn put_log(State(daemon): State<DaemonState>, Json(body): Json<LogBody>) -
     {
         Ok(ack) => {
             daemon.settings_writer.reload_all_global(&ack.docs);
+            daemon.sync_loaded_session_models(&ack.docs).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -986,144 +881,6 @@ fn workspace_root(state: &ServeState) -> PathBuf {
 
 fn mcp_pool(state: &ServeState) -> Arc<McpConnectionPool> {
     Arc::clone(&state.runtime.read().expect("runtime lock").mcp_pool)
-}
-
-async fn list_workspace_custom_tools(State(state): State<ServeState>) -> Response {
-    let root = workspace_root(&state);
-    let resolved = state.runtime.read().expect("runtime lock").resolved.clone();
-    let tools = match state.settings_writer.list_workspace_custom_tools(&root) {
-        Ok(tools) => tools,
-        Err(e) => return settings_error(e),
-    };
-    let suites = match state.settings_writer.list_workspace_custom_suites(&root) {
-        Ok(suites) => suites.into_iter().collect(),
-        Err(e) => return settings_error(e),
-    };
-    let mut diagnostics = crate::tool::availability::custom_tool_diagnostics(&resolved);
-    diagnostics.retain(|diagnostic| diagnostic.source == "workspace");
-    ok_json(CustomToolsBody {
-        tools,
-        suites,
-        diagnostics,
-        code_rejections: crate::tool::availability::code_rejections_for(&resolved),
-    })
-}
-
-async fn get_workspace_custom_tool(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let root = workspace_root(&state);
-    match state.settings_writer.get_workspace_custom_tool(&root, &id) {
-        Ok(Some(tool)) => ok_json(tool),
-        Ok(None) => not_found(format!("custom tool not found: {id}")),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_workspace_custom_tool(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Response {
-    let body: CustomToolDefinition = match serde_json::from_value(body) {
-        Ok(body) => body,
-        Err(error) => {
-            return settings_write_error(crate::types::LitecodeError::Config(format!(
-                "invalid custom tool body: {error}"
-            )));
-        }
-    };
-    let root = workspace_root(&state);
-    match state
-        .settings_writer
-        .write_workspace_custom_tool(&root, &id, body)
-    {
-        Ok(ack) => {
-            reload_workspace_after_write(&state, &ack, "custom tool write");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn delete_workspace_custom_tool(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let root = workspace_root(&state);
-    match state.settings_writer.delete_workspace_custom_tool(&root, &id) {
-        Ok(ack) => {
-            reload_workspace_after_write(&state, &ack, "custom tool delete");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn list_workspace_custom_suites(State(state): State<ServeState>) -> Response {
-    let root = workspace_root(&state);
-    match state.settings_writer.list_workspace_custom_suites(&root) {
-        Ok(suites) => ok_json(CustomSuitesBody {
-            suites: suites.into_iter().collect(),
-        }),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn get_workspace_custom_suite(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let root = workspace_root(&state);
-    match state.settings_writer.get_workspace_custom_suite(&root, &id) {
-        Ok(Some(suite)) => ok_json(suite),
-        Ok(None) => not_found(format!("custom suite not found: {id}")),
-        Err(e) => settings_error(e),
-    }
-}
-
-async fn put_workspace_custom_suite(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Response {
-    let body: CustomSuiteDefinition = match serde_json::from_value(body) {
-        Ok(body) => body,
-        Err(error) => {
-            return settings_write_error(crate::types::LitecodeError::Config(format!(
-                "invalid custom suite body: {error}"
-            )));
-        }
-    };
-    let root = workspace_root(&state);
-    match state
-        .settings_writer
-        .write_workspace_custom_suite(&root, &id, body)
-    {
-        Ok(ack) => {
-            reload_workspace_after_write(&state, &ack, "custom suite write");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
-}
-
-async fn delete_workspace_custom_suite(
-    State(state): State<ServeState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let root = workspace_root(&state);
-    match state
-        .settings_writer
-        .delete_workspace_custom_suite(&root, &id)
-    {
-        Ok(ack) => {
-            reload_workspace_after_write(&state, &ack, "custom suite delete");
-            ok_json(revision_body(ack))
-        }
-        Err(e) => settings_write_error(e),
-    }
 }
 
 async fn list_workspace_mcp_servers(State(state): State<ServeState>) -> Response {
@@ -1300,7 +1057,7 @@ async fn put_excludes(
     match state.settings_writer.write_excludes(&root, file) {
         Ok(ack) => {
             reload_workspace_after_write(&state, &ack, "excludes write");
-            state.workspace_engines.request_index_sync(&root);
+            notify_core_reconcile(&state).await;
             match state.settings_writer.get_excludes(&root) {
                 Ok(saved) => ok_json(WorkspaceExcludesView::from_file(&saved)),
                 Err(e) => settings_error(e),
@@ -1320,12 +1077,14 @@ async fn get_engines(State(state): State<ServeState>) -> Response {
 
 async fn put_engines(
     State(state): State<ServeState>,
-    Json(body): Json<WorkspaceEnginesFile>,
+    Json(body): Json<WorkspaceEnginesPatch>,
 ) -> Response {
     let root = workspace_root(&state);
     match state.settings_writer.write_engines(&root, body) {
         Ok(ack) => {
             reload_workspace_after_write(&state, &ack, "engines write");
+            let _ = crate::serve::engine_rpc::reconcile_workspace(&root).await;
+            notify_core_reconcile(&state).await;
             ok_json(revision_body(ack))
         }
         Err(e) => settings_write_error(e),
@@ -1340,6 +1099,27 @@ fn revision_body(ack: CommitAck) -> RevisionBody {
     RevisionBody {
         revision: ack.generation,
         docs: ack.docs,
+    }
+}
+
+async fn notify_core_reconcile(state: &ServeState) {
+    let rt = state.runtime.read().expect("runtime lock").clone();
+    if rt
+        .mcp_pool
+        .snapshot(crate::mcp::BUILTIN_CORE_POOL_KEY)
+        .await
+        .status
+        == crate::mcp::McpRunState::Running
+    {
+        let _ = rt
+            .mcp_pool
+            .call_running_tool(
+                crate::mcp::BUILTIN_CORE_POOL_KEY,
+                "engine_reconcile",
+                serde_json::json!({}),
+                15,
+            )
+            .await;
     }
 }
 
@@ -1406,4 +1186,589 @@ fn settings_error(err: crate::types::LitecodeError) -> Response {
         }),
     )
         .into_response()
+}
+
+
+// ---- Isomorphic Declarative Layer API (Global & Workspace) ----
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerRuleItem {
+    pub id: String,
+    pub path: String,
+    pub paths: Vec<String>,
+    pub always: bool,
+    pub source: crate::config::layer::LayerSource,
+    pub overridden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerSkillItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub source: crate::config::layer::LayerSource,
+    pub overridden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerPluginItem {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub path: String,
+    pub source: crate::config::layer::LayerSource,
+    pub mcp_count: usize,
+    pub apps_count: usize,
+    pub rules_count: usize,
+    pub skills_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerErrorItem {
+    pub source: String,
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerAgentInfo {
+    pub id: String,
+    pub role: String,
+    pub description: String,
+    pub model_ref: String,
+    pub effective_model_ref: String,
+    pub inherited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerResponse {
+    pub scope: String,
+    pub dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_dir: Option<String>,
+    pub agents: Vec<LayerAgentInfo>,
+    pub models: std::collections::BTreeMap<String, String>,
+    pub effective_models: std::collections::BTreeMap<String, String>,
+    pub extensions: Vec<crate::config::layer::ExtensionGroup>,
+    pub rules: Vec<LayerRuleItem>,
+    pub skills: Vec<LayerSkillItem>,
+    pub plugins: Vec<LayerPluginItem>,
+    pub errors: Vec<LayerErrorItem>,
+}
+
+fn build_layer_agents(
+    layer_models: &std::collections::BTreeMap<String, String>,
+    effective_models: &std::collections::BTreeMap<String, String>,
+    is_workspace: bool,
+) -> Vec<LayerAgentInfo> {
+    crate::config::global_db::builtin_agents()
+        .iter()
+        .map(|spec| {
+            let role = match spec.role {
+                crate::config::schema::AgentRole::Primary => "primary",
+                crate::config::schema::AgentRole::Subagent => "subagent",
+            };
+            let own = layer_models.get(spec.id).cloned().unwrap_or_default();
+            let effective = effective_models.get(spec.id).cloned().unwrap_or_default();
+            let inherited = is_workspace && own.is_empty() && !effective.is_empty();
+            LayerAgentInfo {
+                id: spec.id.to_string(),
+                role: role.to_string(),
+                description: spec.description.to_string(),
+                model_ref: own,
+                effective_model_ref: effective,
+                inherited,
+            }
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct LayerModelsBody {
+    models: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct CreateRuleBody {
+    id: String,
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CreateSkillBody {
+    id: String,
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Deserialize)]
+struct PluginEnabledBody {
+    enabled: bool,
+}
+
+fn collect_layer_errors(res: &crate::config::layer::LayerLoadResult) -> Vec<LayerErrorItem> {
+    let mut out = Vec::new();
+    for e in &res.errors {
+        out.push(LayerErrorItem {
+            source: e.source.as_str().to_string(),
+            path: e.path.clone(),
+            message: e.message.clone(),
+        });
+    }
+    for e in &res.app_errors {
+        out.push(LayerErrorItem {
+            source: e.source.clone(),
+            path: e.file.clone(),
+            message: e.message.clone(),
+        });
+    }
+    out
+}
+
+async fn get_global_layer(State(daemon): State<DaemonState>) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    let loaded = crate::config::layer::load_layer(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    );
+    let plugins = crate::config::layer::list_plugins(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    )
+    .into_iter()
+    .map(|p| LayerPluginItem {
+        id: p.id,
+        name: p.name,
+        enabled: p.enabled,
+        path: p.path.display().to_string(),
+        source: p.source,
+        mcp_count: p.mcp_count,
+        apps_count: p.apps_count,
+        rules_count: p.rules_count,
+        skills_count: p.skills_count,
+    })
+    .collect();
+
+    let rules = loaded
+        .config
+        .rules
+        .values()
+        .map(|r| LayerRuleItem {
+            id: r.id.clone(),
+            path: r.path.display().to_string(),
+            paths: r.paths.clone(),
+            always: r.always,
+            source: r.source,
+            overridden: false,
+        })
+        .collect();
+
+    let skills = loaded
+        .config
+        .skills
+        .values()
+        .map(|s| LayerSkillItem {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            description: s.description.clone(),
+            path: s.path.display().to_string(),
+            source: s.source,
+            overridden: false,
+        })
+        .collect();
+
+    let extensions = crate::config::layer::list_extensions(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    );
+    let agents = build_layer_agents(
+        &loaded.config.settings.models,
+        &loaded.config.settings.models,
+        false,
+    );
+
+    ok_json(LayerResponse {
+        scope: "global".to_string(),
+        dir: global_dir.display().to_string(),
+        global_dir: None,
+        agents,
+        models: loaded.config.settings.models.clone(),
+        effective_models: loaded.config.settings.models.clone(),
+        extensions,
+        rules,
+        skills,
+        plugins,
+        errors: collect_layer_errors(&loaded),
+    })
+}
+
+async fn put_global_layer_models(
+    State(daemon): State<DaemonState>,
+    Json(body): Json<LayerModelsBody>,
+) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    if let Err(e) = crate::config::layer::write_layer_models(&global_dir, &body.models) {
+        return settings_write_error(e);
+    }
+    daemon.settings_writer.notify_global_files_changed();
+    ok_json(serde_json::json!({ "ok": true }))
+}
+
+async fn post_global_rule(
+    State(daemon): State<DaemonState>,
+    Json(body): Json<CreateRuleBody>,
+) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    match crate::config::layer::create_rule_template(&global_dir, &body.id, &body.paths) {
+        Ok(path) => {
+            daemon.settings_writer.notify_global_files_changed();
+            ok_json(serde_json::json!({ "ok": true, "path": path.display().to_string() }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn delete_global_rule(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    match crate::config::layer::delete_rule(&global_dir, &id) {
+        Ok(deleted) => {
+            if deleted {
+                daemon.settings_writer.notify_global_files_changed();
+            }
+            ok_json(serde_json::json!({ "ok": true, "deleted": deleted }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn post_global_skill(
+    State(daemon): State<DaemonState>,
+    Json(body): Json<CreateSkillBody>,
+) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    match crate::config::layer::create_skill_template(&global_dir, &body.id, &body.description) {
+        Ok(path) => {
+            daemon.settings_writer.notify_global_files_changed();
+            ok_json(serde_json::json!({ "ok": true, "path": path.display().to_string() }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn delete_global_skill(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    match crate::config::layer::delete_skill(&global_dir, &id) {
+        Ok(deleted) => {
+            if deleted {
+                daemon.settings_writer.notify_global_files_changed();
+            }
+            ok_json(serde_json::json!({ "ok": true, "deleted": deleted }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn put_global_plugin_enabled(
+    State(daemon): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<PluginEnabledBody>,
+) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    match crate::config::layer::set_plugin_enabled(&global_dir, &id, body.enabled) {
+        Ok(()) => {
+            daemon.settings_writer.notify_global_files_changed();
+            ok_json(serde_json::json!({ "ok": true }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn get_workspace_layer(State(state): State<ServeState>) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(state.settings_writer.db_path());
+    let ws_root = workspace_root(&state);
+    let ws_dir = ws_root.join(".litecode");
+
+    let global_loaded = crate::config::layer::load_layer(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    );
+    let ws_loaded = crate::config::layer::load_layer(
+        &ws_dir,
+        crate::config::layer::LayerSource::Workspace,
+    );
+    let merged = crate::config::layer::merge_layers(&global_loaded.config, &ws_loaded.config);
+
+    let rules = merged
+        .rules
+        .values()
+        .map(|r| LayerRuleItem {
+            id: r.id.clone(),
+            path: r.path.display().to_string(),
+            paths: r.paths.clone(),
+            always: r.always,
+            source: r.source,
+            overridden: r.source == crate::config::layer::LayerSource::Workspace
+                && global_loaded.config.rules.contains_key(&r.id),
+        })
+        .collect();
+
+    let skills = collect_workspace_skills(&global_loaded, &merged, &ws_dir);
+
+    let mut plugins: Vec<LayerPluginItem> = Vec::new();
+    for p in crate::config::layer::list_plugins(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    )
+    .into_iter()
+    .chain(crate::config::layer::list_plugins(
+        &ws_dir,
+        crate::config::layer::LayerSource::Workspace,
+    )) {
+        plugins.push(LayerPluginItem {
+            id: p.id,
+            name: p.name,
+            enabled: p.enabled,
+            path: p.path.display().to_string(),
+            source: p.source,
+            mcp_count: p.mcp_count,
+            apps_count: p.apps_count,
+            rules_count: p.rules_count,
+            skills_count: p.skills_count,
+        });
+    }
+
+    let mut errors = collect_layer_errors(&global_loaded);
+    errors.extend(collect_layer_errors(&ws_loaded));
+
+    let mut extensions = crate::config::layer::list_extensions(
+        &ws_dir,
+        crate::config::layer::LayerSource::Workspace,
+    );
+    extensions.extend(crate::config::layer::list_extensions(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    ));
+    let agents = build_layer_agents(
+        &ws_loaded.config.settings.models,
+        &merged.settings.models,
+        true,
+    );
+
+    ok_json(LayerResponse {
+        scope: "workspace".to_string(),
+        dir: ws_dir.display().to_string(),
+        global_dir: Some(global_dir.display().to_string()),
+        agents,
+        models: ws_loaded.config.settings.models.clone(),
+        effective_models: merged.settings.models.clone(),
+        extensions,
+        rules,
+        skills,
+        plugins,
+        errors,
+    })
+}
+
+fn collect_workspace_skills(
+    global_loaded: &crate::config::layer::LayerLoadResult,
+    merged: &crate::config::layer::LayerConfig,
+    ws_dir: &std::path::Path,
+) -> Vec<LayerSkillItem> {
+    let mut skills_map = std::collections::BTreeMap::new();
+    let readme_path = ws_dir.join("README.md");
+    if readme_path.is_file() {
+        skills_map.insert(
+            "customize-litecode".to_string(),
+            LayerSkillItem {
+                id: "customize-litecode".into(),
+                name: "customize-litecode".into(),
+                description: "How to customize LiteCode (global & workspace settings.json, mcp.json, apps.json, rules, skills, plugins)".into(),
+                path: readme_path.display().to_string(),
+                source: crate::config::layer::LayerSource::Builtin,
+                overridden: false,
+            },
+        );
+    }
+    for s in merged.skills.values() {
+        skills_map.insert(
+            s.id.clone(),
+            LayerSkillItem {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                description: s.description.clone(),
+                path: s.path.display().to_string(),
+                source: s.source,
+                overridden: s.source == crate::config::layer::LayerSource::Workspace
+                    && global_loaded.config.skills.contains_key(&s.id),
+            },
+        );
+    }
+    skills_map.into_values().collect()
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct LayerSkillsResponse {
+    skills: Vec<LayerSkillItem>,
+}
+
+/// Lightweight read-only skill list for the global layer (`GET /api/settings/layer/skills`).
+async fn get_global_skills(State(daemon): State<DaemonState>) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(daemon.settings_writer.db_path());
+    let loaded = crate::config::layer::load_layer(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    );
+    let skills: Vec<LayerSkillItem> = loaded
+        .config
+        .skills
+        .values()
+        .map(|s| LayerSkillItem {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            description: s.description.clone(),
+            path: s.path.display().to_string(),
+            source: s.source,
+            overridden: false,
+        })
+        .collect();
+    ok_json(LayerSkillsResponse { skills })
+}
+
+/// Lightweight read-only merged skill list for a workspace (`GET /api/workspaces/{id}/settings/layer/skills`).
+async fn get_workspace_skills(State(state): State<ServeState>) -> Response {
+    let global_dir = crate::config::global_db::global_dir_for(state.settings_writer.db_path());
+    let ws_root = workspace_root(&state);
+    let ws_dir = ws_root.join(".litecode");
+    let global_loaded = crate::config::layer::load_layer(
+        &global_dir,
+        crate::config::layer::LayerSource::Global,
+    );
+    let ws_loaded = crate::config::layer::load_layer(
+        &ws_dir,
+        crate::config::layer::LayerSource::Workspace,
+    );
+    let merged = crate::config::layer::merge_layers(&global_loaded.config, &ws_loaded.config);
+    let skills = collect_workspace_skills(&global_loaded, &merged, &ws_dir);
+    ok_json(LayerSkillsResponse { skills })
+}
+
+fn sync_workspace_layer_runtime(state: &ServeState) {
+    state
+        .runtime
+        .write()
+        .expect("runtime lock")
+        .sync_workspace_tool_readiness();
+}
+
+async fn put_workspace_layer_models(
+    State(state): State<ServeState>,
+    Json(body): Json<LayerModelsBody>,
+) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
+    let ws_dir = workspace_root(&state).join(".litecode");
+    if let Err(e) = crate::config::layer::write_layer_models(&ws_dir, &body.models) {
+        return settings_write_error(e);
+    }
+    sync_workspace_layer_runtime(&state);
+    ok_json(serde_json::json!({ "ok": true }))
+}
+
+async fn post_workspace_rule(
+    State(state): State<ServeState>,
+    Json(body): Json<CreateRuleBody>,
+) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
+    let ws_dir = workspace_root(&state).join(".litecode");
+    match crate::config::layer::create_rule_template(&ws_dir, &body.id, &body.paths) {
+        Ok(path) => {
+            sync_workspace_layer_runtime(&state);
+            ok_json(serde_json::json!({ "ok": true, "path": path.display().to_string() }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn delete_workspace_rule(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
+    let ws_dir = workspace_root(&state).join(".litecode");
+    match crate::config::layer::delete_rule(&ws_dir, &id) {
+        Ok(deleted) => {
+            if deleted {
+                sync_workspace_layer_runtime(&state);
+            }
+            ok_json(serde_json::json!({ "ok": true, "deleted": deleted }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn post_workspace_skill(
+    State(state): State<ServeState>,
+    Json(body): Json<CreateSkillBody>,
+) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
+    let ws_dir = workspace_root(&state).join(".litecode");
+    match crate::config::layer::create_skill_template(&ws_dir, &body.id, &body.description) {
+        Ok(path) => {
+            sync_workspace_layer_runtime(&state);
+            ok_json(serde_json::json!({ "ok": true, "path": path.display().to_string() }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn delete_workspace_skill(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
+    let ws_dir = workspace_root(&state).join(".litecode");
+    match crate::config::layer::delete_skill(&ws_dir, &id) {
+        Ok(deleted) => {
+            if deleted {
+                sync_workspace_layer_runtime(&state);
+            }
+            ok_json(serde_json::json!({ "ok": true, "deleted": deleted }))
+        }
+        Err(e) => settings_write_error(e),
+    }
+}
+
+async fn put_workspace_plugin_enabled(
+    State(state): State<ServeState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<PluginEnabledBody>,
+) -> Response {
+    if state.turn_guard.is_turn_in_progress() {
+        return turn_blocked();
+    }
+    let ws_dir = workspace_root(&state).join(".litecode");
+    match crate::config::layer::set_plugin_enabled(&ws_dir, &id, body.enabled) {
+        Ok(()) => {
+            sync_workspace_layer_runtime(&state);
+            ok_json(serde_json::json!({ "ok": true }))
+        }
+        Err(e) => settings_write_error(e),
+    }
 }

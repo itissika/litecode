@@ -12,6 +12,7 @@ import { FoldCard } from "../../../components/FoldCard";
 import { ModalityIcons } from "../../../components/ModalityIcons";
 import { ProviderLogo } from "../../../components/ProviderLogos";
 import { SettingsPageShell, useSettingsSaveBlocked } from "./shared";
+import { RoleModelsCard } from "./RoleModelsCard";
 import { noModelsHint } from "../../../lib/uiCopy";
 
 /**
@@ -232,7 +233,8 @@ export function ModelsSection() {
 
   return (
     <SettingsPageShell title={t("settings.models.title")}>
-      <div className="settings-content-indent space-y-2">
+      <div className="settings-content-indent space-y-3">
+        <RoleModelsCard scope="global" />
         {providers.length === 0 ? (
           <p className="text-sm text-(--_dk-text-disabled)">
             {noModelsHint()}

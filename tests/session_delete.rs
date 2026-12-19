@@ -8,8 +8,6 @@ use common::SessionDataFixture;
 use litecode::client_protocol::controller::SessionController;
 use litecode::config::global_db;
 use litecode::config::{ConfigManager, SettingsWriter, TurnGuard, WorkspaceState};
-use litecode::engines::WorkspaceEngines;
-use litecode::optional::EngineManager;
 use litecode::runtime::RuntimeHandle;
 use litecode::session::event::EventType;
 use litecode::session::manager::SessionManager;
@@ -26,25 +24,17 @@ fn controller(
     global_db::import_into(&db, &baseline).expect("seed global db");
 
     let guard = Arc::new(TurnGuard::new());
-    let engine_manager = Arc::new(EngineManager::new());
-    let mut writer = SettingsWriter::with_path(&db, guard);
-    writer.set_engine_manager(Arc::clone(&engine_manager));
+    let writer = SettingsWriter::with_path(&db, guard);
     let revision = writer.revision_handle();
     let settings = writer.load_settings().expect("load");
     let workspace = WorkspaceState::new(workspace_root);
     let resolved = ConfigManager::resolve(settings, workspace.clone(), common::catalog_for_db(&db));
-    let workspace_engines = Arc::new(WorkspaceEngines::new());
-    let ide = litecode::ide_base::IdeBaseHandle::open(
-        workspace.workspace_root.clone(),
-        Arc::clone(&workspace_engines),
-    )
-    .expect("ide");
+    let ide = litecode::ide_base::IdeBaseHandle::open(workspace.workspace_root.clone())
+        .expect("ide");
     let runtime = RuntimeHandle::new(
         resolved,
         "default".into(),
         workspace,
-        engine_manager,
-        workspace_engines,
         ide,
         revision,
         &db,
@@ -63,7 +53,12 @@ async fn delete_listed_idle_session_after_cold_start_without_subscribe() {
     let sessions = Arc::new(fixture.manager());
     let mut ctrl = controller(sessions.clone(), fixture.dir.path());
 
-    let listed = ctrl.list_sessions().await.expect("list");
+    let listed = litecode::client_protocol::controller::build_session_list(
+        &ctrl.service,
+        &ctrl.runtime.resolved,
+    )
+    .await
+    .expect("list");
     assert!(
         listed.sessions.iter().any(|s| s.id == sid),
         "session must be visible in the list before delete"
@@ -73,7 +68,12 @@ async fn delete_listed_idle_session_after_cold_start_without_subscribe() {
         .await
         .expect("idle listed session should delete without a prior subscribe");
 
-    let listed = ctrl.list_sessions().await.expect("list after delete");
+    let listed = litecode::client_protocol::controller::build_session_list(
+        &ctrl.service,
+        &ctrl.runtime.resolved,
+    )
+    .await
+    .expect("list after delete");
     assert!(
         listed.sessions.iter().all(|s| s.id != sid),
         "deleted session must leave the list"
