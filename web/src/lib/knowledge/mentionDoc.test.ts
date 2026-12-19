@@ -23,7 +23,7 @@ function textOf(source: string) {
             badLines: { default: null },
           };
         },
-      }).configure(citationMentionOptions({ char: "@" })),
+      }).configure(citationMentionOptions([{ char: "@" }])),
     ],
     content: bodyToContent(source),
   });

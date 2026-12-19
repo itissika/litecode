@@ -51,7 +51,7 @@ function persistLabel(status: PersistStatus): string | null {
 const SECTION_PERSIST_DOCS: Partial<Record<SettingsSection, PersistDocKey[]>> = {
   connection: ["llm"],
   models: ["llm"],
-  mcp: ["mcp"],
+  plugins: ["mcp"],
   advanced: ["log"],
   engines: ["engines"],
 };
