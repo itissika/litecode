@@ -68,6 +68,22 @@ fn request_url_comes_from_endpoint_type() {
 }
 
 #[test]
+fn commandcode_models_send_the_session_id_header() {
+    let catalog = seeded();
+    for model in catalog.models_of("commandcode") {
+        assert!(
+            model
+                .headers
+                .iter()
+                .any(|(name, value)| name == "CommandCode-Session-Id"
+                    && value == "{{session_id}}"),
+            "{} is missing the CommandCode-Session-Id template",
+            model.reference
+        );
+    }
+}
+
+#[test]
 fn commandcode_endpoint_selection_matches_verified_capabilities() {
     let catalog = seeded();
     for reference in [
@@ -96,7 +112,7 @@ fn commandcode_endpoint_selection_matches_verified_capabilities() {
     );
     for reference in [
         "commandcode/zai-org/GLM-5.3",
-        "commandcode/zai-org/GLM-5.3-Flash",
+        "commandcode/z-ai/glm-5.3-flash",
         "commandcode/moonshotai/Kimi-K3",
     ] {
         let model = catalog.model(reference).unwrap();

@@ -91,6 +91,7 @@ name = "Command Code Goat"
 endpoint = "https://api.commandcode.ai/provider/v1"
 endpoint_type = "chat_completions"
 auth = "bearer"
+headers = { "CommandCode-Session-Id" = "{{session_id}}" }
 # One effort vocabulary across the whole catalog, so it is declared once here.
 tiers = { low = "low", medium = "high", high = "max" }
 
@@ -658,7 +659,7 @@ modalities = ["text"]
 reasoning = { tiers = { low = "low", medium = "high", high = "max" } }
 
 [[models]]
-id = "zai-org/GLM-5.3-Flash"
+id = "z-ai/glm-5.3-flash"
 provider_id = "commandcode"
 label = "GLM-5.3 Flash"
 context_window = 256000
