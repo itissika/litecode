@@ -47,6 +47,7 @@ import {
   dropdownItemClass,
   dropdownItemActiveClass,
 } from "./ui/Dropdown";
+import { AcpOptionControls, EngineSwitcher } from "./AcpEngineControls";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { NotificationBell } from "./NotificationBell";
 import { ShapeBlur } from "./ShapeBlur";
@@ -55,6 +56,8 @@ import { composerCardClass, actionButtonGlass } from "./composerCard";
 import { AgentTypeIcon, agentColor } from "./agentIdentity";
 import { BotDialog } from "./BotDialog";
 import i18n from "../i18n";
+
+const EMPTY_ACP_OPTIONS: import("../api/acp").AcpConfigOption[] = [];
 
 const CTRL_H = "h-7";
 const CTRL_TEXT = "text-[11px]";
@@ -413,6 +416,15 @@ export function AgentChatInput({
     const slice = s.byId.get(sessionId);
     return slice?.pendingContextMode ?? slice?.contextMode ?? "standard";
   });
+  const acpPreset = useSessionStore(
+    (s) => s.byId.get(sessionId)?.acpPreset ?? null,
+  );
+  const acpConfigOptions = useSessionStore(
+    (s) => s.byId.get(sessionId)?.acpConfigOptions ?? EMPTY_ACP_OPTIONS,
+  );
+  const acpHandoffPending = useSessionStore(
+    (s) => s.byId.get(sessionId)?.acpHandoffPending ?? false,
+  );
   const activePrimary = useSessionStore((s) => {
     const slice = s.byId.get(sessionId);
     return slice?.activePrimary ?? s.activePrimary;
@@ -535,8 +547,8 @@ export function AgentChatInput({
   };
 
   const isRunning = runState === "running" || runState === "cancelling";
-  // Visible equals runnable: sending requires at least one enabled model.
-  const hasModel = availableModels.length > 0;
+  // Visible equals runnable: sending requires either a Native model or an active ACP CLI.
+  const hasModel = availableModels.length > 0 || Boolean(acpPreset);
   const connBlocked = connection !== "connected" || isRunning || replaying;
   // Stop is the one control that must survive a live turn: `connBlocked`
   // folds in `isRunning`, which is exactly the state a stop exists to
@@ -810,33 +822,54 @@ export function AgentChatInput({
     >
       <div className="flex min-w-0 items-center gap-1 overflow-hidden px-1.5 py-1">
         <div className="flex min-w-0 flex-1 items-center gap-1">
-          <AgentPicker
-            sessionId={sessionId}
-            agents={primaryAgents}
-            activeId={activePrimary}
-            pendingId={pendingPrimaryId}
-            disabled={connBlocked}
-            onChange={(id: string) => {
-              setActivePrimary(sessionId, id);
-            }}
-          />
-          <ModelSwitcher sessionId={sessionId} disabled={connBlocked} />
+          <EngineSwitcher sessionId={sessionId} disabled={connBlocked} />
+          {acpPreset ? (
+            <AcpOptionControls
+              sessionId={sessionId}
+              options={acpConfigOptions}
+              disabled={connBlocked}
+            />
+          ) : (
+            <>
+              <AgentPicker
+                sessionId={sessionId}
+                agents={primaryAgents}
+                activeId={activePrimary}
+                pendingId={pendingPrimaryId}
+                disabled={connBlocked}
+                onChange={(id: string) => {
+                  setActivePrimary(sessionId, id);
+                }}
+              />
+              <ModelSwitcher sessionId={sessionId} disabled={connBlocked} />
+            </>
+          )}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <ThinkSlider
-            sessionId={sessionId}
-            value={thinkingTier}
-            disabled={connBlocked}
-            onChange={(tier) => setThinkingTier(sessionId, tier)}
-          />
-          <div className="mx-0.5 h-3.5 w-px shrink-0 bg-(--_dk-line)" />
-          <ContextModeToggle
-            mode={contextMode}
-            disabled={connBlocked}
-            onChange={(mode) => setContextMode(sessionId, mode)}
-          />
-        </div>
+        {acpPreset ? null : (
+          <div className="flex shrink-0 items-center gap-1">
+            <ThinkSlider
+              sessionId={sessionId}
+              value={thinkingTier}
+              disabled={connBlocked}
+              onChange={(tier) => setThinkingTier(sessionId, tier)}
+            />
+            <div className="mx-0.5 h-3.5 w-px shrink-0 bg-(--_dk-line)" />
+            <ContextModeToggle
+              mode={contextMode}
+              disabled={connBlocked}
+              onChange={(mode) => setContextMode(sessionId, mode)}
+            />
+          </div>
+        )}
       </div>
+      {acpHandoffPending ? (
+        <div
+          data-testid="acp-handoff-pending"
+          className="mx-3 mb-1 rounded bg-(--_dk-editor) px-2 py-1 text-[11px] text-(--_dk-text-muted)"
+        >
+          {i18n.t("settings.cli.handoffPending")}
+        </div>
+      ) : null}
       <div className="mx-3 border-t border-(--_dk-line)" />
       {images.length > 0 ? (
         <div

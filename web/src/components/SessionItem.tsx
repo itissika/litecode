@@ -4,6 +4,7 @@ import type { SessionInfo } from "../api/types";
 import { isWaitingForUserPhase } from "../api/types";
 import { useTurnStore } from "../stores/turnStore";
 import { sessionTitle } from "../lib/sessionDisplay";
+import { AcpCliLogo } from "./AcpCliLogos";
 import { SidebarRow } from "./SidebarRow";
 import {
   isAwaitingPermission,
@@ -166,10 +167,20 @@ export const SessionItem = memo(function SessionItem({
       drag={drag}
       dropHandlers={drop.handlers}
       dropPosition={drop.position}
+      titleTrailingIcon={
+        session.acp_preset ? (
+          <AcpCliLogo
+            preset={session.acp_preset}
+            size={12}
+            className="text-(--_dk-text-muted)"
+          />
+        ) : undefined
+      }
       dataAttrs={{
         "data-session-visible": visible || focused ? "true" : undefined,
         "data-session-focused": focused ? "true" : undefined,
         "data-session-unread": unread ? "true" : undefined,
+        "data-session-acp": session.acp_preset ?? undefined,
       }}
       onOpen={() => onOpen(session.id)}
       onDelete={() => onDelete(session.id)}

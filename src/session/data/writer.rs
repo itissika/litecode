@@ -1854,6 +1854,30 @@ fn dispatch(state: &mut WriterRuntime, mutation: SessionMutation) -> Result<Comm
             folders::set_trashed_tree(state.db.conn(), &session_id, trashed_at)?;
             layout_receipt(state, &session_id)
         }
+        SessionMutation::SetAcpPreset {
+            session_id,
+            operation_id: _,
+            acp_preset,
+        } => {
+            folders::set_acp_preset(state.db.conn(), &session_id, acp_preset.as_deref())?;
+            layout_receipt(state, &session_id)
+        }
+        SessionMutation::SetAcpBinding {
+            session_id,
+            operation_id: _,
+            acp_session_id,
+            last_turn_backend,
+            acp_config_json,
+        } => {
+            folders::set_acp_binding(
+                state.db.conn(),
+                &session_id,
+                acp_session_id.as_deref(),
+                last_turn_backend.as_deref(),
+                acp_config_json.as_deref(),
+            )?;
+            layout_receipt(state, &session_id)
+        }
         SessionMutation::CreateFolder {
             id,
             name,

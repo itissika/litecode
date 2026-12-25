@@ -1,9 +1,10 @@
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   CaretDown,
   CaretRight,
   Cloud,
   Cube,
+  GearSix,
   Plus,
   Robot,
   SidebarSimple,
@@ -12,8 +13,10 @@ import {
 import type { WorkspaceListEntry } from "../api/workspaces";
 import i18n from "../i18n";
 import { openSessionPanel } from "../lib/sessionPanelNav";
+import { selectAvailableAcpClis, useAcpStore } from "../stores/acpStore";
 import { useBotStore } from "../stores/botStore";
 import { useSessionStore } from "../stores/sessionStore";
+import { useSettingsStore } from "../stores/settingsStore";
 import { isTurnBusy, isTurnBusySnapshot } from "../stores/turnActivity";
 import { useTurnStore } from "../stores/turnStore";
 import { useToastStore } from "../stores/toastStore";
@@ -25,6 +28,7 @@ import {
   isWorkspaceFolderOpen,
   useWorkspaceStore,
 } from "../stores/workspaceStore";
+import { AcpCliLogo } from "./AcpCliLogos";
 import { BotDialog, type BotDialogMode } from "./BotDialog";
 import { SessionList } from "./SessionList";
 import { RemoteFolderDialog } from "./RemoteFolderDialog";
@@ -181,9 +185,46 @@ export const WorkspaceList = memo(function WorkspaceList({
     void addWorkspaceViaPicker();
   };
 
-  const newSession = async (wsId: string) => {
+  const acpStatus = useAcpStore((s) => s.status);
+  const loadAcp = useAcpStore((s) => s.load);
+  const availableClis = useMemo(
+    () => selectAvailableAcpClis(acpStatus),
+    [acpStatus],
+  );
+  const [hoverWsId, setHoverWsId] = useState<string | null>(null);
+  const hoverCloseTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    void loadAcp();
+    return () => {
+      if (hoverCloseTimer.current !== null) {
+        window.clearTimeout(hoverCloseTimer.current);
+      }
+    };
+  }, [loadAcp]);
+
+  const openHoverMenu = (wsId: string) => {
+    if (hoverCloseTimer.current !== null) {
+      window.clearTimeout(hoverCloseTimer.current);
+      hoverCloseTimer.current = null;
+    }
+    setHoverWsId(wsId);
+  };
+
+  const scheduleCloseHoverMenu = (wsId: string) => {
+    if (hoverCloseTimer.current !== null) {
+      window.clearTimeout(hoverCloseTimer.current);
+    }
+    hoverCloseTimer.current = window.setTimeout(() => {
+      setHoverWsId((cur) => (cur === wsId ? null : cur));
+      hoverCloseTimer.current = null;
+    }, 120);
+  };
+
+  const newSession = async (wsId: string, acpPreset?: string) => {
+    setHoverWsId(null);
     if (!(await routeToWorkspace(wsId))) return;
-    useSessionStore.getState().newSession(wsId);
+    useSessionStore.getState().newSession(wsId, undefined, acpPreset ?? null);
   };
 
   const newBot = async (wsId: string) => {
@@ -302,12 +343,59 @@ export const WorkspaceList = memo(function WorkspaceList({
             )}
           </span>
           <div className="flex shrink-0 items-center gap-0.5">
-            <IconAction
-              label={i18n.t("session.newSession")}
-              onClick={() => void newSession(ws.workspace_id)}
+            <div
+              className="relative"
+              onMouseEnter={() => {
+                if (availableClis.length > 0) openHoverMenu(ws.workspace_id);
+              }}
+              onMouseLeave={() => scheduleCloseHoverMenu(ws.workspace_id)}
             >
-              <Plus size={12} />
-            </IconAction>
+              <IconAction
+                label={i18n.t("session.newSession")}
+                onClick={() => void newSession(ws.workspace_id)}
+              >
+                <Plus size={12} />
+              </IconAction>
+              {availableClis.length > 0 && hoverWsId === ws.workspace_id ? (
+                <div
+                  role="menu"
+                  data-testid={`new-session-cli-menu-${ws.workspace_id}`}
+                  onMouseEnter={() => openHoverMenu(ws.workspace_id)}
+                  onMouseLeave={() => scheduleCloseHoverMenu(ws.workspace_id)}
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-0 top-full z-40 mt-1 min-w-40 rounded-md border border-(--_dk-border-strong) bg-(--_dk-overlay) p-1 shadow-lg"
+                >
+                  {availableClis.map((cli) => (
+                    <button
+                      key={cli.id}
+                      type="button"
+                      role="menuitem"
+                      data-testid={`new-session-cli-${cli.id}`}
+                      onClick={() => void newSession(ws.workspace_id, cli.id)}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] text-(--_dk-text-secondary) hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary)"
+                    >
+                      <AcpCliLogo preset={cli.id} size={13} />
+                      <span className="truncate">{cli.display_name}</span>
+                    </button>
+                  ))}
+                  <div className="my-1 border-t border-(--_dk-line)" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setHoverWsId(null);
+                      void useSettingsStore.getState().openSettings("cli");
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-[11px] text-(--_dk-text-muted) hover:bg-(--_dk-ix-bg-hover) hover:text-(--_dk-text-primary)"
+                  >
+                    <GearSix size={12} className="shrink-0" />
+                    <span className="truncate">
+                      {i18n.t("settings.cli.openSettings")}
+                    </span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
             <IconAction
               label={i18n.t("bot.new")}
               onClick={() => void newBot(ws.workspace_id)}

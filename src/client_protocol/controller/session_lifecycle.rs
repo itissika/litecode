@@ -249,15 +249,35 @@ impl SessionController {
     }
 
     pub async fn new_session(&mut self) -> anyhow::Result<String> {
+        self.new_session_with_acp(None).await
+    }
+
+    pub async fn new_session_with_acp(
+        &mut self,
+        acp_preset: Option<String>,
+    ) -> anyhow::Result<String> {
+        let normalized_preset = match acp_preset.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let parsed = crate::acp::AcpPresetId::from_str_id(raw)
+                    .ok_or_else(|| anyhow::anyhow!("unsupported ACP CLI preset: {raw}"))?;
+                Some(parsed.as_str().to_string())
+            }
+            None => None,
+        };
         let agent_id = self.runtime.desired_primary_agent().to_string();
-        // Seed the sticky model: the agent's own when it can run, else the first
-        // model the user can run — a new session is never born unrunnable.
         let model_id = crate::runtime::seed_model_ref(&self.runtime.resolved, &agent_id);
         let sid = self
             .service
             .open_session(&self.project, &agent_id, model_id.as_deref())
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Some(preset) = normalized_preset {
+            self.service
+                .set_acp_preset(&sid, Some(preset))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
 
         let binding = self.session_binding(&sid);
         let project = self.project.clone();
@@ -466,6 +486,101 @@ impl SessionController {
     /// keep their relative order at the end.
     pub async fn reorder_session_folders(&mut self, ids: Vec<String>) -> anyhow::Result<()> {
         self.service.reorder_session_folders(&ids).await?;
+        Ok(())
+    }
+
+    pub async fn set_session_engine(
+        &mut self,
+        session_id: &str,
+        acp_preset: Option<String>,
+    ) -> anyhow::Result<()> {
+        if self.service.is_trashed_async(session_id).await {
+            anyhow::bail!("session is in trash; restore it first");
+        }
+        let normalized = match acp_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let parsed = crate::acp::AcpPresetId::from_str_id(raw)
+                    .ok_or_else(|| anyhow::anyhow!("unsupported ACP CLI preset: {raw}"))?;
+                Some(parsed.as_str().to_string())
+            }
+            None => None,
+        };
+        self.service
+            .set_acp_preset(session_id, normalized)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let project = self.project.clone();
+        let binding = self.session_binding(session_id);
+        if let Some(proj) = self.projection_mut(session_id) {
+            proj.push_operation_ok(OperationKind::SetSessionEngine, &project, &binding);
+        }
+        Ok(())
+    }
+
+    pub async fn set_session_acp_option(
+        &mut self,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> anyhow::Result<()> {
+        let meta = self
+            .service
+            .meta(session_id)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let preset_str = meta
+            .acp_preset
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("session is not bound to an ACP CLI"))?;
+        let preset = crate::acp::AcpPresetId::from_str_id(preset_str)
+            .ok_or_else(|| anyhow::anyhow!("unsupported ACP CLI preset: {preset_str}"))?;
+
+        let mut options: Vec<crate::acp::AcpConfigOption> = meta
+            .acp_config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+
+        if let Some(remote_sid) = meta.acp_session_id.as_deref()
+            && !remote_sid.is_empty()
+        {
+            let ws_root = self.runtime.workspace.workspace_root.clone();
+            if let Ok(client) = self.runtime.acp_pool.get_or_spawn(&ws_root, preset).await
+                && let Ok(updated) = client
+                    .set_config_option(remote_sid, config_id, value, false)
+                    .await
+                && !updated.is_empty()
+            {
+                options = updated;
+            }
+        }
+
+        if let Some(opt) = options.iter_mut().find(|o| o.id == config_id) {
+            opt.current_value = value.to_string();
+        } else {
+            options.push(crate::acp::AcpConfigOption {
+                id: config_id.to_string(),
+                name: config_id.to_string(),
+                category: None,
+                current_value: value.to_string(),
+                options: Vec::new(),
+            });
+        }
+
+        self.service
+            .set_acp_binding(
+                session_id,
+                meta.acp_session_id,
+                meta.last_turn_backend,
+                serde_json::to_string(&options).ok(),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let project = self.project.clone();
+        let binding = self.session_binding(session_id);
+        if let Some(proj) = self.projection_mut(session_id) {
+            proj.push_operation_ok(OperationKind::SetAcpOption, &project, &binding);
+        }
         Ok(())
     }
 
@@ -947,6 +1062,7 @@ pub async fn build_session_list(
             responsibility: row.responsibility,
             last_turn_reason,
             last_turn_cancelled_by,
+            acp_preset: row.acp_preset,
         });
     }
     Ok(SessionList {
@@ -1039,6 +1155,7 @@ pub async fn build_session_list_cold(
             responsibility: row.responsibility,
             last_turn_reason,
             last_turn_cancelled_by,
+            acp_preset: row.acp_preset,
         });
     }
     Ok(SessionList {

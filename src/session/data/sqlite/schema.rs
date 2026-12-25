@@ -61,10 +61,30 @@ fn ensure_trashed_at_column(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn ensure_acp_columns(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+    let existing: std::collections::HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    for col in [
+        "acp_preset",
+        "acp_session_id",
+        "last_turn_backend",
+        "acp_config_json",
+    ] {
+        if !existing.contains(col) {
+            conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {col} TEXT;"))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn ensure_session_schema(conn: &Connection) -> Result<()> {
     let v = user_version(conn)?;
     if v == USER_VERSION {
         ensure_trashed_at_column(conn)?;
+        ensure_acp_columns(conn)?;
         return Ok(());
     }
     if v != 0 {
@@ -113,7 +133,11 @@ pub fn ensure_session_schema(conn: &Connection) -> Result<()> {
             deleted_children_json TEXT NOT NULL DEFAULT '{}',
             title             TEXT,
             folder_id         TEXT REFERENCES session_folders(id) ON DELETE SET NULL,
-            trashed_at        INTEGER
+            trashed_at        INTEGER,
+            acp_preset        TEXT,
+            acp_session_id    TEXT,
+            last_turn_backend TEXT,
+            acp_config_json   TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_project
             ON sessions(project);

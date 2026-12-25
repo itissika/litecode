@@ -28,6 +28,8 @@ export interface SidebarRowProps {
   indentPx?: number;
   /** Optional glyph between the status bar and the label (bot robot). */
   icon?: ReactNode;
+  /** Optional small icon placed immediately to the right of the title (ACP CLI badge). */
+  titleTrailingIcon?: ReactNode;
   /** Drag handlers from useDragSource; spread onto the clickable row. */
   drag?: HTMLAttributes<HTMLElement>;
   /** Drop handlers from useDropTarget; row-to-row grouping. */
@@ -70,6 +72,7 @@ export function SidebarRow({
   depth,
   indentPx = 12,
   icon,
+  titleTrailingIcon,
   drag,
   dropHandlers,
   dropPosition = null,
@@ -126,7 +129,7 @@ export function SidebarRow({
             />
           ) : (
             <span
-              className={`max-w-32 min-w-0 ${
+              className={`inline-flex max-w-36 min-w-0 items-center gap-1 ${
                 focused
                   ? "text-(--_dk-text-primary)"
                   : "text-(--_dk-text-secondary)"
@@ -138,13 +141,14 @@ export function SidebarRow({
                 onStartRename?.();
               }}
             >
-              <span className="block truncate text-[11px]">
+              <span className="min-w-0 truncate text-[11px]">
                 {label || (
                   <span className="text-(--_dk-text-disabled)">
                     {i18n.t("session.noPreview")}
                   </span>
                 )}
               </span>
+              {titleTrailingIcon}
             </span>
           )}
           <LivePreview

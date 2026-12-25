@@ -64,6 +64,7 @@ pub struct SessionListRow {
     pub folder_id: Option<String>,
     /// Unix timestamp (ms) when moved to the workspace trash; `None` when active.
     pub trashed_at: Option<i64>,
+    pub acp_preset: Option<String>,
 }
 
 impl SessionListRow {
@@ -353,6 +354,18 @@ pub enum SessionMutation {
         operation_id: MutationId,
         trashed_at: Option<i64>,
     },
+    SetAcpPreset {
+        session_id: String,
+        operation_id: MutationId,
+        acp_preset: Option<String>,
+    },
+    SetAcpBinding {
+        session_id: String,
+        operation_id: MutationId,
+        acp_session_id: Option<String>,
+        last_turn_backend: Option<String>,
+        acp_config_json: Option<String>,
+    },
     CreateFolder {
         id: String,
         name: String,
@@ -402,6 +415,8 @@ impl SessionMutation {
             | Self::SetTitle { operation_id, .. }
             | Self::SetFolder { operation_id, .. }
             | Self::SetTrashedTree { operation_id, .. }
+            | Self::SetAcpPreset { operation_id, .. }
+            | Self::SetAcpBinding { operation_id, .. }
             | Self::CreateFolder { operation_id, .. }
             | Self::RenameFolder { operation_id, .. }
             | Self::DeleteFolder { operation_id, .. }
@@ -438,7 +453,9 @@ impl SessionMutation {
             | Self::Delete { session_id, .. }
             | Self::SetTitle { session_id, .. }
             | Self::SetFolder { session_id, .. }
-            | Self::SetTrashedTree { session_id, .. } => Some(session_id),
+            | Self::SetTrashedTree { session_id, .. }
+            | Self::SetAcpPreset { session_id, .. }
+            | Self::SetAcpBinding { session_id, .. } => Some(session_id),
         }
     }
 
@@ -450,6 +467,8 @@ impl SessionMutation {
             | Self::SetTitle { .. }
             | Self::SetFolder { .. }
             | Self::SetTrashedTree { .. }
+            | Self::SetAcpPreset { .. }
+            | Self::SetAcpBinding { .. }
             | Self::CreateFolder { .. }
             | Self::RenameFolder { .. }
             | Self::DeleteFolder { .. }
@@ -764,6 +783,7 @@ mod list_visibility_tests {
             title: None,
             folder_id: None,
             trashed_at: None,
+            acp_preset: None,
         }
     }
 

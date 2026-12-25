@@ -68,6 +68,8 @@ pub mod methods {
     pub const AGENT_SET_MODEL: &str = "agent/set-model";
     pub const AGENT_SET_THINKING_TIER: &str = "agent/set-thinking-tier";
     pub const AGENT_SET_CONTEXT_MODE: &str = "agent/set-context-mode";
+    pub const SESSION_SET_ENGINE: &str = "session/set-engine";
+    pub const SESSION_SET_ACP_OPTION: &str = "session/set-acp-option";
     pub const LSP_REQUEST: &str = "lsp/request";
     pub const LSP_DIAGNOSTICS: &str = "lsp/diagnostics";
     pub const TERMINAL_CREATE: &str = "terminal/create";
@@ -303,6 +305,8 @@ pub struct SessionInfo {
     /// `last_turn_reason`; non-null only when that reason is `cancelled`.
     #[serde(default)]
     pub last_turn_cancelled_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_preset: Option<String>,
 }
 
 /// Element of SessionList.folders.
@@ -534,6 +538,12 @@ pub struct SessionSnapshot {
     /// Shape 1:1 with `agent/permission_request`; `kind` must be set on write.
     #[serde(default)]
     pub pending_permissions: Vec<PermissionRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_config_options: Vec<crate::acp::AcpConfigOption>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub acp_handoff_pending: bool,
 }
 
 fn default_thinking_tier() -> String {
@@ -560,6 +570,9 @@ pub struct SessionBindingProjection {
     pub max_output_tokens: u32,
     pub thinking_tier: String,
     pub context_mode: String,
+    pub acp_preset: Option<String>,
+    pub acp_config_options: Vec<crate::acp::AcpConfigOption>,
+    pub acp_handoff_pending: bool,
 }
 
 /// Per-request provider bills for one session (`session/usage`).
@@ -639,6 +652,8 @@ pub enum OperationKind {
     SetModel,
     SetThinkingTier,
     SetContextMode,
+    SetSessionEngine,
+    SetAcpOption,
     LspRequest,
 }
 

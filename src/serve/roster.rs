@@ -274,6 +274,7 @@ impl DaemonRoster {
                         responsibility: responsibility.clone(),
                         last_turn_reason: String::new(),
                         last_turn_cancelled_by: None,
+                        acp_preset: None,
                     });
                     sort_sessions(&mut roster.sessions);
                 }
@@ -535,6 +536,7 @@ mod tests {
             responsibility: String::new(),
             last_turn_reason: String::new(),
             last_turn_cancelled_by: None,
+            acp_preset: None,
         }
     }
 

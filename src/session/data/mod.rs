@@ -754,6 +754,38 @@ impl SessionData {
         Ok(())
     }
 
+    pub async fn set_session_acp_preset(
+        &self,
+        session_id: &str,
+        acp_preset: Option<String>,
+    ) -> Result<()> {
+        self.mutate(SessionMutation::SetAcpPreset {
+            session_id: session_id.to_string(),
+            operation_id: MutationId::new(),
+            acp_preset,
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_session_acp_binding(
+        &self,
+        session_id: &str,
+        acp_session_id: Option<String>,
+        last_turn_backend: Option<String>,
+        acp_config_json: Option<String>,
+    ) -> Result<()> {
+        self.mutate(SessionMutation::SetAcpBinding {
+            session_id: session_id.to_string(),
+            operation_id: MutationId::new(),
+            acp_session_id,
+            last_turn_backend,
+            acp_config_json,
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn trashed_root_ids(&self) -> Result<Vec<String>> {
         match self.read(SessionRead::TrashedRootIds).await? {
             ReadValue::Ids(ids) => Ok(ids),

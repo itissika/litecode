@@ -84,7 +84,10 @@ pub fn daemon_router(daemon: DaemonState, web_dist: PathBuf) -> Router {
         // Install-wide surfaces live on the daemon router; the workspace tree
         // below only answers paths the dispatch layer forwards into it.
         .nest("/api/settings", settings::daemon_router())
-        .nest("/api/daemon", crate::serve::engines_api::router())
+        .nest(
+            "/api/daemon",
+            crate::serve::engines_api::router().merge(crate::serve::acp_api::router()),
+        )
         .fallback_service(ServeDir::new(web_dist))
         .layer(dispatch_layer)
         .layer(auth_layer)

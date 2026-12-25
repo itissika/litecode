@@ -26,5 +26,5 @@ domain : agent
 **靠什么：**
 - 依据：[core.rs](src/agent/core.rs)、[deps.rs](src/agent/deps.rs)、[assemble_projected_tools](src/tool/registry.rs#assemble_projected_tools)、[TurnLlmBinding](src/runtime/llm_resolve.rs#TurnLlmBinding)、[ThinkingTier](src/platform_knobs.rs#ThinkingTier)
 - 上层：[product-brief](knowledge/product-brief.md)
-- 下层：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)、[turn-llm-binding](knowledge/contracts/agent/turn-llm-binding.md)、[subagent-lifecycle](knowledge/contracts/agent/subagent-lifecycle.md)、[bot](knowledge/contracts/agent/bot.md)
+- 下层：[turn-lifecycle](knowledge/contracts/agent/turn-lifecycle.md)、[turn-llm-binding](knowledge/contracts/agent/turn-llm-binding.md)、[subagent-lifecycle](knowledge/contracts/agent/subagent-lifecycle.md)、[bot](knowledge/contracts/agent/bot.md)、[acp-backends](knowledge/contracts/agent/acp-backends.md)
 - 相关：[session-context](knowledge/domains/session-context.md)、[tools](knowledge/domains/tools.md)、[llm](knowledge/domains/llm.md)、[config](knowledge/domains/config.md)

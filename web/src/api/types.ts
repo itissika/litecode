@@ -528,6 +528,7 @@ export interface SessionInfo {
   last_turn_reason?: string;
   /** WP-095: who cancelled the last turn; null unless reason is `cancelled`. */
   last_turn_cancelled_by?: CancelledBy;
+  acp_preset?: string | null;
   /** Accumulated turn-step kinds for the current (or just-finished) turn.
    *  Appended on each `turn_step` event, cleared on `turn_started`. Purely a
    *  client-side flourish counter — never persisted, not sent back to the server. */
@@ -685,6 +686,9 @@ export interface SessionSnapshot {
    * Shows only queue[0].
    */
   pending_permissions?: PermissionRequest[];
+  acp_preset?: string | null;
+  acp_config_options?: import("./acp").AcpConfigOption[];
+  acp_handoff_pending?: boolean;
   /**
    * LLM reconnect bubble still showing. Absent after a clear, a new turn, or a
    * finish that was not a transport failure.
@@ -890,7 +894,9 @@ export type OperationKind =
   | "set_active_primary"
   | "set_model"
   | "set_thinking_tier"
-  | "set_context_mode";
+  | "set_context_mode"
+  | "set_session_engine"
+  | "set_acp_option";
 
 export interface OperationResult {
   op: OperationKind;

@@ -104,6 +104,8 @@ pub fn binding_projection(
         },
         None => (String::new(), String::new(), 0, 0),
     };
+    let (acp_preset, acp_config_options, acp_handoff_pending) =
+        project_acp_meta(sessions, session_id);
     SessionBindingProjection {
         agent_id,
         model_id,
@@ -113,7 +115,34 @@ pub fn binding_projection(
         max_output_tokens,
         thinking_tier,
         context_mode,
+        acp_preset,
+        acp_config_options,
+        acp_handoff_pending,
     }
+}
+
+fn project_acp_meta(
+    sessions: &SessionService,
+    session_id: &str,
+) -> (Option<String>, Vec<crate::acp::AcpConfigOption>, bool) {
+    let Ok(meta) = sessions.meta(session_id) else {
+        return (None, Vec::new(), false);
+    };
+    let acp_preset = meta.acp_preset.filter(|s| !s.is_empty());
+    let acp_config_options = meta
+        .acp_config_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Vec<crate::acp::AcpConfigOption>>(raw).ok())
+        .unwrap_or_default();
+    let target_backend = match acp_preset.as_deref() {
+        Some(p) => format!("acp:{p}"),
+        None => "native".to_string(),
+    };
+    let acp_handoff_pending = meta
+        .last_turn_backend
+        .as_deref()
+        .is_some_and(|prev| !prev.is_empty() && prev != target_backend);
+    (acp_preset, acp_config_options, acp_handoff_pending)
 }
 
 /// List-row binding: live sticky ids when the session is loaded, else SQL.
@@ -155,6 +184,8 @@ pub fn list_binding_projection(
         },
         None => (String::new(), String::new(), 0, 0),
     };
+    let (acp_preset, acp_config_options, acp_handoff_pending) =
+        project_acp_meta(sessions, session_id);
     SessionBindingProjection {
         agent_id,
         model_id,
@@ -164,6 +195,9 @@ pub fn list_binding_projection(
         max_output_tokens,
         thinking_tier,
         context_mode,
+        acp_preset,
+        acp_config_options,
+        acp_handoff_pending,
     }
 }
 
@@ -1525,6 +1559,9 @@ pub fn buffer_snapshot(
         llm_reconnect: None,
         // WP-186: always present (even empty) — filled by Projection/manager.
         pending_permissions: Vec::new(),
+        acp_preset: binding.acp_preset.clone(),
+        acp_config_options: binding.acp_config_options.clone(),
+        acp_handoff_pending: binding.acp_handoff_pending,
     }
 }
 
@@ -1686,6 +1723,9 @@ mod wp186_pending_permissions_tests {
             active_plan_path: None,
             llm_reconnect: None,
             pending_permissions: Vec::new(),
+            acp_preset: None,
+            acp_config_options: Vec::new(),
+            acp_handoff_pending: false,
         }
     }
 

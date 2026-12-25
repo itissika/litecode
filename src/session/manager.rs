@@ -909,6 +909,10 @@ impl SessionManager {
                 title: None,
                 folder_id: None,
                 trashed_at: None,
+                acp_preset: None,
+                acp_session_id: None,
+                last_turn_backend: None,
+                acp_config_json: None,
             }
         });
         let revision = self.data.revision_blocking(session_id).unwrap_or(0);

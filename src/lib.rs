@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod agent;
 pub mod apps;
 pub mod authority;

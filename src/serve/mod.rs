@@ -1,3 +1,4 @@
+pub mod acp_api;
 pub mod auth;
 pub mod daemon;
 pub mod mcp_projection;

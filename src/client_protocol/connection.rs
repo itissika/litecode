@@ -745,7 +745,12 @@ pub async fn handle_jsonrpc(
         }
 
         methods::SESSION_NEW => {
-            match session.new_session().await {
+            let acp_preset = rpc
+                .params
+                .get("acp_preset")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            match session.new_session_with_acp(acp_preset).await {
                 Ok(session_id) => {
                     for msg in session.take_all_outgoing() {
                         emit(sink, msg);
@@ -781,6 +786,88 @@ pub async fn handle_jsonrpc(
             }
             // WP-166: the first list/new reply releases P2 startup work.
             session.service.mark_startup_settled();
+        }
+
+        methods::SESSION_SET_ENGINE => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                session_id: String,
+                #[serde(default)]
+                acp_preset: Option<String>,
+            }
+            let params: Params = match serde_json::from_value(rpc.params.clone()) {
+                Ok(p) => p,
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32602, format!("Invalid params: {e}")))
+                            .unwrap(),
+                    );
+                    return false;
+                }
+            };
+            match session
+                .set_session_engine(&params.session_id, params.acp_preset)
+                .await
+            {
+                Ok(()) => {
+                    for msg in session.take_all_outgoing() {
+                        emit(sink, msg);
+                    }
+                    emit(
+                        sink,
+                        serde_json::to_value(ok_response(id, serde_json::json!({ "ok": true })))
+                            .unwrap(),
+                    );
+                }
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32000, e.to_string())).unwrap(),
+                    );
+                }
+            }
+        }
+
+        methods::SESSION_SET_ACP_OPTION => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                session_id: String,
+                config_id: String,
+                value: String,
+            }
+            let params: Params = match serde_json::from_value(rpc.params.clone()) {
+                Ok(p) => p,
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32602, format!("Invalid params: {e}")))
+                            .unwrap(),
+                    );
+                    return false;
+                }
+            };
+            match session
+                .set_session_acp_option(&params.session_id, &params.config_id, &params.value)
+                .await
+            {
+                Ok(()) => {
+                    for msg in session.take_all_outgoing() {
+                        emit(sink, msg);
+                    }
+                    emit(
+                        sink,
+                        serde_json::to_value(ok_response(id, serde_json::json!({ "ok": true })))
+                            .unwrap(),
+                    );
+                }
+                Err(e) => {
+                    emit(
+                        sink,
+                        serde_json::to_value(err_response(id, -32000, e.to_string())).unwrap(),
+                    );
+                }
+            }
         }
 
         methods::BOT_CREATE => {

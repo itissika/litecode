@@ -1380,6 +1380,48 @@ pub(crate) fn load_meta_on(
     conn: &Connection,
     session_id: &str,
 ) -> Result<crate::session::model::SessionMeta> {
+    let row_meta = conn
+        .query_row(
+            "SELECT project, created_at, parent_session_id, parent_call_id, responsibility, subagent_depth,
+                    agent_id, model_id, thinking_tier, context_mode, updated_at,
+                    compacted_seq, spine_from, todos_json, active_plan_slug,
+                    plan_revision, last_message, title, folder_id, trashed_at,
+                    acp_preset, acp_session_id, last_turn_backend, acp_config_json
+             FROM sessions WHERE id = ?1",
+            rusqlite::params![session_id],
+            |row| {
+                let compacted_seq: Option<i64> = row.get(11)?;
+                let spine_from: i64 = row.get(12)?;
+                let todos_json: String = row.get(13)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, u32>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, i64>(10)?,
+                    compacted_seq,
+                    spine_from,
+                    todos_json,
+                    row.get::<_, Option<String>>(14)?,
+                    row.get::<_, Option<String>>(15)?,
+                    row.get::<_, String>(16)?,
+                    row.get::<_, Option<String>>(17)?,
+                    row.get::<_, Option<String>>(18)?,
+                    row.get::<_, Option<i64>>(19)?,
+                    row.get::<_, Option<String>>(20)?,
+                    row.get::<_, Option<String>>(21)?,
+                    row.get::<_, Option<String>>(22)?,
+                    row.get::<_, Option<String>>(23)?,
+                ))
+            },
+        )
+        .map_err(|_| LitecodeError::SessionNotFound(session_id.to_string()))?;
     let (
         project,
         created_at,
@@ -1401,61 +1443,11 @@ pub(crate) fn load_meta_on(
         title,
         folder_id,
         trashed_at,
-    ): (
-        String,
-        i64,
-        Option<String>,
-        Option<String>,
-        String,
-        u32,
-        String,
-        Option<String>,
-        String,
-        String,
-        i64,
-        Option<i64>,
-        i64,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-    ) = conn
-        .query_row(
-            "SELECT project, created_at, parent_session_id, parent_call_id, responsibility, subagent_depth,
-                    agent_id, model_id, thinking_tier, context_mode, updated_at,
-                    compacted_seq, spine_from, todos_json, active_plan_slug,
-                    plan_revision, last_message, title, folder_id, trashed_at
-             FROM sessions WHERE id = ?1",
-            rusqlite::params![session_id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
-                    row.get(11)?,
-                    row.get(12)?,
-                    row.get(13)?,
-                    row.get(14)?,
-                    row.get(15)?,
-                    row.get(16)?,
-                    row.get(17)?,
-                    row.get(18)?,
-                    row.get(19)?,
-                ))
-            },
-        )
-        .map_err(|_| LitecodeError::SessionNotFound(session_id.to_string()))?;
+        acp_preset,
+        acp_session_id,
+        last_turn_backend,
+        acp_config_json,
+    ) = row_meta;
     let compacted_seq = compacted_seq
         .map(|seq| {
             Seq::try_from(seq).map_err(|_| {
@@ -1488,6 +1480,10 @@ pub(crate) fn load_meta_on(
         title,
         folder_id,
         trashed_at,
+        acp_preset,
+        acp_session_id,
+        last_turn_backend,
+        acp_config_json,
     })
 }
 

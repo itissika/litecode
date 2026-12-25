@@ -94,6 +94,36 @@ pub fn set_trashed_tree(
     Ok(())
 }
 
+pub fn set_acp_preset(conn: &Connection, session_id: &str, acp_preset: Option<&str>) -> Result<()> {
+    let updated = conn.execute(
+        "UPDATE sessions SET acp_preset = ?1 WHERE id = ?2",
+        rusqlite::params![acp_preset, session_id],
+    )?;
+    if updated != 1 {
+        return Err(LitecodeError::SessionNotFound(session_id.to_string()));
+    }
+    Ok(())
+}
+
+pub fn set_acp_binding(
+    conn: &Connection,
+    session_id: &str,
+    acp_session_id: Option<&str>,
+    last_turn_backend: Option<&str>,
+    acp_config_json: Option<&str>,
+) -> Result<()> {
+    let updated = conn.execute(
+        "UPDATE sessions
+         SET acp_session_id = ?1, last_turn_backend = ?2, acp_config_json = ?3
+         WHERE id = ?4",
+        rusqlite::params![acp_session_id, last_turn_backend, acp_config_json, session_id],
+    )?;
+    if updated != 1 {
+        return Err(LitecodeError::SessionNotFound(session_id.to_string()));
+    }
+    Ok(())
+}
+
 pub fn create_folder(conn: &Connection, id: &str, name: &str) -> Result<()> {
     let name = normalize_folder_name(name)?;
     let sort_order: i64 = conn.query_row(

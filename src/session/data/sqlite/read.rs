@@ -1020,10 +1020,10 @@ fn list_sessions(conn: &Connection) -> Result<Vec<SessionListRow>> {
     let mut roots = query_session_list(
         conn,
         "SELECT id, project, updated_at, last_message, last_assistant, agent_id, model_id,
-                parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at
+                parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at, acp_preset
          FROM (
              SELECT id, project, updated_at, last_message, last_assistant, agent_id, model_id,
-                    parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at,
+                    parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at, acp_preset,
                     ROW_NUMBER() OVER (
                         PARTITION BY CASE WHEN trashed_at IS NOT NULL THEN '__trash__' ELSE COALESCE(folder_id, '') END
                         ORDER BY updated_at DESC, id DESC
@@ -1038,7 +1038,7 @@ fn list_sessions(conn: &Connection) -> Result<Vec<SessionListRow>> {
     let mut children = query_session_list(
         conn,
         "SELECT id, project, updated_at, last_message, last_assistant, agent_id, model_id,
-                parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at
+                parent_session_id, parent_call_id, responsibility, title, folder_id, trashed_at, acp_preset
          FROM sessions
          WHERE parent_session_id IS NOT NULL
          ORDER BY updated_at DESC",
@@ -1069,6 +1069,7 @@ fn query_session_list(
             title: nonempty_id(row.get(10)?),
             folder_id: nonempty_id(row.get(11)?),
             trashed_at: row.get(12)?,
+            acp_preset: nonempty_id(row.get(13)?),
         })
     })?;
     rows.collect::<std::result::Result<Vec<_>, _>>()

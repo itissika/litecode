@@ -16,6 +16,7 @@ import type {
 export type GlobalSettingsSection =
   | "connection"
   | "models"
+  | "cli"
   | "plugins"
   | "engines"
   | "advanced";
@@ -26,6 +27,7 @@ export type SettingsSection = GlobalSettingsSection | "workspace";
 export const GLOBAL_SECTIONS: readonly GlobalSettingsSection[] = [
   "connection",
   "models",
+  "cli",
   "plugins",
   "engines",
   "advanced",
@@ -58,6 +60,7 @@ export const SECTION_DOCUMENTS: Record<
 > = {
   connection: ["summary", "llm"],
   models: ["summary", "llm", "layer"],
+  cli: [],
   plugins: ["layer", "mcp"],
   engines: [],
   advanced: ["log"],

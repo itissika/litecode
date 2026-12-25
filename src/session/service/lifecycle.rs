@@ -65,6 +65,39 @@ impl SessionService {
         Ok(())
     }
 
+    pub(crate) async fn set_acp_preset(
+        &self,
+        session_id: &str,
+        acp_preset: Option<String>,
+    ) -> Result<()> {
+        self.sessions
+            .data()
+            .set_session_acp_preset(session_id, acp_preset)
+            .await?;
+        self.notify_roster_changed();
+        Ok(())
+    }
+
+    pub(crate) async fn set_acp_binding(
+        &self,
+        session_id: &str,
+        acp_session_id: Option<String>,
+        last_turn_backend: Option<String>,
+        acp_config_json: Option<String>,
+    ) -> Result<()> {
+        self.sessions
+            .data()
+            .set_session_acp_binding(
+                session_id,
+                acp_session_id,
+                last_turn_backend,
+                acp_config_json,
+            )
+            .await?;
+        self.notify_roster_changed();
+        Ok(())
+    }
+
     pub(crate) async fn set_thinking_tier(
         &self,
         session_id: &str,

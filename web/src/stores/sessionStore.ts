@@ -104,6 +104,9 @@ interface SessionSlice {
   contextMode: ContextMode;
   pendingThinkingTier: ThinkingTier | null;
   pendingContextMode: ContextMode | null;
+  acpPreset: string | null;
+  acpConfigOptions: import("../api/acp").AcpConfigOption[];
+  acpHandoffPending: boolean;
 }
 
 function emptySlice(): SessionSlice {
@@ -117,6 +120,9 @@ function emptySlice(): SessionSlice {
     contextMode: "standard",
     pendingThinkingTier: null,
     pendingContextMode: null,
+    acpPreset: null,
+    acpConfigOptions: [],
+    acpHandoffPending: false,
   };
 }
 
@@ -167,7 +173,11 @@ interface SessionStore extends SessionState {
   ) => void;
   onOperationResult: (op: OperationResult, wsId?: string) => void;
 
-  newSession: (workspaceId?: string, initialDraft?: string) => void;
+  newSession: (
+    workspaceId?: string,
+    initialDraft?: string,
+    acpPreset?: string | null,
+  ) => void;
   deleteSession: (id: string, wsId?: string) => void;
   trashSession: (id: string, wsId?: string) => void;
   restoreSession: (id: string, wsId?: string) => void;
@@ -183,6 +193,17 @@ interface SessionStore extends SessionState {
   setContextMode: (
     sessionId: string,
     mode: ContextMode,
+    wsId?: string,
+  ) => void;
+  setSessionEngine: (
+    sessionId: string,
+    acpPreset: string | null,
+    wsId?: string,
+  ) => void;
+  setAcpOption: (
+    sessionId: string,
+    configId: string,
+    value: string,
     wsId?: string,
   ) => void;
 
@@ -264,6 +285,9 @@ export const useSessionStore = create<SessionStore>((set, get) => {
       contextMode: snap.context_mode ?? "standard",
       pendingThinkingTier: null,
       pendingContextMode: null,
+      acpPreset: snap.acp_preset ?? null,
+      acpConfigOptions: snap.acp_config_options ?? [],
+      acpHandoffPending: snap.acp_handoff_pending === true,
     });
 
     if (snap.turn) {
@@ -334,7 +358,9 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         op.op === "set_model" ||
         op.op === "set_active_primary" ||
         op.op === "set_thinking_tier" ||
-        op.op === "set_context_mode"
+        op.op === "set_context_mode" ||
+        op.op === "set_session_engine" ||
+        op.op === "set_acp_option"
       ) {
         applySnapshot(op.snapshot, wsId);
       }
@@ -815,7 +841,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
 
     onOperationResult,
 
-    newSession: (workspaceId, initialDraft) => {
+    newSession: (workspaceId, initialDraft, acpPreset) => {
       const { pendingSessionOp } = get();
       if (pendingSessionOp !== null) return;
       const targetWs = wireWorkspaceId(workspaceId);
@@ -823,7 +849,8 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         pendingSessionOp: "new_session",
         statusMessage: "Starting new session…",
       });
-      sendSessionRpc<{ session_id: string }>("session/new", undefined, targetWs)
+      const params = acpPreset ? { acp_preset: acpPreset } : undefined;
+      sendSessionRpc<{ session_id: string }>("session/new", params, targetWs)
         .then((result) => {
           set({ pendingSessionOp: null, statusMessage: null });
           if (result.session_id) {
@@ -1052,6 +1079,28 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         useToastStore
           .getState()
           .showToast("Failed to set context mode", "error");
+      });
+    },
+
+    setSessionEngine: (sessionId, acpPreset, wsId) => {
+      if (sessionControlsLocked(sessionId)) return;
+      sendSessionRpc(
+        "session/set-engine",
+        { session_id: sessionId, acp_preset: acpPreset },
+        wsId,
+      ).catch(() => {
+        useToastStore.getState().showToast("Failed to switch engine", "error");
+      });
+    },
+
+    setAcpOption: (sessionId, configId, value, wsId) => {
+      if (sessionControlsLocked(sessionId)) return;
+      sendSessionRpc(
+        "session/set-acp-option",
+        { session_id: sessionId, config_id: configId, value },
+        wsId,
+      ).catch(() => {
+        useToastStore.getState().showToast("Failed to update CLI option", "error");
       });
     },
 

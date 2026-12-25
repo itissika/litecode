@@ -1,3 +1,4 @@
+mod acp_turn;
 pub mod context;
 pub mod context_providers;
 pub mod context_wake;
@@ -60,6 +61,7 @@ pub struct RuntimeHandle {
     apps: Arc<OnceLock<Arc<AppService>>>,
     pub mcp_pool: Arc<McpConnectionPool>,
     pub mcp_host_bridge: Arc<crate::mcp::RuntimeMcpHostBridge>,
+    pub acp_pool: Arc<crate::acp::AcpProcessPool>,
     pub subagent_hub: Arc<crate::tools::subagent::SubagentHub>,
     global_db_path: PathBuf,
     /// Global write-domain cursor (`global_db` commits).
@@ -103,6 +105,7 @@ impl RuntimeHandle {
             apps: Arc::new(OnceLock::new()),
             mcp_pool,
             mcp_host_bridge,
+            acp_pool: Arc::new(crate::acp::AcpProcessPool::new()),
             subagent_hub: Arc::new(crate::tools::subagent::SubagentHub::new()),
             global_db_path: global_db_path.into(),
             // A runtime built without an explicit workspace cursor tracks both
@@ -389,7 +392,22 @@ impl RuntimeHandle {
         // runs in. The agent profile never supplies runtime config here.
         let mut binding = {
             let mut registry = self.provider_registry.lock().unwrap();
-            resolve_session_llm(&self.resolved, &mut registry, &sessions, &session_id)?
+            match resolve_session_llm(&self.resolved, &mut registry, &sessions, &session_id) {
+                Ok(b) => b,
+                Err(err) => {
+                    let is_acp = sessions
+                        .data()
+                        .meta_blocking(&session_id)
+                        .ok()
+                        .and_then(|m| m.acp_preset)
+                        .is_some_and(|p| crate::acp::AcpPresetId::from_str_id(&p).is_some());
+                    if is_acp {
+                        acp_turn::acp_placeholder_binding(&self.resolved)?
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
         };
         if let Some(provider) = &self.test_llm_override {
             binding.provider = Arc::clone(provider);
@@ -422,6 +440,7 @@ impl Clone for RuntimeHandle {
             apps: Arc::clone(&self.apps),
             mcp_pool: Arc::clone(&self.mcp_pool),
             mcp_host_bridge: Arc::clone(&self.mcp_host_bridge),
+            acp_pool: Arc::clone(&self.acp_pool),
             subagent_hub: Arc::clone(&self.subagent_hub),
             global_db_path: self.global_db_path.clone(),
             global_revision: Arc::clone(&self.global_revision),
@@ -631,6 +650,8 @@ pub struct AgentRuntime {
     pub(crate) turn_token_stats: TurnTokenStats,
     /// Stored parameters for deferred build_tool_list (async MCP schema fetch).
     build_tool_params: Option<Arc<BuildToolParams>>,
+    is_bot: bool,
+    subagent_depth: u32,
     /// `run_with_turn` entry, only while `litecode::latency` is enabled; the
     /// first `call_model` of the turn reports `turn_to_first_request` from it.
     pub(crate) latency_turn_start: Option<std::time::Instant>,
@@ -794,6 +815,8 @@ impl AgentRuntime {
             current_step: Arc::new(AtomicU64::new(0)),
             turn_token_stats: TurnTokenStats::default(),
             build_tool_params: Some(build_tool_params),
+            is_bot: bot,
+            subagent_depth: depth,
             latency_turn_start: None,
             compaction_episode: Mutex::new(None),
             compaction_failed_this_turn: AtomicBool::new(false),
@@ -1341,13 +1364,56 @@ impl AgentRuntime {
         );
 
 
-        let outcome = {
-            let observer = Arc::clone(&self.observer);
-            let sink: Arc<dyn Fn(crate::llm::reconnect::LlmReconnect) + Send + Sync> =
-                Arc::new(move |notice| {
-                    observer.on_internal(InternalEvent::LlmReconnect(notice));
-                });
-            crate::llm::reconnect::scope(sink, crate::agent::run(self)).await
+        let session_meta = self.sessions.data().meta(&self.session_id).await.ok();
+        let target_acp_preset = session_meta
+            .as_ref()
+            .and_then(|m| m.acp_preset.as_deref())
+            .and_then(crate::acp::AcpPresetId::from_str_id);
+        let non_interactive = wake
+            || self.is_bot
+            || self.subagent_depth > 0
+            || session_meta
+                .as_ref()
+                .is_some_and(|m| m.parent_session_id.is_some() || m.subagent_depth > 0);
+
+        let outcome = if let Some(preset) = target_acp_preset {
+            if non_interactive {
+                TurnOutcome::Error(LitecodeError::Config(
+                    "External ACP CLIs only support direct interactive user turns (automated wakes, bots, and subagents are blocked for vendor policy safety).".into(),
+                ))
+            } else {
+                let handoff_prefix = self
+                    .maybe_perform_lazy_handoff(turn_id, Some(preset.as_str()))
+                    .await;
+                self.run_acp_turn(preset, &user_input, handoff_prefix, turn_id)
+                    .await
+            }
+        } else {
+            let _ = self.maybe_perform_lazy_handoff(turn_id, None).await;
+            let outcome = {
+                let observer = Arc::clone(&self.observer);
+                let sink: Arc<dyn Fn(crate::llm::reconnect::LlmReconnect) + Send + Sync> =
+                    Arc::new(move |notice| {
+                        observer.on_internal(InternalEvent::LlmReconnect(notice));
+                    });
+                crate::llm::reconnect::scope(sink, crate::agent::run(self)).await
+            };
+            if matches!(
+                outcome,
+                TurnOutcome::Completed { .. } | TurnOutcome::MaxSteps { .. }
+            ) {
+                let _ = self
+                    .sessions
+                    .data()
+                    .set_session_acp_binding(
+                        &self.session_id,
+                        None,
+                        Some("native".to_string()),
+                        None,
+                    )
+                    .await;
+            }
+            outcome
         };
         let should_commit = matches!(
             outcome,

@@ -39,6 +39,8 @@ pub enum SessionKind {
     ItemToolResult,
     #[serde(rename = "compacted")]
     Compacted,
+    #[serde(rename = "handoff")]
+    Handoff,
     #[serde(rename = "turn/start")]
     TurnStart,
     #[serde(rename = "turn/end")]
@@ -57,6 +59,7 @@ impl SessionKind {
             Self::ItemToolCall => "item/tool_call",
             Self::ItemToolResult => "item/tool_result",
             Self::Compacted => "compacted",
+            Self::Handoff => "handoff",
             Self::TurnStart => "turn/start",
             Self::TurnEnd => "turn/end",
             Self::RequestHeader => "request/header",
@@ -72,6 +75,7 @@ impl SessionKind {
                 | Self::ItemToolCall
                 | Self::ItemToolResult
                 | Self::Compacted
+                | Self::Handoff
         )
     }
 
@@ -188,4 +192,12 @@ pub struct SessionMeta {
     /// Unix timestamp (ms) when this session was moved to the workspace trash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trashed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_config_json: Option<String>,
 }
